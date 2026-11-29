@@ -1,10 +1,13 @@
 package com.cobo.app.screen
 
 import com.cobo.app.data.FeedPage
+import com.cobo.app.data.Status
+import com.cobo.app.data.User
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -117,4 +120,89 @@ class FeedStoreRefreshTest {
         assertFalse(store.refreshing)
         assertTrue(store.loaded)
     }
+
+    @Test
+    fun refreshSwapGenerationBumpsOnlyWhenNonReverseRefreshYieldsNewContent() = runBlocking {
+        var round = 0
+        val store = FeedStore(
+            key = "102803",
+            supportsReverseBrowse = false,
+            reverseBrowseEnabled = { true },
+            isStatusDeleted = { false },
+        ) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(listOf(sampleStatus("1"), sampleStatus("2")), sinceId = "c1")
+                1 -> FeedPage(listOf(sampleStatus("1"), sampleStatus("2")), sinceId = "c1")
+                else -> FeedPage(listOf(sampleStatus("3"), sampleStatus("4")), sinceId = "c2")
+            }
+        }
+
+        store.loadInitial()
+        assertEquals("首次加载不触发淡出淡入交换", 0, store.refreshSwapGeneration)
+
+        store.refresh()
+        assertEquals("未刷出新内容时不触发淡出淡入交换", 0, store.refreshSwapGeneration)
+
+        store.refresh()
+        assertEquals("刷出新内容时触发一次淡出淡入交换", 1, store.refreshSwapGeneration)
+        assertEquals(listOf("3", "4"), store.items.map { it.id })
+    }
+
+    @Test
+    fun reverseBrowseRefreshNeverBumpsRefreshSwapGeneration() = runBlocking {
+        var round = 0
+        val store = FeedStore(
+            key = "friends",
+            supportsReverseBrowse = true,
+            reverseBrowseEnabled = { true },
+            isStatusDeleted = { false },
+        ) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(listOf(sampleStatus("10"), sampleStatus("9")), sinceId = "c8")
+                else -> FeedPage(listOf(sampleStatus("12"), sampleStatus("11"), sampleStatus("10")), sinceId = "c9")
+            }
+        }
+
+        store.loadInitial()
+        val initialGen = store.generation
+        store.refresh()
+
+        assertEquals(0, store.refreshSwapGeneration)
+        assertEquals(initialGen, store.generation)
+        assertEquals(listOf("12", "11", "10", "9"), store.items.map { it.id })
+    }
+
+    @Test
+    fun filterSeenAllMatchedDoesNotBumpRefreshSwapGeneration() = runBlocking {
+        var round = 0
+        val seen = setOf("1", "2")
+        val store = FeedStore(
+            key = "102803",
+            supportsReverseBrowse = false,
+            snapshotOwner = { "u1" },
+            isStatusDeleted = { false },
+            filterSeenEnabled = { true },
+            isStatusSeen = { _, id -> id in seen },
+        ) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(listOf(sampleStatus("10"), sampleStatus("11")), sinceId = null)
+                else -> FeedPage(listOf(sampleStatus("1"), sampleStatus("2")), sinceId = null)
+            }
+        }
+
+        store.loadInitial()
+        store.refresh()
+
+        assertEquals(0, store.refreshSwapGeneration)
+        assertEquals(listOf("10", "11"), store.items.map { it.id })
+    }
+
+    private fun sampleStatus(id: String) = Status(
+        id = id,
+        mid = id,
+        textHtml = "post-$id",
+        createdAt = "now",
+        source = "",
+        user = User(id = "u1", name = "user", avatar = ""),
+    )
 }

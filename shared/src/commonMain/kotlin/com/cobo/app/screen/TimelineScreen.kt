@@ -3,6 +3,8 @@ package com.cobo.app.screen
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.ioDispatcher
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
@@ -42,6 +44,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -201,6 +204,13 @@ class FeedStore(
      * staring at the same card with the new posts hidden above it.
      */
     var generation by mutableIntStateOf(0)
+        private set
+
+    /**
+     * 非倒序模式下刷新出新内容时递增：界面据此把旧列表原地淡出、在透明时切换为新批次并回顶，
+     * 再淡入展示；倒序浏览或未刷出新内容时不递增，维持原样。
+     */
+    var refreshSwapGeneration by mutableIntStateOf(0)
         private set
 
     internal var scrollAnchorController: ScrollAnchorController? = null
@@ -404,6 +414,7 @@ class FeedStore(
                 fetchReverse(force)
                 return
             }
+            val previousIds = items.mapTo(HashSet()) { it.id }
             val previousHeadId = items.firstOrNull()?.id
             if (filterSeenEnabled()) {
                 val ownerId = snapshotOwner()
@@ -432,6 +443,7 @@ class FeedStore(
                     onAllSeenFiltered?.invoke(batch.filteredCount)
                     return
                 }
+                val hasNewContent = previousIds.isNotEmpty() && batch.freshItems.any { it.id !in previousIds }
                 gaps.clear()
                 items.clear()
                 items.addAll(batch.freshItems)
@@ -449,12 +461,14 @@ class FeedStore(
                 // 这次是真的拉回来了，列表不再代表「上次的快照」，后面的刷新该照常回顶。
                 resumed = false
                 generation++
+                if (hasNewContent) refreshSwapGeneration++
                 persist()
                 return
             }
             val page = loader(null, force)
             val known = HashSet<String>()
             val unique = page.items.filter { !isStatusDeleted(it.id) && known.add(it.id) }
+            val hasNewContent = previousIds.isNotEmpty() && unique.any { it.id !in previousIds }
             gaps.clear()
             items.clear()
             items.addAll(unique)
@@ -472,6 +486,7 @@ class FeedStore(
             // 这次是真的拉回来了，列表不再代表「上次的快照」，后面的刷新该照常回顶。
             resumed = false
             generation++
+            if (hasNewContent) refreshSwapGeneration++
             persist()
         } catch (c: CancellationException) {
             throw c
@@ -702,11 +717,17 @@ internal data class FeedScrollAnchor(val index: Int, val offset: Int)
 internal class PageMemory {
     var store: FeedStore? = null
     var generation = -1
+    var swapGeneration = 0
     /** 这一格是不是已经装载过一次；第一次装载不算刷新，不该把人拉回顶部。 */
     var seen = false
     /** 单击底栏「微博」回顶前记录的浏览位置，再点一次时返回；手动滚动或刷新后清空。 */
     var returnAnchor: FeedScrollAnchor? = null
 }
+
+private class RenderedEntriesSnapshot(
+    var entries: List<FeedEntry> = emptyList(),
+    var hasRawPosts: Boolean = false,
+)
 
 /**
  * 首页信息流各栏的滚动位置与页面记忆，提升到主壳里持有，切去「消息」「我」再切回主页时
@@ -1099,6 +1120,37 @@ private fun TimelinePage(
 ) {
     val scope = rememberCoroutineScope()
     val pullState = rememberFullPagePullToRefreshState()
+    val filterRules = ContentFilters.rules
+    val selfUid = App.repo.session?.uid
+    val rawEntries = store.entries()
+    val liveEntries = rawEntries.filter { entry ->
+        entry !is FeedEntry.Post ||
+            !shouldFilterStatus(entry.status, filterRules, FilterSurface.Feed, selfUid)
+    }
+    val liveHasRawPosts = rawEntries.any { it is FeedEntry.Post }
+
+    val listAlpha = remember(store) { Animatable(1f) }
+    var frozenSwap by remember(store) { mutableStateOf<Pair<List<FeedEntry>, Boolean>?>(null) }
+    val lastLiveSnapshot = remember(store) { RenderedEntriesSnapshot() }
+
+    val pendingSwap = memory.store === store &&
+        store.refreshSwapGeneration > memory.swapGeneration &&
+        memory.seen &&
+        lastLiveSnapshot.entries.isNotEmpty()
+
+    val activeFrozen = frozenSwap
+    val (entries, rawHasPosts) = when {
+        activeFrozen != null -> activeFrozen
+        pendingSwap -> lastLiveSnapshot.entries to lastLiveSnapshot.hasRawPosts
+        else -> liveEntries to liveHasRawPosts
+    }
+
+    if (activeFrozen == null && !pendingSwap) {
+        SideEffect {
+            lastLiveSnapshot.entries = liveEntries
+            lastLiveSnapshot.hasRawPosts = liveHasRawPosts
+        }
+    }
 
     LaunchedEffect(pullState) { onPullState(pullState) }
 
@@ -1109,17 +1161,56 @@ private fun TimelinePage(
         // 流（换筛选）才该从头来。
         if (previous !== store) {
             memory.generation = store.generation
+            memory.swapGeneration = store.refreshSwapGeneration
             memory.seen = store.loaded
             memory.returnAnchor = null
             if (previous != null) listState.scrollToItem(0)
         }
         if (!store.loaded) store.loadInitial()
     }
+    // 刷新出新内容时，先让旧列表原地淡出，在完全透明时换上新批次并回到第一条，再淡入。
+    // 这样既不会在顶上闪现新旧混排，也不影响倒序阅读时的原地增量插入。
+    LaunchedEffect(store, store.refreshSwapGeneration) {
+        if (memory.store === store && store.refreshSwapGeneration > memory.swapGeneration) {
+            val canSwapFade = memory.seen && lastLiveSnapshot.entries.isNotEmpty()
+            if (canSwapFade) {
+                if (frozenSwap == null) {
+                    frozenSwap = lastLiveSnapshot.entries to lastLiveSnapshot.hasRawPosts
+                }
+                listAlpha.animateTo(0f, tween(SwapFadeOutMillis))
+                memory.swapGeneration = store.refreshSwapGeneration
+                memory.generation = store.generation
+                memory.returnAnchor = null
+                memory.seen = true
+                frozenSwap = null
+                listState.scrollToItem(0)
+                withFrameNanos { }
+                if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                    listState.scrollToItem(0)
+                }
+                listAlpha.animateTo(1f, tween(SwapFadeInMillis))
+            } else {
+                memory.swapGeneration = store.refreshSwapGeneration
+                memory.generation = store.generation
+                memory.returnAnchor = null
+                frozenSwap = null
+                if (memory.seen) listState.scrollToItem(0)
+                listAlpha.snapTo(1f)
+            }
+        }
+    }
     // Every completed load of a fresh page lands the reader on the first card, including a
     // refresh started from the bottom accessory while scrolled deep in the list. 滑回来时
     // generation 没变，位置要留着，不能跟着再回一次顶。
     LaunchedEffect(store.generation) {
         if (store.generation > memory.generation) {
+            if (memory.store === store &&
+                store.refreshSwapGeneration > memory.swapGeneration &&
+                memory.seen &&
+                lastLiveSnapshot.entries.isNotEmpty()
+            ) {
+                return@LaunchedEffect
+            }
             memory.generation = store.generation
             memory.returnAnchor = null
             // 第一次装载不算刷新：这一页要么本来就停在第一条，要么刚被顶到模糊的下沿，
@@ -1260,7 +1351,11 @@ private fun TimelinePage(
         val feedCardFrame = App.settings.feedCardFrame
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical()
+                .graphicsLayer { alpha = listAlpha.value },
             contentPadding = PaddingValues(
                 start = 12.dp,
                 top = topInset + 16.dp,
@@ -1269,7 +1364,7 @@ private fun TimelinePage(
             ),
             verticalArrangement = Arrangement.spacedBy(if (feedCardFrame) 8.dp else 0.dp),
         ) {
-            if (store.items.isEmpty()) {
+            if (activeFrozen == null && !pendingSwap && store.items.isEmpty()) {
                 item {
                     when {
                         store.refreshing -> LoadingState()
@@ -1281,14 +1376,7 @@ private fun TimelinePage(
                     }
                 }
             }
-            val filterRules = ContentFilters.rules
-            val selfUid = App.repo.session?.uid
-            val rawEntries = store.entries()
-            val entries = rawEntries.filter { entry ->
-                entry !is FeedEntry.Post ||
-                    !shouldFilterStatus(entry.status, filterRules, FilterSurface.Feed, selfUid)
-            }
-            if (rawEntries.any { it is FeedEntry.Post } && entries.none { it is FeedEntry.Post }) {
+            if (rawHasPosts && entries.none { it is FeedEntry.Post }) {
                 item(key = "filtered_empty") { EmptyState("当前页微博均已被屏蔽规则隐藏") }
             }
             itemsIndexed(
@@ -1386,7 +1474,7 @@ private fun TimelinePage(
                     }
                 }
             }
-            if (store.items.isNotEmpty()) {
+            if (activeFrozen != null || pendingSwap || store.items.isNotEmpty()) {
                 item {
                     if (store.loading) {
                         LoadingState()
@@ -1570,6 +1658,10 @@ private fun FeedReadMarker(
         }
     }
 }
+
+/** 刷新换批时旧列表淡出、新列表淡入的时长（与 BiliCO 推荐流一致）。 */
+private const val SwapFadeOutMillis = 90
+private const val SwapFadeInMillis = 150
 
 /** 刷新头最短可见时间：空列表/命中缓存时也要让界面看到一次 `refreshing = true`。 */
 private const val MinRefreshVisibleMillis = 320L
