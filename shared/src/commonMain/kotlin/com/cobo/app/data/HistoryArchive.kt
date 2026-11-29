@@ -183,6 +183,7 @@ internal fun sanitizeStatusForHistory(status: Status): Status {
         visibility = status.visibility,
         isLongText = false,
         foldedTextHtml = null,
+        picNum = 0,
     )
 }
 
@@ -205,6 +206,16 @@ internal fun historyImageFileName(pic: Pic): String {
     return "${sha256Hex(canonicalKey)}.$ext"
 }
 
+/** 安全按长度截断 HTML，避免正好切在未闭合 `<tag...` 中间留下残缺标签尾巴。 */
+internal fun truncateHtmlSafely(html: String, maxChars: Int): String {
+    if (maxChars <= 0) return ""
+    if (html.length <= maxChars) return html
+    val sliced = html.take(maxChars)
+    val lastOpen = sliced.lastIndexOf('<')
+    val lastClose = sliced.lastIndexOf('>')
+    return if (lastOpen > lastClose) sliced.substring(0, lastOpen) else sliced
+}
+
 /** 从完整微博构造历史记录条目（含裁剪后的仅文字+图片快照与确定性本地图片文件名表）。 */
 internal fun buildHistoryItem(
     status: Status,
@@ -219,7 +230,7 @@ internal fun buildHistoryItem(
         text = sanitized.plainText.take(120),
         user = sanitized.user?.name.orEmpty(),
         time = nowMs,
-        html = sanitized.textHtml.take(1000),
+        html = truncateHtmlSafely(sanitized.textHtml, 1000),
         snapshot = sanitized,
         localImages = localImages,
         deleted = deleted,
@@ -233,10 +244,12 @@ internal fun buildHistoryItem(
 internal fun resolveHistoryStatus(
     item: HistoryItem,
     imagesDir: PlatformFile = appFilesDir().child(HistoryImagesDirName),
+    maxLocalResolveCount: Int = Int.MAX_VALUE,
 ): Status? {
     val snap = item.snapshot ?: return null
     if (snap.pics.isEmpty()) return snap
     val resolvedPics = snap.pics.mapIndexed { idx, pic ->
+        if (idx >= maxLocalResolveCount) return@mapIndexed pic
         val fileName = item.localImages.getOrNull(idx)?.takeIf { it.isNotBlank() }
             ?: historyImageFileName(pic)
         val localFile = imagesDir.child(fileName)

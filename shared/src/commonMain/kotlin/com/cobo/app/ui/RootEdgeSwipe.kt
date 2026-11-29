@@ -22,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -131,10 +133,6 @@ private fun EdgeSwipeStrip(
 
                 val entry = nav.stack.lastOrNull { !it.exiting } ?: return@awaitEachGesture
                 if (nav.stack.count { !it.exiting } <= 1) return@awaitEachGesture
-                if (entry === nav.paneEntry) {
-                    nav.dismissPane()
-                    return@awaitEachGesture
-                }
 
                 if (!App.settings.predictiveBack) {
                     nav.pop()
@@ -255,6 +253,14 @@ internal fun finishPredictivePop(
     }
 }
 
+internal fun GraphicsLayer.setOffscreenCaching(enabled: Boolean) {
+    if (isReleased) return
+    val target = if (enabled) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+    if (compositingStrategy != target) {
+        compositingStrategy = target
+    }
+}
+
 /**
  * 退场或跟手返回预览期间将页面冻结为单张 GPU 离屏快照，
  * 避免缩回动画每帧重绘 LazyColumn、重录 LayerBackdrop 与执行玻璃模糊导致掉帧。
@@ -270,6 +276,7 @@ internal fun ExitSnapshotHost(
     val active = exiting && !hasNativeView
     if (!active) {
         recordedRef[0] = false
+        exitLayer.setOffscreenCaching(false)
     }
     Box(
         Modifier
@@ -277,6 +284,7 @@ internal fun ExitSnapshotHost(
             .then(
                 if (active) {
                     Modifier.drawWithContent {
+                        exitLayer.setOffscreenCaching(true)
                         if (!recordedRef[0]) {
                             exitLayer.record { this@drawWithContent.drawContent() }
                             recordedRef[0] = true

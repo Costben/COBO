@@ -58,6 +58,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -581,6 +582,7 @@ actual fun rememberJsonExportLauncher(
             var summary: String = ""
         }
     }
+    val appContext = context.applicationContext
     val launcher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -591,14 +593,18 @@ actual fun rememberJsonExportLauncher(
         val text = pending.content
         val summary = pending.summary
         scope.launch {
-            val result = runCatching {
+            val result = try {
                 withContext(ioDispatcher) {
-                    context.contentResolver.openOutputStream(uri)?.use { stream ->
+                    appContext.contentResolver.openOutputStream(uri)?.use { stream ->
                         stream.write(text.toByteArray(Charsets.UTF_8))
                         stream.flush()
                     } ?: error("无法写入目标文件")
                 }
-                summary
+                Result.success(summary)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
             currentOnResult.value(result)
         }
@@ -616,6 +622,7 @@ actual fun rememberJsonImportLauncher(
     onResult: (Result<String>?) -> Unit,
 ): () -> Unit {
     val context = LocalContext.current
+    val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val currentOnResult = rememberUpdatedState(onResult)
     val launcher = rememberLauncherForActivityResult(
@@ -626,9 +633,9 @@ actual fun rememberJsonImportLauncher(
             return@rememberLauncherForActivityResult
         }
         scope.launch {
-            val result = runCatching {
-                withContext(ioDispatcher) {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
+            val result = try {
+                val raw = withContext(ioDispatcher) {
+                    appContext.contentResolver.openInputStream(uri)?.use { stream ->
                         val buffer = ByteArray(8192)
                         val out = java.io.ByteArrayOutputStream()
                         var total = 0L
@@ -644,6 +651,11 @@ actual fun rememberJsonImportLauncher(
                         out.toString(Charsets.UTF_8.name())
                     } ?: error("无法读取所选文件")
                 }
+                Result.success(raw)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
             currentOnResult.value(result)
         }

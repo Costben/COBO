@@ -1054,6 +1054,30 @@ fun StatusMedia(
     compressPicsToGridThumb: Boolean = false,
     cropSingleImageToSquare: Boolean = App.settings.singleImageSquareCrop,
 ) {
+    // 直接在媒体组件中读取设置，让信息流卡片在设置切换后重新组合。
+    // 不能只依赖 ImageGrid 的默认参数，否则已经组合完成的卡片可能继续使用旧模式，
+    // 导致信息流和正文页的超过 9 张图片显示不一致。
+    val overNineDisplayMode = App.settings.overNineImageDisplayMode
+    val repoReady = App.isRepoReady()
+    val cachedFullPics = if (repoReady && status.id.isNotBlank() && (status.picNum > status.pics.size || status.pics.size >= 9)) {
+        App.repo.cachedFullPics(status.id)
+    } else {
+        null
+    }
+    val basePics = if (cachedFullPics != null && cachedFullPics.size > status.pics.size) {
+        cachedFullPics
+    } else {
+        status.pics
+    }
+    val needsFullPics = repoReady &&
+        status.id.isNotBlank() &&
+        status.pics.isNotEmpty() &&
+        status.picNum > basePics.size
+    LaunchedEffect(status.id, status.picNum, basePics.size) {
+        if (needsFullPics) {
+            App.repo.resolveFullPics(status.id, status.picNum)
+        }
+    }
     val video = status.video?.let { info ->
         if (info.statusId.isBlank() && status.id.isNotBlank()) info.copy(statusId = status.id) else info
     }
@@ -1061,8 +1085,8 @@ fun StatusMedia(
         Spacer(Modifier.height(8.dp))
         VideoCard(video, compact, onVideo)
     }
-    val resolvableInlineLinks = remember(status.id, status.textHtml, status.pics) {
-        if (status.pics.isEmpty()) extractResolvablePhotoLinksFromHtml(status.textHtml) else emptyList()
+    val resolvableInlineLinks = remember(status.id, status.textHtml, basePics) {
+        if (basePics.isEmpty()) extractResolvablePhotoLinksFromHtml(status.textHtml) else emptyList()
     }
     var resolvedInlinePics by remember(status.id, resolvableInlineLinks) {
         mutableStateOf(
@@ -1075,7 +1099,7 @@ fun StatusMedia(
             resolvedInlinePics = App.repo.resolveInlineImageLinks(resolvableInlineLinks)
         }
     }
-    val rawPics = if (status.pics.isNotEmpty()) status.pics else resolvedInlinePics
+    val rawPics = if (basePics.isNotEmpty()) basePics else resolvedInlinePics
     val effectivePics = remember(status.id, rawPics) {
         if (status.id.isNotBlank() && rawPics.any { it.isVideo && it.videoStatusId.isBlank() }) {
             rawPics.map { pic ->
@@ -1085,6 +1109,7 @@ fun StatusMedia(
             rawPics
         }
     }
+    val effectiveTotalPicCount = maxOf(effectivePics.size, status.picNum)
     if (effectivePics.isNotEmpty()) {
         Spacer(Modifier.height(8.dp))
         ImageGrid(
@@ -1094,6 +1119,8 @@ fun StatusMedia(
             onVideo = onVideo,
             forceGridThumbSize = compressPicsToGridThumb,
             cropSingleImageToSquare = cropSingleImageToSquare,
+            overNineDisplayMode = overNineDisplayMode,
+            totalPicCount = effectiveTotalPicCount,
         )
     }
     val bigPic = status.bigPic
@@ -1285,15 +1312,29 @@ internal data class ImageGridDisplaySpec(
 
 /** 计算配图网格实际渲染的缩略图张数与第 9 张上需要叠加的剩余数量（`+X`）。 */
 internal fun resolveImageGridDisplay(
-    totalCount: Int,
+    loadedCount: Int,
     mode: OverNineImageDisplayMode,
+    totalCount: Int = loadedCount,
 ): ImageGridDisplaySpec {
-    val safeTotal = totalCount.coerceAtLeast(0)
-    if (safeTotal <= 9) return ImageGridDisplaySpec(visibleCount = safeTotal, overflowCount = 0)
+    val safeLoaded = loadedCount.coerceAtLeast(0)
+    val safeTotal = maxOf(safeLoaded, totalCount.coerceAtLeast(0))
+    if (safeTotal <= 9) return ImageGridDisplaySpec(visibleCount = safeLoaded, overflowCount = 0)
     return when (mode) {
-        OverNineImageDisplayMode.CollapseNine -> ImageGridDisplaySpec(visibleCount = 9, overflowCount = 0)
-        OverNineImageDisplayMode.CollapseWithCount -> ImageGridDisplaySpec(visibleCount = 9, overflowCount = safeTotal - 9)
-        OverNineImageDisplayMode.ExpandAll -> ImageGridDisplaySpec(visibleCount = safeTotal, overflowCount = 0)
+        OverNineImageDisplayMode.CollapseNine ->
+            ImageGridDisplaySpec(visibleCount = minOf(safeLoaded, 9), overflowCount = 0)
+        OverNineImageDisplayMode.CollapseWithCount -> {
+            val visible = minOf(safeLoaded, 9)
+            ImageGridDisplaySpec(visibleCount = visible, overflowCount = (safeTotal - visible).coerceAtLeast(0))
+        }
+        OverNineImageDisplayMode.ExpandAll -> {
+            if (safeLoaded >= safeTotal) {
+                ImageGridDisplaySpec(visibleCount = safeLoaded, overflowCount = 0)
+            } else {
+                // 尚未补齐第 10~18 张实体图时先以 9 张 + 剩余角标兜底，待详情列表回填后自动全部展开。
+                val visible = minOf(safeLoaded, 9)
+                ImageGridDisplaySpec(visibleCount = visible, overflowCount = (safeTotal - visible).coerceAtLeast(0))
+            }
+        }
     }
 }
 
@@ -1316,6 +1357,7 @@ fun ImageGrid(
     forceGridThumbSize: Boolean = false,
     cropSingleImageToSquare: Boolean = false,
     overNineDisplayMode: OverNineImageDisplayMode = App.settings.overNineImageDisplayMode,
+    totalPicCount: Int = pics.size,
 ) {
     val urls = pics.map { it.large }
     val imageItems = remember(pics) {
@@ -1326,7 +1368,7 @@ fun ImageGrid(
     // 长按任意一张图片缩略图就能弹出保存菜单（实况图按实况保存），视频条目不走图片保存。
     val saver = LocalImageSaver.current
     val origins = LocalImageOrigins.current
-    if (pics.size == 1 && !forceGridThumbSize && !cropSingleImageToSquare) {
+    if (pics.size == 1 && totalPicCount <= 1 && !forceGridThumbSize && !cropSingleImageToSquare) {
         val pic = pics.first()
         val ratio = if (pic.width > 0 && pic.height > 0) {
             (pic.width.toFloat() / pic.height.toFloat()).coerceIn(0.62f, 1.9f)
@@ -1408,7 +1450,11 @@ fun ImageGrid(
         return
     }
 
-    val display = resolveImageGridDisplay(pics.size, overNineDisplayMode)
+    val display = resolveImageGridDisplay(
+        loadedCount = pics.size,
+        mode = overNineDisplayMode,
+        totalCount = maxOf(pics.size, totalPicCount),
+    )
     val visibleCount = display.visibleCount
     val layout = resolveImageGridLayout(visibleCount, forceGridThumbSize)
     val rows = (visibleCount + layout.itemsPerRow - 1) / layout.itemsPerRow

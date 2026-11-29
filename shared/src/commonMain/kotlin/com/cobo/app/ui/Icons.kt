@@ -9,6 +9,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
+import com.cobo.app.data.NotificationTab
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Email
+import io.github.suqi8.coui.kmp.icon.extended.ReplyAll
+import io.github.suqi8.coui.kmp.icon.extended.Send
 
 object CoboIcons {
 
@@ -1007,4 +1012,14 @@ object CoboIcons {
             }
         }.build()
     }
+}
+
+/** 通知标签页与底栏「更多菜单」共用的分类图标映射。 */
+fun notificationTabIcon(tab: NotificationTab): ImageVector = when (tab) {
+    NotificationTab.AtWeibo -> CoboIcons.At
+    NotificationTab.AtComment -> COUIIcons.ReplyAll
+    NotificationTab.Comment -> CoboIcons.Comment
+    NotificationTab.SentComment -> COUIIcons.Send
+    NotificationTab.Like -> CoboIcons.ThumbUp
+    NotificationTab.DirectMessage -> COUIIcons.Email
 }

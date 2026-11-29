@@ -26,6 +26,7 @@ import com.cobo.app.data.IncomingShare
 import com.cobo.app.data.combineSharedText
 import com.cobo.app.data.extractWeiboLinkFromText
 import com.cobo.app.data.stageSharedImageUris
+import com.cobo.app.notifications.UnreadNotificationManager
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.ui.CoboRoot
@@ -95,6 +96,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AndroidPlatformHolder.attachActivity(this)
+        AndroidPlatformHolder.isAppForeground = true
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -105,6 +107,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AndroidPlatformHolder.isAppForeground = true
+        UnreadNotificationManager.syncKeepAliveIfNeeded(this)
         pendingClipboardCheck = true
     }
 
@@ -144,6 +148,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        AndroidPlatformHolder.isAppForeground = false
         if (!isInPictureInPictureMode) {
             floatingVideoController.pauseActiveIfNotPip()
         }

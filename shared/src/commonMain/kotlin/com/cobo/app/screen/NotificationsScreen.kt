@@ -27,7 +27,6 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,12 +48,15 @@ import com.cobo.app.data.Membership
 import com.cobo.app.data.NotificationItem
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Status
+import com.cobo.app.data.UnreadState
 import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.formatWeiboTime
+import com.cobo.app.ui.FeedTitleRowHeight
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.notificationTabIcon
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ComposerBottomSheet
@@ -79,6 +81,7 @@ import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.ChipTabData
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
@@ -185,31 +188,117 @@ private class NotificationTabState(private val tab: NotificationTab) {
 fun NotificationsScreen(
     nav: NavState,
     initialTab: NotificationTab = NotificationTab.AtWeibo,
+    embeddedInMainBar: Boolean = false,
+    messagesState: MessagesTabState? = null,
+    onActiveListStateChange: ((LazyListState) -> Unit)? = null,
+    onActiveTabChange: ((NotificationTab) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val tabs = remember { NotificationTab.entries }
-    val chipTabs = remember(tabs) { tabs.map { ChipTabData(label = it.label) } }
+    val tabs = remember(embeddedInMainBar) {
+        if (embeddedInMainBar) NotificationTab.embeddedTabs else NotificationTab.standardTabs
+    }
+    val unread = if (App.isUnreadReady()) App.unread.state else UnreadState()
+    val chipTabs = remember(tabs, unread) {
+        tabs.map { tab ->
+            val count = unread.countFor(tab)
+            ChipTabData(
+                label = tab.label,
+                icon = notificationTabIcon(tab),
+                showRedDot = count > 0,
+                count = count.takeIf { it > 0 },
+            )
+        }
+    }
     val initialPage = remember(initialTab, tabs) { tabs.indexOf(initialTab).coerceAtLeast(0) }
     val pagerState = rememberPagerState(initialPage = initialPage, pageCount = { tabs.size })
-    val states = remember { mutableStateMapOf<NotificationTab, NotificationTabState>() }
-    val listStates = remember { mutableStateMapOf<NotificationTab, LazyListState>() }
+    val states = remember {
+        NotificationTab.entries.associateWith { NotificationTabState(it) }
+    }
+    val listStates = remember {
+        NotificationTab.entries.associateWith { LazyListState() }
+    }
+    val pullStates = remember { HashMap<NotificationTab, FullPagePullToRefreshState>() }
+    val ownMessagesState = remember { MessagesTabState() }
+    val dmState = messagesState ?: ownMessagesState
+    val dmPullState = rememberFullPagePullToRefreshState()
     val backdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
     val horizontalPadding = searchHorizontalPadding()
     var replyTarget by remember { mutableStateOf<NotificationItem?>(null) }
 
     fun stateFor(tab: NotificationTab): NotificationTabState =
-        states.getOrPut(tab) { NotificationTabState(tab) }
+        states.getValue(tab)
 
     fun listStateFor(tab: NotificationTab): LazyListState =
-        listStates.getOrPut(tab) { LazyListState() }
+        if (tab == NotificationTab.DirectMessage) dmState.listState
+        else listStates.getValue(tab)
 
+    val selectedIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
+    val currentTab = tabs[selectedIdx]
+    val activeListState = listStateFor(currentTab)
+    LaunchedEffect(activeListState, onActiveListStateChange) {
+        onActiveListStateChange?.invoke(activeListState)
+    }
+    LaunchedEffect(currentTab, onActiveTabChange) {
+        onActiveTabChange?.invoke(currentTab)
+    }
+
+    LaunchedEffect(embeddedInMainBar, tabs) {
+        if (embeddedInMainBar) {
+            App.consumePendingMessagesNotificationTab()?.let { requestedTab ->
+                val idx = tabs.indexOf(requestedTab)
+                if (idx >= 0) pagerState.scrollToPage(idx)
+            }
+            App.messagesNotificationTabEvents.collect { requestedTab ->
+                App.consumePendingMessagesNotificationTab()
+                val idx = tabs.indexOf(requestedTab)
+                if (idx >= 0) {
+                    pagerState.animateScrollToPage(idx)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(embeddedInMainBar, tabs) {
+        if (embeddedInMainBar) {
+            App.messagesTopEvents.collect {
+                val activeTab = tabs[pagerState.currentPage.coerceIn(0, tabs.lastIndex)]
+                val activePullState = if (activeTab == NotificationTab.DirectMessage) dmPullState else pullStates[activeTab]
+                val refreshWork: () -> Unit = {
+                    if (activeTab == NotificationTab.DirectMessage) {
+                        scope.launch { dmState.load(true, force = true, showRefresh = true) }
+                    } else {
+                        scope.launch { stateFor(activeTab).refresh() }
+                    }
+                }
+                if (activePullState != null) {
+                    activePullState.startRefresh(refreshWork)
+                } else {
+                    refreshWork()
+                }
+            }
+        }
+    }
+
+    val settledTab = tabs[pagerState.settledPage.coerceIn(0, tabs.lastIndex)]
+    val settledState = if (settledTab == NotificationTab.DirectMessage) null else stateFor(settledTab)
+    val settledLoaded = if (settledTab == NotificationTab.DirectMessage) dmState.loaded else settledState!!.loaded
+    val settledLoading = if (settledTab == NotificationTab.DirectMessage) dmState.loading else settledState!!.loading
+    val settledError = if (settledTab == NotificationTab.DirectMessage) dmState.error else settledState!!.error
+    LaunchedEffect(settledTab, settledLoaded, settledLoading, settledError) {
+        if (settledLoaded && !settledLoading && settledError == null && App.isUnreadReady()) {
+            App.unread.markTabRead(settledTab)
+        }
+    }
+
+    val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight
     val topBarHeight = pinnedHeight(
         TwoRowTopAppBarDefaults.barHeight(
-            firstRowHeight = TwoRowTopAppBarDefaults.FirstRowHeight,
+            firstRowHeight = firstRowHeight,
             secondRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
         ),
     )
+    val listBottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
 
     Box(Modifier.fillMaxSize().background(pageContainerColor()).testTag("notifications_page")) {
         Box(
@@ -225,124 +314,141 @@ fun NotificationsScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) { pageIndex ->
                     val tab = tabs[pageIndex]
-                    val state = stateFor(tab)
-                    val listState = listStateFor(tab)
-                    BindScrollToTop(listState, enabled = pageIndex == pagerState.settledPage)
-                    val pullState = rememberFullPagePullToRefreshState()
+                    if (tab == NotificationTab.DirectMessage) {
+                        MessagesListContent(
+                            nav = nav,
+                            topInset = topBarHeight,
+                            state = dmState,
+                            modifier = Modifier.fillMaxSize().testTag("notifications_tab_${tab.name}"),
+                            listTopPadding = glassBarContentTop(topBarHeight, 8.dp),
+                            bottomPadding = listBottomPadding,
+                            pullState = dmPullState,
+                            collectTopEvents = false,
+                            bindScrollToTop = pageIndex == pagerState.settledPage,
+                        )
+                    } else {
+                        val state = stateFor(tab)
+                        val listState = listStateFor(tab)
+                        BindScrollToTop(listState, enabled = pageIndex == pagerState.settledPage)
+                        val pullState = rememberFullPagePullToRefreshState()
+                        LaunchedEffect(tab, pullState) {
+                            pullStates[tab] = pullState
+                        }
 
-                    SyncLikedStatuses(state.statuses)
-                    LaunchedEffect(state) {
-                        state.loadInitial()
-                    }
-                    LaunchedEffect(listState, state.statuses.size, state.items.size) {
-                        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-                            .collect { last ->
-                                val count = if (tab == NotificationTab.AtWeibo) state.statuses.size else state.items.size
-                                if (count > 0 && last >= count - 2 && !state.end && state.moreError == null) {
-                                    state.loadMore()
-                                }
-                            }
-                    }
-
-                    FullPagePullToRefresh(
-                        isRefreshing = state.refreshing,
-                        onRefresh = { scope.launch { state.refresh() } },
-                        modifier = Modifier.fillMaxSize().testTag("notifications_tab_${tab.name}"),
-                        state = pullState,
-                        contentPadding = PaddingValues(top = topBarHeight),
-                        colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
-                        refreshTexts = FullPageRefreshTexts,
-                        completeHoldDurationMillis = FullPageRefreshHoldMillis,
-                    ) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                            contentPadding = PaddingValues(
-                                start = 12.dp,
-                                top = glassBarContentTop(topBarHeight, 8.dp),
-                                end = 12.dp,
-                                bottom = 16.dp + navBottomPadding(),
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val isEmpty = if (tab == NotificationTab.AtWeibo) {
-                                state.statuses.isEmpty()
-                            } else {
-                                state.items.isEmpty()
-                            }
-                            if (isEmpty) {
-                                item(key = "state") {
-                                    when {
-                                        state.refreshing || (!state.loaded && state.error == null) -> LoadingState()
-                                        state.error != null -> ErrorState(state.error!!) {
-                                            scope.launch { state.refresh() }
-                                        }
-                                        else -> EmptyState("暂时没有${tab.label}消息")
+                        SyncLikedStatuses(state.statuses)
+                        LaunchedEffect(state) {
+                            state.loadInitial()
+                        }
+                        LaunchedEffect(listState, state.statuses.size, state.items.size) {
+                            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                                .collect { last ->
+                                    val count = if (tab == NotificationTab.AtWeibo) state.statuses.size else state.items.size
+                                    if (count > 0 && last >= count - 2 && !state.end && state.moreError == null) {
+                                        state.loadMore()
                                     }
                                 }
-                            }
-                            if (tab == NotificationTab.AtWeibo) {
-                                itemsIndexed(state.statuses, key = { _, status -> status.id }) { index, status ->
-                                    val origin = rememberExpandOrigin()
-                                    StatusCard(
-                                        status = status,
-                                        modifier = Modifier.expandOrigin(origin),
-                                        onOpen = { nav.push(Route.Detail(status.id, status.mid), origin) },
-                                        onOpenQuoted = { quoted, quotedOrigin ->
-                                            nav.push(Route.Detail(quoted.id, quoted.mid), quotedOrigin)
-                                        },
-                                        onUser = { if (it.id.isNotBlank()) nav.push(Route.Profile(it.id)) },
-                                        onImage = { pics, idx -> nav.push(Route.Images(pics, idx)) },
-                                        onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
-                                        onLike = { scope.launch { state.toggleStatusLike(index) } },
-                                        onRepost = {
-                                            nav.push(
-                                                Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Reposts),
-                                                origin,
-                                            )
-                                        },
-                                        onComment = {
-                                            nav.push(
-                                                Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
-                                                origin,
-                                            )
-                                        },
-                                    )
+                        }
+
+                        FullPagePullToRefresh(
+                            isRefreshing = state.refreshing,
+                            onRefresh = { scope.launch { state.refresh() } },
+                            modifier = Modifier.fillMaxSize().testTag("notifications_tab_${tab.name}"),
+                            state = pullState,
+                            contentPadding = PaddingValues(top = topBarHeight),
+                            colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+                            refreshTexts = FullPageRefreshTexts,
+                            completeHoldDurationMillis = FullPageRefreshHoldMillis,
+                        ) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    top = glassBarContentTop(topBarHeight, 8.dp),
+                                    end = 12.dp,
+                                    bottom = listBottomPadding,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val isEmpty = if (tab == NotificationTab.AtWeibo) {
+                                    state.statuses.isEmpty()
+                                } else {
+                                    state.items.isEmpty()
                                 }
-                            } else {
-                                val canReply = tab == NotificationTab.AtComment || tab == NotificationTab.Comment
-                                itemsIndexed(state.items, key = { index, item -> "${item.id}#$index" }) { _, item ->
-                                    NotificationRow(
-                                        item = item,
-                                        canReply = canReply &&
-                                            item.targetStatus?.id?.isNotBlank() == true &&
-                                            item.commentId.isNotBlank(),
-                                        onUser = { uid -> if (uid.isNotBlank()) nav.push(Route.Profile(uid)) },
-                                        onOpenStatus = { status ->
-                                            if (status.id.isNotBlank() && status.id != "0") {
-                                                nav.push(Route.Detail(status.id, status.mid.ifBlank { status.id }))
-                                            } else {
-                                                App.toast("原微博不可查看")
+                                if (isEmpty) {
+                                    item(key = "state") {
+                                        when {
+                                            state.refreshing || (!state.loaded && state.error == null) -> LoadingState()
+                                            state.error != null -> ErrorState(state.error!!) {
+                                                scope.launch { state.refresh() }
                                             }
-                                        },
-                                        onReply = { replyTarget = item },
-                                    )
+                                            else -> EmptyState("暂时没有${tab.label}")
+                                        }
+                                    }
                                 }
-                            }
-                            if (!isEmpty) {
-                                item(key = "footer") {
-                                    when {
-                                        state.loading && !state.refreshing -> LoadingState()
-                                        state.moreError != null -> TextButton(
-                                            text = "加载失败，点此重试",
-                                            onClick = { scope.launch { state.loadMore() } },
+                                if (tab == NotificationTab.AtWeibo) {
+                                    itemsIndexed(state.statuses, key = { _, status -> status.id }) { index, status ->
+                                        val origin = rememberExpandOrigin()
+                                        StatusCard(
+                                            status = status,
+                                            modifier = Modifier.expandOrigin(origin),
+                                            onOpen = { nav.push(Route.Detail(status.id, status.mid), origin) },
+                                            onOpenQuoted = { quoted, quotedOrigin ->
+                                                nav.push(Route.Detail(quoted.id, quoted.mid), quotedOrigin)
+                                            },
+                                            onUser = { if (it.id.isNotBlank()) nav.push(Route.Profile(it.id)) },
+                                            onImage = { pics, idx -> nav.push(Route.Images(pics, idx)) },
+                                            onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                                            onLike = { scope.launch { state.toggleStatusLike(index) } },
+                                            onRepost = {
+                                                nav.push(
+                                                    Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Reposts),
+                                                    origin,
+                                                )
+                                            },
+                                            onComment = {
+                                                nav.push(
+                                                    Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
+                                                    origin,
+                                                )
+                                            },
                                         )
-                                        state.end -> Text(
-                                            "没有更多了",
-                                            fontSize = 12.sp,
-                                            color = COUITheme.colorScheme.onSurfaceSecondary,
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                    }
+                                } else {
+                                    val canReply = tab == NotificationTab.AtComment || tab == NotificationTab.Comment
+                                    itemsIndexed(state.items, key = { index, item -> "${item.id}#$index" }) { _, item ->
+                                        NotificationRow(
+                                            item = item,
+                                            canReply = canReply &&
+                                                item.targetStatus?.id?.isNotBlank() == true &&
+                                                item.commentId.isNotBlank(),
+                                            onUser = { uid -> if (uid.isNotBlank()) nav.push(Route.Profile(uid)) },
+                                            onOpenStatus = { status ->
+                                                if (status.id.isNotBlank() && status.id != "0") {
+                                                    nav.push(Route.Detail(status.id, status.mid.ifBlank { status.id }))
+                                                } else {
+                                                    App.toast("原微博不可查看")
+                                                }
+                                            },
+                                            onReply = { replyTarget = item },
                                         )
+                                    }
+                                }
+                                if (!isEmpty) {
+                                    item(key = "footer") {
+                                        when {
+                                            state.loading && !state.refreshing -> LoadingState()
+                                            state.moreError != null -> TextButton(
+                                                text = "加载失败，点此重试",
+                                                onClick = { scope.launch { state.loadMore() } },
+                                            )
+                                            state.end -> Text(
+                                                "没有更多了",
+                                                fontSize = 12.sp,
+                                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -358,8 +464,6 @@ fun NotificationsScreen(
         ) {
             PinnedBarDensity {
                 val barDensity = LocalDensity.current
-                val selectedIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
-                val currentTab = tabs[selectedIdx]
                 // 使用对齐 ColorOS 17 便签的双行玻璃顶栏：第二行胶囊采样顶栏材质层，
                 // 未选中保留磨砂模糊且滚过黑图不发黑，选中保持半透奶白/深灰玻璃感。
                 CoboSearchFilterTopAppBar(
@@ -369,7 +473,7 @@ fun NotificationsScreen(
                         scope.launch { pagerState.animateScrollToPage(idx) }
                     },
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                    firstRowHeight = TwoRowTopAppBarDefaults.FirstRowHeight,
+                    firstRowHeight = firstRowHeight,
                     filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
                     rowGap = TwoRowTopAppBarDefaults.SecondRowGap,
                     filterContentPadding = PaddingValues(horizontal = horizontalPadding),
@@ -379,30 +483,66 @@ fun NotificationsScreen(
                         twoRowListScrollAlpha(listStateFor(activeTab), barDensity)
                     },
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(TwoRowTopAppBarDefaults.FirstRowHeight)
-                            .padding(horizontal = horizontalPadding),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        BackIconButton { nav.pop() }
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "通知",
-                            color = COUITheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
-                            fontWeight = FontWeight(550),
-                            overflow = TextOverflow.Ellipsis,
-                            softWrap = false,
-                            modifier = Modifier.weight(1f),
-                        )
-                        HighlightedIconButton(
-                            onClick = { scope.launch { stateFor(currentTab).refresh() } },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("notifications_refresh"),
+                    val onRefreshCurrent: () -> Unit = {
+                        if (currentTab == NotificationTab.DirectMessage) {
+                            scope.launch { dmState.load(true, force = true, showRefresh = true) }
+                        } else {
+                            scope.launch { stateFor(currentTab).refresh() }
+                        }
+                    }
+                    if (embeddedInMainBar) {
+                        Box(Modifier.fillMaxWidth().height(FeedTitleRowHeight)) {
+                            Text(
+                                text = "通知",
+                                color = COUITheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                fontSize = 24.sp,
+                                fontWeight = FontWeight.Medium,
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(start = 16.dp, bottom = 6.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = TopAppBarDefaults.ActionIconPadding),
+                            ) {
+                                HighlightedIconButton(
+                                    onClick = onRefreshCurrent,
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("notifications_refresh"),
+                                ) {
+                                    Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(TwoRowTopAppBarDefaults.FirstRowHeight)
+                                .padding(horizontal = horizontalPadding),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
+                            BackIconButton { nav.pop() }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "通知",
+                                color = COUITheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
+                                fontWeight = FontWeight(550),
+                                overflow = TextOverflow.Ellipsis,
+                                softWrap = false,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HighlightedIconButton(
+                                onClick = onRefreshCurrent,
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("notifications_refresh"),
+                            ) {
+                                Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
+                            }
                         }
                     }
                 }

@@ -11,6 +11,7 @@ lifecycle = "2.11.0"
 navigationevent = "1.2.0"
 activityCompose = "1.13.0"
 coreKtx = "1.19.0"
+work = "2.11.2"
 media3 = "1.11.1"
 okhttp = "4.12.0"
 zxing = "3.5.3"
@@ -40,6 +41,7 @@ lifecycle-viewmodel-compose = { group = "org.jetbrains.androidx.lifecycle", name
 navigationevent-compose = { group = "androidx.navigationevent", name = "navigationevent-compose", version.ref = "navigationevent" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
+androidx-work-runtime = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
 media3-exoplayer-hls = { group = "androidx.media3", name = "media3-exoplayer-hls", version.ref = "media3" }
 media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }

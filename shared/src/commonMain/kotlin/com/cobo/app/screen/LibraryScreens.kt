@@ -395,7 +395,7 @@ private fun HistoryItem.matches(key: String): Boolean {
 private fun HistoryRowBody(item: HistoryItem, modifier: Modifier = Modifier) {
     val scheme = COUITheme.colorScheme
     val resolvedSnapshot = remember(item) {
-        resolveHistoryStatus(item, App.store.historyImagesDir())
+        resolveHistoryStatus(item, App.store.historyImagesDir(), maxLocalResolveCount = 4)
     }
     val author = resolvedSnapshot?.user
     val displayAuthor = UserRemarks.displayName(author?.id, author?.name?.ifBlank { item.user } ?: item.user)

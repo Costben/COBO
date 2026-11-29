@@ -170,16 +170,26 @@ private fun parseWeiboContent(html: String): ParsedWeiboContent {
                     i = close + 1
                     continue
                 }
+                // 历史记录按固定长度截断时可能正好切在 `<a href=...` / `<img ...` 标签中间，
+                // 不处理会导致下方 `indexOf('<', i)` 返回 `i` 陷入主线程死循环。
+                val nextCh = normalized.getOrNull(i + 1)
+                if (nextCh != null && (nextCh == '/' || nextCh in 'a'..'z' || nextCh in 'A'..'Z')) {
+                    break
+                }
+                plainBuilder.append('<')
+                i += 1
+                continue
             }
             val nextTag = normalized.indexOf('<', i)
-            val chunk = if (nextTag < 0) normalized.substring(i) else normalized.substring(i, nextTag)
+            val endIdx = if (nextTag < 0) normalized.length else nextTag
+            val chunk = normalized.substring(i, endIdx)
             val decoded = decodeHtmlEntities(chunk)
             for (c in decoded) {
                 if (c != '\uFFFC' && c != '\u200B' && c != '\uFEFF') {
                     plainBuilder.append(c)
                 }
             }
-            i = if (nextTag < 0) normalized.length else nextTag
+            i = if (endIdx > i) endIdx else i + 1
         }
         ParsedWeiboContent(plainBuilder.toString(), links.sortedBy { it.start })
     } catch (_: Throwable) {

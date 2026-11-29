@@ -1714,6 +1714,9 @@ fun ProfileHubContent(
                 item {
                     val currentUser = state.user
                     val targetUid = currentUser?.id ?: state.resolvedUid
+                    val unread = if (!guest && App.isUnreadReady()) App.unread.state else com.cobo.app.data.UnreadState()
+                    val likesBadge = unread.attitude.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
+                    val commentsBadge = unread.comment.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1753,6 +1756,7 @@ fun ProfileHubContent(
                             startAction = { HubRowIcon(MeIcons.ReceivedLikes, MeIconTint.Orange) },
                             centerStartAction = true,
                             cardListPosition = CardListPosition.Middle,
+                            statusText = likesBadge,
                             modifier = Modifier.testTag("hub_received_likes"),
                             onClick = { nav.push(Route.Notifications(NotificationTab.Like)) },
                         )
@@ -1761,6 +1765,7 @@ fun ProfileHubContent(
                             startAction = { HubRowIcon(MeIcons.ReceivedComments, MeIconTint.Green) },
                             centerStartAction = true,
                             cardListPosition = CardListPosition.Middle,
+                            statusText = commentsBadge,
                             modifier = Modifier.testTag("hub_received_comments"),
                             onClick = { nav.push(Route.Notifications(NotificationTab.Comment)) },
                         )

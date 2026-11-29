@@ -48,7 +48,19 @@ object AndroidPlatformHolder {
     private var currentActivityRef: WeakReference<ComponentActivity>? = null
 
     @Volatile
+    var isAppForeground: Boolean = false
+
+    @Volatile
     var onRequestSystemPip: ((Float) -> Boolean)? = null
+
+    @Volatile
+    var onSyncNotificationSchedule: ((enabled: Boolean, screenOnEnabled: Boolean, keepAliveEnabled: Boolean) -> Unit)? = null
+
+    @Volatile
+    var onCancelSystemNotification: ((tagKey: String) -> Unit)? = null
+
+    @Volatile
+    var onRunNotificationCheckNow: (suspend () -> Int)? = null
 
     val systemPipActiveState = mutableStateOf(false)
 

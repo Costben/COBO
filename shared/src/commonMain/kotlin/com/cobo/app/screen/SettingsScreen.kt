@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -60,7 +61,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
@@ -78,13 +81,16 @@ import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FollowGroup
+import com.cobo.app.data.ForegroundUnreadInterval
 import com.cobo.app.data.HotBoard
 import com.cobo.app.data.ImageBrowseQuality
 import com.cobo.app.data.OverNineImageDisplayMode
+import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.ImageTopBarButton
 import com.cobo.app.data.AnimationSpeed
 import com.cobo.app.data.LocalBackupBundle
 import com.cobo.app.data.MeIconStyle
+import com.cobo.app.data.MessagesTabContent
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.RecommendSeenRetention
 import com.cobo.app.data.SearchPanelAnimation
@@ -99,10 +105,19 @@ import com.cobo.app.data.feedTabOptions
 import com.cobo.app.data.formatBackupSummary
 import com.cobo.app.data.formatContentFilterSummary
 import com.cobo.app.data.summary
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.platform.hasNotificationPermission
 import com.cobo.app.platform.ioDispatcher
+import com.cobo.app.platform.isIgnoringBatteryOptimizations
 import com.cobo.app.platform.rememberJsonExportLauncher
 import com.cobo.app.platform.rememberJsonImportLauncher
+import com.cobo.app.platform.rememberNotificationPermissionLauncher
+import com.cobo.app.platform.requestIgnoreBatteryOptimizations
+import com.cobo.app.platform.supportsBackgroundNotifications
+import com.cobo.app.platform.triggerImmediateBackgroundNotificationCheck
 import com.cobo.app.ui.AccentHueCycle
 import com.cobo.app.ui.AccentPresets
 import com.cobo.app.ui.AppBarSurface
@@ -160,10 +175,12 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.layout.DialogDefaults
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
+import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -192,6 +209,7 @@ enum class SettingsSubPage(val title: String, val group: SettingsGroup) {
     FeedCardStyle("卡片与正文样式", SettingsGroup.Feed),
     UserBadges("用户标识显示", SettingsGroup.Feed),
     AccountBehavior("账号切换与展示", SettingsGroup.AccountAndContent),
+    NotificationsAndReminders("消息与提醒", SettingsGroup.AccountAndContent),
     LocalContentData("本地数据与同步", SettingsGroup.AccountAndContent),
     ContentLibrary("内容与记录", SettingsGroup.AccountAndContent),
 }
@@ -216,6 +234,16 @@ private class SettingsUiState(context: PlatformContext) {
     var confirmLike by mutableStateOf(App.settings.confirmLike)
     var inAppBrowser by mutableStateOf(App.settings.inAppBrowser)
     var clipboardLinkDetect by mutableStateOf(App.settings.clipboardLinkDetect)
+    var messagesShowNotifications by mutableStateOf(App.settings.messagesShowNotifications)
+    var foregroundUnreadPolling by mutableStateOf(App.settings.foregroundUnreadPolling)
+    var unreadForegroundIntervalSec by mutableIntStateOf(App.settings.unreadForegroundIntervalSec)
+    var backgroundNotifications by mutableStateOf(App.settings.backgroundNotifications)
+    var notifyOnScreenOn by mutableStateOf(App.settings.notifyOnScreenOn)
+    var backgroundKeepAlive by mutableStateOf(App.settings.backgroundKeepAlive)
+    var notifyComment by mutableStateOf(App.settings.notifyComment)
+    var notifyMention by mutableStateOf(App.settings.notifyMention)
+    var notifyLike by mutableStateOf(App.settings.notifyLike)
+    var notifyDm by mutableStateOf(App.settings.notifyDm)
     var quickSwitchAccount by mutableStateOf(App.settings.quickSwitchAccount)
     var profileTabAvatar by mutableStateOf(App.settings.profileTabAvatar)
     var profileShowStatuses by mutableStateOf(App.settings.profileShowStatuses)
@@ -245,13 +273,16 @@ private class SettingsUiState(context: PlatformContext) {
     var pickImageBrowseQuality by mutableStateOf(false)
     var pickOverNineImageDisplayMode by mutableStateOf(false)
     var pickRecommendSeenRetention by mutableStateOf(false)
+    var pickMessagesTabContent by mutableStateOf(false)
+    var pickUnreadInterval by mutableStateOf(false)
+    var checkingNotificationsNow by mutableStateOf(false)
     var pickHotBoards by mutableStateOf(false)
     var pickAccentColor by mutableStateOf(false)
     var syncingLocalFavorites by mutableStateOf(false)
     var backupBusy by mutableStateOf(false)
     var pendingImportBackup by mutableStateOf<LocalBackupBundle?>(null)
-    var requestExportBackup by mutableStateOf(false)
-    var requestImportBackup by mutableStateOf(false)
+    var exportBackupRequestId by mutableIntStateOf(0)
+    var importBackupRequestId by mutableIntStateOf(0)
 
     fun syncFromSettings() {
         darkMode = App.settings.darkMode
@@ -269,6 +300,16 @@ private class SettingsUiState(context: PlatformContext) {
         confirmLike = App.settings.confirmLike
         inAppBrowser = App.settings.inAppBrowser
         clipboardLinkDetect = App.settings.clipboardLinkDetect
+        messagesShowNotifications = App.settings.messagesShowNotifications
+        foregroundUnreadPolling = App.settings.foregroundUnreadPolling
+        unreadForegroundIntervalSec = App.settings.unreadForegroundIntervalSec
+        backgroundNotifications = App.settings.backgroundNotifications
+        notifyOnScreenOn = App.settings.notifyOnScreenOn
+        backgroundKeepAlive = App.settings.backgroundKeepAlive
+        notifyComment = App.settings.notifyComment
+        notifyMention = App.settings.notifyMention
+        notifyLike = App.settings.notifyLike
+        notifyDm = App.settings.notifyDm
         quickSwitchAccount = App.settings.quickSwitchAccount
         profileTabAvatar = App.settings.profileTabAvatar
         profileShowStatuses = App.settings.profileShowStatuses
@@ -304,7 +345,11 @@ private fun rememberSettingsUiState(): SettingsUiState {
 }
 
 @Composable
-fun SettingsScreen(nav: NavState) {
+fun SettingsScreen(
+    nav: NavState,
+    initialSearchExpanded: Boolean = false,
+    popOnSearchCancel: Boolean = false,
+) {
     val context = App.context
     val scope = rememberCoroutineScope()
     val state = rememberSettingsUiState()
@@ -331,6 +376,8 @@ fun SettingsScreen(nav: NavState) {
         groups = groups,
         searchGroups = searchGroups,
         showGroupHeaders = true,
+        initialSearchExpanded = initialSearchExpanded,
+        popOnSearchCancel = popOnSearchCancel,
         footerContent = {
             if (state.message.isNotBlank()) {
                 item(key = "settings-message") {
@@ -475,6 +522,7 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
         SettingsSubPage.FeedCardStyle -> feedCardStyleSubEntries(state = state)
         SettingsSubPage.UserBadges -> feedUserBadgesSubEntries(state = state)
         SettingsSubPage.AccountBehavior -> accountBehaviorSubEntries(state = state)
+        SettingsSubPage.NotificationsAndReminders -> notificationsRemindersSubEntries(state = state, scope = scope)
         SettingsSubPage.LocalContentData -> localContentDataSubEntries(state = state, scope = scope)
         SettingsSubPage.ContentLibrary -> contentLibrarySubEntries(nav = nav, state = state)
     }
@@ -607,6 +655,8 @@ private fun SettingsScaffold(
     groups: List<SettingsGroupSection>,
     searchGroups: List<SettingsGroupSection> = groups,
     showGroupHeaders: Boolean,
+    initialSearchExpanded: Boolean = false,
+    popOnSearchCancel: Boolean = false,
     footerContent: LazyListScope.() -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
@@ -622,23 +672,24 @@ private fun SettingsScaffold(
             return@rememberJsonImportLauncher
         }
         scope.launch {
-            runCatching {
+            try {
                 val raw = result.getOrThrow()
-                withContext(ioDispatcher) { decodeLocalBackupJson(raw) }
-            }.onSuccess { bundle ->
+                val bundle = withContext(ioDispatcher) { decodeLocalBackupJson(raw) }
                 state.pendingImportBackup = bundle
-            }.onFailure { err ->
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
                 App.toast(err.message ?: "解析备份文件失败")
+            } finally {
+                state.backupBusy = false
             }
-            state.backupBusy = false
         }
     }
-    LaunchedEffect(state.requestExportBackup) {
-        if (!state.requestExportBackup) return@LaunchedEffect
-        state.requestExportBackup = false
+    LaunchedEffect(state.exportBackupRequestId) {
+        if (state.exportBackupRequestId == 0) return@LaunchedEffect
         state.backupBusy = true
-        runCatching {
-            withContext(ioDispatcher) {
+        try {
+            val (fileName, encoded, detail) = withContext(ioDispatcher) {
                 val bundle = createLocalBackup(App.settings, App.store, state.version)
                 Triple(
                     defaultBackupFileName(currentTimeMillis()),
@@ -646,18 +697,27 @@ private fun SettingsScaffold(
                     formatBackupSummary(bundle.summary()),
                 )
             }
-        }.onSuccess { (fileName, encoded, detail) ->
             exportLauncher(fileName, encoded, detail)
-        }.onFailure { err ->
+        } catch (c: CancellationException) {
+            state.backupBusy = false
+            throw c
+        } catch (err: Throwable) {
             state.backupBusy = false
             App.toast(err.message ?: "导出备份失败")
         }
     }
-    LaunchedEffect(state.requestImportBackup) {
-        if (!state.requestImportBackup) return@LaunchedEffect
-        state.requestImportBackup = false
+    LaunchedEffect(state.importBackupRequestId) {
+        if (state.importBackupRequestId == 0) return@LaunchedEffect
         state.backupBusy = true
-        importLauncher()
+        try {
+            importLauncher()
+        } catch (c: CancellationException) {
+            state.backupBusy = false
+            throw c
+        } catch (err: Throwable) {
+            state.backupBusy = false
+            App.toast(err.message ?: "打开备份文件失败")
+        }
     }
 
     val pageColor = pageContainerColor()
@@ -668,7 +728,9 @@ private fun SettingsScaffold(
     val searchListState = rememberLazyListState()
 
     var searchQuery by rememberSaveable(title) { mutableStateOf("") }
-    var searchExpanded by rememberSaveable(title) { mutableStateOf(false) }
+    var searchExpanded by rememberSaveable(title, initialSearchExpanded) {
+        mutableStateOf(initialSearchExpanded)
+    }
     val trimmedQuery = searchQuery.trim()
     val inSearchResults = trimmedQuery.isNotEmpty()
     val searchTerms = remember(trimmedQuery) { parseSettingsSearchTerms(trimmedQuery) }
@@ -684,7 +746,18 @@ private fun SettingsScaffold(
         }
     }
 
-    PlatformBackHandler(enabled = searchExpanded) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    if (popOnSearchCancel) {
+        DisposableEffect(Unit) {
+            onDispose {
+                keyboard?.hide()
+                focusManager.clearFocus()
+            }
+        }
+    }
+
+    PlatformBackHandler(enabled = searchExpanded && !popOnSearchCancel) {
         searchQuery = ""
         searchExpanded = false
     }
@@ -753,6 +826,13 @@ private fun SettingsScaffold(
                 onBack = nav::pop,
                 listState = activeListState,
                 modifier = Modifier.align(Alignment.TopCenter),
+                onSearchCancel = if (popOnSearchCancel) {
+                    {
+                        if (nav.stack.lastOrNull { !it.exiting }?.route is Route.SettingsSearch) nav.pop()
+                    }
+                } else {
+                    null
+                },
             )
         }
     }
@@ -949,6 +1029,36 @@ private fun displayBarsSubEntries(
             )
         },
         SettingsEntry(
+            id = "always_show_bottom_end_ball",
+            title = "始终显示右下角融合球",
+            summary = "开启后在通知页和「我」页也保留右下角「发微博」融合球；关闭时仅在右下角为「发微博」时自动收起",
+            keywords = "底栏 右下角 融合球 发微博 始终显示 常驻 不收起 bottom end ball",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = App.settings.alwaysShowBottomEndBall,
+                onCheckedChange = { App.settings.applyAlwaysShowBottomEndBall(it) },
+                title = "始终显示右下角融合球",
+                summary = "开启后在通知页和「我」页也保留右下角「发微博」融合球；关闭时仅在右下角为「发微博」时自动收起",
+                modifier = Modifier.testTag("settings_always_show_bottom_end_ball"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "profile_bottom_left_search",
+            title = "「我」页左下角快捷搜索融合球",
+            summary = "开启后在「我」页显示左下角融合球，点击可直接搜索设置项；关闭时不显示",
+            keywords = "底栏 左下角 融合球 我页 快捷搜索 设置搜索 profile search ball",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = App.settings.profileBottomLeftSearch,
+                onCheckedChange = { App.settings.applyProfileBottomLeftSearch(it) },
+                title = "「我」页左下角快捷搜索融合球",
+                summary = "开启后在「我」页显示左下角融合球，点击可直接搜索设置项；关闭时不显示",
+                modifier = Modifier.testTag("settings_profile_bottom_left_search"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
             id = "auto_hide_floating_bars",
             title = "滑动自动隐藏浮动栏",
             summary = "向下浏览时自动收起顶部分段栏、悬浮底栏与详情页底部工具栏，向上滑动或回到顶部时恢复",
@@ -992,13 +1102,13 @@ private fun displayGesturesSubEntries(
     nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> {
-    val predictiveSummary = if (App.settings.predictiveBack) "已开启" else "已关闭"
+    val predictiveSummary = "${if (App.settings.predictiveBack) "已开启" else "已关闭"} · ${App.settings.predictiveBackBackdropStyle.label}"
     return listOf(
         SettingsEntry(
             id = "predictive_back",
             title = "预测性返回手势设置",
             summary = predictiveSummary,
-            keywords = "侧滑 返回 手势 轨迹 模糊 跟手 predictive back gesture",
+            keywords = "侧滑 返回 手势 轨迹 模糊 阴影 压暗 遮罩 跟手 背景过渡 底层 COUI 风格 predictive back gesture scrim blur",
         ) { pos ->
             SettingsArrowRow(
                 title = "预测性返回手势设置",
@@ -1832,6 +1942,301 @@ private fun accountBehaviorSubEntries(
 )
 
 @Composable
+private fun notificationsRemindersSubEntries(
+    state: SettingsUiState,
+    scope: CoroutineScope,
+): List<SettingsEntry> = buildList {
+    val requestPermission = rememberNotificationPermissionLauncher { granted ->
+        if (granted) {
+            state.backgroundNotifications = true
+            App.settings.applyBackgroundNotifications(true)
+            App.toast("已开启后台消息提醒")
+        } else {
+            state.backgroundNotifications = false
+            App.settings.applyBackgroundNotifications(false)
+            App.toast("未授予通知权限，无法发送后台提醒")
+        }
+    }
+    val intervalOption = ForegroundUnreadInterval.fromSeconds(state.unreadForegroundIntervalSec)
+    val tabContent = MessagesTabContent.fromShowNotifications(state.messagesShowNotifications)
+    val tabContentSummary = if (state.messagesShowNotifications) {
+        "直接显示通知（私信作为其中一栏放在通知内）"
+    } else {
+        "显示私信列表（右上角入口查看通知）"
+    }
+
+    add(
+        SettingsEntry(
+            id = "messages_tab_content",
+            title = "底栏「消息」显示内容",
+            summary = "${tabContent.label} · $tabContentSummary",
+            keywords = "消息 通知 私信 底栏 显示 直接 切换 messages notifications",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "底栏「消息」显示内容",
+                summary = "${tabContent.label} · $tabContentSummary",
+                modifier = Modifier.testTag("settings_messages_tab_content"),
+                cardListPosition = pos,
+                onClick = { state.pickMessagesTabContent = true },
+            )
+        },
+    )
+
+    add(
+        SettingsEntry(
+            id = "foreground_unread_polling",
+            title = "前台自动刷新未读数",
+            summary = "停留应用内时自动同步评论、@、赞和私信未读角标",
+            keywords = "未读 角标 轮询 前台 同步 通知 评论 赞 unread polling",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.foregroundUnreadPolling,
+                onCheckedChange = {
+                    state.foregroundUnreadPolling = it
+                    App.settings.applyForegroundUnreadPolling(it)
+                    if (it) {
+                        scope.launch { App.unread.refresh(force = true) }
+                    }
+                },
+                title = "前台自动刷新未读数",
+                summary = "停留应用内时自动同步评论、@、赞和私信未读角标",
+                modifier = Modifier.testTag("settings_foreground_unread_polling"),
+                cardListPosition = pos,
+            )
+        },
+    )
+    if (state.foregroundUnreadPolling) {
+        add(
+            SettingsEntry(
+                id = "unread_foreground_interval",
+                title = "前台同步间隔",
+                summary = "当前每 ${intervalOption.label} 检查一次",
+                keywords = "间隔 频率 秒 分钟 轮询 unread interval",
+            ) { pos ->
+                SettingsArrowRow(
+                    title = "前台同步间隔",
+                    summary = "当前每 ${intervalOption.label} 检查一次",
+                    modifier = Modifier.testTag("settings_unread_foreground_interval"),
+                    cardListPosition = pos,
+                    onClick = { state.pickUnreadInterval = true },
+                )
+            },
+        )
+    }
+    if (supportsBackgroundNotifications()) {
+        val bgSummary = if (state.backgroundNotifications) {
+            "通过定时唤醒与亮屏检查增量，并在通知栏展示最新评论或点赞预览"
+        } else {
+            "开启后在后台定期检查新评论、@ 与赞并弹出系统通知"
+        }
+        add(
+            SettingsEntry(
+                id = "background_notifications",
+                title = "后台消息通知提醒",
+                summary = bgSummary,
+                keywords = "推送 通知 后台 WorkManager 评论 点赞 私信 background notification",
+            ) { pos ->
+                SettingsSwitchRow(
+                    checked = state.backgroundNotifications,
+                    onCheckedChange = { enabled ->
+                        if (enabled) {
+                            if (hasNotificationPermission()) {
+                                state.backgroundNotifications = true
+                                App.settings.applyBackgroundNotifications(true)
+                            } else {
+                                requestPermission()
+                            }
+                        } else {
+                            state.backgroundNotifications = false
+                            App.settings.applyBackgroundNotifications(false)
+                        }
+                    },
+                    title = "后台消息通知提醒",
+                    summary = bgSummary,
+                    modifier = Modifier.testTag("settings_background_notifications"),
+                    cardListPosition = pos,
+                )
+            },
+        )
+        if (state.backgroundNotifications) {
+            add(
+                SettingsEntry(
+                    id = "battery_optimization_whitelist",
+                    title = "后台保活与省电白名单",
+                    keywords = "省电 白名单 电池 优化 完全允许后台 杀后台 ColorOS battery optimization",
+                ) { pos ->
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var ignoringBatteryOpt by remember { mutableStateOf(isIgnoringBatteryOptimizations()) }
+                    DisposableEffect(lifecycleOwner) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                ignoringBatteryOpt = isIgnoringBatteryOptimizations()
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    SettingsArrowRow(
+                        title = "后台保活与省电白名单",
+                        summary = if (ignoringBatteryOpt) {
+                            "已加入省电白名单；ColorOS 请点此进入应用信息开启「允许完全后台行为」与「允许自启动」"
+                        } else {
+                            "当前受系统省电限制，点此加入白名单（ColorOS 请同时开启「允许完全后台行为」与「允许自启动」）"
+                        },
+                        modifier = Modifier.testTag("settings_battery_optimization_whitelist"),
+                        cardListPosition = pos,
+                        onClick = { requestIgnoreBatteryOptimizations() },
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
+                    id = "background_keep_alive",
+                    title = "后台常驻保活（推荐 ColorOS 开启）",
+                    summary = "以静默前台服务常驻后台，防止 ColorOS 墓碑冻结并每分钟检查新消息",
+                    keywords = "保活 常驻 前台服务 墓碑 冻结 ColorOS 通知 keep alive",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.backgroundKeepAlive,
+                        onCheckedChange = {
+                            state.backgroundKeepAlive = it
+                            App.settings.applyBackgroundKeepAlive(it)
+                        },
+                        title = "后台常驻保活（推荐 ColorOS 开启）",
+                        summary = "以静默前台服务常驻后台，防止 ColorOS 墓碑冻结并每分钟检查新消息",
+                        modifier = Modifier.testTag("settings_background_keep_alive"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
+                    id = "notify_on_screen_on",
+                    title = "亮屏时检查一次",
+                    summary = "解锁亮屏后顺手检查增量（至少间隔 1 分钟，待机零耗电）",
+                    keywords = "亮屏 解锁 检查 及时 省电 screen on",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.notifyOnScreenOn,
+                        onCheckedChange = {
+                            state.notifyOnScreenOn = it
+                            App.settings.applyNotifyOnScreenOn(it)
+                        },
+                        title = "亮屏时检查一次",
+                        summary = "解锁亮屏后顺手检查增量（至少间隔 1 分钟，待机零耗电）",
+                        modifier = Modifier.testTag("settings_notify_on_screen_on"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
+                    id = "notify_comment",
+                    title = "通知：收到的评论",
+                    keywords = "通知 评论 回复 comment",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.notifyComment,
+                        onCheckedChange = {
+                            state.notifyComment = it
+                            App.settings.applyNotifyComment(it)
+                        },
+                        title = "通知：收到的评论",
+                        modifier = Modifier.testTag("settings_notify_comment"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
+                    id = "notify_mention",
+                    title = "通知：@我的微博与评论",
+                    keywords = "通知 @ 提及 mention",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.notifyMention,
+                        onCheckedChange = {
+                            state.notifyMention = it
+                            App.settings.applyNotifyMention(it)
+                        },
+                        title = "通知：@我的微博与评论",
+                        modifier = Modifier.testTag("settings_notify_mention"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
+                    id = "notify_like",
+                    title = "通知：收到的赞",
+                    keywords = "通知 赞 点赞 like",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.notifyLike,
+                        onCheckedChange = {
+                            state.notifyLike = it
+                            App.settings.applyNotifyLike(it)
+                        },
+                        title = "通知：收到的赞",
+                        modifier = Modifier.testTag("settings_notify_like"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
+                    id = "notify_dm",
+                    title = "通知：私信消息",
+                    keywords = "通知 私信 聊天 dm",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.notifyDm,
+                        onCheckedChange = {
+                            state.notifyDm = it
+                            App.settings.applyNotifyDm(it)
+                        },
+                        title = "通知：私信消息",
+                        modifier = Modifier.testTag("settings_notify_dm"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            val checkSummary = if (state.checkingNotificationsNow) "正在检查新消息…" else "立即拉取一次未读并在有新增时弹窗提示"
+            add(
+                SettingsEntry(
+                    id = "check_notifications_now",
+                    title = "立即检查新消息",
+                    summary = checkSummary,
+                    keywords = "检查 测试 通知 立即 check unread now",
+                ) { pos ->
+                    SettingsArrowRow(
+                        title = "立即检查新消息",
+                        summary = checkSummary,
+                        modifier = Modifier.testTag("settings_check_notifications_now"),
+                        cardListPosition = pos,
+                        onClick = {
+                            if (!state.checkingNotificationsNow) {
+                                state.checkingNotificationsNow = true
+                                scope.launch {
+                                    val count = runCatching { triggerImmediateBackgroundNotificationCheck() }
+                                        .getOrDefault(-1)
+                                    state.checkingNotificationsNow = false
+                                    when {
+                                        count > 0 -> App.toast("发现 $count 类新消息增量，已发送提醒")
+                                        count == 0 -> App.toast("当前没有比上次更多的新未读消息")
+                                        else -> App.toast("检查未读消息失败")
+                                    }
+                                }
+                            }
+                        },
+                    )
+                },
+            )
+        }
+    }
+}
+
+@Composable
 private fun localContentDataSubEntries(
     state: SettingsUiState,
     scope: CoroutineScope,
@@ -2044,6 +2449,22 @@ private fun accountOverviewEntries(
     if (!state.guest) {
         add(
             SettingsEntry(
+                id = "sub_notifications_reminders",
+                title = SettingsSubPage.NotificationsAndReminders.title,
+                summary = if (state.backgroundNotifications) "前台同步与后台通知提醒已开启" else "前台未读角标同步与后台消息提醒",
+                keywords = "通知 提醒 未读 角标 推送 评论 赞 私信",
+            ) { pos ->
+                SettingsArrowRow(
+                    title = SettingsSubPage.NotificationsAndReminders.title,
+                    summary = if (state.backgroundNotifications) "前台同步与后台通知提醒已开启" else "前台未读角标同步与后台消息提醒",
+                    modifier = Modifier.testTag("settings_sub_notifications_reminders"),
+                    cardListPosition = pos,
+                    onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.NotificationsAndReminders)) },
+                )
+            },
+        )
+        add(
+            SettingsEntry(
                 id = "sub_local_content_data",
                 title = SettingsSubPage.LocalContentData.title,
                 summary = "本地关注取数账号与本地收藏同步",
@@ -2101,6 +2522,9 @@ private fun accountAllSearchableEntries(
         },
     )
     addAll(accountBehaviorSubEntries(state))
+    if (!state.guest) {
+        addAll(notificationsRemindersSubEntries(state = state, scope = scope))
+    }
     addAll(localContentDataSubEntries(state, scope))
     if (includeLibraryShortcuts) {
         addAll(contentLibrarySubEntries(nav, state))
@@ -2234,7 +2658,7 @@ private fun otherSettingsEntries(
                 modifier = Modifier.testTag("settings_backup_export"),
                 summary = "导出偏好设置、本地收藏、草稿、历史与关注标记（不含登录凭据）",
                 cardListPosition = pos,
-                onClick = { if (!state.backupBusy) state.requestExportBackup = true },
+                onClick = { if (!state.backupBusy) state.exportBackupRequestId++ },
             )
         },
         SettingsEntry(
@@ -2248,7 +2672,7 @@ private fun otherSettingsEntries(
                 modifier = Modifier.testTag("settings_backup_import"),
                 summary = "从 JSON 备份恢复偏好设置并合并本地数据",
                 cardListPosition = pos,
-                onClick = { if (!state.backupBusy) state.requestImportBackup = true },
+                onClick = { if (!state.backupBusy) state.importBackupRequestId++ },
             )
         },
         SettingsEntry(
@@ -2484,6 +2908,42 @@ private fun SettingsDialogs(
                 App.settings.applyRecommendSeenRetentionDays(picked.days)
                 state.recommendSeenRetentionDays = picked.days
                 state.pickRecommendSeenRetention = false
+            },
+        )
+    }
+
+    if (state.pickMessagesTabContent) {
+        OptionPicker(
+            title = "底栏「消息」显示内容",
+            options = MessagesTabContent.entries.map { it.key to it.label },
+            selectedKey = MessagesTabContent.fromShowNotifications(state.messagesShowNotifications).key,
+            tagPrefix = "messages_tab_content",
+            groupKey = "messages-tab-content",
+            onDismiss = { state.pickMessagesTabContent = false },
+            onPick = { key ->
+                val picked = MessagesTabContent.fromKey(key) == MessagesTabContent.Notifications
+                App.settings.applyMessagesShowNotifications(picked)
+                state.messagesShowNotifications = picked
+                state.pickMessagesTabContent = false
+            },
+        )
+    }
+
+    if (state.pickUnreadInterval) {
+        OptionPicker(
+            title = "前台同步间隔",
+            options = ForegroundUnreadInterval.entries.map { it.seconds.toString() to it.label },
+            selectedKey = ForegroundUnreadInterval.fromSeconds(state.unreadForegroundIntervalSec).seconds.toString(),
+            tagPrefix = "unread_foreground_interval",
+            groupKey = "unread-foreground-interval",
+            onDismiss = { state.pickUnreadInterval = false },
+            onPick = { key ->
+                val picked = ForegroundUnreadInterval.fromSeconds(
+                    key.toIntOrNull() ?: ForegroundUnreadInterval.Sec30.seconds,
+                )
+                App.settings.applyUnreadForegroundIntervalSec(picked.seconds)
+                state.unreadForegroundIntervalSec = picked.seconds
+                state.pickUnreadInterval = false
             },
         )
     }
@@ -3103,7 +3563,8 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
     var predictiveBack by remember { mutableStateOf(App.settings.predictiveBack) }
     var predictiveBackCardFling by remember { mutableStateOf(App.settings.predictiveBackCardFling) }
     var predictiveBackImageFling by remember { mutableStateOf(App.settings.predictiveBackImageFling) }
-    var predictiveBackBlur by remember { mutableStateOf(App.settings.predictiveBackBlur) }
+    var backdropStyle by remember { mutableStateOf(App.settings.predictiveBackBackdropStyle) }
+    var pickBackdropStyle by remember { mutableStateOf(false) }
     val blurEffects = blurEffectsEnabled()
 
     val pageColor = pageContainerColor()
@@ -3111,6 +3572,17 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
     BindScrollToTop(listState)
+
+    val styleSummary: (PredictiveBackBackdropStyle) -> String = { style ->
+        val base = when (style) {
+            PredictiveBackBackdropStyle.Coui -> "页面切换用遮罩压暗，卡片展开/返回用背景模糊"
+            PredictiveBackBackdropStyle.Blur -> "页面切换与卡片展开/返回均使用背景模糊"
+            PredictiveBackBackdropStyle.Dim -> "页面切换与卡片展开/返回均使用黑色遮罩压暗"
+            PredictiveBackBackdropStyle.None -> "不叠加底层模糊或遮罩"
+        }
+        val needsBlur = style == PredictiveBackBackdropStyle.Coui || style == PredictiveBackBackdropStyle.Blur
+        if (needsBlur && !blurEffects) "$base（当前全局模糊已关闭，将自动降级为压暗）" else base
+    }
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
         Box(Modifier.fillMaxSize().layerBackdropIf(blurEffects, backdrop).background(pageColor)) {
@@ -3127,7 +3599,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
             ) {
                 item {
                     Text(
-                        text = "配置侧滑返回时的页面跟手预览、轨迹甩出与背景模糊效果。",
+                        text = "配置侧滑返回、卡片展开缩回的底层过渡与跟手效果。",
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         color = COUITheme.colorScheme.onSurfaceSecondary,
@@ -3149,7 +3621,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                                 App.settings.applyPredictiveBack(it)
                             },
                             title = "预测性返回手势",
-                            summary = "开启后返回时页面跟随手指往回收；关闭后直接返回",
+                            summary = "开启后侧滑返回时页面跟随手指预览；关闭后直接返回",
                             modifier = Modifier.testTag("settings_predictive_back"),
                             cardListPosition = CardListPosition.Full,
                         )
@@ -3157,51 +3629,60 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                 }
 
                 item {
+                    SectionTitle("背景过渡")
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
+                        insideMargin = PaddingValues(0.dp),
+                        weight = CardDefaults.GroupWeight,
+                    ) {
+                        ArrowPreference(
+                            title = "底层过渡风格",
+                            summary = styleSummary(backdropStyle),
+                            statusText = backdropStyle.label,
+                            modifier = Modifier.testTag("settings_predictive_back_backdrop_style"),
+                            cardListPosition = CardListPosition.Full,
+                            onClick = { pickBackdropStyle = true },
+                        )
+                    }
+                }
+
+                item {
                     AnimatedVisibility(visible = predictiveBack) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = CardDefaults.GroupCornerRadius,
-                            insideMargin = PaddingValues(0.dp),
-                            weight = CardDefaults.GroupWeight,
-                        ) {
-                            SwitchPreference(
-                                checked = predictiveBackCardFling,
-                                onCheckedChange = {
-                                    predictiveBackCardFling = it
-                                    App.settings.applyPredictiveBackCardFling(it)
-                                },
-                                title = "返回跟手轨迹",
-                                summary = "卡片详情预测性返回时跟随手指偏移，并顺着甩出方向回缩",
-                                modifier = Modifier.testTag("settings_predictive_back_card_fling"),
-                                cardListPosition = CardListPosition.Head,
-                            )
-                            SwitchPreference(
-                                checked = predictiveBackImageFling,
-                                onCheckedChange = {
-                                    predictiveBackImageFling = it
-                                    App.settings.applyPredictiveBackImageFling(it)
-                                },
-                                title = "图片返回跟手轨迹",
-                                summary = "看图页预测性返回时跟随手指偏移，并顺着甩出方向缩回原图",
-                                modifier = Modifier.testTag("settings_predictive_back_image_fling"),
-                                cardListPosition = CardListPosition.Middle,
-                            )
-                            SwitchPreference(
-                                checked = predictiveBackBlur,
-                                onCheckedChange = {
-                                    predictiveBackBlur = it
-                                    App.settings.applyPredictiveBackBlur(it)
-                                },
-                                title = "返回背景模糊",
-                                summary = if (blurEffects) {
-                                    "预测性返回时保持上层卡片清晰，背景页由模糊逐渐变清晰"
-                                } else {
-                                    "需先在设置中开启「模糊效果」"
-                                },
-                                modifier = Modifier.testTag("settings_predictive_back_blur"),
-                                cardListPosition = CardListPosition.Tail,
-                                enabled = blurEffects,
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SectionTitle("跟手轨迹")
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = CardDefaults.GroupCornerRadius,
+                                insideMargin = PaddingValues(0.dp),
+                                weight = CardDefaults.GroupWeight,
+                            ) {
+                                SwitchPreference(
+                                    checked = predictiveBackCardFling,
+                                    onCheckedChange = {
+                                        predictiveBackCardFling = it
+                                        App.settings.applyPredictiveBackCardFling(it)
+                                    },
+                                    title = "卡片返回跟手",
+                                    summary = "详情页侧滑返回时跟随手指偏移并顺势回缩",
+                                    modifier = Modifier.testTag("settings_predictive_back_card_fling"),
+                                    cardListPosition = CardListPosition.Head,
+                                )
+                                SwitchPreference(
+                                    checked = predictiveBackImageFling,
+                                    onCheckedChange = {
+                                        predictiveBackImageFling = it
+                                        App.settings.applyPredictiveBackImageFling(it)
+                                    },
+                                    title = "看图返回跟手",
+                                    summary = "看图页侧滑返回时跟随手指偏移并缩回原图",
+                                    modifier = Modifier.testTag("settings_predictive_back_image_fling"),
+                                    cardListPosition = CardListPosition.Tail,
+                                )
+                            }
                         }
                     }
                 }
@@ -3228,6 +3709,31 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                 }
             }
         }
+    }
+
+    if (pickBackdropStyle) {
+        OptionPicker(
+            title = "底层过渡风格",
+            options = PredictiveBackBackdropStyle.entries.map { it.key to it.label },
+            selectedKey = backdropStyle.key,
+            tagPrefix = "predictive_back_backdrop",
+            groupKey = "predictive_back_backdrop_style",
+            summaryOf = { key ->
+                when (PredictiveBackBackdropStyle.fromKey(key)) {
+                    PredictiveBackBackdropStyle.Coui -> "页面切换压暗 · 卡片展开/返回模糊"
+                    PredictiveBackBackdropStyle.Blur -> "页面切换与卡片展开/返回均模糊"
+                    PredictiveBackBackdropStyle.Dim -> "页面切换与卡片展开/返回均压暗"
+                    PredictiveBackBackdropStyle.None -> "关闭底层模糊与遮罩"
+                }
+            },
+            onDismiss = { pickBackdropStyle = false },
+            onPick = { key ->
+                val picked = PredictiveBackBackdropStyle.fromKey(key)
+                backdropStyle = picked
+                App.settings.applyPredictiveBackBackdropStyle(picked)
+                pickBackdropStyle = false
+            },
+        )
     }
 }
 
@@ -3585,6 +4091,36 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                         },
                         onDraggingChange = { draggingAny = it },
                     )
+                }
+
+                item {
+                    SectionTitle("融合球显示")
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
+                        insideMargin = PaddingValues(0.dp),
+                        weight = CardDefaults.GroupWeight,
+                    ) {
+                        SwitchPreference(
+                            checked = App.settings.alwaysShowBottomEndBall,
+                            onCheckedChange = { App.settings.applyAlwaysShowBottomEndBall(it) },
+                            title = "始终显示右下角融合球",
+                            summary = "开启后在通知页和「我」页也保留右下角「发微博」融合球；关闭时仅在右下角为「发微博」时自动收起",
+                            modifier = Modifier.testTag("settings_always_show_bottom_end_ball"),
+                            cardListPosition = CardListPosition.Head,
+                        )
+                        SwitchPreference(
+                            checked = App.settings.profileBottomLeftSearch,
+                            onCheckedChange = { App.settings.applyProfileBottomLeftSearch(it) },
+                            title = "「我」页左下角快捷搜索融合球",
+                            summary = "开启后在「我」页显示左下角融合球，点击可直接搜索设置项；关闭时不显示",
+                            modifier = Modifier.testTag("settings_profile_bottom_left_search"),
+                            cardListPosition = CardListPosition.Tail,
+                        )
+                    }
                 }
             }
         }

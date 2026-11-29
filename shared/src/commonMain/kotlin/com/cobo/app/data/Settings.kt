@@ -2,6 +2,7 @@ package com.cobo.app.data
 
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformPrefs
+import com.cobo.app.platform.syncNotificationSchedule
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -97,6 +98,19 @@ enum class SearchPanelAnimation(val key: String, val label: String) {
     }
 }
 
+enum class PredictiveBackBackdropStyle(val key: String, val label: String) {
+    Coui("coui", "COUI 风格"),
+    Blur("blur", "统一模糊"),
+    Dim("dim", "统一压暗"),
+    None("none", "关闭"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): PredictiveBackBackdropStyle =
+            entries.firstOrNull { it.key == key } ?: Coui
+    }
+}
+
 /** 看图页默认加载画质。 */
 enum class ImageBrowseQuality(val key: String, val label: String) {
     Default("default", "默认"),
@@ -189,6 +203,36 @@ enum class MeIconStyle(val key: String, val label: String) {
         fun fromKey(key: String?): MeIconStyle {
             return entries.firstOrNull { it.key == key } ?: Colorful
         }
+    }
+}
+
+/** 前台自动同步未读消息数的轮询间隔。 */
+enum class ForegroundUnreadInterval(val seconds: Int, val label: String) {
+    Sec15(15, "15 秒"),
+    Sec30(30, "30 秒"),
+    Sec45(45, "45 秒"),
+    Sec60(60, "60 秒"),
+    Sec120(120, "2 分钟"),
+    ;
+
+    companion object {
+        fun fromSeconds(seconds: Int): ForegroundUnreadInterval =
+            entries.firstOrNull { it.seconds == seconds } ?: Sec30
+    }
+}
+
+/** 底栏「消息」标签页默认展示内容。 */
+enum class MessagesTabContent(val key: String, val label: String) {
+    DirectMessages("messages", "私信"),
+    Notifications("notifications", "通知"),
+    ;
+
+    companion object {
+        fun fromShowNotifications(showNotifications: Boolean): MessagesTabContent =
+            if (showNotifications) Notifications else DirectMessages
+
+        fun fromKey(key: String?): MessagesTabContent =
+            entries.firstOrNull { it.key == key } ?: DirectMessages
     }
 }
 
@@ -343,6 +387,17 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         private set
 
     /**
+     * 返回背景阴影：返回与页面切换过渡时，底层页面叠加由暗渐亮的阴影遮罩。默认开。
+     */
+    var predictiveBackScrim by mutableStateOf(sp.getBoolean("predictive_back_scrim", true))
+        private set
+
+    var predictiveBackBackdropStyle by mutableStateOf(
+        PredictiveBackBackdropStyle.fromKey(sp.getString("predictive_back_backdrop_style", null)),
+    )
+        private set
+
+    /**
      * 模糊效果：顶栏的渐变玻璃和页面里的玻璃面都要每帧采样背后的内容。
      * 关掉之后改为纯色，页面也不再录制 backdrop。默认开，和以前的外观一致。
      */
@@ -375,6 +430,45 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 使用内置浏览器打开外部网页：开启后在应用内 WebView 打开，关闭后直接跳转系统浏览器。默认开。 */
     var inAppBrowser by mutableStateOf(sp.getBoolean("in_app_browser", true))
+        private set
+
+    /** 底栏「消息」页是否直接显示通知页（开启后私信作为其中一个标签纳入通知页）。默认关（显示私信）。 */
+    var messagesShowNotifications by mutableStateOf(sp.getBoolean("messages_show_notifications", false))
+        private set
+
+    /** 前台停留期间定时同步未读消息数（评论 / @ / 赞 / 私信），默认开。 */
+    var foregroundUnreadPolling by mutableStateOf(sp.getBoolean("foreground_unread_polling", true))
+        private set
+
+    /** 前台轮询未读间隔（秒），默认 30 秒。 */
+    var unreadForegroundIntervalSec by mutableIntStateOf(
+        ForegroundUnreadInterval.fromSeconds(sp.getInt("unread_foreground_interval_sec", 30)).seconds,
+    )
+        private set
+
+    /** 后台消息通知提醒（通过系统 WorkManager 定期检查增量并弹出本地通知），默认关，开启时按需申请通知权限。 */
+    var backgroundNotifications by mutableStateOf(sp.getBoolean("background_notifications", false))
+        private set
+
+    /** 启用后台消息提醒后，解锁亮屏时顺手检查一次未读（带防抖，比死循环更省电），默认开。 */
+    var notifyOnScreenOn by mutableStateOf(sp.getBoolean("notify_on_screen_on", true))
+        private set
+
+    /** 通过静默前台服务保持后台存活并每分钟拉取未读（对抗 ColorOS 等国产系统墓碑冻结），默认关。 */
+    var backgroundKeepAlive by mutableStateOf(sp.getBoolean("background_keep_alive", false))
+        private set
+
+    /** 后台通知分项开关：收到评论 / @我的 / 收到的赞 / 私信。 */
+    var notifyComment by mutableStateOf(sp.getBoolean("notify_comment", true))
+        private set
+
+    var notifyMention by mutableStateOf(sp.getBoolean("notify_mention", true))
+        private set
+
+    var notifyLike by mutableStateOf(sp.getBoolean("notify_like", true))
+        private set
+
+    var notifyDm by mutableStateOf(sp.getBoolean("notify_dm", true))
         private set
 
     /** 切回应用时识别剪贴板里的微博链接并提示打开，默认开。 */
@@ -464,6 +558,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var bottomBarOrder by mutableStateOf(
         BottomBarItem.parse(sp.getString("bottom_bar_order", null))
     )
+        private set
+
+    /** 始终显示右下角融合球：开启后通知页和「我」页也保留右下角「发微博」融合球，默认关。 */
+    var alwaysShowBottomEndBall by mutableStateOf(sp.getBoolean("always_show_bottom_end_ball", false))
+        private set
+
+    /** 「我」页左下角快捷搜索融合球：开启后在「我」页显示左下角融合球用于快捷搜索设置项，默认关。 */
+    var profileBottomLeftSearch by mutableStateOf(sp.getBoolean("profile_bottom_left_search", false))
         private set
 
     /** 看图页默认加载画质：默认（适配屏幕尺寸） / 原图。 */
@@ -742,6 +844,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("predictive_back_blur", value).apply()
     }
 
+    fun applyPredictiveBackScrim(value: Boolean) {
+        predictiveBackScrim = value
+        sp.edit().putBoolean("predictive_back_scrim", value).apply()
+    }
+
+    fun applyPredictiveBackBackdropStyle(value: PredictiveBackBackdropStyle) {
+        predictiveBackBackdropStyle = value
+        sp.edit().putString("predictive_back_backdrop_style", value.key).apply()
+    }
+
     fun applyBlurEffects(value: Boolean) {
         blurEffects = value
         sp.edit().putBoolean("blur_effects", value).apply()
@@ -770,6 +882,72 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun applyInAppBrowser(value: Boolean) {
         inAppBrowser = value
         sp.edit().putBoolean("in_app_browser", value).apply()
+    }
+
+    fun applyMessagesShowNotifications(value: Boolean) {
+        messagesShowNotifications = value
+        sp.edit().putBoolean("messages_show_notifications", value).apply()
+    }
+
+    fun applyForegroundUnreadPolling(value: Boolean) {
+        foregroundUnreadPolling = value
+        sp.edit().putBoolean("foreground_unread_polling", value).apply()
+    }
+
+    fun applyUnreadForegroundIntervalSec(seconds: Int) {
+        val resolved = ForegroundUnreadInterval.fromSeconds(seconds).seconds
+        unreadForegroundIntervalSec = resolved
+        sp.edit().putInt("unread_foreground_interval_sec", resolved).apply()
+    }
+
+    fun applyBackgroundNotifications(value: Boolean) {
+        backgroundNotifications = value
+        sp.edit().putBoolean("background_notifications", value).apply()
+        syncNotificationSchedule(
+            enabled = value,
+            screenOnEnabled = notifyOnScreenOn,
+            keepAliveEnabled = backgroundKeepAlive,
+        )
+    }
+
+    fun applyNotifyOnScreenOn(value: Boolean) {
+        notifyOnScreenOn = value
+        sp.edit().putBoolean("notify_on_screen_on", value).apply()
+        syncNotificationSchedule(
+            enabled = backgroundNotifications,
+            screenOnEnabled = value,
+            keepAliveEnabled = backgroundKeepAlive,
+        )
+    }
+
+    fun applyBackgroundKeepAlive(value: Boolean) {
+        backgroundKeepAlive = value
+        sp.edit().putBoolean("background_keep_alive", value).apply()
+        syncNotificationSchedule(
+            enabled = backgroundNotifications,
+            screenOnEnabled = notifyOnScreenOn,
+            keepAliveEnabled = value,
+        )
+    }
+
+    fun applyNotifyComment(value: Boolean) {
+        notifyComment = value
+        sp.edit().putBoolean("notify_comment", value).apply()
+    }
+
+    fun applyNotifyMention(value: Boolean) {
+        notifyMention = value
+        sp.edit().putBoolean("notify_mention", value).apply()
+    }
+
+    fun applyNotifyLike(value: Boolean) {
+        notifyLike = value
+        sp.edit().putBoolean("notify_like", value).apply()
+    }
+
+    fun applyNotifyDm(value: Boolean) {
+        notifyDm = value
+        sp.edit().putBoolean("notify_dm", value).apply()
     }
 
     fun applyClipboardLinkDetect(value: Boolean) {
@@ -866,6 +1044,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     fun resetBottomBarOrder() {
         applyBottomBarOrder(BottomBarItem.DefaultOrder)
+    }
+
+    fun applyAlwaysShowBottomEndBall(value: Boolean) {
+        alwaysShowBottomEndBall = value
+        sp.edit().putBoolean("always_show_bottom_end_ball", value).apply()
+    }
+
+    fun applyProfileBottomLeftSearch(value: Boolean) {
+        profileBottomLeftSearch = value
+        sp.edit().putBoolean("profile_bottom_left_search", value).apply()
     }
 
     fun applyImageBrowseQuality(value: ImageBrowseQuality) {
@@ -1005,10 +1193,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         predictiveBackCardFling = predictiveBackCardFling,
         predictiveBackImageFling = predictiveBackImageFling,
         predictiveBackBlur = predictiveBackBlur,
+        predictiveBackScrim = predictiveBackScrim,
+        predictiveBackBackdropStyleKey = predictiveBackBackdropStyle.key,
         autoHideFloatingBars = autoHideFloatingBars,
         feedTabTapToTopAndReturn = feedTabTapToTopAndReturn,
         bottomLeftActionKey = bottomLeftAction.key,
         bottomBarOrderKeys = bottomBarOrder.map { it.key },
+        alwaysShowBottomEndBall = alwaysShowBottomEndBall,
+        profileBottomLeftSearch = profileBottomLeftSearch,
         feedLeftTabKey = feedLeftTab.takeIf { !it.isGroup }?.item?.key,
         feedCenterTabKey = feedCenterTab.takeIf { !it.isGroup }?.item?.key,
         feedRightTabKey = feedRightTab.takeIf { !it.isGroup }?.item?.key,
@@ -1025,6 +1217,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         showVerifiedBadge = showVerifiedBadge,
         confirmLike = confirmLike,
         inAppBrowser = inAppBrowser,
+        messagesShowNotifications = messagesShowNotifications,
+        foregroundUnreadPolling = foregroundUnreadPolling,
+        unreadForegroundIntervalSec = unreadForegroundIntervalSec,
+        backgroundNotifications = backgroundNotifications,
+        notifyOnScreenOn = notifyOnScreenOn,
+        backgroundKeepAlive = backgroundKeepAlive,
+        notifyComment = notifyComment,
+        notifyMention = notifyMention,
+        notifyLike = notifyLike,
+        notifyDm = notifyDm,
         quickSwitchAccount = quickSwitchAccount,
         profileTabAvatar = profileTabAvatar,
         profileShowStatuses = profileShowStatuses,
@@ -1068,6 +1270,22 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.predictiveBackCardFling?.let(::applyPredictiveBackCardFling)
         backup.predictiveBackImageFling?.let(::applyPredictiveBackImageFling)
         backup.predictiveBackBlur?.let(::applyPredictiveBackBlur)
+        backup.predictiveBackScrim?.let(::applyPredictiveBackScrim)
+        when {
+            backup.predictiveBackBackdropStyleKey != null -> {
+                PredictiveBackBackdropStyle.entries
+                    .firstOrNull { it.key == backup.predictiveBackBackdropStyleKey }
+                    ?.let(::applyPredictiveBackBackdropStyle)
+            }
+            backup.predictiveBackBlur != null || backup.predictiveBackScrim != null -> {
+                when {
+                    backup.predictiveBackBlur == false && backup.predictiveBackScrim == false -> PredictiveBackBackdropStyle.None
+                    backup.predictiveBackBlur == true && backup.predictiveBackScrim == false -> PredictiveBackBackdropStyle.Blur
+                    backup.predictiveBackBlur == false && backup.predictiveBackScrim == true -> PredictiveBackBackdropStyle.Dim
+                    else -> PredictiveBackBackdropStyle.Coui
+                }.let(::applyPredictiveBackBackdropStyle)
+            }
+        }
         backup.autoHideFloatingBars?.let(::applyAutoHideFloatingBars)
         backup.feedTabTapToTopAndReturn?.let(::applyFeedTabTapToTopAndReturn)
         backup.bottomLeftActionKey?.let { key ->
@@ -1077,6 +1295,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             val items = keys.mapNotNull(BottomBarItem::fromKey)
             if (items.isNotEmpty()) applyBottomBarOrder(items)
         }
+        backup.alwaysShowBottomEndBall?.let(::applyAlwaysShowBottomEndBall)
+        backup.profileBottomLeftSearch?.let(::applyProfileBottomLeftSearch)
         backup.feedLeftTabKey?.let { key ->
             FeedTabItem.entries.firstOrNull { it.key == key && it != FeedTabItem.Group }
                 ?.let { applyFeedLeftTab(FeedTabSelection(it)) }
@@ -1106,6 +1326,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)
         backup.confirmLike?.let(::applyConfirmLike)
         backup.inAppBrowser?.let(::applyInAppBrowser)
+        backup.messagesShowNotifications?.let(::applyMessagesShowNotifications)
+        backup.foregroundUnreadPolling?.let(::applyForegroundUnreadPolling)
+        backup.unreadForegroundIntervalSec?.let(::applyUnreadForegroundIntervalSec)
+        backup.backgroundNotifications?.let(::applyBackgroundNotifications)
+        backup.notifyOnScreenOn?.let(::applyNotifyOnScreenOn)
+        backup.backgroundKeepAlive?.let(::applyBackgroundKeepAlive)
+        backup.notifyComment?.let(::applyNotifyComment)
+        backup.notifyMention?.let(::applyNotifyMention)
+        backup.notifyLike?.let(::applyNotifyLike)
+        backup.notifyDm?.let(::applyNotifyDm)
         backup.quickSwitchAccount?.let(::applyQuickSwitchAccount)
         backup.profileTabAvatar?.let(::applyProfileTabAvatar)
         backup.profileShowStatuses?.let(::applyProfileShowStatuses)

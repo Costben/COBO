@@ -3,6 +3,7 @@ package com.cobo.app.data
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformFile
+import com.cobo.app.ui.components.parseWeiboHtml
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -266,5 +267,50 @@ class HistoryArchiveTest {
         assertEquals(1, restored.snapshot!!.pics.size)
         assertNull(restored.snapshot!!.video)
         assertNull(restored.snapshot!!.retweeted)
+    }
+
+    @Test
+    fun parseWeiboHtml_doesNotHangOnTruncatedHtmlTagsOrBareLessThan() {
+        val truncatedAnchor = parseWeiboHtml(
+            """查看赛事 <a href="sinaweibo://searchall?containerid=231522&amp;q=%23%E7%B2%BE%E9%80%89%E8%A7%86%E9%A2%""",
+        ).text
+        assertEquals("查看赛事", truncatedAnchor.trim())
+
+        val truncatedImg = parseWeiboHtml(
+            """新闻正文 <span class='url-icon'><img style='width: 1rem;height: 1rem' src='https://n.sinaimg.cn/photo/5213b46e/20180926/timeline_card_small_s""",
+        ).text
+        assertEquals("新闻正文", truncatedImg.trim())
+
+        val bareLessThan = parseWeiboHtml("数值 3 < 5 且 a < b").text
+        assertEquals("数值 3 < 5 且 a < b", bareLessThan)
+    }
+
+    @Test
+    fun truncateHtmlSafely_and_resolveHistoryStatusMaxCount_preserveSafetyAndTotalCount() {
+        val raw = "前缀文字<a href=\"https://weibo.com/123\">链接</a>后缀"
+        assertEquals("前缀文字", truncateHtmlSafely(raw, 12))
+        assertEquals("前缀文字<a href=\"https://weibo.com/123\">", truncateHtmlSafely(raw, 36))
+
+        val root = tempDir("cobo-history-limit-")
+        try {
+            val pics = (1..6).map { i ->
+                Pic(
+                    thumb = "https://wx1.sinaimg.cn/orj360/006abc1234567890abcdef000$i.jpg",
+                    large = "https://wx1.sinaimg.cn/large/006abc1234567890abcdef000$i.jpg",
+                    pid = "006abc1234567890abcdef000$i",
+                )
+            }
+            val manyStatus = sampleStatus("401").copy(pics = pics)
+            val item = buildHistoryItem(manyStatus, nowMs = 8_000L)
+            item.localImages.forEach { fileName ->
+                root.child(fileName).writeBytes(byteArrayOf(1, 2, 3))
+            }
+            val resolved = resolveHistoryStatus(item, root, maxLocalResolveCount = 4)!!
+            assertEquals(6, resolved.pics.size)
+            assertTrue(resolved.pics.take(4).all { it.preserveUrl })
+            assertTrue(resolved.pics.drop(4).none { it.preserveUrl })
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

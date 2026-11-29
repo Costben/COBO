@@ -27,8 +27,6 @@ import kotlinx.coroutines.withContext
 
 internal actual val platformUsesCustomEdgeSwipeBack: Boolean = false
 
-internal actual val platformSupportsPredictiveBackBlur: Boolean = true
-
 internal actual fun Modifier.platformRootSemantics(): Modifier =
     this.semantics { testTagsAsResourceId = true }
 
@@ -53,7 +51,7 @@ internal actual fun rememberScreenCornerRadius(): Dp {
 @Composable
 actual fun CoboPredictiveBackHandler(nav: NavState) {
     val hasPage = nav.stack.size > 1
-    if (!App.settings.predictiveBack || nav.paneEntry != null) {
+    if (!App.settings.predictiveBack) {
         BackHandler(enabled = hasPage) {
             if (nav.stack.lastOrNull()?.exiting != true) nav.pop()
         }
@@ -81,8 +79,8 @@ actual fun CoboPredictiveBackHandler(nav: NavState) {
         var moved = false
         val token = ++entry.previewGeneration
         entry.previewing = true
+        nav.preparePredictivePop(entry)
         entry.followFlingActive = trackFinger
-        entry.origin?.let { it.refreshKey++ }
         try {
             events.collect { event ->
                 val value = (1f - event.progress).coerceIn(0f, 1f)
@@ -127,8 +125,7 @@ actual fun CoboPredictiveBackHandler(nav: NavState) {
                     }
                 }
                 if (entry.previewGeneration == token && !entry.exiting) {
-                    entry.previewing = false
-                    entry.followFlingActive = false
+                    nav.cancelPredictivePop(entry)
                 }
             }
             throw cancelled

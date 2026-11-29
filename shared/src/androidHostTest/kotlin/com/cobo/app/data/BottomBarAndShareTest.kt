@@ -5,6 +5,8 @@ import androidx.compose.ui.unit.Density
 import com.cobo.app.json.JSONObject
 import com.cobo.app.screen.CachedProfileStatuses
 import com.cobo.app.screen.ProfileStatusesCache
+import com.cobo.app.ui.BottomBarAccessorySpec
+import com.cobo.app.ui.BottomLeftBallMode
 import com.cobo.app.ui.components.ImageGridDisplaySpec
 import com.cobo.app.ui.components.ImageGridLayout
 import com.cobo.app.ui.components.ShareWidthMaxDp
@@ -19,6 +21,8 @@ import com.cobo.app.ui.components.resolveImageGridDisplay
 import com.cobo.app.ui.components.resolveImageGridLayout
 import com.cobo.app.ui.components.resolveShareImageAspectRatio
 import com.cobo.app.ui.components.resolveSharePosterDensity
+import com.cobo.app.ui.notificationTabIcon
+import com.cobo.app.ui.resolveBottomBarAccessories
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -175,6 +179,42 @@ class BottomBarAndShareTest {
         assertEquals(ImageGridDisplaySpec(9, 0), resolveImageGridDisplay(14, OverNineImageDisplayMode.CollapseNine))
         assertEquals(ImageGridDisplaySpec(9, 5), resolveImageGridDisplay(14, OverNineImageDisplayMode.CollapseWithCount))
         assertEquals(ImageGridDisplaySpec(14, 0), resolveImageGridDisplay(14, OverNineImageDisplayMode.ExpandAll))
+
+        // 列表接口把 pics 截断成 9 张但 pic_num=14 时，外层仍能算出 +5，且不会在全部展开模式下越界读取第 10~14 张
+        assertEquals(ImageGridDisplaySpec(9, 0), resolveImageGridDisplay(9, OverNineImageDisplayMode.CollapseNine, totalCount = 14))
+        assertEquals(ImageGridDisplaySpec(9, 5), resolveImageGridDisplay(9, OverNineImageDisplayMode.CollapseWithCount, totalCount = 14))
+        assertEquals(ImageGridDisplaySpec(9, 5), resolveImageGridDisplay(9, OverNineImageDisplayMode.ExpandAll, totalCount = 14))
+        assertEquals(ImageGridDisplaySpec(14, 0), resolveImageGridDisplay(14, OverNineImageDisplayMode.ExpandAll, totalCount = 14))
+    }
+
+    @Test
+    fun statusParseRetainsPicNumWhenTimelineTruncatesPicsToNine() {
+        val picsJson = (1..9).joinToString(",") { i ->
+            """{"pid":"pid$i","url":"https://wx1.sinaimg.cn/orj360/pid$i.jpg"}"""
+        }
+        val idsJson = (1..9).joinToString(",") { i -> "\"pid$i\"" }
+        val payload = JSONObject(
+            """{"idstr":"5359504029128076","text":"多图","pic_num":14,"pics":[$picsJson],"pic_ids":[$idsJson]}""",
+        )
+        val status = Status.from(payload)!!
+        assertEquals(9, status.pics.size)
+        assertEquals(14, status.picNum)
+
+        val textOnly = Status.from(JSONObject("""{"idstr":"5359504029128077","text":"纯文字","pic_num":0}"""))!!
+        assertEquals(0, textOnly.pics.size)
+        assertEquals(0, textOnly.picNum)
+
+        val detail = status.copy(
+            pics = (1..14).map { i -> Pic(thumb = "https://wx1.sinaimg.cn/orj360/pid$i.jpg", large = "https://wx1.sinaimg.cn/large/pid$i.jpg", pid = "pid$i") },
+            picNum = 14,
+        )
+        val merged = mergeDetailStatusWithSeeded(detail, status)!!
+        assertEquals(14, merged.pics.size)
+        assertEquals(14, merged.picNum)
+
+        val mergedReverse = mergeDetailStatusWithSeeded(status, detail)!!
+        assertEquals(14, mergedReverse.pics.size)
+        assertEquals(14, mergedReverse.picNum)
     }
 
     @Test
@@ -188,6 +228,21 @@ class BottomBarAndShareTest {
         assertEquals(12, parsed.size)
         assertEquals("pid10", parsed[9].pid)
         assertEquals("pid12", parsed[11].pid)
+    }
+
+    @Test
+    fun picsOfAppendsPicInfosWhenPicsArrayIsCappedWithoutPicIds() {
+        val picsJson = (1..9).joinToString(",") { i ->
+            """{"pid":"pid$i","url":"https://wx1.sinaimg.cn/orj360/pid$i.jpg"}"""
+        }
+        val infosJson = (1..11).joinToString(",") { i ->
+            """"pid$i":{"thumbnail":{"url":"https://wx1.sinaimg.cn/orj360/pid$i.jpg"}}"""
+        }
+        val payload = JSONObject("""{"pics":[$picsJson],"pic_infos":{$infosJson}}""")
+        val parsed = picsOf(payload)
+        assertEquals(11, parsed.size)
+        assertEquals("pid10", parsed[9].pid)
+        assertEquals("pid11", parsed[10].pid)
     }
 
     @Test
@@ -205,5 +260,153 @@ class BottomBarAndShareTest {
         assertEquals(true, decoded.settings?.retweetImageCompact)
         assertEquals(true, decoded.settings?.singleImageSquareCrop)
         assertEquals(OverNineImageDisplayMode.CollapseWithCount.key, decoded.settings?.overNineImageDisplayModeKey)
+    }
+
+    @Test
+    fun resolveBottomBarAccessoriesMatchesEachTabMode() {
+        val defaultOrder = BottomBarItem.DefaultOrder
+
+        // 首页（tab = 0）：保留左右两个融合球，左下角为固定快捷操作
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.PinnedAction,
+                showStartAccessory = true,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(tab = 0, guest = false, messagesAsNotifications = false, itemOrder = defaultOrder),
+        )
+
+        // 访客态消息页（tab = 1, guest = true）：无通知能力，保留常规融合球
+        assertEquals(
+            BottomLeftBallMode.PinnedAction,
+            resolveBottomBarAccessories(tab = 1, guest = true, messagesAsNotifications = false, itemOrder = defaultOrder).leftMode,
+        )
+
+        // 消息页（私信模式）：左下角切换为通知更多菜单，右下角保留发微博融合球
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.NotificationsMoreMenu,
+                showStartAccessory = true,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(tab = 1, guest = false, messagesAsNotifications = false, itemOrder = defaultOrder),
+        )
+
+        // 通知页（嵌入通知模式）：左下角为更多菜单，右下角去掉发微博融合球
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.NotificationsMoreMenu,
+                showStartAccessory = true,
+                showEndAccessory = false,
+            ),
+            resolveBottomBarAccessories(tab = 1, guest = false, messagesAsNotifications = true, itemOrder = defaultOrder),
+        )
+
+        // 自定义底栏把导航标签放到第 4 位时，嵌入通知页不误隐该导航球
+        val customOrder = listOf(BottomBarItem.Publish, BottomBarItem.Profile, BottomBarItem.Feed, BottomBarItem.Messages)
+        assertTrue(
+            resolveBottomBarAccessories(tab = 1, guest = false, messagesAsNotifications = true, itemOrder = customOrder).showEndAccessory,
+        )
+
+        // 我的页面（tab = 2）默认开关均为关闭：隐藏左下角快捷搜索球；右下角仅当为「发微博」时收起，自定义到导航项时不收起且不换位
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = false,
+            ),
+            resolveBottomBarAccessories(tab = 2, guest = false, messagesAsNotifications = false, itemOrder = defaultOrder),
+        )
+        val profileTrailingOrder = listOf(
+            BottomBarItem.Publish,
+            BottomBarItem.Messages,
+            BottomBarItem.Feed,
+            BottomBarItem.Profile,
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Publish, BottomBarItem.Messages, BottomBarItem.Feed),
+                trailingItem = BottomBarItem.Profile,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(tab = 2, guest = false, messagesAsNotifications = false, itemOrder = profileTrailingOrder),
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Publish, BottomBarItem.Profile, BottomBarItem.Feed),
+                trailingItem = BottomBarItem.Messages,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(tab = 2, guest = false, messagesAsNotifications = false, itemOrder = customOrder),
+        )
+
+        // 开启「我页左下角快捷搜索融合球」后恢复设置搜索球
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.SettingsSearch,
+                showStartAccessory = true,
+                showEndAccessory = false,
+            ),
+            resolveBottomBarAccessories(
+                tab = 2,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                profileBottomLeftSearch = true,
+            ),
+        )
+        assertTrue(
+            resolveBottomBarAccessories(
+                tab = 2,
+                guest = true,
+                messagesAsNotifications = false,
+                itemOrder = profileTrailingOrder,
+                profileBottomLeftSearch = true,
+            ).let { it.leftMode == BottomLeftBallMode.SettingsSearch && it.showStartAccessory && it.showEndAccessory },
+        )
+
+        // 开启「始终显示右下角融合球」后，「我」页和嵌入通知页即使右下角是「发微博」也不再收起
+        assertTrue(
+            resolveBottomBarAccessories(
+                tab = 2,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                alwaysShowEndBall = true,
+            ).showEndAccessory,
+        )
+        assertTrue(
+            resolveBottomBarAccessories(
+                tab = 1,
+                guest = false,
+                messagesAsNotifications = true,
+                itemOrder = defaultOrder,
+                alwaysShowEndBall = true,
+            ).showEndAccessory,
+        )
+    }
+
+    @Test
+    fun notificationTabIconsProvideDistinctVectors() {
+        val iconNames = NotificationTab.entries.map { notificationTabIcon(it).name }
+        assertEquals(NotificationTab.entries.size, iconNames.distinct().size)
+        assertEquals(
+            listOf("提及微博", "提及评论", "收到的评论", "发出的评论", "收到的赞", "私信"),
+            NotificationTab.entries.map { it.label },
+        )
     }
 }

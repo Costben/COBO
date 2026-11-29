@@ -342,28 +342,41 @@ internal fun picsOf(o: JSONObject): List<Pic> {
         }
         // `pics` 可能整组都是占位项（图片评论的客户端通道就是这样），此时继续看 `pic_ids` / `pic_infos`。
         if (parsed.isNotEmpty()) {
-            // 超过 9 张图的微博在部分接口里 `pics[]` 只给前 9 张、`pic_ids[]` 才带全量 10~18 张，补齐剩余图片。
-            if (ids != null && ids.length() > parsed.size) {
-                val seenPids = parsed.mapNotNull { it.pid.takeIf(String::isNotBlank) }.toHashSet()
-                val merged = ArrayList<Pic>(ids.length())
-                merged.addAll(parsed)
+            // 信息流接口可能只在 `pics[]` 中返回前 9 张，完整列表则放在 `pic_ids[]`
+            // 或 `pic_infos{}` 中。把两种来源都合并，保证信息流与正文页拿到同样的图片数量。
+            val seenPids = parsed.mapNotNull { it.pid.takeIf(String::isNotBlank) }.toHashSet()
+            val merged = ArrayList<Pic>(maxOf(parsed.size, ids?.length() ?: 0, infos?.length() ?: 0))
+            merged.addAll(parsed)
+            fun appendExtra(id: String, source: JSONObject?) {
+                if (id.isBlank() || id in seenPids) return
+                val extra = source?.let(::picOf)
+                merged.add(
+                    if (extra != null) {
+                        if (extra.pid.isBlank()) extra.copy(pid = id) else extra
+                    } else {
+                        Pic(
+                            thumb = "https://wx1.sinaimg.cn/orj360/$id.jpg",
+                            large = "https://wx1.sinaimg.cn/large/$id.jpg",
+                            pid = id,
+                        )
+                    },
+                )
+                seenPids.add(id)
+            }
+            if (ids != null) {
                 for (i in 0 until ids.length()) {
                     val id = ids.optString(i).orEmpty().trim()
-                    if (id.isBlank() || id in seenPids) continue
-                    seenPids.add(id)
-                    val extra = infos?.optJSONObject(id)?.let { picOf(it) }
-                    if (extra != null) {
-                        merged.add(if (extra.pid.isBlank()) extra.copy(pid = id) else extra)
-                    } else {
-                        merged.add(
-                            Pic(
-                                thumb = "https://wx1.sinaimg.cn/orj360/$id.jpg",
-                                large = "https://wx1.sinaimg.cn/large/$id.jpg",
-                                pid = id,
-                            ),
-                        )
-                    }
+                    appendExtra(id, infos?.optJSONObject(id))
                 }
+            }
+            if (infos != null) {
+                val keys = infos.keys()
+                while (keys.hasNext()) {
+                    val id = keys.next().trim()
+                    appendExtra(id, infos.optJSONObject(id))
+                }
+            }
+            if (merged.size > parsed.size) {
                 return merged
             }
             return parsed
@@ -987,6 +1000,11 @@ data class Status(
      * 只有拿得到全文时才有值；拿不到时 [textHtml] 本身就是服务端截断过的版本。
      */
     val foldedTextHtml: String? = null,
+    /**
+     * 服务端标注的总配图数量；超过 9 张时列表接口常将 `pics` / `pic_ids` 截断为前 9 张，
+     * 需要靠该值显示 `+X` 并按需补拉详情。
+     */
+    val picNum: Int = 0,
 ) {
     val plainText: String get() = stripHtml(textHtml)
 
@@ -1263,6 +1281,11 @@ data class Status(
                 val inlinePics = picsFromUrlStruct(mergedUrlStruct).ifEmpty { inlinePicsFromHtml(finalHtml) }
                 if (inlinePics.isNotEmpty()) pics = inlinePics
             }
+            val rawPicCount = maxOf(
+                o.int("pic_num").coerceAtLeast(0),
+                o.optJSONArray("mix_media_ids")?.length() ?: 0,
+            )
+            val picNum = if (pics.isEmpty()) 0 else maxOf(rawPicCount, pics.size)
 
             return Status(
                 id = id,
@@ -1287,6 +1310,7 @@ data class Status(
                 visibility = parseStatusVisibility(o),
                 isLongText = longTextFlag || foldedHtml != null,
                 foldedTextHtml = foldedHtml,
+                picNum = picNum,
             )
         }
     }
@@ -1740,15 +1764,22 @@ internal fun mergeDetailStatusWithSeeded(loaded: Status?, seeded: Status?): Stat
     } else {
         loaded.retweeted
     }
-    return if (loadedTruncated && seededFull) {
+    val mergedPics = if (loaded.pics.size >= seeded.pics.size) loaded.pics else seeded.pics
+    val mergedPicNum = if (loaded.picNum > 0 || seeded.picNum > 0 || mergedPics.size > 9) {
+        maxOf(loaded.picNum, seeded.picNum, mergedPics.size)
+    } else {
+        maxOf(loaded.picNum, seeded.picNum)
+    }
+    val useSeededText = loadedTruncated && seededFull
+    return if (useSeededText || mergedRetweet != loaded.retweeted || mergedPics != loaded.pics || mergedPicNum != loaded.picNum) {
         loaded.copy(
-            textHtml = seeded.textHtml,
-            foldedTextHtml = seeded.foldedTextHtml,
-            isLongText = loaded.isLongText || seeded.isLongText,
+            textHtml = if (useSeededText) seeded.textHtml else loaded.textHtml,
+            foldedTextHtml = if (useSeededText) seeded.foldedTextHtml else loaded.foldedTextHtml,
+            isLongText = if (useSeededText) (loaded.isLongText || seeded.isLongText) else loaded.isLongText,
+            pics = mergedPics,
+            picNum = mergedPicNum,
             retweeted = mergedRetweet,
         )
-    } else if (mergedRetweet != loaded.retweeted) {
-        loaded.copy(retweeted = mergedRetweet)
     } else {
         loaded
     }

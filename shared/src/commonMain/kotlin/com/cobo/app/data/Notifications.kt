@@ -12,11 +12,32 @@ enum class NotificationTab(
     val path: String,
     val listKey: String,
 ) {
-    AtWeibo("@微博", "/ajax/statuses/mentions", "statuses"),
-    AtComment("@评论", "/ajax/comments/mentions", "comments"),
-    Comment("评论", "/ajax/message/cmt", "comments"),
-    SentComment("发出", "/ajax/message/myCmt", "comments"),
-    Like("赞", "/ajax/message/attitudes", "attitudes"),
+    AtWeibo("提及微博", "/ajax/statuses/mentions", "statuses"),
+    AtComment("提及评论", "/ajax/comments/mentions", "comments"),
+    Comment("收到的评论", "/ajax/message/cmt", "comments"),
+    SentComment("发出的评论", "/ajax/message/myCmt", "comments"),
+    Like("收到的赞", "/ajax/message/attitudes", "attitudes"),
+    DirectMessage("私信", "", ""),
+    ;
+
+    companion object {
+        val standardTabs: List<NotificationTab> = listOf(
+            AtWeibo,
+            AtComment,
+            Comment,
+            SentComment,
+            Like,
+        )
+
+        val embeddedTabs: List<NotificationTab> = listOf(
+            AtWeibo,
+            AtComment,
+            Comment,
+            SentComment,
+            Like,
+            DirectMessage,
+        )
+    }
 }
 
 data class NotificationItem(

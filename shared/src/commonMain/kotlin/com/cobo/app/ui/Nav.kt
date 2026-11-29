@@ -42,6 +42,8 @@ import com.cobo.app.screen.SettingsSubPage
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -51,6 +53,7 @@ val ExpandInEasing = CubicBezierEasing(0.32f, 0.08f, 0.18f, 1f)
 const val ExpandEnterMillis = 420
 const val ExpandExitMillis = 300
 const val RouteSlideMillis = 320
+const val PaneSwapFadeMillis = 180
 const val RouteParallaxDivisor = 4f
 
 internal val ExpandCancelSpringSpec: SpringSpec<Float> = spring(
@@ -209,11 +212,13 @@ fun Modifier.expandOrigin(origin: ExpandOrigin): Modifier {
             val hidden = visibility?.isHidden(origin, currentEntry) == true
             if (origin.recording || hidden) {
                 origin.refreshKey
+                origin.layer.setOffscreenCaching(true)
                 origin.layer.record { this@drawWithContent.drawContent() }
                 if (!hidden) {
                     drawLayer(origin.layer)
                 }
             } else {
+                origin.layer.setOffscreenCaching(false)
                 drawContent()
             }
         }
@@ -250,6 +255,7 @@ sealed interface Route {
     data object Favorites : Route
     data object MyLikes : Route
     data object Settings : Route
+    data object SettingsSearch : Route
     data class SettingsDetail(val group: SettingsGroup) : Route
     data class SettingsSubDetail(val page: SettingsSubPage) : Route
     data object PredictiveBackSettings : Route
@@ -307,6 +313,9 @@ class NavEntry(
     /** True once the page beneath this route is safe to freeze as a single static GPU snapshot. */
     var belowFrozen by mutableStateOf(false)
 
+    /** Active push/pop/swap transition job so a newer navigation cleanly cancels any previous one. */
+    internal var transitionJob: Job? = null
+
     val expand: Boolean get() = route is Route.Detail && origin?.bounds != null
 
     /**
@@ -363,15 +372,18 @@ class NavState {
     var wide by mutableStateOf(false)
 
     /**
-     * The detail page drawn beside the list. Only a detail opened straight from the main screen
-     * takes the pane; a deeper page still covers the window, so the list on the left is always the
-     * page the detail was opened from.
+     * The active detail page drawn beside the list. Only details opened straight from the main
+     * screen take the pane (including a pane currently sliding out or crossfading in); deeper
+     * non-detail pages still cover the whole window.
      */
     val paneEntry: NavEntry?
         get() {
-            if (!wide || stack.size != 2) return null
+            if (!wide || stack.size < 2) return null
             if (stack[0].route !is Route.Main) return null
-            return stack[1].takeIf { it.route is Route.Detail }
+            for (i in 1 until stack.size) {
+                if (stack[i].route !is Route.Detail) return null
+            }
+            return stack.last()
         }
 
     val current: Route get() = stack.last().route
@@ -387,34 +399,90 @@ class NavState {
 
     fun push(route: Route, origin: ExpandOrigin? = null) {
         navigationVersion++
-        // Tapping another post while a detail sits in the pane swaps the pane's page. Stacking it
-        // would cover the split with a third full-screen page the user never asked for.
-        val pane = paneEntry
+        val pane = paneEntry?.takeIf { !it.exiting }
         if (pane != null && route is Route.Detail) {
+            // 双栏内切换另一条详情：保留前一条在右侧底层，新详情在同栏淡入覆盖后再移除旧条；
+            // 若前一条还在进场滑入半途，则继承当前分栏进度继续滑满。
+            val scope = host
+            if (scope == null) {
+                stack.removeAll { it !== stack[0] && it.route is Route.Detail }
+                stack.add(NavEntry(route, initialProgress = 1f, initialFade = 1f))
+                return
+            }
+            stack.removeAll { it !== stack[0] && it !== pane && it.exiting && it.route is Route.Detail }
+            val startProgress = pane.progress.value.coerceIn(0f, 1f)
+            pane.transitionJob?.cancel()
             pane.exiting = true
-            stack.remove(pane)
-            stack.add(NavEntry(route, initialProgress = 1f, initialFade = 1f))
+            val entry = NavEntry(
+                route = route,
+                origin = null,
+                initialProgress = startProgress,
+                initialFade = 0f,
+            )
+            stack.add(entry)
+            entry.transitionJob = scope.launch {
+                repeat(2) { withFrameNanos { } }
+                val speed = App.settings.animationSpeed
+                val fadeMillis = speed.scaleDuration(PaneSwapFadeMillis)
+                val slideMillis = speed.scaleDuration(RouteSlideMillis)
+                entry.animating = true
+                try {
+                    coroutineScope {
+                        launch {
+                            entry.fade.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(fadeMillis, easing = ExpandInEasing),
+                            )
+                        }
+                        if (startProgress < 0.999f) {
+                            launch {
+                                entry.progress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(slideMillis, easing = ExpandEasing),
+                                )
+                            }
+                        }
+                    }
+                } finally {
+                    entry.animating = false
+                    stack.remove(pane)
+                }
+            }
             return
         }
-        // A page hosted in the pane is already on screen beside the list, so it arrives settled
-        // instead of sliding in or growing out of its card over the list.
-        val opensInPane = wide && route is Route.Detail && stack.size == 1 &&
-            stack[0].route is Route.Main
+        // 分栏初次打开详情时不再做跨栏卡片放大；若前一条详情正在退场滑出途中用户又点了新微博，
+        // 直接接管当前分栏进度继续滑入新详情。
+        val resumingExitingPane = wide && route is Route.Detail && stack.size >= 2 &&
+            stack[0].route is Route.Main &&
+            stack.drop(1).all { it.route is Route.Detail && it.exiting }
+        val resumedProgress = if (resumingExitingPane) {
+            val prev = stack.last()
+            val p = prev.progress.value.coerceIn(0f, 1f)
+            stack.drop(1).forEach { it.transitionJob?.cancel() }
+            stack.removeAll { it !== stack[0] }
+            p
+        } else {
+            0f
+        }
+        val opensInPane = resumingExitingPane || (
+            wide && route is Route.Detail && stack.size == 1 &&
+                stack[0].route is Route.Main
+            )
+        val effectiveOrigin = if (opensInPane) null else origin
+        val scope = host
         val entry = NavEntry(
             route,
-            // The pane has no frame to grow from or return into; the card stays in the list.
-            if (opensInPane) null else origin,
-            initialProgress = if (opensInPane) 1f else 0f,
-            initialFade = if (opensInPane) 1f else 0f,
+            effectiveOrigin,
+            initialProgress = if (opensInPane && scope == null) 1f else resumedProgress,
+            initialFade = if (opensInPane && scope == null) 1f else 0f,
         )
         stack.add(entry)
-        if (opensInPane) return
         entry.origin?.let {
             it.recording = true
             it.refreshKey++
         }
-        val scope = host ?: return
-        scope.launch {
+        if (scope == null) return
+        entry.transitionJob = scope.launch {
             // 等待首帧组合、卡片快照录制与布局落盘后再起跑，避免进场首帧被详情页初始化吃掉。
             repeat(2) { withFrameNanos { } }
             val expand = entry.expand
@@ -433,7 +501,7 @@ class NavState {
             )
             val enterEasing = if (expand) ExpandInEasing else ExpandEasing
             entry.animating = true
-            entry.belowFrozen = true
+            entry.belowFrozen = !opensInPane
             try {
                 coroutineScope {
                     launch {
@@ -464,15 +532,13 @@ class NavState {
 
     /** 边缘侧滑起手时提前刷新原卡片快照并把卡片对齐到顶/底栏安全区。 */
     fun preparePredictivePop(entry: NavEntry) {
-        if (!entry.expand) {
+        if (!prepareExpandPredictivePop(entry)) return
+        val scope = host
+        if (scope == null) {
             entry.belowFrozen = true
             return
         }
-        entry.origin?.let {
-            it.recording = true
-            it.refreshKey++
-        }
-        host?.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             alignCardBelowBar(entry.origin)
             if (entry.previewing && !entry.exiting) {
                 entry.belowFrozen = true
@@ -482,33 +548,26 @@ class NavState {
 
     /** 边缘侧滑松手取消后恢复页面常规交互态。 */
     fun cancelPredictivePop(entry: NavEntry) {
-        entry.previewing = false
-        entry.followFlingActive = false
-        entry.belowFrozen = false
-        entry.origin?.recording = false
+        resetPredictivePopState(entry, exiting = false)
     }
 
-    /** Closes a page hosted in the right pane. It left the window without covering anything, so
-     * there is no full-page exit to play. */
+    /** Closes a page hosted in the right pane using its slide-out exit animation. */
     fun dismissPane() {
         val entry = paneEntry ?: return
         if (entry.exiting) return
-        entry.exiting = true
-        stack.remove(entry)
-        navigationVersion++
+        pop()
     }
 
     fun pop(initialVelocity: Offset = Offset.Zero) {
         if (stack.count { !it.exiting } <= 1) return
         val entry = stack.lastOrNull { !it.exiting } ?: return
         navigationVersion++
-        // A pane page never covered the list, so it hands the window back at once instead of
-        // shrinking into a card the user can still see.
-        if (entry === paneEntry) {
-            entry.exiting = true
-            stack.remove(entry)
-            return
+        val inPane = entry === paneEntry
+        if (inPane) {
+            // 若右栏正处于换页淡入过程中，立刻清理底下尚未移除的旧详情页，避免退场时透出旧条。
+            stack.removeAll { it !== stack[0] && it !== entry && it.exiting && it.route is Route.Detail }
         }
+        entry.transitionJob?.cancel()
         val wasPreviewing = entry.previewing
         entry.exiting = true
         entry.previewing = false
@@ -522,7 +581,7 @@ class NavState {
             stack.remove(entry)
             return
         }
-        scope.launch {
+        entry.transitionJob = scope.launch {
             // A row that ended up under the bar while the page was open still has to be clear of it
             // before the frame starts shrinking, or the card would come back drawn over the bar.
             alignCardBelowBar(entry.origin)
@@ -543,7 +602,7 @@ class NavState {
                 else -> baseRemaining
             }
             entry.animating = true
-            entry.belowFrozen = true
+            entry.belowFrozen = !inPane
             // 非侧滑跟手起手（例如点击左上角返回按钮）时，先让底层页面唤醒并完成首帧快照与卡片录制，
             // 再启动动画时钟，避免首帧纹理上传吃掉动画开头 30~50ms 导致起手顿挫。
             if (!wasPreviewing) {
@@ -603,7 +662,7 @@ class NavState {
     /** Removes an entry whose progress was already driven to zero by a back gesture. */
     fun completePredictivePop(entry: NavEntry) {
         if (stack.lastOrNull() === entry) {
-            entry.exiting = true
+            resetPredictivePopState(entry, exiting = true)
             stack.remove(entry)
             navigationVersion++
         }
@@ -618,6 +677,28 @@ class NavState {
         stack.remove(entry)
         navigationVersion++
     }
+}
+
+/** 初始化非卡片展开页的侧滑底层冻结；返回 true 表示卡片展开页仍需同步/异步对齐后再冻结。 */
+internal fun prepareExpandPredictivePop(entry: NavEntry): Boolean {
+    if (!entry.expand) {
+        entry.belowFrozen = true
+        return false
+    }
+    entry.origin?.let {
+        it.recording = true
+        it.refreshKey++
+    }
+    return true
+}
+
+/** 统一清理侧滑取消或完结落盘后的预测性返回标志，避免底层路由一直停留在冻结态。 */
+internal fun resetPredictivePopState(entry: NavEntry, exiting: Boolean) {
+    entry.exiting = exiting
+    entry.previewing = false
+    entry.followFlingActive = false
+    entry.belowFrozen = false
+    entry.origin?.recording = false
 }
 
 /**

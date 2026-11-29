@@ -10,8 +10,11 @@ import com.cobo.app.platform.SynchronizedSet
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.formatEpochMillis
 import com.cobo.app.platform.ioDispatcher
+import com.cobo.app.platform.logDebug
+import com.cobo.app.platform.logWarn
 import com.cobo.app.platform.parseUrlHost
 import com.cobo.app.platform.parseWeiboDateMillis
+import com.cobo.app.platform.syncNotificationSchedule
 import com.cobo.app.platform.urlDecode
 import com.cobo.app.platform.urlEncode
 import kotlin.concurrent.Volatile
@@ -24,7 +27,9 @@ import com.cobo.app.App
 import com.cobo.app.data.FollowTag
 import com.cobo.app.data.FollowTags
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -110,6 +115,10 @@ private const val TAG_FEED_CATCHUP_ROUNDS = 3
 
 /** 游标里表示「这个人已经翻到底」的记号。 */
 private const val TAG_CURSOR_END = ""
+
+/** 超九图列表补齐缓存上限与单帖失败冷却时间。 */
+private const val FULL_PICS_CACHE_LIMIT = 200
+private const val FULL_PICS_FAIL_COOLDOWN_MS = 60_000L
 
 /** [uid] 为空或不在 [accounts] 里时返回 [current]，否则返回那个账号的 cookie。 */
 internal fun pickLocalFollowCookie(uid: String, accounts: List<Account>, current: String?): String? {
@@ -357,6 +366,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     var editedVersion by mutableIntStateOf(0)
         private set
 
+    /** 列表接口把超过 9 张的配图截断成前 9 张后，按需从详情补齐的完整图集缓存（>9 张）。 */
+    val resolvedFullPics = mutableStateMapOf<String, List<Pic>>()
+
+    private val fullPicsFlightLock = Mutex()
+    private val fullPicsInFlight = HashMap<String, CompletableDeferred<List<Pic>?>>()
+    private val fullPicsFailedAt = SynchronizedMap<String, Long>()
+    private val fullPicsGate = Semaphore(3)
+
     /** 本次会话内关注/取关过的用户状态覆盖，跨卡片、详情页与个人主页即时同步。 */
     val followStateOverrides = mutableStateMapOf<String, Boolean>()
 
@@ -504,6 +521,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     /** 纯本地模式：没有登录账号，只读浏览，关注全靠本机标记。 */
     val guest: Boolean get() = !hasSession()
 
+    fun currentUidOrNull(): String? = session?.uid?.takeIf { it.isNotBlank() }
+
     fun isFavorited(id: String): Boolean = id.isNotBlank() && localFavoriteIds[id] == true
 
     fun isFavorited(status: Status): Boolean = isFavorited(status.id)
@@ -514,8 +533,45 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         id.takeIf { it.isNotBlank() }?.let { editedStatuses[it] }
             ?: mid.takeIf { it.isNotBlank() }?.let { editedStatuses[it] }
 
+    fun cachedFullPics(statusId: String): List<Pic>? =
+        statusId.takeIf { it.isNotBlank() }?.let { resolvedFullPics[it] }
+
+    private fun putFullPicsOnMain(statusId: String, pics: List<Pic>) {
+        if (statusId.isBlank() || pics.size <= 9) return
+        if (resolvedFullPics.size >= FULL_PICS_CACHE_LIMIT && statusId !in resolvedFullPics) {
+            val eldest = resolvedFullPics.keys.firstOrNull()
+            if (eldest != null) resolvedFullPics.remove(eldest)
+        }
+        resolvedFullPics[statusId] = pics
+        fullPicsFailedAt.remove(statusId)
+    }
+
+    private suspend fun recordFullPics(status: Status?) {
+        if (status == null) return
+        val updates = ArrayList<Pair<String, List<Pic>>>(2)
+        if (status.id.isNotBlank() && status.pics.size > 9) {
+            updates.add(status.id to status.pics)
+        }
+        val rt = status.retweeted
+        if (rt != null && rt.id.isNotBlank() && rt.pics.size > 9) {
+            updates.add(rt.id to rt.pics)
+        }
+        if (updates.isEmpty()) return
+        withContext(Dispatchers.Main.immediate) {
+            updates.forEach { (id, pics) -> putFullPicsOnMain(id, pics) }
+        }
+    }
+
     private fun recordEditedStatus(updated: Status) {
-        if (updated.id.isNotBlank()) editedStatuses[updated.id] = updated
+        if (updated.id.isNotBlank()) {
+            editedStatuses[updated.id] = updated
+            if (updated.pics.size > 9) {
+                putFullPicsOnMain(updated.id, updated.pics)
+            } else {
+                resolvedFullPics.remove(updated.id)
+            }
+            fullPicsFailedAt.remove(updated.id)
+        }
         if (updated.mid.isNotBlank()) editedStatuses[updated.mid] = updated
         StatusMemory.remember(updated)
         editedVersion++
@@ -668,6 +724,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         App.settings.applyLocalMode(false)
         store.saveSession(cookie, uid)
         session = store.session()
+        App.notifySessionChanged()
     }
 
     /** 切换到已保存账号：客户端登录保留 gsid 以支持无感续签，网页登录保留 cookie 会话。 */
@@ -687,6 +744,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             store.saveSession(account.cookie, account.uid)
         }
         session = store.session()
+        App.notifySessionChanged()
     }
 
     fun logout() {
@@ -694,6 +752,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         ClientLogin.resetValidator()
         store.clearSession()
         session = null
+        syncNotificationSchedule(
+            enabled = App.settings.backgroundNotifications,
+            screenOnEnabled = App.settings.notifyOnScreenOn,
+            keepAliveEnabled = false,
+        )
+        App.notifySessionChanged()
     }
 
     /**
@@ -743,6 +807,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         superTopicFollowVersion++
         cloudFavoriteOverrides.clear()
         cloudFavoritesVersion++
+        resolvedFullPics.clear()
+        fullPicsFailedAt.clear()
     }
 
     private suspend fun configFor(cookie: String, force: Boolean = false): Config {
@@ -791,6 +857,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             cookie = cookie,
         )
         store.saveAccount(account)
+        withContext(Dispatchers.Main.immediate) { App.notifySessionChanged() }
         return account
     }
 
@@ -989,6 +1056,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             gsidAt = now,
         )
         store.saveAccount(account)
+        withContext(Dispatchers.Main.immediate) { App.notifySessionChanged() }
         return account
     }
 
@@ -2122,7 +2190,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 null
             }
         }
-        return parsed?.let { enrichDowngradedMultiVideoStatus(it) }
+        val result = parsed?.let { enrichDowngradedMultiVideoStatus(it) }
+        recordFullPics(result)
+        return result
     }
 
     private fun needsMultiVideoEnrichment(status: Status): Boolean {
@@ -2164,6 +2234,97 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (needsMultiVideoEnrichment(st)) async { enrichDowngradedMultiVideoStatus(st) }
                 else async { st }
             }.awaitAll()
+        }
+    }
+
+    /**
+     * 列表接口对超过 9 张图的微博常只返前 9 张，`pic_num` 才带真实总数；
+     * 按需拉取单条详情补齐第 10~18 张配图并写入 [resolvedFullPics]，供外层卡片与看图页立即使用。
+     */
+    suspend fun resolveFullPics(statusId: String, expectedCount: Int): List<Pic>? {
+        if (statusId.isBlank() || expectedCount <= 9) return null
+        val cached = withContext(Dispatchers.Main.immediate) { resolvedFullPics[statusId] }
+        if (cached != null && cached.size > 9) return cached
+        val failedAt = fullPicsFailedAt[statusId] ?: 0L
+        if (failedAt > 0L && currentTimeMillis() - failedAt < FULL_PICS_FAIL_COOLDOWN_MS) return null
+
+        var created: CompletableDeferred<List<Pic>?>? = null
+        val deferred = fullPicsFlightLock.withLock {
+            fullPicsInFlight[statusId] ?: CompletableDeferred<List<Pic>?>().also {
+                fullPicsInFlight[statusId] = it
+                created = it
+            }
+        }
+        val mine = created ?: return deferred.await()
+
+        var outcome: List<Pic>? = null
+        try {
+            val fetched = fullPicsGate.withPermit {
+                var pics = emptyList<Pic>()
+                if (isClientChannel()) {
+                    pics = try {
+                        val root = containerGet("statuses/show", mapOf("id" to statusId, "isGetLongText" to "1"))
+                        Status.from(root)?.pics.orEmpty()
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        emptyList()
+                    }
+                }
+                if (pics.size <= 9 && (!isClientChannel() || !cookie().isNullOrBlank())) {
+                    pics = try {
+                        val mobileRoot = get(
+                            Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to statusId)),
+                            cookie(),
+                            force = false,
+                        )
+                        Status.from(mobileRoot.optJSONObject("data"))?.pics.orEmpty()
+                            .takeIf { it.size > pics.size } ?: pics
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        pics
+                    }
+                }
+                if (pics.size <= 9) {
+                    pics = try {
+                        val authCookie = desktopCookieOrNull() ?: visitorFor(null)
+                        val desktopRoot = Api.getDesktop(
+                            Api.url("https://weibo.com/ajax/statuses/show", mapOf("id" to statusId)),
+                            authCookie,
+                        )
+                        Status.from(desktopRoot)?.pics.orEmpty()
+                            .takeIf { it.size > pics.size } ?: pics
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        pics
+                    }
+                }
+                pics
+            }
+            if (fetched.size > 9) {
+                withContext(Dispatchers.Main.immediate) {
+                    putFullPicsOnMain(statusId, fetched)
+                }
+                outcome = fetched
+            } else {
+                fullPicsFailedAt[statusId] = currentTimeMillis()
+            }
+            return outcome
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            fullPicsFailedAt[statusId] = currentTimeMillis()
+            return null
+        } finally {
+            if (!mine.isCompleted) {
+                mine.complete(outcome)
+            }
+            withContext(NonCancellable) {
+                fullPicsFlightLock.withLock {
+                    if (fullPicsInFlight[statusId] === mine) {
+                        fullPicsInFlight.remove(statusId)
+                    }
+                }
+            }
         }
     }
 
@@ -3095,7 +3256,26 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             form["mid"] = mid.ifBlank { id }
             form["content"] = effectiveText
             if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
-            postOk("https://m.weibo.cn/api/comments/create", form)
+            try {
+                postOk("https://m.weibo.cn/api/comments/create", form)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
+                    throw e
+                }
+                val root = desktopPost(
+                    "/ajax/comments/create",
+                    form = mapOf(
+                        "id" to id,
+                        "comment" to effectiveText,
+                        "is_repost" to "0",
+                        "is_comment" to "0",
+                    ),
+                )
+                if (root.optInt("ok", 0) != 1) {
+                    throw ApiException(root.str("msg").ifBlank { root.str("message", "评论失败") })
+                }
+                true
+            }
         }
         App.cache.clear()
         return ok
@@ -3965,6 +4145,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     )
 
     suspend fun notifications(tab: NotificationTab, maxId: String? = null): NotificationPage {
+        if (tab == NotificationTab.DirectMessage) return NotificationPage(emptyList())
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
         if (isClientChannel()) {
             val path = when (tab) {
@@ -3973,6 +4154,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 NotificationTab.Comment -> "comments/to_me"
                 NotificationTab.SentComment -> "comments/by_me"
                 NotificationTab.Like -> "like/to_me"
+                NotificationTab.DirectMessage -> return NotificationPage(emptyList())
             }
             val params = LinkedHashMap<String, String?>()
             params["count"] = "20"
@@ -3998,6 +4180,80 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 throw e
             }
         }
+    }
+
+    suspend fun unreadCount(): UnreadState {
+        if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
+        if (isClientChannel()) {
+            val params = linkedMapOf<String, String?>(
+                "with_comment_attitude" to "1",
+                "with_common_cmt" to "1",
+            )
+            val root = containerGet("remind/unread_count", params)
+            val parsed = parseUnreadState(root)
+            val p = root.optJSONObject("data") ?: root
+            logDebug(
+                "CoboUnread",
+                "unreadCount[client] all_cmt=${p.opt("all_cmt")} common_cmt=${p.opt("common_cmt")} " +
+                    "cmt=${p.opt("cmt")} mention_status=${p.opt("mention_status")} mention_cmt=${p.opt("mention_cmt")} " +
+                    "attitude=${p.opt("attitude")} dm_single=${p.opt("dm_single")} dm=${p.opt("dm")} " +
+                    "follower=${p.opt("follower")} msgbox=${p.opt("msgbox")} status_home=${p.opt("status_home")} -> parsed=$parsed",
+            )
+            return parsed
+        }
+        val uid = currentUidOrNull().orEmpty()
+        val url = Api.url(
+            "https://rm.api.weibo.com/2/remind/unread_count.json",
+            linkedMapOf(
+                "source" to WEBIM_SOURCE,
+                "uid" to uid.ifBlank { null },
+                "with_common_cmt" to "1",
+                "with_comment_attitude" to "1",
+            ),
+        )
+        val root = try {
+            Api.getDesktop(url, desktopCookieOrNull())
+        } catch (e: ApiException) {
+            if (isClientLogin() && e.errno == "-100" && refreshClientSession(force = true)) {
+                Api.getDesktop(url, desktopCookieOrNull())
+            } else {
+                throw e
+            }
+        } catch (e: ApiHttpException) {
+            if (isClientLogin() && (e.code == 403 || e.code == 418 || e.code == 432) && refreshClientSession(force = true)) {
+                Api.getDesktop(url, desktopCookieOrNull())
+            } else {
+                throw e
+            }
+        }
+        if (root.has("ok") && root.optInt("ok", 1) != 1) {
+            throw ApiException(root.str("msg").ifBlank { "获取未读数失败" })
+        }
+        if (root.has("error_code") && root.optInt("error_code", 0) != 0) {
+            throw ApiException(root.str("error").ifBlank { "获取未读数失败" }, root.str("error_code"))
+        }
+        val parsed = parseUnreadState(root)
+        val p = root.optJSONObject("data") ?: root
+        logDebug(
+            "CoboUnread",
+            "unreadCount[web] all_cmt=${p.opt("all_cmt")} common_cmt=${p.opt("common_cmt")} " +
+                "cmt=${p.opt("cmt")} mention_status=${p.opt("mention_status")} mention_cmt=${p.opt("mention_cmt")} " +
+                "attitude=${p.opt("attitude")} dm_single=${p.opt("dm_single")} dm=${p.opt("dm")} " +
+                "follower=${p.opt("follower")} msgbox=${p.opt("msgbox")} status_home=${p.opt("status_home")} -> parsed=$parsed",
+        )
+        return parsed
+    }
+
+    suspend fun clearUnread(type: String): Boolean {
+        if (!hasSession() || type.isBlank()) return false
+        if (isClientChannel()) {
+            containerPost(
+                path = "remind/set_count",
+                form = mapOf("type" to type, "value" to "0"),
+            )
+            return true
+        }
+        return false
     }
 
     suspend fun profileFor(cookie: String?, uid: String, force: Boolean = false): User? {
@@ -4652,7 +4908,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val desktop = runCatching { desktopUserStatuses(uid, sinceId) }.getOrNull()
             if (desktop != null) return filterUserStatusesPage(uid, desktop)
         }
-        return filterUserStatusesPage(uid, container("107603$uid", sinceId, force = force))
+        val mobilePage = try {
+            container("107603$uid", sinceId, force = force)
+        } catch (e: Throwable) {
+            if (e is CancellationException || !hasDesktopCookie()) throw e
+            runCatching { desktopUserStatuses(uid, sinceId) }.getOrNull() ?: throw e
+        }
+        return filterUserStatusesPage(uid, mobilePage)
     }
 
     private suspend fun desktopUserStatuses(uid: String, cursor: String?): FeedPage? {

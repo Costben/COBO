@@ -9,6 +9,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +47,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -53,8 +56,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.compose.asPainter
 import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.cobo.app.data.Membership
 import com.cobo.app.data.VerifiedKind
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
@@ -97,6 +105,54 @@ internal fun canonicalAvatarCacheKey(url: String): String {
     return "avatar:$withoutFragment"
 }
 
+/**
+ * 提取新浪头像末尾文件名作为同一用户的跨清晰度关联键，例如把列表页 `crop...180/006abc.jpg` 与
+ * 详情页升级后的 `avatar_hd` 关联到同一视觉实体，切换分辨率期间继续沿用已加载位图避免闪灰。
+ */
+internal fun canonicalAvatarMediaId(url: String): String? {
+    val trimmed = url.trim()
+    if (trimmed.isEmpty()) return null
+    val withoutFragment = trimmed.substringBefore('#')
+    val schemeEnd = withoutFragment.indexOf("://")
+    if (schemeEnd <= 0) return null
+    val afterScheme = withoutFragment.substring(schemeEnd + 3)
+    val pathStart = afterScheme.indexOf('/')
+    if (pathStart <= 0) return null
+    val host = afterScheme.substring(0, pathStart).lowercase()
+    if (!SinaAvatarHostRegex.matches(host)) return null
+    val pathOnly = afterScheme.substring(pathStart).substringBefore('?')
+    val fileName = pathOnly.substringAfterLast('/').trim()
+    if (fileName.isEmpty() || !fileName.contains('.')) return null
+    if (fileName.startsWith("default_avatar_", ignoreCase = true)) return null
+    return fileName
+}
+
+internal object AvatarMemoryKeyCache {
+    private const val MaxEntries = 256
+    private val entries = LinkedHashMap<String, MemoryCache.Key>()
+
+    fun get(cacheKey: String): MemoryCache.Key? {
+        val hit = entries.remove(cacheKey) ?: return null
+        entries[cacheKey] = hit
+        return hit
+    }
+
+    fun put(cacheKey: String, key: MemoryCache.Key) {
+        entries.remove(cacheKey)
+        entries[cacheKey] = key
+        while (entries.size > MaxEntries) {
+            val oldest = entries.keys.firstOrNull() ?: break
+            entries.remove(oldest)
+        }
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+}
+
+private const val AvatarDecodeSizePx = 256
+
 @Composable
 fun Avatar(
     url: String?,
@@ -105,16 +161,82 @@ fun Avatar(
     verifiedKind: VerifiedKind = VerifiedKind.None,
 ) {
     val scheme = COUITheme.colorScheme
-    
+    val platformContext = LocalPlatformContext.current
     val cacheKey = remember(url) { url?.takeIf { it.isNotBlank() }?.let(::canonicalAvatarCacheKey) }
-    var lastCacheKey by remember { mutableStateOf<MemoryCache.Key?>(null) }
-    val request = remember(url, cacheKey, lastCacheKey) {
-        if (url.isNullOrBlank()) {
-            null
-        } else {
-            url
+    val mediaId = remember(url) { url?.takeIf { it.isNotBlank() }?.let(::canonicalAvatarMediaId) }
+
+    var lastLoadedCacheKey by remember { mutableStateOf<String?>(null) }
+    var lastLoadedMediaId by remember { mutableStateOf<String?>(null) }
+    var lastMemoryCacheKey by remember { mutableStateOf<MemoryCache.Key?>(null) }
+    var lastPainter by remember { mutableStateOf<Painter?>(null) }
+    var loadedUrlForCacheKey by remember { mutableStateOf<String?>(null) }
+
+    SideEffect {
+        if (url.isNullOrBlank() && (lastLoadedCacheKey != null || lastPainter != null)) {
+            lastLoadedCacheKey = null
+            lastLoadedMediaId = null
+            lastMemoryCacheKey = null
+            lastPainter = null
+            loadedUrlForCacheKey = null
         }
     }
+
+    val effectiveUrl = when {
+        url.isNullOrBlank() -> null
+        cacheKey != null && cacheKey == lastLoadedCacheKey && loadedUrlForCacheKey != null -> loadedUrlForCacheKey
+        else -> url
+    }
+
+    // 展开详情页进场第 2 帧即会被 ExitSnapshotHost 冻结为静态纹理；同步先从内存缓存取 Painter
+    // 并在首帧直接绘制，保证信息流已加载过的头像在详情页第 0 帧即就位，不出现短暂灰圈闪烁。
+    val syncCachedPainter = remember(cacheKey, mediaId, platformContext) {
+        if (cacheKey == null) {
+            null
+        } else {
+            val memoryCache = SingletonImageLoader.get(platformContext).memoryCache
+            val candidateKeys = buildList {
+                AvatarMemoryKeyCache.get(cacheKey)?.let(::add)
+                add(MemoryCache.Key(cacheKey))
+                mediaId?.let { AvatarMemoryKeyCache.get("media:$it") }?.let(::add)
+            }
+            candidateKeys.firstNotNullOfOrNull { key ->
+                memoryCache?.get(key)?.image?.asPainter(platformContext)
+            }
+        }
+    }
+
+    val request = remember(effectiveUrl, cacheKey, platformContext) {
+        if (effectiveUrl.isNullOrBlank()) {
+            null
+        } else {
+            val placeholderKey = if (cacheKey == null) {
+                null
+            } else {
+                AvatarMemoryKeyCache.get(cacheKey)
+                    ?: (if (mediaId != null && mediaId == lastLoadedMediaId) lastMemoryCacheKey else null)
+                    ?: mediaId?.let { AvatarMemoryKeyCache.get("media:$it") }
+                    ?: MemoryCache.Key(cacheKey)
+            }
+            ImageRequest.Builder(platformContext)
+                .data(effectiveUrl)
+                .size(AvatarDecodeSizePx, AvatarDecodeSizePx)
+                .precision(Precision.INEXACT)
+                .apply {
+                    if (cacheKey != null) {
+                        memoryCacheKey(cacheKey)
+                        diskCacheKey(cacheKey)
+                    }
+                    placeholderKey?.let { placeholderMemoryCacheKey(it) }
+                }
+                .build()
+        }
+    }
+
+    var asyncLoaded by remember(request) { mutableStateOf(false) }
+    val isSameAvatarAsLast = cacheKey != null &&
+        (cacheKey == lastLoadedCacheKey || (mediaId != null && mediaId == lastLoadedMediaId))
+    val displayFallbackPainter: Painter? = syncCachedPainter ?: if (isSameAvatarAsLast) lastPainter else null
+
     Box(modifier = modifier.size(size)) {
         Box(
             modifier = Modifier
@@ -122,12 +244,36 @@ fun Avatar(
                 .clip(CircleShape)
                 .background(scheme.surfaceContainerHigh),
         ) {
+            if (displayFallbackPainter != null && !asyncLoaded) {
+                Image(
+                    painter = displayFallbackPainter,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
             if (request != null) {
                 AsyncImage(
                     model = request,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    onSuccess = { lastCacheKey = it.result.memoryCacheKey },
+                    onSuccess = { state ->
+                        val memoryKey = state.result.memoryCacheKey
+                        if (memoryKey != null) {
+                            lastMemoryCacheKey = memoryKey
+                            if (cacheKey != null) {
+                                AvatarMemoryKeyCache.put(cacheKey, memoryKey)
+                            }
+                            if (mediaId != null) {
+                                AvatarMemoryKeyCache.put("media:$mediaId", memoryKey)
+                            }
+                        }
+                        lastPainter = state.painter
+                        lastLoadedCacheKey = cacheKey
+                        lastLoadedMediaId = mediaId
+                        loadedUrlForCacheKey = effectiveUrl
+                        asyncLoaded = true
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }

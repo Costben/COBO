@@ -31,10 +31,14 @@ data class SettingsBackup(
     val predictiveBackCardFling: Boolean? = null,
     val predictiveBackImageFling: Boolean? = null,
     val predictiveBackBlur: Boolean? = null,
+    val predictiveBackScrim: Boolean? = null,
+    val predictiveBackBackdropStyleKey: String? = null,
     val autoHideFloatingBars: Boolean? = null,
     val feedTabTapToTopAndReturn: Boolean? = null,
     val bottomLeftActionKey: String? = null,
     val bottomBarOrderKeys: List<String>? = null,
+    val alwaysShowBottomEndBall: Boolean? = null,
+    val profileBottomLeftSearch: Boolean? = null,
     val feedLeftTabKey: String? = null,
     val feedCenterTabKey: String? = null,
     val feedRightTabKey: String? = null,
@@ -51,6 +55,16 @@ data class SettingsBackup(
     val showVerifiedBadge: Boolean? = null,
     val confirmLike: Boolean? = null,
     val inAppBrowser: Boolean? = null,
+    val messagesShowNotifications: Boolean? = null,
+    val foregroundUnreadPolling: Boolean? = null,
+    val unreadForegroundIntervalSec: Int? = null,
+    val backgroundNotifications: Boolean? = null,
+    val notifyOnScreenOn: Boolean? = null,
+    val backgroundKeepAlive: Boolean? = null,
+    val notifyComment: Boolean? = null,
+    val notifyMention: Boolean? = null,
+    val notifyLike: Boolean? = null,
+    val notifyDm: Boolean? = null,
     val quickSwitchAccount: Boolean? = null,
     val profileTabAvatar: Boolean? = null,
     val profileShowStatuses: Boolean? = null,
@@ -431,12 +445,16 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.predictiveBackCardFling?.let { put("predictiveBackCardFling", it) }
     s.predictiveBackImageFling?.let { put("predictiveBackImageFling", it) }
     s.predictiveBackBlur?.let { put("predictiveBackBlur", it) }
+    s.predictiveBackScrim?.let { put("predictiveBackScrim", it) }
+    s.predictiveBackBackdropStyleKey?.let { put("predictiveBackBackdropStyleKey", it) }
     s.autoHideFloatingBars?.let { put("autoHideFloatingBars", it) }
     s.feedTabTapToTopAndReturn?.let { put("feedTabTapToTopAndReturn", it) }
     s.bottomLeftActionKey?.let { put("bottomLeftActionKey", it) }
     s.bottomBarOrderKeys?.let { keys ->
         put("bottomBarOrderKeys", JSONArray().apply { keys.forEach { put(it) } })
     }
+    s.alwaysShowBottomEndBall?.let { put("alwaysShowBottomEndBall", it) }
+    s.profileBottomLeftSearch?.let { put("profileBottomLeftSearch", it) }
     s.feedLeftTabKey?.let { put("feedLeftTabKey", it) }
     s.feedCenterTabKey?.let { put("feedCenterTabKey", it) }
     s.feedRightTabKey?.let { put("feedRightTabKey", it) }
@@ -457,6 +475,16 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.showVerifiedBadge?.let { put("showVerifiedBadge", it) }
     s.confirmLike?.let { put("confirmLike", it) }
     s.inAppBrowser?.let { put("inAppBrowser", it) }
+    s.messagesShowNotifications?.let { put("messagesShowNotifications", it) }
+    s.foregroundUnreadPolling?.let { put("foregroundUnreadPolling", it) }
+    s.unreadForegroundIntervalSec?.let { put("unreadForegroundIntervalSec", it) }
+    s.backgroundNotifications?.let { put("backgroundNotifications", it) }
+    s.notifyOnScreenOn?.let { put("notifyOnScreenOn", it) }
+    s.backgroundKeepAlive?.let { put("backgroundKeepAlive", it) }
+    s.notifyComment?.let { put("notifyComment", it) }
+    s.notifyMention?.let { put("notifyMention", it) }
+    s.notifyLike?.let { put("notifyLike", it) }
+    s.notifyDm?.let { put("notifyDm", it) }
     s.quickSwitchAccount?.let { put("quickSwitchAccount", it) }
     s.profileTabAvatar?.let { put("profileTabAvatar", it) }
     s.profileShowStatuses?.let { put("profileShowStatuses", it) }
@@ -535,10 +563,14 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         predictiveBackCardFling = optBoolOrNull("predictiveBackCardFling"),
         predictiveBackImageFling = optBoolOrNull("predictiveBackImageFling"),
         predictiveBackBlur = optBoolOrNull("predictiveBackBlur"),
+        predictiveBackScrim = optBoolOrNull("predictiveBackScrim"),
+        predictiveBackBackdropStyleKey = optStrOrNull("predictiveBackBackdropStyleKey"),
         autoHideFloatingBars = optBoolOrNull("autoHideFloatingBars"),
         feedTabTapToTopAndReturn = optBoolOrNull("feedTabTapToTopAndReturn"),
         bottomLeftActionKey = optStrOrNull("bottomLeftActionKey"),
         bottomBarOrderKeys = bottomBarOrderKeys,
+        alwaysShowBottomEndBall = optBoolOrNull("alwaysShowBottomEndBall"),
+        profileBottomLeftSearch = optBoolOrNull("profileBottomLeftSearch"),
         feedLeftTabKey = optStrOrNull("feedLeftTabKey"),
         feedCenterTabKey = optStrOrNull("feedCenterTabKey"),
         feedRightTabKey = optStrOrNull("feedRightTabKey"),
@@ -555,6 +587,16 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         showVerifiedBadge = optBoolOrNull("showVerifiedBadge"),
         confirmLike = optBoolOrNull("confirmLike"),
         inAppBrowser = optBoolOrNull("inAppBrowser"),
+        messagesShowNotifications = optBoolOrNull("messagesShowNotifications"),
+        foregroundUnreadPolling = optBoolOrNull("foregroundUnreadPolling"),
+        unreadForegroundIntervalSec = optIntOrNull("unreadForegroundIntervalSec"),
+        backgroundNotifications = optBoolOrNull("backgroundNotifications"),
+        notifyOnScreenOn = optBoolOrNull("notifyOnScreenOn"),
+        backgroundKeepAlive = optBoolOrNull("backgroundKeepAlive"),
+        notifyComment = optBoolOrNull("notifyComment"),
+        notifyMention = optBoolOrNull("notifyMention"),
+        notifyLike = optBoolOrNull("notifyLike"),
+        notifyDm = optBoolOrNull("notifyDm"),
         quickSwitchAccount = optBoolOrNull("quickSwitchAccount"),
         profileTabAvatar = optBoolOrNull("profileTabAvatar"),
         profileShowStatuses = optBoolOrNull("profileShowStatuses"),

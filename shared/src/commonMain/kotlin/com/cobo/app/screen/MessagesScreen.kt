@@ -53,6 +53,7 @@ import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.navBottomPadding
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.Text
@@ -113,20 +114,51 @@ fun MessagesScreen(
     topInset: Dp,
     state: MessagesTabState = remember { MessagesTabState() },
 ) {
+    MessagesListContent(
+        nav = nav,
+        topInset = topInset,
+        state = state,
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+/**
+ * 私信会话列表内容，供独立消息页和嵌入通知页的「私信」标签复用。
+ */
+@Composable
+fun MessagesListContent(
+    nav: NavState,
+    topInset: Dp,
+    state: MessagesTabState = remember { MessagesTabState() },
+    modifier: Modifier = Modifier,
+    listTopPadding: Dp = topInset + 14.dp,
+    bottomPadding: Dp = 96.dp + navBottomPadding(),
+    pullState: FullPagePullToRefreshState = rememberFullPagePullToRefreshState(),
+    collectTopEvents: Boolean = true,
+    bindScrollToTop: Boolean = true,
+) {
     val scope = rememberCoroutineScope()
     val items = state.items
     val listState = state.listState
-    BindScrollToTop(listState)
-    val pullState = rememberFullPagePullToRefreshState()
+    BindScrollToTop(listState, enabled = bindScrollToTop)
 
-    // 首次进入消息页静默取最新数据：只换内容，不播放下拉动画；切回时保留已读位置。
+    // 首次进入或未读私信数增长后切回消息页时，静默取最新数据；看完列表后同步清掉私信未读数。
     LaunchedEffect(state) {
-        if (!state.loaded) state.load(true, force = true)
+        if (!state.loaded || (App.isUnreadReady() && App.unread.state.dmSingle > 0 && !state.loading)) {
+            state.load(true, force = true)
+        }
+    }
+    LaunchedEffect(state.loaded, state.loading, state.error) {
+        if (state.loaded && !state.loading && state.error == null && App.isUnreadReady()) {
+            App.unread.markDmReadIfNeeded()
+        }
     }
     // 底栏刷新键属于用户主动触发，才播放与下拉一致的气泡动画。
-    LaunchedEffect(state) {
-        App.messagesTopEvents.collect {
-            pullState.startRefresh { scope.launch { state.load(true, force = true, showRefresh = true) } }
+    LaunchedEffect(state, collectTopEvents) {
+        if (collectTopEvents) {
+            App.messagesTopEvents.collect {
+                pullState.startRefresh { scope.launch { state.load(true, force = true, showRefresh = true) } }
+            }
         }
     }
     LaunchedEffect(listState, items.size) {
@@ -139,7 +171,7 @@ fun MessagesScreen(
     FullPagePullToRefresh(
         isRefreshing = state.refreshing,
         onRefresh = { scope.launch { state.load(true, force = true, showRefresh = true) } },
-        modifier = Modifier.fillMaxSize(),
+        modifier = modifier,
         state = pullState,
         contentPadding = PaddingValues(top = topInset),
         colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
@@ -150,8 +182,8 @@ fun MessagesScreen(
             state = listState,
             modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
             contentPadding = PaddingValues(
-                top = topInset + 14.dp,
-                bottom = 96.dp + navBottomPadding(),
+                top = listTopPadding,
+                bottom = bottomPadding,
             ),
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {

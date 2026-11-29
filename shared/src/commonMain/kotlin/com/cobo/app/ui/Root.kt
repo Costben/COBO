@@ -3,7 +3,7 @@ package com.cobo.app.ui
 import com.cobo.app.platform.BackDispatcher
 import com.cobo.app.platform.LocalBackDispatcher
 import com.cobo.app.platform.LocalBackRouteIsTop
-import com.cobo.app.platform.platformScreenSizePx
+import com.cobo.app.platform.parseUrlQueryParam
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -14,13 +14,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -55,6 +53,7 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.semantics
@@ -68,11 +67,13 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.cobo.app.App
 import com.cobo.app.data.DetectedWeiboLink
+import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
 import com.cobo.app.data.ShareAction
 import com.cobo.app.data.Updater
 import com.cobo.app.data.decideShareAction
 import com.cobo.app.data.normalizeWeiboMediaUrl
+import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.superTopicId
 import com.cobo.app.screen.AboutScreen
 import com.cobo.app.screen.AccountsScreen
@@ -130,15 +131,20 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.COUIPopupUtils.Companion.COUIPopupHost
 import io.github.suqi8.coui.kmp.utils.PredictiveBackDragTracker
 import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
-import io.github.suqi8.coui.kmp.utils.applyPredictiveBackBlur
-import io.github.suqi8.coui.kmp.utils.calculatePredictiveBackBlurRadiusPx
-import io.github.suqi8.coui.kmp.utils.isPredictiveBackBlurSupported
+import io.github.suqi8.coui.kmp.utils.CardExpandTransitionDefaults
+import io.github.suqi8.coui.kmp.utils.cardExpandBackdrop
+import io.github.suqi8.coui.kmp.utils.predictiveBackBackgroundScrim
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * How far a back gesture must pull before the page sits back on its card. A release from there
@@ -166,11 +172,6 @@ fun CoboRoot(
     val scope = rememberCoroutineScope()
     SideEffect { nav.attach(scope) }
 
-    // A wide window reads the next page beside the list instead of over it. The host owns the
-    // window measurements, so it tells the navigator once per configuration change.
-    val wide = (platformScreenSizePx().first / LocalDensity.current.density) >= WideLayoutMinWidthDp
-    SideEffect { nav.wide = wide }
-
     // The pane belongs to the tab it was opened from: switching tabs closes it, so the left list
     // and the right page never show two different sections.
     var lastMainTab by remember { mutableIntStateOf(nav.mainTab) }
@@ -188,6 +189,40 @@ fun CoboRoot(
     LaunchedEffect(Unit) {
         if (!App.settings.autoCheckUpdate) return@LaunchedEffect
         App.checkUpdate(manual = false)
+    }
+
+    // 前台停留期间按设置周期同步一次未读数，供底栏/通知页/「我」页红点与角标实时刷新。
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var appForeground by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> appForeground = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> appForeground = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val unreadPollingEnabled = App.settings.foregroundUnreadPolling
+    val unreadIntervalSec = App.settings.unreadForegroundIntervalSec
+    val unreadSessionVersion = App.sessionVersion
+    val unreadSessionUid = if (App.isRepoReady()) App.repo.currentUidOrNull() else null
+    LaunchedEffect(appForeground, unreadPollingEnabled, unreadIntervalSec, unreadSessionUid, unreadSessionVersion) {
+        if (!appForeground || !unreadPollingEnabled || unreadSessionUid.isNullOrBlank()) {
+            return@LaunchedEffect
+        }
+        delay(500L)
+        while (true) {
+            if (App.isUnreadReady()) {
+                // 未读接口必须绕过短期缓存，否则进入应用时拿到的首次数值会一直被复用。
+                App.unread.refresh(force = true)
+            }
+            delay(unreadIntervalSec.coerceAtLeast(15) * 1000L)
+        }
     }
 
     // The search field keeps focus after its result opens a page, and the IME's candidate bar
@@ -281,7 +316,35 @@ fun CoboRoot(
             }
             // 「评论配图」是 weibo.cn/sinaurl?u=<图片直链>，流体云深链会包一层 sinaweibo://browser?url=<真实地址>，
             // 或 m.weibo.cn/feature/openapp?scheme=...，先统一拆出真实地址再决定去哪。
-            dispatchResolved(unwrapWeiboLink(raw), allowShortLink = true)
+            when {
+                raw.startsWith("cobo://messages", ignoreCase = true) -> {
+                    nav.reset(Route.Main)
+                    nav.setTab(1)
+                    if (App.settings.messagesShowNotifications) {
+                        App.requestMessagesNotificationTab(NotificationTab.DirectMessage)
+                    }
+                }
+                raw.startsWith("cobo://notifications", ignoreCase = true) -> {
+                    val tabName = parseUrlQueryParam(raw, "tab")
+                    val targetTab = NotificationTab.entries.firstOrNull {
+                        it.name.equals(tabName, ignoreCase = true)
+                    } ?: NotificationTab.AtWeibo
+                    if (App.settings.messagesShowNotifications) {
+                        nav.reset(Route.Main)
+                        nav.setTab(1)
+                        App.requestMessagesNotificationTab(targetTab)
+                    } else if (targetTab == NotificationTab.DirectMessage) {
+                        nav.reset(Route.Main)
+                        nav.setTab(1)
+                    } else {
+                        if (current is Route.Notifications) {
+                            nav.popImmediate()
+                        }
+                        nav.push(Route.Notifications(targetTab))
+                    }
+                }
+                else -> dispatchResolved(unwrapWeiboLink(raw), allowShortLink = true)
+            }
             Unit
         }
     }
@@ -385,6 +448,10 @@ fun CoboRoot(
             ) {
             val widthPx = constraints.maxWidth.toFloat()
             val windowWidth = maxWidth
+            val wide = windowWidth >= WideLayoutMinWidthDp.dp
+            SideEffect {
+                if (nav.wide != wide) nav.wide = wide
+            }
             val screenCorner = rememberScreenCornerRadius()
             val cornerShape = remember(screenCorner) { SquircleShape(screenCorner) }
             val pageSurface = pageContainerColor()
@@ -415,17 +482,23 @@ fun CoboRoot(
             ) {
                 Box(Modifier.fillMaxSize().background(pageSurface))
                 val paneEntry = nav.paneEntry
+                val inPane = paneEntry != null
                 // A pane entry is still drawn by the same RouteLayer, only inside a narrower box,
                 // so the list keeps its composition and scroll position when the pane opens.
                 val listPaneWidth = windowWidth * (ListPaneWeight / (ListPaneWeight + DetailPaneWeight))
                 val detailPaneWidth = windowWidth - listPaneWidth
+                val listPaneWidthPx = with(LocalDensity.current) { listPaneWidth.toPx() }
+                val paneFraction: () -> Float = {
+                    paneEntry?.progress?.value?.coerceIn(0f, 1f) ?: 0f
+                }
                 nav.stack.forEachIndexed { index, entry ->
                     key(entry.id) {
-                        val inPane = paneEntry != null
-                        val isPane = entry === paneEntry
+                        val isMainInPane = inPane && index == 0
+                        val isDetailInPane = inPane && index > 0
+                        val isActivePane = entry === paneEntry
                         val lastIndex = when {
                             !inPane -> nav.stack.lastIndex
-                            isPane -> 1
+                            isDetailInPane -> index
                             else -> 0
                         }
                         Box(
@@ -433,21 +506,46 @@ fun CoboRoot(
                                 .then(
                                     when {
                                         !inPane -> Modifier.fillMaxSize()
-                                        index == 0 -> Modifier
+                                        isMainInPane -> Modifier
                                             .align(Alignment.CenterStart)
-                                            .width(listPaneWidth)
                                             .fillMaxHeight()
+                                            .layout { measurable, constraints ->
+                                                val f = paneFraction()
+                                                val targetW = lerp(
+                                                    constraints.maxWidth.toFloat(),
+                                                    listPaneWidthPx,
+                                                    f,
+                                                ).roundToInt().coerceIn(0, constraints.maxWidth)
+                                                val placeable = measurable.measure(
+                                                    constraints.copy(minWidth = targetW, maxWidth = targetW),
+                                                )
+                                                layout(placeable.width, placeable.height) {
+                                                    placeable.placeRelative(0, 0)
+                                                }
+                                            }
                                         else -> Modifier
-                                            .align(Alignment.CenterEnd)
+                                            .align(Alignment.CenterStart)
                                             .width(detailPaneWidth)
                                             .fillMaxHeight()
+                                            .graphicsLayer {
+                                                val f = paneFraction()
+                                                translationX = lerp(widthPx, listPaneWidthPx, f)
+                                                alpha = entry.fade.value.coerceIn(0f, 1f)
+                                            }
                                     }
                                 )
-                                .zIndex(if (index == nav.stack.lastIndex) 2f else 1f)
+                                .zIndex(
+                                    when {
+                                        !inPane -> if (index == nav.stack.lastIndex) 2f else 1f
+                                        isActivePane -> 2f
+                                        isDetailInPane -> 1.5f
+                                        else -> 1f
+                                    }
+                                )
                         ) {
                             RouteLayer(
                                 entry = entry,
-                                index = if (inPane) (if (isPane) 1 else 0) else index,
+                                index = if (inPane) (if (isDetailInPane) index else 0) else index,
                                 lastIndex = lastIndex,
                                 inPane = inPane,
                                 widthPx = widthPx,
@@ -463,9 +561,13 @@ fun CoboRoot(
                     Box(
                         Modifier
                             .align(Alignment.CenterStart)
-                            .offset(x = listPaneWidth)
                             .width(1.dp)
                             .fillMaxHeight()
+                            .graphicsLayer {
+                                val f = paneFraction()
+                                translationX = lerp(widthPx, listPaneWidthPx, f)
+                                alpha = f
+                            }
                             .background(COUITheme.colorScheme.dividerLine)
                             .zIndex(2.5f)
                     )
@@ -478,7 +580,7 @@ fun CoboRoot(
                     }
                 }
                 val showCornerMask by remember(nav) {
-                    derivedStateOf { nav.stack.any { !it.expand && it.progress.value < 1f } }
+                    derivedStateOf { nav.paneEntry == null && nav.stack.any { !it.expand && it.progress.value < 1f } }
                 }
                 // 横滑转场时补齐四角底色，并缓存超椭圆轮廓避免每帧重复构路。
                 Box(
@@ -602,9 +704,8 @@ fun CoboRoot(
 }
 
 private val ToastFixedBottomOffset = 82.dp
-private val ToastImeBottomOffset = 24.dp
 
-/** 全局轻提示与剪贴板识别宿主：直接使用上游 COUI 17 原生 [ToastHost]，并保持跨页固定高度不跳动。 */
+/** 全局轻提示与剪贴板识别宿主：直接使用上游 COUI 17 原生 [ToastHost]，原生锁定沉浸页导航栏高度并统一固定在底栏上方。 */
 @Composable
 private fun AppSnackbarHost(
     nav: NavState,
@@ -640,30 +741,9 @@ private fun AppSnackbarHost(
         )
     }
 
-    // 记住可见态系统导航栏高度，防止看图页等沉浸式页面隐藏/恢复导航栏时 Toast 跟着上下跳动；
-    // 全应用统一停在底栏上方固定高度，不随页面路由或底栏显隐切换位置。
-    val density = LocalDensity.current
-    val liveNavBottomPx = WindowInsets.navigationBars.getBottom(density)
-    var stableNavBottomPx by remember { mutableIntStateOf(liveNavBottomPx) }
-    if (liveNavBottomPx > 0 && liveNavBottomPx != stableNavBottomPx) {
-        stableNavBottomPx = liveNavBottomPx
-    }
-
-    // 仅在有活跃 Toast 时才订阅 WindowInsets.ime，避免键盘弹出/收起时每帧触发根部重组。
-    val bottomPadding = if (toastState.hasActiveToast) {
-        val imeBottomPx = WindowInsets.ime.getBottom(density)
-        if (imeBottomPx > 0) {
-            with(density) { imeBottomPx.toDp() } + ToastImeBottomOffset
-        } else {
-            with(density) { stableNavBottomPx.toDp() } + ToastFixedBottomOffset
-        }
-    } else {
-        ToastFixedBottomOffset
-    }
     ToastHost(
         state = toastState,
-        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = bottomPadding),
-        applySystemInsets = false,
+        contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = ToastFixedBottomOffset),
     )
 }
 
@@ -766,8 +846,6 @@ private fun LikeConfirmPrompt() {
  */
 internal expect val platformUsesCustomEdgeSwipeBack: Boolean
 
-internal expect val platformSupportsPredictiveBackBlur: Boolean
-
 internal expect fun Modifier.platformRootSemantics(): Modifier
 
 @Composable
@@ -797,17 +875,24 @@ private fun RouteLayer(
     val top = nav.stack.lastOrNull()
     val topProgress: () -> Float = { top?.progress?.value ?: 1f }
     // The viewer draws its own growth out of the thumbnail, so the host must leave it in place
-    // instead of sliding it in from the right.
-    val slide = top != null && !top.expand && !top.growsFromImage
+    // instead of sliding it in from the right. In split-pane mode, the pane container handles slide/fade.
+    val slide = !inPane && top != null && !top.expand && !top.growsFromImage
     val cornerShape = remember(screenCorner) { SquircleShape(screenCorner) }
-    val backBlurSupported = platformSupportsPredictiveBackBlur &&
-        isPredictiveBackBlurSupported() &&
-        blurEffectsEnabled() &&
-        App.settings.predictiveBackBlur
-    val density = LocalDensity.current
-    val maxBlurRadiusPx = with(density) { PredictiveBackBlurMaxRadius.toPx() }
-    val blurOffsetSpanPx = with(density) { PredictiveBackMotionDefaults.BackBlurOffsetSpan.toPx() }
-    val blurFilter = remember(entry.id) { PredictiveBackBlurFilter() }
+    val backdropStyle = App.settings.predictiveBackBackdropStyle
+    val blurEnabled = blurEffectsEnabled()
+    val cardBackdropStyle = when (backdropStyle) {
+        PredictiveBackBackdropStyle.Coui, PredictiveBackBackdropStyle.Blur ->
+            CardExpandTransitionDefaults.DefaultBackdropStyle.copy(blurEnabled = blurEnabled)
+        PredictiveBackBackdropStyle.Dim, PredictiveBackBackdropStyle.None ->
+            CardExpandTransitionDefaults.DimOnlyBackdropStyle
+    }
+    val pageBackdropStyle = when (backdropStyle) {
+        PredictiveBackBackdropStyle.Blur -> CardExpandTransitionDefaults.DefaultBackdropStyle.copy(
+            blurEnabled = blurEnabled,
+            minScale = 1f,
+        )
+        else -> CardExpandTransitionDefaults.DimOnlyBackdropStyle
+    }
 
     // 已被上层静止不透明页面完全遮住的底层路由跳过整棵树绘制，节省 GPU 填充与模糊开销。
     val covered by remember(inPane, index, nav.stack.size) {
@@ -818,17 +903,30 @@ private fun RouteLayer(
         }
     }
 
+    val decision: () -> RouteBackdropDecision = {
+        val currentTop = top
+        if (currentTop == null) {
+            RouteBackdropDecision(RouteBackdropMode.None, 0f)
+        } else {
+            resolveRouteBackdropDecision(
+                style = backdropStyle,
+                belowTop = belowTop,
+                inPane = inPane,
+                topAnimating = currentTop.animating,
+                topPreviewing = currentTop.previewing,
+                topExiting = currentTop.exiting,
+                topExpand = currentTop.expand,
+                topGrowsFromImage = currentTop.growsFromImage,
+                topProgress = currentTop.progress.value,
+            )
+        }
+    }
+
     val layer = Modifier
         .fillMaxSize()
         .zIndex(if (isTop) 2f else 1f)
         .then(
-            if (isTop) {
-                // Consume taps on empty areas so they cannot fall through to the page
-                // below, but let drags reach the scrollable content.
-                Modifier.pointerInput(Unit) { detectTapGestures { } }
-            } else {
-                Modifier
-            }
+            if (isTop) Modifier.pointerInput(Unit) { detectTapGestures { } } else Modifier
         )
         .graphicsLayer {
             if (slide) {
@@ -837,54 +935,39 @@ private fun RouteLayer(
                     belowTop -> -topProgress() * widthPx / RouteParallaxDivisor
                     else -> 0f
                 }
-                // SquircleShape 是路径裁剪，每帧都要光栅化一张裁切蒙版。只有页面真的在移动时
-                // 才需要它：静止时上面那一页整屏不透明，裁与不裁看不出区别。
                 if (progress() < 1f || topProgress() < 1f) {
                     shape = cornerShape
                     clip = true
-                } else {
-                    clip = false
-                }
+                } else clip = false
             }
-            // 最上层返回卡片/页面始终保持清晰，仅对其正下方的背景层施加经过死区滤波与退出锁定的渐变模糊；
-            // iOS Skiko/Metal 通过 platformSupportsPredictiveBackBlur 保持关闭以避免单线程起手掉帧。
-            val blurRadiusPx = if (belowTop && backBlurSupported && top != null) {
-                val offsetDistance = if (top.followFlingActive && (top.expand || top.hasReturnTarget)) {
-                    top.offset.value.getDistance()
+        }
+        .drawWithContent {
+            if (!covered) drawContent()
+        }
+        .cardExpandBackdrop(
+            active = {
+                val mode = decision().mode
+                mode == RouteBackdropMode.CardExpandBackdrop || mode == RouteBackdropMode.PageBlurBackdrop
+            },
+            progress = {
+                val d = decision()
+                if (d.mode == RouteBackdropMode.CardExpandBackdrop || d.mode == RouteBackdropMode.PageBlurBackdrop) {
+                    d.progress
                 } else {
                     0f
                 }
-                val targetRadiusPx = computePredictiveBackBlurRadiusPx(
-                    belowTop = true,
-                    blurEnabled = true,
-                    topPreviewing = top.previewing,
-                    topExiting = top.exiting,
-                    topExpand = top.expand,
-                    topFollowFlingActive = top.followFlingActive,
-                    topProgress = top.progress.value,
-                    topOffsetDistancePx = offsetDistance,
-                    maxBlurRadiusPx = maxBlurRadiusPx,
-                    blurOffsetSpanPx = blurOffsetSpanPx,
-                )
-                blurFilter.update(
-                    gestureId = top.id.toLong(),
-                    generation = top.previewGeneration,
-                    active = top.previewing || top.exiting,
-                    exiting = top.exiting,
-                    targetRadiusPx = targetRadiusPx,
-                    nowNanos = com.cobo.app.platform.nanoTime(),
-                )
-            } else {
-                blurFilter.reset()
-                0f
-            }
-            applyPredictiveBackBlur(blurRadiusPx)
-        }
-        .drawWithContent {
-            if (!covered) {
-                drawContent()
-            }
-        }
+            },
+            style = if (top?.expand == true) cardBackdropStyle else pageBackdropStyle,
+        )
+        .predictiveBackBackgroundScrim(
+            active = { decision().mode == RouteBackdropMode.PageDimScrim },
+            backProgress = {
+                val d = decision()
+                if (d.mode == RouteBackdropMode.PageDimScrim) d.progress else 1f
+            },
+            maxAlpha = PredictiveBackMotionDefaults.BACK_SCRIM_MAX_ALPHA,
+            color = Color.Black,
+        )
 
     // The viewer reads its own entrance curve through this; everything else is moved by the host.
     val transition = remember(entry) {
@@ -905,7 +988,7 @@ private fun RouteLayer(
     val freezeSnapshot = freezeSelf || freezeBelow
     val hasActiveNativeSurface = entry.hasNativeInteropView ||
         entry.growsFromImage ||
-        feedAutoPlay?.activeKey != null
+        (entry.route is Route.Main && feedAutoPlay?.activeKey != null)
     // 仅在当前路由为已稳定停靠的栈顶页（无进退场动画、无侧滑预览）时才允许信息流视频自动播放。
     val feedVideoRouteActive = isTop && !entry.animating && !entry.exiting && !entry.previewing
 
@@ -967,11 +1050,6 @@ private fun ExpandLayer(
     Box(
         Modifier
             .fillMaxSize()
-            .drawBehind {
-                if (!exiting && progress() > 0.0005f) {
-                    drawRect(Color.Black, alpha = 0.3f * progress())
-                }
-            }
             .graphicsLayer {
                 val p = frameProgress(progress())
                 val dragOffset = offset()
@@ -1082,6 +1160,7 @@ private fun RouteContent(route: Route, nav: NavState) {
         Route.Favorites -> FavoritesScreen(nav)
         Route.MyLikes -> MyLikesScreen(nav)
         Route.Settings -> SettingsScreen(nav)
+        Route.SettingsSearch -> SettingsScreen(nav, initialSearchExpanded = true, popOnSearchCancel = true)
         is Route.SettingsDetail -> SettingsGroupScreen(nav, route.group)
         is Route.SettingsSubDetail -> SettingsSubPageScreen(nav, route.page)
         Route.PredictiveBackSettings -> PredictiveBackSettingsScreen(nav)

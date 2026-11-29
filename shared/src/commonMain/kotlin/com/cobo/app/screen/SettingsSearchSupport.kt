@@ -449,6 +449,7 @@ internal fun SettingsSearchTopBar(
     onBack: () -> Unit,
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    onSearchCancel: (() -> Unit)? = null,
 ) {
     val pageColor = pageContainerColor()
     PinnedBarDensity {
@@ -489,7 +490,7 @@ internal fun SettingsSearchTopBar(
                     placeholder = "搜索设置、拼音或首字母",
                     cancelText = "取消",
                     onSearch = { /* 输入即实时过滤，无需额外提交动作 */ },
-                    onCancel = {
+                    onCancel = onSearchCancel ?: {
                         onQueryChange("")
                         onExpandedChange(false)
                     },

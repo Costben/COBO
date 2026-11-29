@@ -70,11 +70,37 @@ class FeedSnapshotStoreTest {
         val ownerDir = File(dir, Owner).apply { mkdirs() }
         val savedAt = System.currentTimeMillis() - 8L * 24 * 60 * 60 * 1000
         File(ownerDir, "friends.json").writeText(
-            """{"v":1,"savedAt":$savedAt,"sinceId":null,"end":false,""" +
+            """{"v":2,"savedAt":$savedAt,"sinceId":null,"end":false,""" +
                 """"items":[{"id":"1","text":"一周前的微博"}]}""",
         )
 
         assertNull(store.load(Owner, "friends"))
+    }
+
+    @Test
+    fun legacyFormatV1SnapshotIsDiscarded() {
+        val ownerDir = File(dir, Owner).apply { mkdirs() }
+        val savedAt = System.currentTimeMillis()
+        File(ownerDir, "friends.json").writeText(
+            """{"v":1,"savedAt":$savedAt,"sinceId":null,"end":false,""" +
+                """"items":[{"id":"1","text":"旧版快照"}]}""",
+        )
+
+        assertNull(store.load(Owner, "friends"))
+    }
+
+    @Test
+    fun roundTripPreservesTruncatedOverNinePicNum() {
+        val ninePics = (1..9).map { i ->
+            Pic(thumb = "https://img/t$i.jpg", large = "https://img/l$i.jpg", pid = "pid$i")
+        }
+        val original = status("over9").copy(pics = ninePics, picNum = 14)
+
+        store.save(Owner, "circle", listOf(original), sinceId = null, end = false)
+        val loaded = store.load(Owner, "circle")!!
+        val restored = loaded.items.single()
+        assertEquals(9, restored.pics.size)
+        assertEquals(14, restored.picNum)
     }
 
     @Test

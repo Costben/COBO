@@ -113,7 +113,7 @@ class FeedSnapshotStore(private val root: PlatformFile) {
     }
 
     private companion object {
-        const val FormatVersion = 1
+        const val FormatVersion = 2
 
         /** 再往下翻也不存了：文件太大、写盘也慢，续看的位置到这儿已经够用。 */
         const val MaxItems = 500
@@ -262,6 +262,7 @@ internal fun statusToSnapshot(s: Status): JSONObject = JSONObject().apply {
     if (s.pics.isNotEmpty()) {
         put("pics", JSONArray().apply { s.pics.forEach { put(picToSnapshot(it)) } })
     }
+    if (s.picNum > 0) put("picNum", s.picNum)
     s.video?.let { put("video", videoToSnapshot(it)) }
     s.bigPic?.let { put("bigPic", bigPicToSnapshot(it)) }
     s.retweeted?.let { put("retweeted", statusToSnapshot(it)) }
@@ -339,6 +340,7 @@ internal fun statusFromSnapshot(o: JSONObject?): Status? {
         voteId = o.opt("voteId")?.takeIf { it != JSONObject.NULL }?.toString()?.ifBlank { null },
         isLongText = o.optBoolean("isLongText", false),
         foldedTextHtml = o.str("foldedText").ifBlank { null },
+        picNum = o.int("picNum").coerceAtLeast(0),
         visibility = if (o.has("visibleType")) {
             val type = o.int("visibleType")
             StatusVisibility(

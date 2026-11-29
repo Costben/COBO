@@ -132,8 +132,10 @@ import com.cobo.app.data.FeedPage
 import com.cobo.app.data.FeedTabItem
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FollowGroup
+import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.RecommendSeenRetention
 import com.cobo.app.data.SearchPanelAnimation
+import com.cobo.app.data.UnreadState
 import com.cobo.app.data.WEIBO_PROFILE_EDIT_URL
 import com.cobo.app.data.feedTabOptions
 import com.cobo.app.data.nearbyCoords
@@ -144,6 +146,7 @@ import com.cobo.app.screen.LocalHome
 import com.cobo.app.screen.LocalMessagesPlaceholder
 import com.cobo.app.screen.MessagesScreen
 import com.cobo.app.screen.MessagesTabState
+import com.cobo.app.screen.NotificationsScreen
 import com.cobo.app.screen.ProfileContent
 import com.cobo.app.screen.ProfileHubContent
 import com.cobo.app.screen.ProfileTabState
@@ -169,10 +172,12 @@ import io.github.suqi8.coui.kmp.anim.COUIInEase
 import io.github.suqi8.coui.kmp.anim.COUIOutEase
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
+import io.github.suqi8.coui.kmp.basic.Badge
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.BottomFloatingAccessoryNavigationBar
 import io.github.suqi8.coui.kmp.basic.BottomFloatingNavigationBarDefaults
 import io.github.suqi8.coui.kmp.basic.BottomFloatingNavigationBarItem
+import io.github.suqi8.coui.kmp.basic.BottomFloatingRedDot
 import io.github.suqi8.coui.kmp.basic.ChipTabDefaults
 import io.github.suqi8.coui.kmp.basic.DropdownEntry
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
@@ -207,6 +212,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.GridView
 import io.github.suqi8.coui.kmp.icon.extended.Messages
+import io.github.suqi8.coui.kmp.icon.extended.More
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.icon.extended.Settings
@@ -500,6 +506,9 @@ fun MainShell(nav: NavState) {
     var feedCollapse by remember { mutableFloatStateOf(0f) }
     val timelineScrollHolder = remember { TimelineScrollHolder() }
     val messagesState = remember { MessagesTabState() }
+    val messagesAsNotifications = !guest && App.settings.messagesShowNotifications
+    var embeddedNotifListState by remember { mutableStateOf<LazyListState?>(null) }
+    var embeddedNotifTab by remember { mutableStateOf(NotificationTab.AtWeibo) }
     val profileTabState = remember { ProfileTabState() }
     var editProfileOpen by remember { mutableStateOf(false) }
     val profileListState = rememberLazyListState()
@@ -723,7 +732,7 @@ fun MainShell(nav: NavState) {
             val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
             timelineScrollHolder.listStateFor(slotKey)
         }
-        1 -> if (guest) null else messagesState.listState
+        1 -> if (guest) null else if (messagesAsNotifications) embeddedNotifListState else messagesState.listState
         else -> profileTabState.activeListStateOrNull() ?: profileListState
     }
     val mainTopSafeZone = if (tab == 0) FeedTitleRowHeight + 8.dp else 16.dp
@@ -788,6 +797,14 @@ fun MainShell(nav: NavState) {
                                 )
                                 1 -> if (guest) {
                                     LocalMessagesPlaceholder(nav, topBarHeight)
+                                } else if (messagesAsNotifications) {
+                                    NotificationsScreen(
+                                        nav = nav,
+                                        embeddedInMainBar = true,
+                                        messagesState = messagesState,
+                                        onActiveListStateChange = { embeddedNotifListState = it },
+                                        onActiveTabChange = { embeddedNotifTab = it },
+                                    )
                                 } else {
                                     MessagesScreen(nav, topBarHeight, state = messagesState)
                                 }
@@ -830,6 +847,7 @@ fun MainShell(nav: NavState) {
             PinnedBarDensity {
                 MainBarUnderlay(
                     tab = tab,
+                    messagesAsNotifications = messagesAsNotifications,
                     feedPager = feedPager,
                     feedTabs = feedTabs,
                     feedSlotKeys = feedSlotKeys,
@@ -957,10 +975,48 @@ fun MainShell(nav: NavState) {
                             }
                         },
                 ) {
+                    val unreadState = if (!guest && App.isUnreadReady()) App.unread.state else UnreadState()
+                    val messagesUnread = unreadState.messagesBadgeTotal
+                    val openMessages = {
+                        val unreadTab = if (!guest && App.isUnreadReady()) {
+                            unreadState.firstUnreadTab()
+                        } else {
+                            null
+                        }
+                        when {
+                            unreadTab == null -> nav.setTab(1)
+                            messagesAsNotifications -> {
+                                nav.setTab(1)
+                                App.requestMessagesNotificationTab(unreadTab)
+                            }
+                            unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
+                            else -> nav.push(Route.Notifications(unreadTab))
+                        }
+                    }
                     FloatingBottomBar(
                         tab = tab,
+                        guest = guest,
+                        messagesAsNotifications = messagesAsNotifications,
                         itemOrder = App.settings.bottomBarOrder,
-                        onTab = { target -> if (bottomBarActive) nav.setTab(target) },
+                        alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
+                        profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
+                        messagesUnread = messagesUnread,
+                        unreadState = unreadState,
+                        currentNotificationTab = if (messagesAsNotifications) embeddedNotifTab else null,
+                        onSelectNotificationTab = { targetTab ->
+                            if (bottomBarActive) {
+                                if (messagesAsNotifications) {
+                                    App.requestMessagesNotificationTab(targetTab)
+                                } else {
+                                    nav.push(Route.Notifications(targetTab))
+                                }
+                            }
+                        },
+                        onTab = { target ->
+                            if (bottomBarActive) {
+                                if (target == 1) openMessages() else nav.setTab(target)
+                            }
+                        },
                         tapToTopAndReturn = feedTabTapToTopAndReturn,
                         bottomLeftAction = bottomLeftAction,
                         onBottomLeftClick = { triggerBottomLeftAction(bottomLeftAction) },
@@ -972,6 +1028,9 @@ fun MainShell(nav: NavState) {
                         },
                         onOpenSettings = {
                             if (bottomBarActive) nav.push(Route.Settings)
+                        },
+                        onOpenSettingsSearch = {
+                            if (bottomBarActive) nav.push(Route.SettingsSearch)
                         },
                         menuEnabled = bottomBarActive,
                         onMenuExpandedChange = { bottomBarMenuOpen = it },
@@ -1055,6 +1114,7 @@ fun MainShell(nav: NavState) {
             PinnedBarDensity {
                 MainTitleRow(
                     tab = tab,
+                    messagesAsNotifications = messagesAsNotifications,
                     nav = nav,
                     guest = guest,
                     meTitleColor = meTitleColor,
@@ -1158,6 +1218,7 @@ private const val MainTabFadeMillis = 220
 @Composable
 private fun MainBarUnderlay(
     tab: Int,
+    messagesAsNotifications: Boolean,
     feedPager: PagerState,
     feedTabs: List<FeedTabSpec>,
     feedSlotKeys: List<String>,
@@ -1196,7 +1257,7 @@ private fun MainBarUnderlay(
         label = "mainBarFeedWeight",
     )
     val messagesWeight = animateFloatAsState(
-        targetValue = if (tab == 1) 1f else 0f,
+        targetValue = if (tab == 1 && !messagesAsNotifications) 1f else 0f,
         animationSpec = tween(MainTabFadeMillis),
         label = "mainBarMessagesWeight",
     )
@@ -1521,6 +1582,7 @@ private fun HomeSearchOverlay(
 @Composable
 private fun MainTitleRow(
     tab: Int,
+    messagesAsNotifications: Boolean,
     nav: NavState,
     guest: Boolean,
     meTitleColor: Color,
@@ -1565,18 +1627,26 @@ private fun MainTitleRow(
                 onFilterMenuOpen = onFilterMenuOpen,
             )
 
-            1 -> PageTitleBar(
-                title = "消息",
-                actions = {
-                    if (!guest) {
-                        SearchBarActionButton(
-                            text = "通知",
-                            onClick = { nav.push(Route.Notifications()) },
-                            modifier = Modifier.testTag("top_notice"),
-                        )
-                    }
-                },
-            )
+            1 -> if (!messagesAsNotifications) {
+                PageTitleBar(
+                    title = "消息",
+                    actions = {
+                        if (!guest) {
+                            val notifCount = if (App.isUnreadReady()) App.unread.state.notificationTotal else 0
+                            val badgeLabel = when {
+                                notifCount <= 0 -> "通知"
+                                notifCount > 99 -> "通知 99+"
+                                else -> "通知 $notifCount"
+                            }
+                            SearchBarActionButton(
+                                text = badgeLabel,
+                                onClick = { nav.push(Route.Notifications()) },
+                                modifier = Modifier.testTag("top_notice"),
+                            )
+                        }
+                    },
+                )
+            }
 
             else -> PageTitleBar(
                 title = "我",
@@ -2108,10 +2178,70 @@ internal fun buildCenterMenuEntries(
     }
 }
 
+internal enum class BottomLeftBallMode {
+    Hidden,
+    PinnedAction,
+    NotificationsMoreMenu,
+    SettingsSearch,
+}
+
+internal data class BottomBarAccessorySpec(
+    val primaryItems: List<BottomBarItem>,
+    val trailingItem: BottomBarItem,
+    val leftMode: BottomLeftBallMode,
+    val showStartAccessory: Boolean,
+    val showEndAccessory: Boolean,
+)
+
+internal fun resolveBottomBarAccessories(
+    tab: Int,
+    guest: Boolean,
+    messagesAsNotifications: Boolean,
+    itemOrder: List<BottomBarItem>,
+    alwaysShowEndBall: Boolean = false,
+    profileBottomLeftSearch: Boolean = false,
+): BottomBarAccessorySpec {
+    val normalized = BottomBarItem.normalize(itemOrder)
+    val basePrimary = normalized.take(3)
+    val trailing = normalized[3]
+    val collapseEndPublish = !alwaysShowEndBall && trailing == BottomBarItem.Publish
+    return when {
+        tab == 2 -> BottomBarAccessorySpec(
+            primaryItems = basePrimary,
+            trailingItem = trailing,
+            leftMode = if (profileBottomLeftSearch) BottomLeftBallMode.SettingsSearch else BottomLeftBallMode.Hidden,
+            showStartAccessory = profileBottomLeftSearch,
+            showEndAccessory = !collapseEndPublish,
+        )
+        tab == 1 && !guest -> BottomBarAccessorySpec(
+            primaryItems = basePrimary,
+            trailingItem = trailing,
+            leftMode = BottomLeftBallMode.NotificationsMoreMenu,
+            showStartAccessory = true,
+            showEndAccessory = !(messagesAsNotifications && collapseEndPublish),
+        )
+        else -> BottomBarAccessorySpec(
+            primaryItems = basePrimary,
+            trailingItem = trailing,
+            leftMode = BottomLeftBallMode.PinnedAction,
+            showStartAccessory = true,
+            showEndAccessory = true,
+        )
+    }
+}
+
 @Composable
 private fun FloatingBottomBar(
     tab: Int,
     itemOrder: List<BottomBarItem>,
+    alwaysShowEndBall: Boolean = false,
+    profileBottomLeftSearch: Boolean = false,
+    messagesUnread: Int = 0,
+    guest: Boolean = false,
+    messagesAsNotifications: Boolean = false,
+    unreadState: UnreadState = UnreadState(),
+    currentNotificationTab: NotificationTab? = null,
+    onSelectNotificationTab: (NotificationTab) -> Unit = {},
     onTab: (Int) -> Unit,
     tapToTopAndReturn: Boolean,
     bottomLeftAction: BottomLeftAction,
@@ -2119,6 +2249,7 @@ private fun FloatingBottomBar(
     onBottomLeftActionTrigger: (BottomLeftAction) -> Unit,
     onBottomLeftPinSelect: (BottomLeftAction) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSettingsSearch: () -> Unit = {},
     menuEnabled: Boolean,
     onFeedAction: (FeedTopAction) -> Unit,
     onPublish: () -> Unit,
@@ -2127,9 +2258,33 @@ private fun FloatingBottomBar(
     profileOverflowMenu: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val normalizedOrder = remember(itemOrder) { BottomBarItem.normalize(itemOrder) }
-    val primaryItems = normalizedOrder.take(3)
-    val trailingItem = normalizedOrder[3]
+    val accessorySpec = remember(
+        tab,
+        guest,
+        messagesAsNotifications,
+        itemOrder,
+        alwaysShowEndBall,
+        profileBottomLeftSearch,
+    ) {
+        resolveBottomBarAccessories(
+            tab = tab,
+            guest = guest,
+            messagesAsNotifications = messagesAsNotifications,
+            itemOrder = itemOrder,
+            alwaysShowEndBall = alwaysShowEndBall,
+            profileBottomLeftSearch = profileBottomLeftSearch,
+        )
+    }
+    val primaryItems = accessorySpec.primaryItems
+    val trailingItem = accessorySpec.trailingItem
+    var renderedLeftMode by remember {
+        mutableStateOf(
+            if (accessorySpec.leftMode == BottomLeftBallMode.Hidden) BottomLeftBallMode.PinnedAction else accessorySpec.leftMode,
+        )
+    }
+    if (accessorySpec.leftMode != BottomLeftBallMode.Hidden) {
+        renderedLeftMode = accessorySpec.leftMode
+    }
     val tapScope = rememberCoroutineScope()
     var lastFeedTapAt by remember { mutableLongStateOf(0L) }
     var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
@@ -2171,12 +2326,14 @@ private fun FloatingBottomBar(
         }
     }
     var leftMenuExpanded by remember { mutableStateOf(false) }
+    var messagesMoreMenuExpanded by remember { mutableStateOf(false) }
     var profileMenuExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(leftMenuExpanded, profileMenuExpanded) {
-        onMenuExpandedChange(leftMenuExpanded || profileMenuExpanded)
+    LaunchedEffect(leftMenuExpanded, messagesMoreMenuExpanded, profileMenuExpanded) {
+        onMenuExpandedChange(leftMenuExpanded || messagesMoreMenuExpanded || profileMenuExpanded)
     }
-    LaunchedEffect(menuEnabled) {
-        if (!menuEnabled) leftMenuExpanded = false
+    LaunchedEffect(tab, messagesAsNotifications, menuEnabled) {
+        leftMenuExpanded = false
+        messagesMoreMenuExpanded = false
     }
     val leftPopupPositionProvider = remember { bottomLeftPopupPositionProvider() }
     Box(
@@ -2189,118 +2346,210 @@ private fun FloatingBottomBar(
         run {
             BottomFloatingAccessoryNavigationBar(
                 modifier = if (menuEnabled) Modifier.popupBottomBarrier() else Modifier,
+                startAccessoryVisible = accessorySpec.showStartAccessory,
+                endAccessoryVisible = accessorySpec.showEndAccessory,
                 startAccessory = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("bottom_refresh")
-                            .combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
-                                onLongClick = if (menuEnabled) {
-                                    { leftMenuExpanded = true }
-                                } else {
-                                    null
-                                },
-                                onClick = onBottomLeftClick,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = bottomLeftActionIcon(bottomLeftAction),
-                            contentDescription = bottomLeftAction.label,
-                            tint = COUITheme.colorScheme.onSurface,
-                        )
-                        if (menuEnabled) {
-                            val iconTint = COUITheme.colorScheme.onSurfaceContainer
-                            OverlayCascadingListPopup(
-                                show = leftMenuExpanded,
-                                entries = listOf(
-                                    DropdownEntry(
-                                        items = listOf(
-                                            DropdownItem(
-                                                text = "融合球功能",
-                                                summary = bottomLeftAction.label,
-                                                icon = { iconModifier ->
-                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = bottomLeftActionIcon(bottomLeftAction),
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(20.dp),
-                                                            tint = iconTint,
-                                                        )
-                                                    }
-                                                },
-                                                children = BottomLeftAction.entries.map { option ->
-                                                    DropdownItem(
-                                                        text = option.label,
-                                                        selected = option == bottomLeftAction,
-                                                        icon = { iconModifier ->
-                                                            Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                                Icon(
-                                                                    imageVector = bottomLeftActionIcon(option),
-                                                                    contentDescription = null,
-                                                                    modifier = Modifier.size(20.dp),
-                                                                    tint = iconTint,
-                                                                )
-                                                            }
-                                                        },
-                                                        onClick = { onBottomLeftPinSelect(option) },
-                                                    )
-                                                },
-                                            ),
-                                        ),
+                    val iconTint = COUITheme.colorScheme.onSurfaceContainer
+                    when (renderedLeftMode) {
+                        BottomLeftBallMode.Hidden -> Unit
+                        BottomLeftBallMode.SettingsSearch -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("bottom_profile_search")
+                                    .clickable(
+                                        enabled = accessorySpec.showStartAccessory && menuEnabled,
+                                        interactionSource = null,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = onOpenSettingsSearch,
                                     ),
-                                    DropdownEntry(
-                                        items = BottomLeftAction.entries.map { option ->
-                                            DropdownItem(
-                                                text = option.label,
-                                                icon = { iconModifier ->
-                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = bottomLeftActionIcon(option),
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(20.dp),
-                                                            tint = iconTint,
-                                                        )
-                                                    }
-                                                },
-                                                onClick = { onBottomLeftActionTrigger(option) },
-                                            )
-                                        },
-                                    ),
-                                    DropdownEntry(
-                                        items = listOf(
-                                            DropdownItem(
-                                                text = "设置",
-                                                icon = { iconModifier ->
-                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = COUIIcons.Settings,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(20.dp),
-                                                            tint = iconTint,
-                                                        )
-                                                    }
-                                                },
-                                                onClick = onOpenSettings,
-                                            ),
-                                        ),
-                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = COUIIcons.Search,
+                                    contentDescription = "搜索设置",
+                                    tint = COUITheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        BottomLeftBallMode.NotificationsMoreMenu -> {
+                        val notificationTabs = if (messagesAsNotifications) {
+                            NotificationTab.embeddedTabs
+                        } else {
+                            NotificationTab.standardTabs
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("bottom_messages_more")
+                                .clickable(
+                                    enabled = accessorySpec.showStartAccessory && menuEnabled,
+                                    interactionSource = null,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { messagesMoreMenuExpanded = true },
                                 ),
-                                onDismissRequest = { leftMenuExpanded = false },
-                                popupPositionProvider = leftPopupPositionProvider,
-                                alignment = PopupPositionProvider.Align.BottomStart,
-                                maxHeight = NavigationPopupMenuDefaults.MaxHeight,
-                                minWidth = NavigationPopupMenuDefaults.MinWidth,
-                                collapseOnSelection = true,
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = COUIIcons.More,
+                                contentDescription = "更多",
+                                tint = COUITheme.colorScheme.onSurface,
                             )
+                            if (menuEnabled) {
+                                OverlayCascadingListPopup(
+                                    show = messagesMoreMenuExpanded,
+                                    entries = listOf(
+                                        DropdownEntry(
+                                            items = notificationTabs.map { notifTab ->
+                                                val unreadCount = unreadState.countFor(notifTab)
+                                                DropdownItem(
+                                                    text = notifTab.label,
+                                                    selected = messagesAsNotifications && notifTab == currentNotificationTab,
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = notificationTabIcon(notifTab),
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(20.dp),
+                                                                tint = iconTint,
+                                                            )
+                                                        }
+                                                    },
+                                                    hint = unreadCount.takeIf { it > 0 }?.let { count ->
+                                                        { Badge(count = count.coerceAtMost(99)) }
+                                                    },
+                                                    onClick = { onSelectNotificationTab(notifTab) },
+                                                )
+                                            },
+                                        ),
+                                    ),
+                                    onDismissRequest = { messagesMoreMenuExpanded = false },
+                                    popupPositionProvider = leftPopupPositionProvider,
+                                    alignment = PopupPositionProvider.Align.BottomStart,
+                                    maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                                    minWidth = NavigationPopupMenuDefaults.MinWidth,
+                                    collapseOnSelection = true,
+                                )
+                            }
+                        }
+                        }
+                        BottomLeftBallMode.PinnedAction -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("bottom_refresh")
+                                .combinedClickable(
+                                    enabled = accessorySpec.showStartAccessory,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Button,
+                                    onLongClick = if (menuEnabled && accessorySpec.showStartAccessory) {
+                                        { leftMenuExpanded = true }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = onBottomLeftClick,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = bottomLeftActionIcon(bottomLeftAction),
+                                contentDescription = bottomLeftAction.label,
+                                tint = COUITheme.colorScheme.onSurface,
+                            )
+                            if (menuEnabled) {
+                                OverlayCascadingListPopup(
+                                    show = leftMenuExpanded,
+                                    entries = listOf(
+                                        DropdownEntry(
+                                            items = listOf(
+                                                DropdownItem(
+                                                    text = "融合球功能",
+                                                    summary = bottomLeftAction.label,
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = bottomLeftActionIcon(bottomLeftAction),
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(20.dp),
+                                                                tint = iconTint,
+                                                            )
+                                                        }
+                                                    },
+                                                    children = BottomLeftAction.entries.map { option ->
+                                                        DropdownItem(
+                                                            text = option.label,
+                                                            selected = option == bottomLeftAction,
+                                                            icon = { iconModifier ->
+                                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                                    Icon(
+                                                                        imageVector = bottomLeftActionIcon(option),
+                                                                        contentDescription = null,
+                                                                        modifier = Modifier.size(20.dp),
+                                                                        tint = iconTint,
+                                                                    )
+                                                                }
+                                                            },
+                                                            onClick = { onBottomLeftPinSelect(option) },
+                                                        )
+                                                    },
+                                                ),
+                                            ),
+                                        ),
+                                        DropdownEntry(
+                                            items = BottomLeftAction.entries.map { option ->
+                                                DropdownItem(
+                                                    text = option.label,
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = bottomLeftActionIcon(option),
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(20.dp),
+                                                                tint = iconTint,
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = { onBottomLeftActionTrigger(option) },
+                                                )
+                                            },
+                                        ),
+                                        DropdownEntry(
+                                            items = listOf(
+                                                DropdownItem(
+                                                    text = "设置",
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = COUIIcons.Settings,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(20.dp),
+                                                                tint = iconTint,
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = onOpenSettings,
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                    onDismissRequest = { leftMenuExpanded = false },
+                                    popupPositionProvider = leftPopupPositionProvider,
+                                    alignment = PopupPositionProvider.Align.BottomStart,
+                                    maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                                    minWidth = NavigationPopupMenuDefaults.MinWidth,
+                                    collapseOnSelection = true,
+                                )
+                            }
+                        }
                         }
                     }
                 },
                 endAccessory = {
                     val scheme = COUITheme.colorScheme
+                    val endInteractive = accessorySpec.showEndAccessory
                     when (trailingItem) {
                         BottomBarItem.Publish -> {
                             Box(
@@ -2308,6 +2557,7 @@ private fun FloatingBottomBar(
                                     .fillMaxSize()
                                     .testTag("bottom_publish")
                                     .clickable(
+                                        enabled = endInteractive,
                                         interactionSource = null,
                                         indication = null,
                                         role = Role.Button,
@@ -2329,6 +2579,7 @@ private fun FloatingBottomBar(
                                     .fillMaxSize()
                                     .testTag("bottom_tab_messages")
                                     .clickable(
+                                        enabled = endInteractive,
                                         interactionSource = null,
                                         indication = null,
                                         role = Role.Tab,
@@ -2336,11 +2587,22 @@ private fun FloatingBottomBar(
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = if (selected) CoboIcons.MessagesFilled else CoboIcons.MessagesOutline,
-                                    contentDescription = "消息",
-                                    tint = if (selected) scheme.primary else scheme.onSurface,
-                                )
+                                Box {
+                                    Icon(
+                                        imageVector = if (selected) CoboIcons.MessagesFilled else CoboIcons.MessagesOutline,
+                                        contentDescription = "消息",
+                                        tint = if (selected) scheme.primary else scheme.onSurface,
+                                    )
+                                    if (messagesUnread > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(scheme.error),
+                                        )
+                                    }
+                                }
                             }
                         }
                         BottomBarItem.Feed -> {
@@ -2350,6 +2612,7 @@ private fun FloatingBottomBar(
                                     .fillMaxSize()
                                     .testTag("bottom_tab_feed")
                                     .clickable(
+                                        enabled = endInteractive,
                                         interactionSource = null,
                                         indication = null,
                                         role = Role.Tab,
@@ -2371,11 +2634,12 @@ private fun FloatingBottomBar(
                                     .fillMaxSize()
                                     .testTag("bottom_tab_profile")
                                     .combinedClickable(
+                                        enabled = endInteractive,
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                         role = Role.Tab,
                                         onClick = { onTab(2) },
-                                        onLongClick = if (profileOverflowMenu != null) {
+                                        onLongClick = if (profileOverflowMenu != null && endInteractive) {
                                             { profileMenuExpanded = true }
                                         } else {
                                             null
@@ -2419,6 +2683,7 @@ private fun FloatingBottomBar(
                             icon = CoboIcons.MessagesOutline,
                             selectedIcon = CoboIcons.MessagesFilled,
                             label = "消息",
+                            redDot = if (messagesUnread > 0) BottomFloatingRedDot.Count(messagesUnread.coerceAtMost(99)) else null,
                             modifier = Modifier.testTag("bottom_tab_messages"),
                         )
                         BottomBarItem.Feed -> BottomFloatingNavigationBarItem(

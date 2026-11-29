@@ -34,9 +34,13 @@ class LocalBackupTest {
             predictiveBackCardFling = true,
             predictiveBackImageFling = true,
             predictiveBackBlur = true,
+            predictiveBackScrim = false,
+            predictiveBackBackdropStyleKey = PredictiveBackBackdropStyle.Blur.key,
             autoHideFloatingBars = true,
             feedTabTapToTopAndReturn = true,
             bottomLeftActionKey = BottomLeftAction.Favorites.key,
+            alwaysShowBottomEndBall = true,
+            profileBottomLeftSearch = true,
             feedLeftTabKey = FeedTabItem.Recommend.key,
             feedCenterTabKey = FeedTabItem.Follow.key,
             feedRightTabKey = FeedTabItem.None.key,
@@ -51,6 +55,16 @@ class LocalBackupTest {
             showVerifiedBadge = false,
             confirmLike = true,
             inAppBrowser = false,
+            foregroundUnreadPolling = true,
+            unreadForegroundIntervalSec = 60,
+            backgroundNotifications = true,
+            notifyOnScreenOn = false,
+            backgroundKeepAlive = true,
+            notifyComment = true,
+            notifyMention = false,
+            notifyLike = true,
+            notifyDm = true,
+            messagesShowNotifications = true,
             quickSwitchAccount = false,
             profileTabAvatar = false,
             profileShowStatuses = true,
@@ -126,6 +140,7 @@ class LocalBackupTest {
         assertEquals(2, decoded.settings?.darkMode)
         assertEquals(emptyList<String>(), decoded.settings?.hotBoardKeys)
         assertNull(decoded.settings?.blurEffects)
+        assertNull(decoded.settings?.predictiveBackBackdropStyleKey)
         assertNull(decoded.favorites)
     }
 

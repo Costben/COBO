@@ -623,6 +623,37 @@ class Store(
     fun saveReadLaterEntries(entries: List<ReadLaterEntry>) {
         write("read-later.json", encodeReadLaterEntries(entries))
     }
+
+    private fun readUnreadMap(): JSONObject =
+        readObject("unread-state.json") ?: JSONObject()
+
+    fun unreadBaseline(uid: String): UnreadState? {
+        if (uid.isBlank()) return null
+        return UnreadState.fromJson(readUnreadMap().optJSONObject(uid)?.optJSONObject("baseline"))
+    }
+
+    fun saveUnreadBaseline(uid: String, state: UnreadState) {
+        if (uid.isBlank()) return
+        val map = readUnreadMap()
+        val entry = map.optJSONObject(uid) ?: JSONObject()
+        entry.put("baseline", state.toJson())
+        map.put(uid, entry)
+        write("unread-state.json", map)
+    }
+
+    fun unreadNotifiedSnapshot(uid: String): UnreadState? {
+        if (uid.isBlank()) return null
+        return UnreadState.fromJson(readUnreadMap().optJSONObject(uid)?.optJSONObject("notified"))
+    }
+
+    fun saveUnreadNotifiedSnapshot(uid: String, state: UnreadState) {
+        if (uid.isBlank()) return
+        val map = readUnreadMap()
+        val entry = map.optJSONObject(uid) ?: JSONObject()
+        entry.put("notified", state.toJson())
+        map.put(uid, entry)
+        write("unread-state.json", map)
+    }
 }
 
 data class ProfileRenameRecord(

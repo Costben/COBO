@@ -13,12 +13,14 @@ import com.cobo.app.data.DetectedWeiboLink
 import com.cobo.app.data.FeedSnapshotStore
 import com.cobo.app.data.FollowTags
 import com.cobo.app.data.IncomingShare
+import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.RecommendSeenStore
 import com.cobo.app.data.Repo
 import com.cobo.app.data.Settings
 import com.cobo.app.data.Status
 import com.cobo.app.data.Store
+import com.cobo.app.data.UnreadCenter
 import com.cobo.app.data.UpdateInfo
 import com.cobo.app.data.Updater
 import com.cobo.app.data.User
@@ -81,10 +83,24 @@ object App {
         private set
     lateinit var recommendSeen: RecommendSeenStore
         private set
+    lateinit var unread: UnreadCenter
+        private set
 
     fun isRepoReady(): Boolean = ::repo.isInitialized
 
     fun isRecommendSeenReady(): Boolean = ::recommendSeen.isInitialized
+
+    fun isUnreadReady(): Boolean = ::unread.isInitialized
+
+    var sessionVersion by mutableIntStateOf(0)
+        private set
+
+    fun notifySessionChanged() {
+        sessionVersion++
+        if (isUnreadReady()) {
+            unread.hydrateCurrentAccount()
+        }
+    }
 
     fun imageHeadersForHost(host: String): Map<String, String> {
         val lower = host.lowercase()
@@ -216,6 +232,8 @@ object App {
     val feedRefreshEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val feedTopEvents = MutableSharedFlow<FeedTopAction>(extraBufferCapacity = 1)
     val messagesTopEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private var pendingMessagesNotificationTab: NotificationTab? = null
+    val messagesNotificationTabEvents = MutableSharedFlow<NotificationTab>(extraBufferCapacity = 1)
     val detailRefreshEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val followEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val profileUpdatedEvents = MutableSharedFlow<User>(extraBufferCapacity = 4)
@@ -251,6 +269,14 @@ object App {
     fun requestMessagesTop() {
         messagesTopEvents.tryEmit(Unit)
     }
+
+    fun requestMessagesNotificationTab(tab: NotificationTab) {
+        pendingMessagesNotificationTab = tab
+        messagesNotificationTabEvents.tryEmit(tab)
+    }
+
+    fun consumePendingMessagesNotificationTab(): NotificationTab? =
+        pendingMessagesNotificationTab?.also { pendingMessagesNotificationTab = null }
 
     fun requestDetailRefresh(statusId: String) {
         if (statusId.isNotBlank()) detailRefreshEvents.tryEmit(statusId)
@@ -318,6 +344,8 @@ object App {
         snapshots = FeedSnapshotStore(this.context)
         recommendSeen = RecommendSeenStore(this.context)
         repo = Repo(this.context, store)
+        unread = UnreadCenter(store, repo)
+        unread.hydrateCurrentAccount()
         settings = Settings(this.context)
         WeiboEmojiBitmaps.attach(this.context)
         PlatformHttp.installCoilImageLoader { host -> imageHeadersForHost(host) }
