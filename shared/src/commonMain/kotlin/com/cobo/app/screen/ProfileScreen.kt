@@ -132,6 +132,7 @@ import com.cobo.app.ui.Route
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
+import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
@@ -156,7 +157,6 @@ import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
-import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
@@ -178,6 +178,7 @@ import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -954,6 +955,7 @@ fun ProfileContent(
             persistProfileCache(target)
             return true
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             tabState.error = t.message ?: "加载失败"
             return false
         } finally {
@@ -1018,6 +1020,7 @@ fun ProfileContent(
             persistProfileCache(target)
             return true
         } catch (t: Throwable) {
+            if (t is CancellationException) throw t
             wall.error = t.message ?: "加载失败"
             return false
         } finally {
@@ -1333,13 +1336,11 @@ fun ProfileContent(
                     val isProfileSelf = !App.repo.guest && mutedUid.isNotBlank() && mutedUid == App.repo.session?.uid
                     val activeMuteMode = if (!isProfileSelf) ContentFilters.muteMode(mutedUid) else null
                     if (activeMuteMode != null) {
-                        Card(
+                        CoboFeedCardSurface(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 12.dp, top = 8.dp, end = 12.dp),
-                            cornerRadius = CardDefaults.GroupCornerRadius,
                             insideMargin = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                            weight = CardDefaults.GroupWeight,
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1418,7 +1419,14 @@ fun ProfileContent(
                     listState = pageListState,
                     extraBottom = extraBottom,
                     onRefreshStatuses = {
-                        scope.launch { loadStatuses(true, force = true, showRefresh = true) }
+                        scope.launch {
+                            if (tabState.user == null) {
+                                tabState.resolvedUid?.let {
+                                    tabState.user = runCatching { App.repo.profile(it, force = true) }.getOrNull()
+                                }
+                            }
+                            loadStatuses(true, force = true, showRefresh = true)
+                        }
                     },
                     onLoadMoreStatuses = {
                         scope.launch {
@@ -1642,13 +1650,11 @@ fun ProfileHubContent(
         ) {
             if (guest) {
                 item {
-                    Card(
+                    CoboFeedCardSurface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                        weight = CardDefaults.GroupWeight,
                     ) {
                         Text("纯本地模式", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(6.dp))
@@ -1717,13 +1723,11 @@ fun ProfileHubContent(
                     val unread = if (!guest && App.isUnreadReady()) App.unread.state else com.cobo.app.data.UnreadState()
                     val likesBadge = unread.attitude.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
                     val commentsBadge = unread.comment.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
-                    Card(
+                    CoboFeedCardSurface(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
-                        weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
                             title = "我的微博",
@@ -1782,13 +1786,11 @@ fun ProfileHubContent(
             }
 
             item {
-                Card(
+                CoboFeedCardSurface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
-                    cornerRadius = CardDefaults.GroupCornerRadius,
                     insideMargin = PaddingValues(0.dp),
-                    weight = CardDefaults.GroupWeight,
                 ) {
                     if (guest) {
                         ArrowPreference(
@@ -1853,13 +1855,11 @@ fun ProfileHubContent(
             }
 
             item {
-                Card(
+                CoboFeedCardSurface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
-                    cornerRadius = CardDefaults.GroupCornerRadius,
                     insideMargin = PaddingValues(0.dp),
-                    weight = CardDefaults.GroupWeight,
                 ) {
                     val groups = SettingsGroup.entries
                     groups.forEachIndexed { index, group ->

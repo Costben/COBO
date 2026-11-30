@@ -44,6 +44,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import com.cobo.app.App
 import com.cobo.app.data.ContentFilterRules
 import com.cobo.app.data.ContentFilters
@@ -63,6 +67,7 @@ import com.cobo.app.ui.LocalLinkHandler
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.components.Avatar
+import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FoldableIntroText
@@ -414,8 +419,17 @@ fun TopicRow(
     ) {
         if (topic.pic.isNotBlank()) {
             val shape = remember(squircleEnabled) { SquircleShape(10.dp, squircleEnabled = squircleEnabled) }
+            val platformContext = LocalPlatformContext.current
+            val topicPicRequest = remember(topic.pic, platformContext) {
+                ImageRequest.Builder(platformContext)
+                    .data(topic.pic)
+                    .size(160, 160)
+                    .scale(Scale.FILL)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
             AsyncImage(
-                model = topic.pic,
+                model = topicPicRequest,
                 contentDescription = topic.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -462,11 +476,9 @@ private fun SearchFeaturedUserCard(
     val user = featured.user
     val tag = FollowTags[user.id]
     val canFollow = !App.repo.guest && user.id != App.repo.session?.uid
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        cornerRadius = CardDefaults.GroupCornerRadius,
+    CoboFeedCardSurface(
+        modifier = modifier,
         insideMargin = PaddingValues(14.dp),
-        weight = CardDefaults.GroupWeight,
     ) {
         Column(
             modifier = Modifier
@@ -701,6 +713,7 @@ fun LazyListScope.searchResultsItems(
                 itemsIndexed(
                     state.featuredUsers,
                     key = { _, f -> "featured_${f.user.id}" },
+                    contentType = { _, _ -> "search_featured_user" },
                 ) { idx, featured ->
                     val linkHandler = LocalLinkHandler.current
                     val effectiveUser = featured.user.copy(
@@ -809,7 +822,11 @@ fun LazyListScope.searchResultsItems(
                     }
                 }
             } else {
-                itemsIndexed(state.users.items, key = { _, u -> "user_${u.id}" }) { index, user ->
+                itemsIndexed(
+                    state.users.items,
+                    key = { _, u -> "user_${u.id}" },
+                    contentType = { _, _ -> "search_user" },
+                ) { index, user ->
                     Box(Modifier.padding(horizontal = horizontalPadding)) {
                         UserRow(
                             user = user,
@@ -925,10 +942,15 @@ private fun LazyListScope.searchStatusTabItems(
         }
         return
     }
-    itemsIndexed(visibleItems, key = { _, s -> "${tabKey}_${s.id}" }) { idx, status ->
+    val feedCardFrame = App.settings.feedCardFrame
+    val lastVisibleIdx = visibleItems.indexOfLast { !App.repo.isDeleted(it.id) }
+    itemsIndexed(
+        visibleItems,
+        key = { _, s -> "${tabKey}_${s.id}" },
+        contentType = { _, _ -> "search_status_$tabKey" },
+    ) { idx, status ->
         val origin = rememberExpandOrigin()
-        val feedCardFrame = App.settings.feedCardFrame
-        val showDivider = !feedCardFrame && visibleItems.drop(idx + 1).any { !App.repo.isDeleted(it.id) }
+        val showDivider = !feedCardFrame && idx < lastVisibleIdx
         Box(Modifier.padding(horizontal = 12.dp)) {
             StatusCard(
                 status = status,
@@ -997,7 +1019,11 @@ private fun LazyListScope.searchTopicTabItems(
         }
         return
     }
-    itemsIndexed(items, key = { idx, t -> "${tabKey}_${idx}_${t.containerId ?: t.title}" }) { index, topic ->
+    itemsIndexed(
+        items,
+        key = { idx, t -> "${tabKey}_${idx}_${t.containerId ?: t.title}" },
+        contentType = { _, _ -> "search_topic_$tabKey" },
+    ) { index, topic ->
         Box(Modifier.padding(horizontal = horizontalPadding)) {
             TopicRow(
                 topic = topic,

@@ -56,6 +56,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -126,13 +127,16 @@ import androidx.compose.ui.unit.sp
 import com.cobo.app.App
 import com.cobo.app.FeedTopAction
 import com.cobo.app.data.Account
+import com.cobo.app.data.AnimationSpeed
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.FeedPage
 import com.cobo.app.data.FeedTabItem
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FollowGroup
+import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
+import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.RecommendSeenRetention
 import com.cobo.app.data.SearchPanelAnimation
 import com.cobo.app.data.UnreadState
@@ -288,6 +292,7 @@ internal sealed class FeedTabSpec {
 
 @Composable
 fun MainShell(nav: NavState) {
+    TrackRecomposeCount("main")
     val tab = nav.mainTab
     val holder = rememberSaveableStateHolder()
     val backdrop = rememberLayerBackdrop()
@@ -625,6 +630,199 @@ fun MainShell(nav: NavState) {
         }
     }
 
+    if (PerfBenchHooks.enabled) {
+        SideEffect {
+            PerfBenchHooks.activeSearchListState = searchListState
+            PerfBenchHooks.openSearch = openFeedSearch
+            PerfBenchHooks.submitSearch = submitHomeSearch
+            PerfBenchHooks.activeSearchResultsCount = homeResultsState.weibo.count
+        }
+        LaunchedEffect(nav) {
+            if (PerfBenchHooks.benchStarted) return@LaunchedEffect
+            PerfBenchHooks.benchStarted = true
+            delay(2500L)
+            when (PerfBenchHooks.mode) {
+                // 只跑转场：不依赖信息流滚动（列表滚动互斥锁偶尔会被页面自己的自动滚动占住）。
+                "8" -> {
+                    PerfBenchHooks.waitUntil(20_000L) { PerfBenchHooks.sampleExpandTarget != null }
+                    PerfBenchHooks.step8Requested = true
+                    return@LaunchedEffect
+                }
+                // 只跑搜索结果页滚动，并对「模糊开 / 关」做一次 A/B，用来确认滚动成本是否来自模糊。
+                "5" -> {
+                    PerfBenchHooks.waitUntil(20_000L) { PerfBenchHooks.activeFeedListState != null }
+                    PerfBenchHooks.openSearch?.invoke()
+                    delay(900L)
+                    PerfBenchHooks.submitSearch?.invoke("微博")
+                    PerfBenchHooks.waitUntil(20_000L) { PerfBenchHooks.activeSearchResultsCount > 0 }
+                    delay(700L)
+                    com.cobo.app.platform.logDebug(
+                        "PerfBench",
+                        "step=5_search_scroll_blur_on count=${PerfBenchHooks.activeSearchResultsCount}",
+                    )
+                    RenderProbe.beginPhase("search_scroll_blur_on")
+                    PerfBenchHooks.smoothSwipe(searchListState, 2400f, 1200)
+                    delay(150L)
+                    PerfBenchHooks.smoothSwipe(searchListState, -1600f, 1000)
+                    delay(300L)
+                    RenderProbe.beginPhase("search_fling_blur_on")
+                    PerfBenchHooks.flingSwipe(searchListState, 3400f, 320)
+                    delay(250L)
+                    PerfBenchHooks.flingSwipe(searchListState, -3400f, 320)
+                    delay(400L)
+                    val origBlur = App.settings.blurEffects
+                    App.settings.applyBlurEffects(false)
+                    delay(600L)
+                    com.cobo.app.platform.logDebug("PerfBench", "step=5_search_scroll_blur_off")
+                    RenderProbe.beginPhase("search_scroll_blur_off")
+                    PerfBenchHooks.smoothSwipe(searchListState, 2400f, 1200)
+                    delay(150L)
+                    PerfBenchHooks.smoothSwipe(searchListState, -1600f, 1000)
+                    delay(300L)
+                    RenderProbe.beginPhase("search_fling_blur_off")
+                    PerfBenchHooks.flingSwipe(searchListState, 3400f, 320)
+                    delay(250L)
+                    PerfBenchHooks.flingSwipe(searchListState, -3400f, 320)
+                    delay(400L)
+                    App.settings.applyBlurEffects(origBlur)
+                    delay(600L)
+                    RenderProbe.endPhase()
+                    com.cobo.app.platform.logDebug("PerfBench", "BENCH_DONE")
+                    return@LaunchedEffect
+                }
+            }
+            PerfBenchHooks.waitUntil(10_000L) {
+                PerfBenchHooks.activeFeedListState != null && PerfBenchHooks.pickDetailCandidate?.invoke() != null
+            }
+            val feedPager = PerfBenchHooks.activeFeedPagerState
+            val startFeedPage = feedPager?.currentPage ?: 1
+            val feedList = PerfBenchHooks.activeFeedListState
+            if (feedList != null) {
+                com.cobo.app.platform.logDebug("PerfBench", "step=1_feed_baseline start")
+                RenderProbe.beginPhase("feed_scroll")
+                PerfBenchHooks.smoothSwipe(feedList, 2400f, 1200)
+                delay(200L)
+                PerfBenchHooks.smoothSwipe(feedList, -1800f, 1000)
+                delay(400L)
+                com.cobo.app.platform.logDebug("PerfBench", "step=1a_feed_fling")
+                RenderProbe.beginPhase("feed_fling")
+                PerfBenchHooks.flingSwipe(feedList, 3400f, 320)
+                delay(250L)
+                PerfBenchHooks.flingSwipe(feedList, -3400f, 320)
+                delay(500L)
+            }
+            if (feedPager != null && feedPager.pageCount >= 2) {
+                com.cobo.app.platform.logDebug("PerfBench", "step=1b_feed_pager start pages=${feedPager.pageCount} cur=${feedPager.currentPage}")
+                RenderProbe.beginPhase("feed_pager")
+                if (feedPager.pageCount >= 3) {
+                    feedPager.animateScrollToPage(2)
+                    delay(250L)
+                    feedPager.animateScrollToPage(0)
+                    delay(250L)
+                    feedPager.animateScrollToPage(startFeedPage)
+                    delay(250L)
+                    feedPager.animateScrollToPage(2)
+                    delay(250L)
+                    feedPager.animateScrollToPage(startFeedPage)
+                } else {
+                    val other = if (startFeedPage == 0) 1 else 0
+                    feedPager.animateScrollToPage(other)
+                    delay(250L)
+                    feedPager.animateScrollToPage(startFeedPage)
+                }
+                delay(400L)
+            }
+            val feedListNow = PerfBenchHooks.activeFeedListState
+            val imgPics = PerfBenchHooks.pickImageCandidate?.invoke()
+            if (!imgPics.isNullOrEmpty()) {
+                com.cobo.app.platform.logDebug("PerfBench", "step=2a_open_images pics=${imgPics.size}")
+                RenderProbe.beginPhase("images_push_pop")
+                nav.push(Route.Images(imgPics, 0))
+                delay(800L)
+                nav.pop()
+                delay(700L)
+            }
+            val candidate = PerfBenchHooks.pickDetailCandidate?.invoke()
+            if (candidate != null) {
+                com.cobo.app.platform.logDebug("PerfBench", "step=2_open_detail id=${candidate.first}")
+                RenderProbe.beginPhase("detail_push")
+                nav.push(Route.Detail(candidate.first, candidate.second))
+                PerfBenchHooks.waitUntil(8_000L) {
+                    PerfBenchHooks.activeDetailListState != null && PerfBenchHooks.activeDetailCommentsCount >= 5
+                }
+                delay(500L)
+                val detailList = PerfBenchHooks.activeDetailListState
+                if (detailList != null) {
+                    com.cobo.app.platform.logDebug("PerfBench", "step=3_detail_comments_scroll start c=${PerfBenchHooks.activeDetailCommentsCount}")
+                    RenderProbe.beginPhase("detail_comments_scroll")
+                    PerfBenchHooks.smoothSwipe(detailList, 2800f, 1200)
+                    delay(150L)
+                    PerfBenchHooks.smoothSwipe(detailList, 1600f, 1000)
+                    delay(150L)
+                    PerfBenchHooks.smoothSwipe(detailList, -1000f, 900)
+                    delay(400L)
+                }
+                if (feedListNow != null) {
+                    com.cobo.app.platform.logDebug("PerfBench", "step=4_feed_while_detail_in_comments start")
+                    RenderProbe.beginPhase("feed_scroll_while_detail")
+                    PerfBenchHooks.smoothSwipe(feedListNow, 2200f, 1100)
+                    delay(150L)
+                    PerfBenchHooks.smoothSwipe(feedListNow, -1600f, 900)
+                    delay(400L)
+                }
+            }
+            com.cobo.app.platform.logDebug("PerfBench", "step=5_open_search_with_detail_in_comments start")
+            RenderProbe.beginPhase("search_open")
+            PerfBenchHooks.openSearch?.invoke()
+            delay(700L)
+            com.cobo.app.platform.logDebug("PerfBench", "step=5b_search_discover_scroll start")
+            RenderProbe.beginPhase("search_discover_scroll")
+            PerfBenchHooks.smoothSwipe(searchListState, 1600f, 1000)
+            delay(150L)
+            PerfBenchHooks.smoothSwipe(searchListState, -1600f, 900)
+            delay(300L)
+            PerfBenchHooks.submitSearch?.invoke("微博")
+            PerfBenchHooks.waitUntil(10_000L) { PerfBenchHooks.activeSearchResultsCount > 0 }
+            delay(600L)
+            com.cobo.app.platform.logDebug("PerfBench", "step=6_search_scroll_with_detail_open count=${PerfBenchHooks.activeSearchResultsCount}")
+            RenderProbe.beginPhase("search_scroll_with_detail")
+            PerfBenchHooks.smoothSwipe(searchListState, 2400f, 1200)
+            delay(150L)
+            PerfBenchHooks.smoothSwipe(searchListState, -1600f, 1000)
+            delay(400L)
+            com.cobo.app.platform.logDebug("PerfBench", "step=6b_search_fling_with_detail_open")
+            RenderProbe.beginPhase("search_fling_with_detail")
+            PerfBenchHooks.flingSwipe(searchListState, 3400f, 320)
+            delay(250L)
+            PerfBenchHooks.flingSwipe(searchListState, 3400f, 320)
+            delay(250L)
+            PerfBenchHooks.flingSwipe(searchListState, -3400f, 320)
+            delay(500L)
+            if (nav.stack.size > 1) {
+                com.cobo.app.platform.logDebug("PerfBench", "step=7_pop_detail_then_search_alone")
+                RenderProbe.beginPhase("detail_pop")
+                nav.pop()
+                delay(700L)
+                RenderProbe.beginPhase("search_scroll_alone")
+                PerfBenchHooks.smoothSwipe(searchListState, 2400f, 1200)
+                delay(150L)
+                PerfBenchHooks.smoothSwipe(searchListState, -1600f, 1000)
+                delay(300L)
+                com.cobo.app.platform.logDebug("PerfBench", "step=7b_search_fling_alone")
+                RenderProbe.beginPhase("search_fling_alone")
+                PerfBenchHooks.flingSwipe(searchListState, 3400f, 320)
+                delay(250L)
+                PerfBenchHooks.flingSwipe(searchListState, -3400f, 320)
+                delay(500L)
+            }
+            RenderProbe.beginPhase("search_close")
+            cancelFeedSearch()
+            delay(600L)
+            RenderProbe.endPhase()
+            PerfBenchHooks.step8Requested = true
+        }
+    }
+
     LaunchedEffect(feedSearchExpanded) {
         if (feedSearchExpanded) {
             searchSettled = false
@@ -722,41 +920,62 @@ fun MainShell(nav: NavState) {
 
     val feedPanelCovering = tab == 0 && panelMounted
     val autoHideFloatingBars = App.settings.autoHideFloatingBars
+    val isWaterfall = shouldUseWaterfallFeed(
+        isLandscape = LocalScreenConfig.current.isLandscape,
+        mode = App.settings.landscapeLayoutMode,
+    )
     var feedFilterMenuExpanded by remember { mutableStateOf(false) }
     var bottomBarMenuOpen by remember { mutableStateOf(false) }
     LaunchedEffect(feedSearchExpanded, tab) {
         if (feedSearchExpanded || tab != 0) feedFilterMenuExpanded = false
     }
+    val activeFeedSlotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
     val activeMainListState = when (tab) {
-        0 -> {
-            val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
-            timelineScrollHolder.listStateFor(slotKey)
-        }
+        0 -> if (isWaterfall) null else timelineScrollHolder.listStateFor(activeFeedSlotKey)
         1 -> if (guest) null else if (messagesAsNotifications) embeddedNotifListState else messagesState.listState
         else -> profileTabState.activeListStateOrNull() ?: profileListState
     }
     val mainTopSafeZone = if (tab == 0) FeedTitleRowHeight + 8.dp else 16.dp
-    val mainBarScroll = rememberFloatingBarScrollController(
-        enabled = autoHideFloatingBars,
-        forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen,
-        listState = activeMainListState,
-        topSafeZone = mainTopSafeZone,
-    )
+    val mainBarScroll = if (tab == 0 && isWaterfall) {
+        rememberFloatingBarScrollController(
+            enabled = autoHideFloatingBars,
+            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen,
+            hasScrollTarget = true,
+            isNearTop = { topSafeZonePx ->
+                timelineScrollHolder.isNearTopFor(activeFeedSlotKey, waterfall = true, topSafeZonePx = topSafeZonePx)
+            },
+            isScrollInProgress = {
+                timelineScrollHolder.isScrollInProgressFor(activeFeedSlotKey, waterfall = true)
+            },
+            stateKey = Triple(tab, activeFeedSlotKey, true),
+            topSafeZone = mainTopSafeZone,
+        )
+    } else {
+        rememberFloatingBarScrollController(
+            enabled = autoHideFloatingBars,
+            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen,
+            listState = activeMainListState,
+            topSafeZone = mainTopSafeZone,
+        )
+    }
     LaunchedEffect(tab, feedPager.currentPage) { mainBarScroll.show() }
     val mainBarHideProgress = mainBarScroll.hideProgress
     val bottomBarHidden by remember(mainBarHideProgress) {
         derivedStateOf { mainBarHideProgress.value >= FloatingBarNonInteractiveThreshold }
     }
 
-    val freezeMainBehindSearch by remember {
-        derivedStateOf { tab == 0 && panelMounted && !searchSettled }
-    }
+    ReportPaneScrolling(
+        inDetailPane = false,
+        active = activeMainListState?.isScrollInProgress == true ||
+            (tab == 0 && isWaterfall && timelineScrollHolder.isScrollInProgressFor(activeFeedSlotKey, waterfall = true)),
+    )
+    TrackScrollFramePerf(
+        tag = "trans_search",
+        active = tab == 0 && panelMounted && !searchSettled,
+        infoProvider = { "expanded=$feedSearchExpanded shown=$searchShowingResults" },
+    )
 
     Box(Modifier.fillMaxSize()) {
-        // 搜索面板展开/收起过渡期间，将底层首页列表 + 顶栏模糊 + 底部熔球导航栏整体冻结为单张静态 GPU 纹理，
-        // 避免底层多通道玻璃模糊与顶层搜索胶囊弹簧同时逐帧竞争 Metal 渲染时间。
-        ExitSnapshotHost(exiting = freezeMainBehindSearch) {
-        Box(Modifier.fillMaxSize()) {
         // Both bars float over the page, so their live edges are reported and read by
         // anything that has to be placed clear of them.
         CompositionLocalProvider(
@@ -851,6 +1070,7 @@ fun MainShell(nav: NavState) {
                     feedPager = feedPager,
                     feedTabs = feedTabs,
                     feedSlotKeys = feedSlotKeys,
+                    isWaterfall = isWaterfall,
                     guest = guest,
                     centerTab = centerTab,
                     centerOptions = centerOptions,
@@ -1075,8 +1295,6 @@ fun MainShell(nav: NavState) {
                 }
             }
         }
-        }
-        }
 
         // Layer 4: 首页搜索向下展开的整屏面板（从屏幕顶 0 铺满到屏幕底部，位于顶栏渐变材质之下、底栏之上）。
         if (tab == 0 && panelMounted) {
@@ -1222,6 +1440,7 @@ private fun MainBarUnderlay(
     feedPager: PagerState,
     feedTabs: List<FeedTabSpec>,
     feedSlotKeys: List<String>,
+    isWaterfall: Boolean,
     guest: Boolean,
     centerTab: FeedTabSelection,
     centerOptions: List<FeedTabSelection>,
@@ -1266,14 +1485,23 @@ private fun MainBarUnderlay(
         animationSpec = tween(MainTabFadeMillis),
         label = "mainBarMeWeight",
     )
-    val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, density, feedHasTabs) {
+    val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, density, feedHasTabs, isWaterfall) {
         {
             val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
-            val listState = timelineScrollHolder.listStateFor(slotKey)
-            if (feedHasTabs) {
-                twoRowListScrollAlpha(listState, density, contentGap = 16.dp)
+            if (isWaterfall) {
+                val gridState = timelineScrollHolder.gridStateFor(slotKey)
+                if (feedHasTabs) {
+                    twoRowStaggeredGridScrollAlpha(gridState, density, contentGap = 16.dp)
+                } else {
+                    staggeredGridScrollAlpha(gridState, density)
+                }
             } else {
-                listScrollAlpha(listState, density)
+                val listState = timelineScrollHolder.listStateFor(slotKey)
+                if (feedHasTabs) {
+                    twoRowListScrollAlpha(listState, density, contentGap = 16.dp)
+                } else {
+                    listScrollAlpha(listState, density)
+                }
             }
         }
     }
@@ -1484,6 +1712,17 @@ private fun HomeSearchOverlay(
     val activeSelectKeyword: (String) -> Unit = { keyword ->
         if (searchExpanded) onSelectKeyword(keyword)
     }
+
+    val searchScrolling = searchExpanded && listState.isScrollInProgress
+    ReportPaneScrolling(inDetailPane = false, active = searchScrolling)
+    TrackRecomposeCount("search_overlay")
+    TrackScrollFramePerf(
+        tag = "search_results:${if (transitionState.shownResults) resultsState.tab.name else "discover"}",
+        active = searchScrolling,
+        infoProvider = {
+            "blur=$blur shown=${transitionState.shownResults} tab=${resultsState.tab.name} count=${resultsState.stateFor(resultsState.tab).count} idx=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset}"
+        },
+    )
 
     Box(modifier) {
         val history = App.settings.searchHistory

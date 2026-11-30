@@ -28,6 +28,8 @@ class LocalBackupTest {
             meIconStyleKey = MeIconStyle.Accent.key,
             blurEffects = false,
             allowLandscape = false,
+            landscapeLayoutModeKey = LandscapeLayoutMode.DualPane.key,
+            landscapeFeedColumns = 3,
             animationSpeedKey = AnimationSpeed.Fast.key,
             searchPanelAnimationKey = SearchPanelAnimation.Vertical.key,
             predictiveBack = true,

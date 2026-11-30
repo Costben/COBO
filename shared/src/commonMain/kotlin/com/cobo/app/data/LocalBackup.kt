@@ -25,6 +25,8 @@ data class SettingsBackup(
     val meIconStyleKey: String? = null,
     val blurEffects: Boolean? = null,
     val allowLandscape: Boolean? = null,
+    val landscapeLayoutModeKey: String? = null,
+    val landscapeFeedColumns: Int? = null,
     val animationSpeedKey: String? = null,
     val searchPanelAnimationKey: String? = null,
     val predictiveBack: Boolean? = null,
@@ -439,6 +441,8 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.meIconStyleKey?.let { put("meIconStyleKey", it) }
     s.blurEffects?.let { put("blurEffects", it) }
     s.allowLandscape?.let { put("allowLandscape", it) }
+    s.landscapeLayoutModeKey?.let { put("landscapeLayoutModeKey", it) }
+    s.landscapeFeedColumns?.let { put("landscapeFeedColumns", it) }
     s.animationSpeedKey?.let { put("animationSpeedKey", it) }
     s.searchPanelAnimationKey?.let { put("searchPanelAnimationKey", it) }
     s.predictiveBack?.let { put("predictiveBack", it) }
@@ -557,6 +561,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         meIconStyleKey = optStrOrNull("meIconStyleKey"),
         blurEffects = optBoolOrNull("blurEffects"),
         allowLandscape = optBoolOrNull("allowLandscape"),
+        landscapeLayoutModeKey = optStrOrNull("landscapeLayoutModeKey"),
+        landscapeFeedColumns = optIntOrNull("landscapeFeedColumns"),
         animationSpeedKey = optStrOrNull("animationSpeedKey"),
         searchPanelAnimationKey = optStrOrNull("searchPanelAnimationKey"),
         predictiveBack = optBoolOrNull("predictiveBack"),

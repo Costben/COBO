@@ -608,3 +608,7 @@ actual fun logWarn(tag: String, message: String, throwable: Throwable?) {
         println("[$tag] WARN: $message ${throwable?.message.orEmpty()}")
     }
 }
+
+actual fun platformPerfBenchEnabled(): Boolean = false
+
+actual fun platformPerfBenchMode(): String = ""

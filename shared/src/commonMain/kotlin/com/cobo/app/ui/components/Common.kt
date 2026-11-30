@@ -12,9 +12,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,6 +70,7 @@ import coil3.size.Precision
 import com.cobo.app.data.Membership
 import com.cobo.app.data.VerifiedKind
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshTexts
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
@@ -78,7 +83,56 @@ import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Back
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
+import io.github.suqi8.coui.kmp.squircle.squircleBackground
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.LocalContentColor
+
+/**
+ * 轻量信息流 / 评论卡片容器：保持与 COUI [io.github.suqi8.coui.kmp.basic.Card] 完全一致的
+ * `GroupCornerRadius`、`GroupWeight`（G2 连续圆角曲线）与 `surfaceContainer` 配色，
+ * 但通过 `squircleBackground` 直接绘制圆角底色，省去整卡 `CompositingStrategy.Offscreen`
+ * 离屏 `saveLayer` 与 `BlendMode.DstIn` 蒙版开销。
+ */
+@Composable
+fun CoboFeedCardSurface(
+    modifier: Modifier = Modifier,
+    insideMargin: PaddingValues = PaddingValues(0.dp),
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val interactionSource = if (onClick != null) remember { MutableInteractionSource() } else null
+    val pressed by if (interactionSource != null) {
+        interactionSource.collectIsPressedAsState()
+    } else {
+        remember { mutableStateOf(false) }
+    }
+    val bgColor = if (pressed) scheme.surfaceContainerHigh else scheme.surfaceContainer
+    CompositionLocalProvider(LocalContentColor provides scheme.onSurfaceContainer) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .squircleBackground(
+                    color = bgColor,
+                    cornerRadius = CardDefaults.GroupCornerRadius,
+                    weight = CardDefaults.GroupWeight,
+                )
+                .then(
+                    if (onClick != null) {
+                        Modifier.clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(insideMargin),
+            content = content,
+        )
+    }
+}
 
 private val SinaAvatarHostRegex = Regex("""^(tvax|tva|wx)\d+\.sinaimg\.cn$""", RegexOption.IGNORE_CASE)
 
@@ -374,8 +428,7 @@ fun MemberBadge(
     Box(
         modifier = modifier
             .height(height)
-            .clip(shape)
-            .background(style.background)
+            .background(style.background, shape)
             .padding(horizontal = if (compact) 4.dp else 5.dp)
             .testTag(style.tag),
         contentAlignment = Alignment.Center,

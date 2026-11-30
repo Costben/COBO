@@ -84,6 +84,9 @@ import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.ForegroundUnreadInterval
 import com.cobo.app.data.HotBoard
 import com.cobo.app.data.ImageBrowseQuality
+import com.cobo.app.data.LandscapeLayoutMode
+import com.cobo.app.data.MaxLandscapeFeedColumns
+import com.cobo.app.data.MinLandscapeFeedColumns
 import com.cobo.app.data.OverNineImageDisplayMode
 import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.ImageTopBarButton
@@ -129,6 +132,7 @@ import com.cobo.app.ui.Route
 import com.cobo.app.ui.accentColorSummary
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.BackIconButton
+import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.SectionTitle
 import com.cobo.app.ui.components.navBottomPadding
@@ -142,8 +146,6 @@ import com.cobo.app.ui.parseHexColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.Card
-import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
 import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
@@ -230,6 +232,8 @@ private class SettingsUiState(context: PlatformContext) {
     var autoHideFloatingBars by mutableStateOf(App.settings.autoHideFloatingBars)
     var feedTabTapToTopAndReturn by mutableStateOf(App.settings.feedTabTapToTopAndReturn)
     var allowLandscape by mutableStateOf(App.settings.allowLandscape)
+    var landscapeLayoutMode by mutableStateOf(App.settings.landscapeLayoutMode)
+    var landscapeFeedColumns by mutableIntStateOf(App.settings.landscapeFeedColumns)
     var searchPanelAnimation by mutableStateOf(App.settings.searchPanelAnimation)
     var confirmLike by mutableStateOf(App.settings.confirmLike)
     var inAppBrowser by mutableStateOf(App.settings.inAppBrowser)
@@ -296,6 +300,8 @@ private class SettingsUiState(context: PlatformContext) {
         autoHideFloatingBars = App.settings.autoHideFloatingBars
         feedTabTapToTopAndReturn = App.settings.feedTabTapToTopAndReturn
         allowLandscape = App.settings.allowLandscape
+        landscapeLayoutMode = App.settings.landscapeLayoutMode
+        landscapeFeedColumns = App.settings.landscapeFeedColumns
         searchPanelAnimation = App.settings.searchPanelAnimation
         confirmLike = App.settings.confirmLike
         inAppBrowser = App.settings.inAppBrowser
@@ -957,8 +963,8 @@ private fun displayAppearanceSubEntries(
         SettingsEntry(
             id = "allow_landscape",
             title = "允许横屏",
-            summary = "关闭后固定竖屏，不再进入左右双页",
-            keywords = "旋转 竖屏 双页 分栏 平板 landscape rotate",
+            summary = "关闭后固定竖屏，不再进入横屏排版或左右双栏",
+            keywords = "旋转 竖屏 双页 分栏 瀑布流 平板 landscape rotate",
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.allowLandscape,
@@ -967,9 +973,70 @@ private fun displayAppearanceSubEntries(
                     App.settings.applyAllowLandscape(it)
                 },
                 title = "允许横屏",
-                summary = "关闭后固定竖屏，不再进入左右双页",
+                summary = "关闭后固定竖屏，不再进入横屏排版或左右双栏",
                 modifier = Modifier.testTag("settings_allow_landscape"),
                 cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "landscape_layout_mode",
+            title = "横屏微博页布局",
+            summary = when (state.landscapeLayoutMode) {
+                LandscapeLayoutMode.Waterfall -> "微博页横屏显示多列瀑布流，正文与评论区左右分栏"
+                LandscapeLayoutMode.DualPane -> "微博页横屏左侧列表、右侧正文；「消息」「我」页始终双栏"
+            },
+            keywords = "横屏 宽屏 布局 瀑布流 双栏 分栏 平板 landscape waterfall dual pane split",
+        ) { pos ->
+            val modeSummary = when (state.landscapeLayoutMode) {
+                LandscapeLayoutMode.Waterfall -> "微博页横屏显示多列瀑布流，正文与评论区左右分栏"
+                LandscapeLayoutMode.DualPane -> "微博页横屏左侧列表、右侧正文；「消息」「我」页始终双栏"
+            }
+            SettingsDropdownRow(
+                items = LandscapeLayoutMode.entries.map { it.label },
+                selectedIndex = state.landscapeLayoutMode.ordinal,
+                title = "横屏微博页布局",
+                summary = modeSummary,
+                modifier = Modifier.testTag("settings_landscape_layout_mode"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    val picked = LandscapeLayoutMode.entries.getOrElse(index) { LandscapeLayoutMode.Waterfall }
+                    state.landscapeLayoutMode = picked
+                    App.settings.applyLandscapeLayoutMode(picked)
+                },
+            )
+        },
+        SettingsEntry(
+            id = "landscape_feed_columns",
+            title = "横屏微博页列数",
+            summary = if (state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall) {
+                "微博页横屏每行显示的列数（当前 ${state.landscapeFeedColumns} 列）"
+            } else {
+                "仅在瀑布流模式下生效"
+            },
+            keywords = "横屏 瀑布流 列数 双列 三列 四列 排版 网格 columns waterfall grid",
+        ) { pos ->
+            val columnOptions = remember {
+                (MinLandscapeFeedColumns..MaxLandscapeFeedColumns).map { "${it} 列" }
+            }
+            val waterfallActive = state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall
+            SettingsDropdownRow(
+                items = columnOptions,
+                selectedIndex = (state.landscapeFeedColumns - MinLandscapeFeedColumns)
+                    .coerceIn(0, columnOptions.lastIndex),
+                title = "横屏微博页列数",
+                summary = if (waterfallActive) {
+                    "微博页横屏每行显示的列数"
+                } else {
+                    "仅在瀑布流模式下生效"
+                },
+                enabled = waterfallActive,
+                modifier = Modifier.testTag("settings_landscape_feed_columns"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    val cols = MinLandscapeFeedColumns + index
+                    state.landscapeFeedColumns = cols
+                    App.settings.applyLandscapeFeedColumns(cols)
+                },
             )
         },
         SettingsEntry(
@@ -3608,11 +3675,9 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    Card(
+                    CoboFeedCardSurface(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
-                        weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
                             checked = predictiveBack,
@@ -3633,11 +3698,9 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    Card(
+                    CoboFeedCardSurface(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
-                        weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
                             title = "底层过渡风格",
@@ -3654,11 +3717,9 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                     AnimatedVisibility(visible = predictiveBack) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionTitle("跟手轨迹")
-                            Card(
+                            CoboFeedCardSurface(
                                 modifier = Modifier.fillMaxWidth(),
-                                cornerRadius = CardDefaults.GroupCornerRadius,
                                 insideMargin = PaddingValues(0.dp),
-                                weight = CardDefaults.GroupWeight,
                             ) {
                                 SwitchPreference(
                                     checked = predictiveBackCardFling,
@@ -3794,11 +3855,9 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    Card(
+                    CoboFeedCardSurface(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
-                        weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
                             checked = showCounter,
@@ -3883,11 +3942,9 @@ private fun <T : Any> TopBarOrderEditorCard(
         }
     }
 
-    Card(
+    CoboFeedCardSurface(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(vertical = 4.dp),
-        weight = CardDefaults.GroupWeight,
     ) {
         orderedRows.forEach { item ->
             key(item) {
@@ -4098,11 +4155,9 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    Card(
+                    CoboFeedCardSurface(
                         modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
-                        weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
                             checked = App.settings.alwaysShowBottomEndBall,
@@ -4178,11 +4233,9 @@ private fun BottomBarOrderPreviewCard(
     val normalized = BottomBarItem.normalize(order)
     val scheme = COUITheme.colorScheme
     val pillBg = scheme.surfaceContainerHigh
-    Card(
+    CoboFeedCardSurface(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(horizontal = 14.dp, vertical = 16.dp),
-        weight = CardDefaults.GroupWeight,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -4294,11 +4347,9 @@ private fun BottomBarOrderEditorCard(
         }
     }
 
-    Card(
+    CoboFeedCardSurface(
         modifier = Modifier.fillMaxWidth(),
-        cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(vertical = 4.dp),
-        weight = CardDefaults.GroupWeight,
     ) {
         displayOrder.forEachIndexed { index, item ->
             key(item) {

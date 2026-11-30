@@ -273,6 +273,40 @@ fun rememberFloatingBarScrollController(
     hideRange: Dp = 64.dp,
     showDeadzone: Dp = 12.dp,
     showRange: Dp = 80.dp,
+): FloatingBarScrollController = rememberFloatingBarScrollController(
+    enabled = enabled,
+    forceShow = forceShow,
+    hasScrollTarget = listState != null,
+    isNearTop = {
+        listState == null ||
+            (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= it)
+    },
+    isScrollInProgress = { listState?.isScrollInProgress == true },
+    stateKey = listState,
+    topSafeZone = topSafeZone,
+    hideDeadzone = hideDeadzone,
+    hideRange = hideRange,
+    showDeadzone = showDeadzone,
+    showRange = showRange,
+)
+
+/**
+ * 支持任意滚动容器（单列 [LazyListState]、瀑布流 [androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState]
+ * 或左右双栏多列表）的浮动栏控制器。
+ */
+@Composable
+fun rememberFloatingBarScrollController(
+    enabled: Boolean,
+    forceShow: Boolean,
+    hasScrollTarget: Boolean,
+    isNearTop: (topSafeZonePx: Float) -> Boolean,
+    isScrollInProgress: () -> Boolean,
+    stateKey: Any?,
+    topSafeZone: Dp,
+    hideDeadzone: Dp = 8.dp,
+    hideRange: Dp = 64.dp,
+    showDeadzone: Dp = 12.dp,
+    showRange: Dp = 80.dp,
 ): FloatingBarScrollController {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -295,26 +329,21 @@ fun rememberFloatingBarScrollController(
     SideEffect {
         controller.enabled = enabled
         controller.forceShow = forceShow
-        controller.isNearTop = {
-            listState == null ||
-                (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset <= topSafeZonePx)
-        }
+        controller.isNearTop = { isNearTop(topSafeZonePx) }
     }
 
     LaunchedEffect(enabled, forceShow) {
         if (!enabled || forceShow) controller.show()
     }
 
-    LaunchedEffect(listState, topSafeZonePx, enabled) {
-        if (!enabled || listState == null) {
+    LaunchedEffect(stateKey, hasScrollTarget, topSafeZonePx, enabled) {
+        if (!enabled || !hasScrollTarget) {
             controller.show()
             return@LaunchedEffect
         }
-        var wasScrolling = listState.isScrollInProgress
+        var wasScrolling = isScrollInProgress()
         snapshotFlow {
-            val nearTop = listState.firstVisibleItemIndex == 0 &&
-                listState.firstVisibleItemScrollOffset <= topSafeZonePx
-            nearTop to listState.isScrollInProgress
+            isNearTop(topSafeZonePx) to isScrollInProgress()
         }.distinctUntilChanged().collect { (nearTop, scrolling) ->
             if (nearTop) {
                 controller.show()

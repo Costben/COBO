@@ -562,6 +562,17 @@ fun ImageViewerScreen(
     }
     val progress: () -> Float = remember(transition) { transition?.progress ?: { 1f } }
     val transitionOffset: () -> Offset = remember(transition) { transition?.offset ?: { Offset.Zero } }
+    var enterSettled by remember(transition) {
+        mutableStateOf(transition == null || progress() >= 0.99f)
+    }
+    LaunchedEffect(transition) {
+        if (!enterSettled) {
+            snapshotFlow {
+                progress() >= 0.99f || transition?.exiting?.invoke() == true
+            }.first { it }
+            enterSettled = true
+        }
+    }
 
     val saveState = rememberImageSaveState()
     val precise = rememberPreciseClickState()
@@ -693,7 +704,7 @@ fun ImageViewerScreen(
         HorizontalPager(
             state = pagerState,
             pageSpacing = 16.dp,
-            beyondViewportPageCount = 1,
+            beyondViewportPageCount = if (enterSettled) 1 else 0,
             userScrollEnabled = urls.size > 1 && !frame.dismiss.active && !frame.dismiss.exiting,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
@@ -711,6 +722,7 @@ fun ImageViewerScreen(
                     thumbCacheKey = origins.cacheKeyOf(urls[page]),
                     original = original,
                     preserveUrl = pagePic.preserveUrl,
+                    enterSettled = enterSettled,
                     isCurrent = pagerState.currentPage == page,
                     isSettledElsewhere = pagerState.settledPage != page,
                     pageIndex = page,
@@ -1127,6 +1139,7 @@ private fun ZoomableImage(
     thumbCacheKey: MemoryCache.Key?,
     original: Boolean,
     preserveUrl: Boolean,
+    enterSettled: Boolean,
     isCurrent: Boolean,
     isSettledElsewhere: Boolean,
     pageIndex: Int,
@@ -1163,6 +1176,7 @@ private fun ZoomableImage(
 
     val targetUrl = if (original && !preserveUrl) originalSize(url) else url
     var loaded by remember(url) { mutableStateOf(false) }
+    var loadedTargetUrl by remember(url) { mutableStateOf<String?>(null) }
     var settledPainter by remember(url) { mutableStateOf<Painter?>(null) }
     var lastCacheKey by remember(url) { mutableStateOf<MemoryCache.Key?>(null) }
     val syncThumbPainter = remember(url, thumbCacheKey, platformContext) {
@@ -1505,7 +1519,9 @@ private fun ZoomableImage(
                 Box(Modifier.align(Alignment.Center).then(resting)) {
                     val thumbScale = if (rest.height > box.height + 0.5f) ContentScale.FillWidth else ContentScale.Fit
                     val thumbAlign = if (rest.height > box.height + 0.5f) Alignment.TopCenter else Alignment.Center
-                    if (!loaded || reveal < 1f) {
+                    val hasThumbFallback = syncThumbPainter != null || thumbModel != null
+                    val currentTargetLoaded = loaded && loadedTargetUrl == targetUrl
+                    if (!currentTargetLoaded || reveal < 1f) {
                         if (syncThumbPainter != null) {
                             Image(
                                 painter = syncThumbPainter,
@@ -1523,37 +1539,42 @@ private fun ZoomableImage(
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
+                        settledPainter?.let { prev ->
+                            Image(
+                                painter = prev,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
                     }
-                    settledPainter?.let { prev ->
-                        Image(
-                            painter = prev,
+                    if (enterSettled || !hasThumbFallback) {
+                        AsyncImage(
+                            model = model,
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(if (reveal < 1f) Modifier.graphicsLayer { alpha = reveal } else Modifier),
+                            onSuccess = { state ->
+                                if (!loaded && (state.result.dataSource == DataSource.MEMORY_CACHE ||
+                                        state.result.dataSource == DataSource.MEMORY)) {
+                                    skipNextFade = true
+                                }
+                                settledPainter = state.painter
+                                loadedTargetUrl = targetUrl
+                                lastCacheKey = state.result.memoryCacheKey
+                                loaded = true
+                                if (live.isNotBlank()) {
+                                    livePlayer?.setStillImage(state.result.image)
+                                }
+                                val picture = state.painter.intrinsicSize
+                                if (picture.width > 0f && picture.height > 0f) {
+                                    frame.aspects[url] = picture.width / picture.height
+                                }
+                            },
                         )
                     }
-                    AsyncImage(
-                        model = model,
-                        contentDescription = null,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal },
-                        onSuccess = { state ->
-                            if (!loaded && (state.result.dataSource == DataSource.MEMORY_CACHE ||
-                                    state.result.dataSource == DataSource.MEMORY)) {
-                                skipNextFade = true
-                            }
-                            settledPainter = state.painter
-                            lastCacheKey = state.result.memoryCacheKey
-                            loaded = true
-                            if (live.isNotBlank()) {
-                                livePlayer?.setStillImage(state.result.image)
-                            }
-                            val picture = state.painter.intrinsicSize
-                            if (picture.width > 0f && picture.height > 0f) {
-                                frame.aspects[url] = picture.width / picture.height
-                            }
-                        },
-                    )
                     if (isCurrent && !frame.dismiss.active && !frame.dismiss.exiting && live.isBlank() && videoUrl.isBlank()) {
                         PlatformTiledLongImageOverlay(
                             url = targetUrl,

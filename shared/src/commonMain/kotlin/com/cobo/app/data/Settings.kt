@@ -257,6 +257,25 @@ enum class AnimationSpeed(
     }
 }
 
+/**
+ * 微博页在横屏 / 宽屏下的排版模式：瀑布流（多列瀑布流 + 正文左文右评）或双栏（左列表 + 右详情）。
+ * 该模式只作用于微博页；「消息」与「我」页在宽屏下始终使用左右双栏。
+ */
+enum class LandscapeLayoutMode(val key: String, val label: String) {
+    Waterfall("waterfall", "瀑布流"),
+    DualPane("dual_pane", "双栏"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): LandscapeLayoutMode =
+            entries.firstOrNull { it.key == key } ?: Waterfall
+    }
+}
+
+const val MinLandscapeFeedColumns = 1
+const val MaxLandscapeFeedColumns = 4
+const val DefaultLandscapeFeedColumns = 2
+
 class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = PlatformContext()) {
     private val sp = PlatformPrefs("app")
 
@@ -419,9 +438,22 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         private set
 
     /**
-     * 允许横屏：关掉之后 Activity 钉死竖屏，也就不会进入左右双页。默认开，跟随系统方向。
+     * 允许横屏：关掉之后 Activity 钉死竖屏，也就不会进入横屏排版或左右双栏。默认开，跟随系统方向。
      */
     var allowLandscape by mutableStateOf(sp.getBoolean("allow_landscape", true))
+        private set
+
+    /** 横屏微博页排版模式：瀑布流（主页多列 + 详情左文右评）或双栏（左微博列表 + 右详情）。 */
+    var landscapeLayoutMode by mutableStateOf(
+        LandscapeLayoutMode.fromKey(sp.getString("landscape_layout_mode", null)),
+    )
+        private set
+
+    /** 横屏瀑布流模式下主页显示的列数（1~4 列），默认 2 列。 */
+    var landscapeFeedColumns by mutableIntStateOf(
+        sp.getInt("landscape_feed_columns", DefaultLandscapeFeedColumns)
+            .coerceIn(MinLandscapeFeedColumns, MaxLandscapeFeedColumns),
+    )
         private set
 
     /** 点赞前确认：点爱心之后先弹窗问一句，避免手滑。默认关，和以前一样点一下就赞；取消赞不拦。 */
@@ -874,6 +906,17 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("allow_landscape", value).apply()
     }
 
+    fun applyLandscapeLayoutMode(value: LandscapeLayoutMode) {
+        landscapeLayoutMode = value
+        sp.edit().putString("landscape_layout_mode", value.key).apply()
+    }
+
+    fun applyLandscapeFeedColumns(columns: Int) {
+        val resolved = columns.coerceIn(MinLandscapeFeedColumns, MaxLandscapeFeedColumns)
+        landscapeFeedColumns = resolved
+        sp.edit().putInt("landscape_feed_columns", resolved).apply()
+    }
+
     fun applyConfirmLike(value: Boolean) {
         confirmLike = value
         sp.edit().putBoolean("confirm_like", value).apply()
@@ -1187,6 +1230,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         meIconStyleKey = meIconStyle.key,
         blurEffects = blurEffects,
         allowLandscape = allowLandscape,
+        landscapeLayoutModeKey = landscapeLayoutMode.key,
+        landscapeFeedColumns = landscapeFeedColumns,
         animationSpeedKey = animationSpeed.key,
         searchPanelAnimationKey = searchPanelAnimation.key,
         predictiveBack = predictiveBack,
@@ -1260,6 +1305,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.blurEffects?.let(::applyBlurEffects)
         backup.allowLandscape?.let(::applyAllowLandscape)
+        backup.landscapeLayoutModeKey?.let { key ->
+            LandscapeLayoutMode.entries.firstOrNull { it.key == key }?.let(::applyLandscapeLayoutMode)
+        }
+        backup.landscapeFeedColumns?.let(::applyLandscapeFeedColumns)
         backup.animationSpeedKey?.let { key ->
             AnimationSpeed.entries.firstOrNull { it.key == key }?.let(::applyAnimationSpeed)
         }

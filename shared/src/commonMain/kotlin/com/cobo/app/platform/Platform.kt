@@ -228,3 +228,7 @@ expect fun currentAppVersionCode(): Long
 expect fun currentAppVersionName(): String
 expect fun logDebug(tag: String, message: String)
 expect fun logWarn(tag: String, message: String, throwable: Throwable? = null)
+expect fun platformPerfBenchEnabled(): Boolean
+
+/** `COBO_PERF_BENCH` 的原始取值，用来选择只跑某一组压测步骤（`1` 全量、`8` 只跑转场、`5` 只跑搜索）。 */
+expect fun platformPerfBenchMode(): String

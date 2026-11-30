@@ -9,6 +9,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -31,12 +32,15 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.cobo.app.App
 import com.cobo.app.data.DetailInitialSection
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
 import com.cobo.app.data.RelationKind
+import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.platform.logDebug
 import com.cobo.app.screen.SettingsGroup
 import com.cobo.app.screen.SettingsSubPage
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
@@ -45,6 +49,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -109,6 +114,13 @@ class ExpandOrigin(
     var refreshKey by mutableIntStateOf(0)
 
     /**
+     * Set once the snapshot has been re-recorded after the page settled. Returning then only has to
+     * replay that texture instead of re-recording the whole card on the frame the pop starts, which
+     * used to cost tens of milliseconds right before the shrink animation could begin.
+     */
+    var preRecorded by mutableStateOf(false)
+
+    /**
      * The list the card lives in. A card that is half scrolled under the floating bar hands the
      * page a rect that reaches under that bar, and the frame the detail page grows from — and
      * shrinks back into — is drawn above the bar. Rather than layering the frame differently, the
@@ -116,6 +128,9 @@ class ExpandOrigin(
      * lands on a card the bar cannot cover.
      */
     var listState: LazyListState? = null
+
+    /** The staggered grid the card lives in when landscape waterfall mode is active. */
+    var staggeredGridState: LazyStaggeredGridState? = null
 
     /** The bar floating over [listState]; its bottom edge is the line the card has to clear. */
     var topBar: TopBarBounds? = null
@@ -157,7 +172,7 @@ fun rememberExpandOrigin(cornerRadius: Dp = 24.dp): ExpandOrigin {
 @Stable
 internal class ExpandOriginVisibility(
     private val stack: List<NavEntry>,
-    private val paneEntry: () -> NavEntry? = { null },
+    private val isPaneEntry: (NavEntry) -> Boolean = { false },
 ) {
     fun isHidden(origin: ExpandOrigin, currentEntry: NavEntry?): Boolean {
         val startIndex = if (currentEntry != null) {
@@ -166,12 +181,11 @@ internal class ExpandOriginVisibility(
         } else {
             1
         }
-        val pane = paneEntry()
         for (i in stack.lastIndex downTo startIndex) {
             val entry = stack[i]
             // A page in the right pane sits beside the list, not over it: the card it was opened
             // from stays visible, so its snapshot must keep drawing.
-            if (entry === pane) continue
+            if (isPaneEntry(entry)) continue
             if (!entry.expand) continue
             if (entry.progress.value <= 0.0005f && !entry.exiting && !entry.previewing) continue
             if (matches(entry.origin, origin)) return true
@@ -200,6 +214,12 @@ internal fun rememberIsTopRoute(nav: NavState): Boolean {
 fun Modifier.expandOrigin(origin: ExpandOrigin): Modifier {
     val visibility = LocalExpandOriginVisibility.current
     val currentEntry = LocalCurrentNavEntry.current
+    val recordedState = remember(origin) {
+        object {
+            var key = -1
+            var size = IntSize.Zero
+        }
+    }
     // The full rect, not the part left visible by the list viewport: a card scrolled half off
     // the screen would otherwise hand the page a shorter frame than the card it grows from.
     return onGloballyPositioned {
@@ -211,14 +231,32 @@ fun Modifier.expandOrigin(origin: ExpandOrigin): Modifier {
         .drawWithContent {
             val hidden = visibility?.isHidden(origin, currentEntry) == true
             if (origin.recording || hidden) {
-                origin.refreshKey
+                val currentSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
                 origin.layer.setOffscreenCaching(true)
-                origin.layer.record { this@drawWithContent.drawContent() }
+                if (recordedState.key != origin.refreshKey || recordedState.size != currentSize) {
+                    if (PerfBenchHooks.enabled) {
+                        val startedAt = currentTimeMillis()
+                        origin.layer.record(size = currentSize) { this@drawWithContent.drawContent() }
+                        val costMs = (currentTimeMillis() - startedAt).toDouble()
+                        logDebug(
+                            "PerfDiag",
+                            "card_record cost=${(costMs * 10).roundToInt() / 10.0}ms " +
+                                "size=${currentSize.width}x${currentSize.height} hidden=$hidden",
+                        )
+                    } else {
+                        origin.layer.record(size = currentSize) { this@drawWithContent.drawContent() }
+                    }
+                    recordedState.key = origin.refreshKey
+                    recordedState.size = currentSize
+                }
                 if (!hidden) {
+                    origin.layer.alpha = 1f
                     drawLayer(origin.layer)
                 }
             } else {
                 origin.layer.setOffscreenCaching(false)
+                origin.layer.alpha = 1f
+                recordedState.key = -1
                 drawContent()
             }
         }
@@ -283,6 +321,23 @@ sealed interface Route {
     data object TabLab : Route
 }
 
+/**
+ * 双栏模式下仍需全屏覆盖展示的路由（看图大图浏览、全屏视频/直播、登录与发布编辑页）。
+ * 其余所有二级页面在双栏模式下均寄宿在右侧分栏中。
+ */
+internal fun Route.isFullscreenOnlyRoute(): Boolean = when (this) {
+    Route.Main,
+    is Route.Login,
+    is Route.SmsLogin,
+    is Route.Publish,
+    is Route.EditStatus,
+    is Route.Images,
+    is Route.Video,
+    Route.TabLab,
+    -> true
+    else -> false
+}
+
 class NavEntry(
     val route: Route,
     val origin: ExpandOrigin? = null,
@@ -342,11 +397,13 @@ class NavEntry(
     }
 }
 
-@Stable
-class NavState {
+private class NavCore(
+    initialRoute: Route?,
+    initialTab: Int?,
+) {
     val stack = mutableStateListOf<NavEntry>(
         NavEntry(
-            when {
+            initialRoute ?: when {
                 App.startRoute == "tablab" -> Route.TabLab
                 App.startRoute == "main" -> Route.Main
                 App.repo.hasSession() || App.settings.localMode -> Route.Main
@@ -355,41 +412,94 @@ class NavState {
         )
     )
 
-    private var host: CoroutineScope? = null
+    var host: CoroutineScope? = null
 
-    var mainTab by mutableIntStateOf(App.settings.mainTab)
-        private set
+    var mainTab by mutableIntStateOf(initialTab ?: App.settings.mainTab)
+
+    var navigationVersion by mutableIntStateOf(0)
+
+    var wide by mutableStateOf(false)
+}
+
+@Stable
+class NavState private constructor(
+    private val core: NavCore,
+    private val fromMainPane: Boolean,
+) {
+    constructor(
+        initialRoute: Route? = null,
+        initialTab: Int? = null,
+    ) : this(NavCore(initialRoute, initialTab), fromMainPane = false)
+
+    val stack get() = core.stack
+
+    var mainTab: Int
+        get() = core.mainTab
+        private set(value) { core.mainTab = value }
 
     /** Bumped on every stack change, including a pane page being swapped for another. */
-    var navigationVersion by mutableIntStateOf(0)
-        private set
+    var navigationVersion: Int
+        get() = core.navigationVersion
+        private set(value) { core.navigationVersion = value }
 
     /**
      * True while the window is wide enough to read a page beside the list. The host sets this from
      * the window configuration, so [push] knows whether a page takes the right pane instead of
      * covering the whole window.
      */
-    var wide by mutableStateOf(false)
+    var wide: Boolean
+        get() = core.wide
+        set(value) { core.wide = value }
 
     /**
-     * The active detail page drawn beside the list. Only details opened straight from the main
-     * screen take the pane (including a pane currently sliding out or crossfading in); deeper
-     * non-detail pages still cover the whole window.
+     * 双栏布局下首个需全屏展示的路由索引（如大图浏览、全屏视频、登录与发帖页）；
+     * 不存在全屏覆盖层时等于 `stack.size`。
+     */
+    val firstFullscreenIndex: Int
+        get() {
+            if (!wide || stack.isEmpty() || stack[0].route !is Route.Main) return 0
+            for (i in 1 until stack.size) {
+                if (stack[i].route.isFullscreenOnlyRoute()) return i
+            }
+            return stack.size
+        }
+
+    /** 双栏模式下当前寄宿在右侧分栏中的路由列表（不含左侧主壳与上层全屏浮层）。 */
+    val paneEntries: List<NavEntry>
+        get() {
+            val cutoff = firstFullscreenIndex
+            return if (cutoff <= 1) emptyList() else stack.subList(1, cutoff).toList()
+        }
+
+    /**
+     * 右侧分栏当前最顶层的页面（包含正在淡入换页或滑出退场中的页面）；
+     * 若未处于双栏模式或右侧为空栏，返回 null。
      */
     val paneEntry: NavEntry?
-        get() {
-            if (!wide || stack.size < 2) return null
-            if (stack[0].route !is Route.Main) return null
-            for (i in 1 until stack.size) {
-                if (stack[i].route !is Route.Detail) return null
-            }
-            return stack.last()
+        get() = paneEntries.lastOrNull()
+
+    fun isPaneEntry(entry: NavEntry): Boolean {
+        val cutoff = firstFullscreenIndex
+        if (cutoff <= 1) return false
+        for (i in 1 until cutoff) {
+            if (stack[i] === entry) return true
         }
+        return false
+    }
+
+    /** 返回共享同一导航核心但标记为「来自左侧主栏」的宿主，用于左侧点击时整体替换右侧分栏。 */
+    internal fun mainPaneHost(): NavState =
+        if (fromMainPane) this else NavState(core, fromMainPane = true)
+
+    override fun equals(other: Any?): Boolean =
+        other is NavState && other.core === core && other.fromMainPane == fromMainPane
+
+    override fun hashCode(): Int = core.hashCode() * 31 + fromMainPane.hashCode()
 
     val current: Route get() = stack.last().route
 
     fun attach(scope: CoroutineScope) {
-        host = scope
+        core.host = scope
     }
 
     fun setTab(index: Int) {
@@ -399,20 +509,35 @@ class NavState {
 
     fun push(route: Route, origin: ExpandOrigin? = null) {
         navigationVersion++
-        val pane = paneEntry?.takeIf { !it.exiting }
-        if (pane != null && route is Route.Detail) {
-            // 双栏内切换另一条详情：保留前一条在右侧底层，新详情在同栏淡入覆盖后再移除旧条；
-            // 若前一条还在进场滑入半途，则继承当前分栏进度继续滑满。
-            val scope = host
-            if (scope == null) {
-                stack.removeAll { it !== stack[0] && it.route is Route.Detail }
-                stack.add(NavEntry(route, initialProgress = 1f, initialFade = 1f))
+        val inSplitBase = wide &&
+            stack.firstOrNull()?.route is Route.Main &&
+            firstFullscreenIndex == stack.size &&
+            !route.isFullscreenOnlyRoute()
+
+        val existingPane = if (inSplitBase) paneEntries else emptyList()
+        val activePane = existingPane.lastOrNull { !it.exiting }
+
+        if (inSplitBase && fromMainPane && activePane != null) {
+            if (existingPane.size == 1 && activePane.route == route) {
+                PerfDiag.logNav("push_skip_same", this, "route=$route")
                 return
             }
-            stack.removeAll { it !== stack[0] && it !== pane && it.exiting && it.route is Route.Detail }
-            val startProgress = pane.progress.value.coerceIn(0f, 1f)
-            pane.transitionJob?.cancel()
-            pane.exiting = true
+            // 从左侧主栏点选新页面：清理更深层右侧页面，保留当前活跃右侧页在底层，新页面同栏淡入覆盖后移除旧页。
+            val scope = core.host
+            if (scope == null) {
+                existingPane.forEach { it.transitionJob?.cancel() }
+                stack.removeAll(existingPane)
+                stack.add(NavEntry(route, initialProgress = 1f, initialFade = 1f))
+                PerfDiag.logNav("push_swap_sync", this)
+                return
+            }
+            existingPane.filter { it !== activePane }.forEach {
+                it.transitionJob?.cancel()
+                stack.remove(it)
+            }
+            val startProgress = activePane.progress.value.coerceIn(0f, 1f)
+            activePane.transitionJob?.cancel()
+            activePane.exiting = true
             val entry = NavEntry(
                 route = route,
                 origin = null,
@@ -420,6 +545,7 @@ class NavState {
                 initialFade = 0f,
             )
             stack.add(entry)
+            PerfDiag.logNav("push_swap_start", this)
             entry.transitionJob = scope.launch {
                 repeat(2) { withFrameNanos { } }
                 val speed = App.settings.animationSpeed
@@ -445,31 +571,30 @@ class NavState {
                     }
                 } finally {
                     entry.animating = false
-                    stack.remove(pane)
+                    stack.remove(activePane)
+                    PerfDiag.logNav("push_swap_done", this@NavState, "removed=#${activePane.id}")
                 }
             }
             return
         }
-        // 分栏初次打开详情时不再做跨栏卡片放大；若前一条详情正在退场滑出途中用户又点了新微博，
-        // 直接接管当前分栏进度继续滑入新详情。
-        val resumingExitingPane = wide && route is Route.Detail && stack.size >= 2 &&
-            stack[0].route is Route.Main &&
-            stack.drop(1).all { it.route is Route.Detail && it.exiting }
+
+        // 若前一条右侧分栏页正在退场滑出途中用户又从左侧点了新项，直接接管当前分栏进度继续滑入。
+        val resumingExitingPane = inSplitBase &&
+            fromMainPane &&
+            existingPane.isNotEmpty() &&
+            existingPane.all { it.exiting }
         val resumedProgress = if (resumingExitingPane) {
-            val prev = stack.last()
+            val prev = existingPane.last()
             val p = prev.progress.value.coerceIn(0f, 1f)
-            stack.drop(1).forEach { it.transitionJob?.cancel() }
-            stack.removeAll { it !== stack[0] }
+            existingPane.forEach { it.transitionJob?.cancel() }
+            stack.removeAll(existingPane)
             p
         } else {
             0f
         }
-        val opensInPane = resumingExitingPane || (
-            wide && route is Route.Detail && stack.size == 1 &&
-                stack[0].route is Route.Main
-            )
+        val opensInPane = inSplitBase
         val effectiveOrigin = if (opensInPane) null else origin
-        val scope = host
+        val scope = core.host
         val entry = NavEntry(
             route,
             effectiveOrigin,
@@ -477,13 +602,15 @@ class NavState {
             initialFade = if (opensInPane && scope == null) 1f else 0f,
         )
         stack.add(entry)
+        PerfDiag.logNav("push", this, "inPane=$opensInPane fromMain=$fromMainPane")
         entry.origin?.let {
             it.recording = true
+            it.preRecorded = false
             it.refreshKey++
         }
         if (scope == null) return
         entry.transitionJob = scope.launch {
-            // 等待首帧组合、卡片快照录制与布局落盘后再起跑，避免进场首帧被详情页初始化吃掉。
+            // 等待首帧组合、卡片快照录制与布局落盘后再起跑，避免进场首帧被目标页初始化吃掉。
             repeat(2) { withFrameNanos { } }
             val expand = entry.expand
             if (!expand) entry.fade.snapTo(1f)
@@ -527,13 +654,23 @@ class NavState {
             // The opening page covers the list by now, so moving the row out from under the bar
             // cannot be seen, and the row is already clear when the page shrinks back into it.
             alignCardBelowBar(entry.origin)
+            // Re-record the snapshot while the opening page still covers the list: the texture is
+            // then ready before the user goes back, instead of stalling the pop for tens of
+            // milliseconds right as the shrink animation should start.
+            entry.origin?.let { origin ->
+                delay(120)
+                if (!entry.exiting && !entry.previewing && !entry.animating) {
+                    origin.refreshKey++
+                    origin.preRecorded = true
+                }
+            }
         }
     }
 
     /** 边缘侧滑起手时提前刷新原卡片快照并把卡片对齐到顶/底栏安全区。 */
     fun preparePredictivePop(entry: NavEntry) {
         if (!prepareExpandPredictivePop(entry)) return
-        val scope = host
+        val scope = core.host
         if (scope == null) {
             entry.belowFrozen = true
             return
@@ -551,21 +688,33 @@ class NavState {
         resetPredictivePopState(entry, exiting = false)
     }
 
-    /** Closes a page hosted in the right pane using its slide-out exit animation. */
+    /** Closes all pages hosted in the right pane, sliding out the top active pane page if visible. */
     fun dismissPane() {
-        val entry = paneEntry ?: return
-        if (entry.exiting) return
-        pop()
+        val entries = paneEntries
+        if (entries.isEmpty()) return
+        val activeTop = entries.lastOrNull { !it.exiting }
+        if (activeTop != null && activeTop === stack.lastOrNull { !it.exiting }) {
+            val lower = entries.filter { it !== activeTop }
+            lower.forEach { it.transitionJob?.cancel() }
+            if (lower.isNotEmpty()) stack.removeAll(lower)
+            pop()
+        } else {
+            entries.forEach { it.transitionJob?.cancel() }
+            stack.removeAll(entries)
+            navigationVersion++
+        }
+        PerfDiag.logNav("dismissPane", this)
     }
 
     fun pop(initialVelocity: Offset = Offset.Zero) {
         if (stack.count { !it.exiting } <= 1) return
         val entry = stack.lastOrNull { !it.exiting } ?: return
         navigationVersion++
-        val inPane = entry === paneEntry
+        val inPane = isPaneEntry(entry)
         if (inPane) {
-            // 若右栏正处于换页淡入过程中，立刻清理底下尚未移除的旧详情页，避免退场时透出旧条。
-            stack.removeAll { it !== stack[0] && it !== entry && it.exiting && it.route is Route.Detail }
+            // 若右栏正处于换页淡入过程中，清理底层已退场的旧页，保留正常父级页以便返回。
+            val staleExiting = paneEntries.filter { it !== entry && it.exiting }
+            if (staleExiting.isNotEmpty()) stack.removeAll(staleExiting)
         }
         entry.transitionJob?.cancel()
         val wasPreviewing = entry.previewing
@@ -573,9 +722,11 @@ class NavState {
         entry.previewing = false
         entry.origin?.let {
             it.recording = true
-            it.refreshKey++
+            if (!it.preRecorded) it.refreshKey++
         }
-        val scope = host
+        PerfDiag.logNav("pop_start", this, "entry=#${entry.id} inPane=$inPane")
+        val popRequestedAt = currentTimeMillis()
+        val scope = core.host
         if (scope == null) {
             entry.origin?.recording = false
             stack.remove(entry)
@@ -608,6 +759,11 @@ class NavState {
             if (!wasPreviewing) {
                 withFrameNanos { }
             }
+            logDebug(
+                "PerfDiag",
+                "pop_startup cost=${(currentTimeMillis() - popRequestedAt).toDouble()}ms " +
+                    "expand=$expand preRecorded=${entry.origin?.preRecorded}",
+            )
             try {
                 coroutineScope {
                     launch {
@@ -650,6 +806,7 @@ class NavState {
                 entry.origin?.recording = false
             }
             stack.remove(entry)
+            PerfDiag.logNav("pop_done", this@NavState, "removed=#${entry.id}")
         }
     }
 
@@ -657,6 +814,7 @@ class NavState {
         stack.clear()
         stack.add(NavEntry(route))
         navigationVersion++
+        PerfDiag.logNav("reset", this)
     }
 
     /** Removes an entry whose progress was already driven to zero by a back gesture. */
@@ -665,6 +823,7 @@ class NavState {
             resetPredictivePopState(entry, exiting = true)
             stack.remove(entry)
             navigationVersion++
+            PerfDiag.logNav("completePredictivePop", this, "removed=#${entry.id}")
         }
     }
 
@@ -676,6 +835,7 @@ class NavState {
         entry.exiting = true
         stack.remove(entry)
         navigationVersion++
+        PerfDiag.logNav("popImmediate", this, "removed=#${entry.id}")
     }
 }
 
@@ -687,7 +847,7 @@ internal fun prepareExpandPredictivePop(entry: NavEntry): Boolean {
     }
     entry.origin?.let {
         it.recording = true
-        it.refreshKey++
+        if (!it.preRecorded) it.refreshKey++
     }
     return true
 }
@@ -713,6 +873,20 @@ fun ExpandOrigin.attachToRow(
     bottomBar: BottomBarBounds? = null,
 ) {
     this.listState = listState
+    this.staggeredGridState = null
+    this.rowKey = rowKey
+    this.topBar = topBar
+    this.bottomBar = bottomBar
+}
+
+fun ExpandOrigin.attachToGridRow(
+    gridState: LazyStaggeredGridState?,
+    rowKey: Any?,
+    topBar: TopBarBounds?,
+    bottomBar: BottomBarBounds? = null,
+) {
+    this.listState = null
+    this.staggeredGridState = gridState
     this.rowKey = rowKey
     this.topBar = topBar
     this.bottomBar = bottomBar
@@ -732,10 +906,15 @@ fun ExpandOrigin.attachToRow(
  */
 internal suspend fun alignCardBelowBar(origin: ExpandOrigin?) {
     if (origin == null) return
-    val state = origin.listState ?: return
+    val listState = origin.listState
+    val gridState = origin.staggeredGridState
+    if (listState == null && gridState == null) return
     val topBar = origin.topBar
     val bottomBar = origin.bottomBar
     if (topBar == null && bottomBar == null) return
+    val startedAt = currentTimeMillis()
+    var iterations = 0
+    try {
     repeat(4) {
         val topLine = topBar?.bottom?.takeIf { it > 0f }?.let { it + origin.clearancePx } ?: 0f
         val bottomLine = bottomBar?.top?.takeIf { it > 0f }?.let { it - origin.bottomClearancePx } ?: 0f
@@ -743,7 +922,11 @@ internal suspend fun alignCardBelowBar(origin: ExpandOrigin?) {
         // The row may have been dropped by a refresh while the page was open; a stale rect would
         // scroll the list to nowhere.
         val onScreen = origin.rowKey?.let { key ->
-            state.layoutInfo.visibleItemsInfo.any { it.key == key }
+            when {
+                listState != null -> listState.layoutInfo.visibleItemsInfo.any { it.key == key }
+                gridState != null -> gridState.layoutInfo.visibleItemsInfo.any { it.key == key }
+                else -> false
+            }
         } ?: false
         if (!onScreen) return
         val rect = origin.bounds ?: return
@@ -758,9 +941,23 @@ internal suspend fun alignCardBelowBar(origin: ExpandOrigin?) {
             else -> 0f
         }
         if (kotlin.math.abs(scrollDelta) <= 0.5f) return
-        if (state.scrollBy(scrollDelta) == 0f) return
+        val scrolled = when {
+            listState != null -> listState.scrollBy(scrollDelta)
+            gridState != null -> gridState.scrollBy(scrollDelta)
+            else -> 0f
+        }
+        if (scrolled == 0f) return
+        iterations++
         // One frame for the list to lay out again, one for the bar to report its new edge.
         withFrameNanos { }
         withFrameNanos { }
+    }
+    } finally {
+        if (iterations > 0) {
+            logDebug(
+                "PerfDiag",
+                "card_align iterations=$iterations cost=${(currentTimeMillis() - startedAt).toDouble()}ms",
+            )
+        }
     }
 }

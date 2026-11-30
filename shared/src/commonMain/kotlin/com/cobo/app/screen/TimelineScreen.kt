@@ -22,9 +22,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed as staggeredItemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -46,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -58,6 +65,9 @@ import com.cobo.app.data.DetailInitialSection
 import com.cobo.app.data.FeedGap
 import com.cobo.app.data.FeedPage
 import com.cobo.app.data.FilterSurface
+import com.cobo.app.data.LandscapeLayoutMode
+import com.cobo.app.data.MaxLandscapeFeedColumns
+import com.cobo.app.data.MinLandscapeFeedColumns
 import com.cobo.app.data.RecommendFilterMaxExtraPages
 import com.cobo.app.data.RecommendLoadMoreMinFreshTarget
 import com.cobo.app.data.RecommendRefreshMinFreshTarget
@@ -67,13 +77,24 @@ import com.cobo.app.data.evaluateDwellSeenIds
 import com.cobo.app.data.fetchUnseenRecommendPages
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.ui.NavState
+import com.cobo.app.ui.PerfBenchHooks
+import com.cobo.app.ui.ReportPaneScrolling
+import com.cobo.app.ui.TrackScrollFramePerf
 import com.cobo.app.ui.LocalBottomBarBounds
+import com.cobo.app.ui.LocalFeedVideoRouteActive
+import com.cobo.app.ui.LocalScreenConfig
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.FeedTitleRowHeight
+import com.cobo.app.ui.attachToGridRow
 import com.cobo.app.ui.attachToRow
 import com.cobo.app.ui.rememberExpandOrigin
+import com.cobo.app.ui.rememberHorizontalSafePadding
+import com.cobo.app.ui.rememberSingleColumnHorizontalPadding
+import com.cobo.app.ui.resolveWaterfallColumns
+import com.cobo.app.ui.shouldUseWaterfallFeed
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.expandOrigin
+import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.CoboRefreshSpinner
 import com.cobo.app.ui.components.ErrorState
@@ -84,8 +105,6 @@ import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.pageContainerColor
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.Card
-import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
@@ -736,13 +755,30 @@ private class RenderedEntriesSnapshot(
 @Stable
 class TimelineScrollHolder {
     private val listStates = HashMap<String, LazyListState>()
+    private val gridStates = HashMap<String, LazyStaggeredGridState>()
     private val pageMemories = HashMap<String, PageMemory>()
 
     internal fun listStateFor(slotKey: String): LazyListState =
         listStates.getOrPut(slotKey) { LazyListState() }
 
+    internal fun gridStateFor(slotKey: String): LazyStaggeredGridState =
+        gridStates.getOrPut(slotKey) { LazyStaggeredGridState() }
+
     internal fun memoryFor(slotKey: String): PageMemory =
         pageMemories.getOrPut(slotKey) { PageMemory() }
+
+    internal fun isNearTopFor(slotKey: String, waterfall: Boolean, topSafeZonePx: Float): Boolean =
+        if (waterfall) {
+            val s = gridStateFor(slotKey)
+            s.firstVisibleItemIndex == 0 && s.firstVisibleItemScrollOffset <= topSafeZonePx
+        } else {
+            val s = listStateFor(slotKey)
+            s.firstVisibleItemIndex == 0 && s.firstVisibleItemScrollOffset <= topSafeZonePx
+        }
+
+    internal fun isScrollInProgressFor(slotKey: String, waterfall: Boolean): Boolean =
+        if (waterfall) gridStateFor(slotKey).isScrollInProgress
+        else listStateFor(slotKey).isScrollInProgress
 }
 
 @Composable
@@ -759,9 +795,19 @@ fun TimelineScreen(
     slotKeys: List<String> = stores.indices.map { it.toString() },
     scrollHolder: TimelineScrollHolder = remember { TimelineScrollHolder() },
 ) {
-    // The list states live in scrollHolder so bottom-tab switches keep each page's position.
+    val screenConfig = LocalScreenConfig.current
+    val isWaterfall = shouldUseWaterfallFeed(
+        isLandscape = screenConfig.isLandscape,
+        mode = App.settings.landscapeLayoutMode,
+    )
+    val waterfallColumns = resolveWaterfallColumns(App.settings.landscapeFeedColumns)
+
+    // The list/grid states live in scrollHolder so bottom-tab switches keep each page's position.
     val listStates = stores.indices.map { index ->
         scrollHolder.listStateFor(slotKeys.getOrElse(index) { index.toString() })
+    }
+    val gridStates = stores.indices.map { index ->
+        scrollHolder.gridStateFor(slotKeys.getOrElse(index) { index.toString() })
     }
     val refreshScope = rememberCoroutineScope()
     val pullStates = remember(stores.size) {
@@ -770,67 +816,130 @@ fun TimelineScreen(
     val pageMemory = stores.indices.map { index ->
         scrollHolder.memoryFor(slotKeys.getOrElse(index) { index.toString() })
     }
+    fun firstIndexFor(page: Int): Int = if (isWaterfall) {
+        gridStates.getOrNull(page)?.firstVisibleItemIndex ?: 0
+    } else {
+        listStates.getOrNull(page)?.firstVisibleItemIndex ?: 0
+    }
+    fun firstOffsetFor(page: Int): Int = if (isWaterfall) {
+        gridStates.getOrNull(page)?.firstVisibleItemScrollOffset ?: 0
+    } else {
+        listStates.getOrNull(page)?.firstVisibleItemScrollOffset ?: 0
+    }
+    fun isScrollingFor(page: Int): Boolean = if (isWaterfall) {
+        gridStates.getOrNull(page)?.isScrollInProgress == true
+    } else {
+        listStates.getOrNull(page)?.isScrollInProgress == true
+    }
+    fun requestScrollFor(page: Int, index: Int, offset: Int) {
+        if (isWaterfall) {
+            gridStates.getOrNull(page)?.requestScrollToItem(index, offset)
+        } else {
+            listStates.getOrNull(page)?.requestScrollToItem(index, offset)
+        }
+    }
+    suspend fun animateScrollFor(page: Int, index: Int, offset: Int) {
+        if (isWaterfall) {
+            gridStates.getOrNull(page)?.animateScrollToItem(index, offset)
+        } else {
+            listStates.getOrNull(page)?.animateScrollToItem(index, offset)
+        }
+    }
+    suspend fun glideToTopFor(page: Int) {
+        if (isWaterfall) {
+            gridStates.getOrNull(page)?.glideToTop()
+        } else {
+            listStates.getOrNull(page)?.glideToTop()
+        }
+    }
+
     // The header folds its title row away one pixel per pixel scrolled; past the first item the
     // row is already gone, so a large sentinel collapses it fully.
     // 左右那几页跟着当前页一起走，但只补第一行收进去的那一段：滑到多深，两边也只停在收满一行
     // 的位置。翻页前两边就已经在各自该在的地方，滑过去不会跳，也就用不着动画。回到顶部时
     // 两边一起回去。
     val foldPx = with(LocalDensity.current) { FeedTitleRowHeight.toPx() }
-    LaunchedEffect(pagerState, listStates, foldPx) {
+    LaunchedEffect(pagerState, listStates, gridStates, isWaterfall, foldPx) {
         snapshotFlow {
             val current = pagerState.currentPage
-            val state = listStates.getOrNull(current)
+            val hasState = if (isWaterfall) gridStates.getOrNull(current) != null else listStates.getOrNull(current) != null
             val offset = when {
-                state == null -> 0f
-                state.firstVisibleItemIndex > 0 -> Float.MAX_VALUE
-                else -> state.firstVisibleItemScrollOffset.toFloat()
+                !hasState -> 0f
+                firstIndexFor(current) > 0 -> Float.MAX_VALUE
+                else -> firstOffsetFor(current).toFloat()
             }
             current to offset
         }.collect { (current, offset) ->
             val synced = offset.coerceAtMost(foldPx).roundToInt()
-            listStates.forEachIndexed { index, state ->
-                if (index == current) return@forEachIndexed
+            stores.indices.forEach { index ->
+                if (index == current) return@forEach
                 // 只动还停在顶部那一段的页；已经滚到深处的那几页有自己的位置，不能碰。
-                if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset > foldPx) {
-                    return@forEachIndexed
+                if (firstIndexFor(index) != 0 || firstOffsetFor(index) > foldPx) {
+                    return@forEach
                 }
-                if (state.firstVisibleItemScrollOffset != synced) state.requestScrollToItem(0, synced)
+                if (firstOffsetFor(index) != synced) requestScrollFor(index, 0, synced)
             }
             onScrollOffset(offset)
         }
     }
     val currentFollowStore by rememberUpdatedState(followStore)
     val currentStores by rememberUpdatedState(stores)
-    DisposableEffect(stores, listStates, pagerState.currentPage) {
+    DisposableEffect(stores, listStates, gridStates, isWaterfall, pagerState.currentPage) {
         val bindings = ArrayList<Pair<FeedStore, ScrollAnchorController>>()
         fun attach(index: Int) {
             val store = stores.getOrNull(index) ?: return
             val listState = listStates.getOrNull(index) ?: return
+            val gridState = gridStates.getOrNull(index) ?: return
             val controller = object : ScrollAnchorController {
                 override fun captureForPrepend(): PrependAnchor? {
                     if (store.items.isEmpty()) return null
                     val keys = store.entryKeys()
-                    val idx = listState.firstVisibleItemIndex.coerceIn(0, (keys.size - 1).coerceAtLeast(0))
+                    val firstIdx = if (isWaterfall) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+                    val firstOff = if (isWaterfall) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
+                    val idx = firstIdx.coerceIn(0, (keys.size - 1).coerceAtLeast(0))
                     val key = keys.getOrNull(idx) ?: return null
-                    return PrependAnchor(key, listState.firstVisibleItemScrollOffset)
+                    return PrependAnchor(key, firstOff)
                 }
 
                 override fun restoreAfterPrepend(anchor: PrependAnchor?) {
                     if (anchor == null) return
                     val newIndex = store.entryKeys().indexOf(anchor.key)
                     if (newIndex >= 0) {
-                        listState.requestScrollToItem(newIndex, anchor.scrollOffset)
+                        if (isWaterfall) {
+                            gridState.requestScrollToItem(newIndex, anchor.scrollOffset)
+                        } else {
+                            listState.requestScrollToItem(newIndex, anchor.scrollOffset)
+                        }
                     }
                 }
 
                 override fun captureForGap(gap: FeedGap): GapAnchor? {
+                    val gapKey = gapEntryKey(gap.id)
+                    val keys = store.entryKeys()
+                    if (isWaterfall) {
+                        val layout = gridState.layoutInfo
+                        val visible = layout.visibleItemsInfo
+                        val gapInfo = visible.firstOrNull { it.key == gapKey }
+                        val viewportH = layout.viewportSize.height
+                        if (gapInfo != null && viewportH > 0 && gapInfo.offset.y > viewportH * 0.55f) {
+                            val firstKey = keys.getOrNull(gridState.firstVisibleItemIndex) ?: return null
+                            return GapAnchor.TopItem(firstKey, gridState.firstVisibleItemScrollOffset)
+                        }
+                        val beforeInfo = visible.firstOrNull { it.key == gap.beforeStatusId }
+                        if (beforeInfo != null) {
+                            return GapAnchor.ViewportItem(gap.beforeStatusId, beforeInfo.offset.y)
+                        }
+                        if (gapInfo != null) {
+                            return GapAnchor.ViewportItem(gapKey, gapInfo.offset.y)
+                        }
+                        val firstKey = keys.getOrNull(gridState.firstVisibleItemIndex) ?: return null
+                        return GapAnchor.TopItem(firstKey, gridState.firstVisibleItemScrollOffset)
+                    }
                     val layout = listState.layoutInfo
                     val visible = layout.visibleItemsInfo
-                    val gapKey = gapEntryKey(gap.id)
                     val gapInfo = visible.firstOrNull { it.key == gapKey }
                     val viewportH = layout.viewportSize.height
                     if (gapInfo != null && viewportH > 0 && gapInfo.offset > viewportH * 0.55f) {
-                        val keys = store.entryKeys()
                         val firstKey = keys.getOrNull(listState.firstVisibleItemIndex) ?: return null
                         return GapAnchor.TopItem(firstKey, listState.firstVisibleItemScrollOffset)
                     }
@@ -841,7 +950,6 @@ fun TimelineScreen(
                     if (gapInfo != null) {
                         return GapAnchor.ViewportItem(gapKey, gapInfo.offset)
                     }
-                    val keys = store.entryKeys()
                     val firstKey = keys.getOrNull(listState.firstVisibleItemIndex) ?: return null
                     return GapAnchor.TopItem(firstKey, listState.firstVisibleItemScrollOffset)
                 }
@@ -857,7 +965,11 @@ fun TimelineScreen(
                         is GapAnchor.TopItem -> {
                             val newIndex = newKeys.indexOf(anchor.key)
                             if (newIndex >= 0) {
-                                listState.requestScrollToItem(newIndex, anchor.scrollOffset)
+                                if (isWaterfall) {
+                                    gridState.requestScrollToItem(newIndex, anchor.scrollOffset)
+                                } else {
+                                    listState.requestScrollToItem(newIndex, anchor.scrollOffset)
+                                }
                             }
                         }
                         is GapAnchor.ViewportItem -> {
@@ -865,7 +977,11 @@ fun TimelineScreen(
                             val targetIndex = newKeys.indexOf(targetKey)
                             if (targetIndex >= 0) {
                                 if (anchor.itemOffset <= 0) {
-                                    listState.requestScrollToItem(targetIndex, -anchor.itemOffset)
+                                    if (isWaterfall) {
+                                        gridState.requestScrollToItem(targetIndex, -anchor.itemOffset)
+                                    } else {
+                                        listState.requestScrollToItem(targetIndex, -anchor.itemOffset)
+                                    }
                                 } else {
                                     store.requestGapRestore(targetIndex, anchor.itemOffset)
                                 }
@@ -893,17 +1009,17 @@ fun TimelineScreen(
     }
     var topActionJob by remember { mutableStateOf<Job?>(null) }
     var programmaticScrollDepth by remember { mutableIntStateOf(0) }
-    LaunchedEffect(pagerState, listStates, pageMemory) {
+    LaunchedEffect(pagerState, listStates, gridStates, isWaterfall, pageMemory) {
         snapshotFlow {
             val current = pagerState.currentPage
-            val state = listStates.getOrNull(current)
-            if (state == null) {
+            val hasState = if (isWaterfall) gridStates.getOrNull(current) != null else listStates.getOrNull(current) != null
+            if (!hasState) {
                 Triple(current, false, true)
             } else {
                 Triple(
                     current,
-                    state.isScrollInProgress,
-                    isFeedAtTop(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset),
+                    isScrollingFor(current),
+                    isFeedAtTop(firstIndexFor(current), firstOffsetFor(current)),
                 )
             }
         }.collect { (current, scrolling, atTop) ->
@@ -912,7 +1028,7 @@ fun TimelineScreen(
             }
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isWaterfall) {
         suspend fun runProgrammaticScroll(block: suspend () -> Unit) {
             programmaticScrollDepth++
             try {
@@ -932,11 +1048,11 @@ fun TimelineScreen(
             }
             val page = pagerState.currentPage
             val store = currentStores.getOrNull(page) ?: return@collect
-            val listState = listStates.getOrNull(page)
+            val hasState = if (isWaterfall) gridStates.getOrNull(page) != null else listStates.getOrNull(page) != null
             val memory = pageMemory.getOrNull(page)
             val reverse = App.isReverseBrowseEnabled() && store.supportsReverseBrowse
-            val atTop = listState == null ||
-                isFeedAtTop(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            val atTop = !hasState ||
+                isFeedAtTop(firstIndexFor(page), firstOffsetFor(page))
             val effect = resolveFeedTopEffect(
                 action = action,
                 atTop = atTop,
@@ -948,24 +1064,24 @@ fun TimelineScreen(
                 when (effect) {
                     FeedTopEffect.NoOp -> Unit
                     FeedTopEffect.GlideToTopOnly -> {
-                        runProgrammaticScroll { listState?.glideToTop() }
+                        runProgrammaticScroll { glideToTopFor(page) }
                     }
                     FeedTopEffect.GlideToTopAndSaveAnchor -> {
-                        if (listState != null && memory != null) {
+                        if (hasState && memory != null) {
                             memory.returnAnchor = FeedScrollAnchor(
-                                index = listState.firstVisibleItemIndex,
-                                offset = listState.firstVisibleItemScrollOffset,
+                                index = firstIndexFor(page),
+                                offset = firstOffsetFor(page),
                             )
                         }
-                        runProgrammaticScroll { listState?.glideToTop() }
+                        runProgrammaticScroll { glideToTopFor(page) }
                     }
                     FeedTopEffect.ReturnToSavedAnchor -> {
                         val target = memory?.returnAnchor
                         memory?.returnAnchor = null
-                        if (target != null && listState != null && store.entryCount() > 0) {
+                        if (target != null && hasState && store.entryCount() > 0) {
                             val clampedIndex = target.index.coerceIn(0, store.entryCount() - 1)
                             runProgrammaticScroll {
-                                listState.animateScrollToItem(clampedIndex, target.offset.coerceAtLeast(0))
+                                animateScrollFor(page, clampedIndex, target.offset.coerceAtLeast(0))
                             }
                         }
                     }
@@ -982,7 +1098,7 @@ fun TimelineScreen(
                     }
                     FeedTopEffect.GlideToTopThenRefresh -> {
                         memory?.returnAnchor = null
-                        runProgrammaticScroll { listState?.glideToTop() }
+                        runProgrammaticScroll { glideToTopFor(page) }
                         if (!store.refreshing) {
                             val pull = pullStates.getOrNull(page)
                             if (pull != null) {
@@ -1007,25 +1123,85 @@ fun TimelineScreen(
         }
     }
 
+    val activeListScrolling = isScrollingFor(pagerState.currentPage)
+    if (PerfBenchHooks.enabled) {
+        val currentPage = pagerState.currentPage
+        val curListState = listStates.getOrNull(currentPage)
+        val curStore = currentStores.getOrNull(currentPage)
+        SideEffect {
+            PerfBenchHooks.activeFeedListState = curListState
+            PerfBenchHooks.activeFeedPagerState = pagerState
+            PerfBenchHooks.pickDetailCandidate = {
+                val items = curStore?.items.orEmpty()
+                val allItems = currentStores.flatMap { it.items }
+                val picked = items.firstOrNull { it.comments >= 8 && it.pics.isNotEmpty() }
+                    ?: allItems.firstOrNull { it.comments >= 8 && it.pics.isNotEmpty() }
+                    ?: items.firstOrNull { it.comments >= 5 }
+                    ?: allItems.firstOrNull { it.comments >= 5 }
+                    ?: items.firstOrNull()
+                    ?: allItems.firstOrNull()
+                picked?.let { it.id to it.mid }
+            }
+            PerfBenchHooks.pickImageCandidate = {
+                val items = curStore?.items.orEmpty()
+                items.firstOrNull { it.pics.isNotEmpty() }?.pics
+            }
+        }
+    }
+    ReportPaneScrolling(
+        inDetailPane = false,
+        active = pagerState.isScrollInProgress || activeListScrolling,
+    )
+    TrackScrollFramePerf(
+        tag = "feed_pager",
+        active = pagerState.isScrollInProgress,
+        infoProvider = {
+            "page=${pagerState.currentPage} offset=${(pagerState.currentPageOffsetFraction * 100).roundToInt()}% blur=${App.settings.blurEffects} wf=$isWaterfall"
+        },
+    )
+    TrackScrollFramePerf(
+        tag = "feed_list:${pagerState.currentPage}",
+        active = !pagerState.isScrollInProgress && activeListScrolling,
+        infoProvider = {
+            val idx = firstIndexFor(pagerState.currentPage)
+            val off = firstOffsetFor(pagerState.currentPage)
+            "page=${pagerState.currentPage} idx=$idx:$off blur=${App.settings.blurEffects} wf=$isWaterfall"
+        },
+    )
+
+    val feedVideoRouteActive = LocalFeedVideoRouteActive.current
     HorizontalPager(
         state = pagerState,
+        beyondViewportPageCount = (stores.size - 1).coerceIn(1, 2),
         modifier = Modifier.fillMaxSize(),
     ) { page ->
         val store = stores.getOrNull(page) ?: return@HorizontalPager
         val emptyText = emptyTexts.getOrNull(page).orEmpty()
         val listState = listStates.getOrNull(page) ?: return@HorizontalPager
-        BindScrollToTop(listState, enabled = page == pagerState.settledPage)
-        TimelinePage(
-            nav = nav,
-            store = store,
-            page = page,
-            topInset = topInset,
-            emptyText = emptyText,
-            listState = listState,
-            memory = pageMemory.getOrNull(page) ?: return@HorizontalPager,
-            onPullState = { if (page < pullStates.size) pullStates[page] = it },
-            isActivePage = page == pagerState.settledPage,
-        )
+        val gridState = gridStates.getOrNull(page) ?: return@HorizontalPager
+        if (isWaterfall) {
+            BindScrollToTop(gridState, enabled = page == pagerState.settledPage)
+        } else {
+            BindScrollToTop(listState, enabled = page == pagerState.settledPage)
+        }
+        CompositionLocalProvider(
+            LocalFeedVideoRouteActive provides (feedVideoRouteActive && page == pagerState.settledPage),
+        ) {
+            TimelinePage(
+                nav = nav,
+                store = store,
+                page = page,
+                topInset = topInset,
+                emptyText = emptyText,
+                listState = listState,
+                gridState = gridState,
+                isWaterfall = isWaterfall,
+                waterfallColumns = waterfallColumns,
+                memory = pageMemory.getOrNull(page) ?: return@CompositionLocalProvider,
+                onPullState = { if (page < pullStates.size) pullStates[page] = it },
+                isActivePage = page == pagerState.settledPage,
+            )
+        }
     }
 }
 
@@ -1114,6 +1290,9 @@ private fun TimelinePage(
     topInset: Dp,
     emptyText: String,
     listState: LazyListState,
+    gridState: LazyStaggeredGridState,
+    isWaterfall: Boolean,
+    waterfallColumns: Int,
     memory: PageMemory,
     onPullState: (FullPagePullToRefreshState) -> Unit,
     isActivePage: Boolean = true,
@@ -1154,23 +1333,45 @@ private fun TimelinePage(
 
     LaunchedEffect(pullState) { onPullState(pullState) }
 
+    // 横竖屏在单列与瀑布流之间切换时，同步首条可见索引，避免切横屏/竖屏回到列表顶部。
+    var wasWaterfall by remember(store) { mutableStateOf(isWaterfall) }
+    LaunchedEffect(store, isWaterfall) {
+        if (isWaterfall != wasWaterfall) {
+            if (isWaterfall) {
+                gridState.scrollToItem(
+                    listState.firstVisibleItemIndex.coerceAtLeast(0),
+                    listState.firstVisibleItemScrollOffset.coerceAtLeast(0),
+                )
+            } else {
+                listState.scrollToItem(
+                    gridState.firstVisibleItemIndex.coerceAtLeast(0),
+                    gridState.firstVisibleItemScrollOffset.coerceAtLeast(0),
+                )
+            }
+            wasWaterfall = isWaterfall
+        }
+    }
+
     LaunchedEffect(store) {
         val previous = memory.store
         memory.store = store
-        // 滑走会把整页拆掉，滑回来是重新组合；位置记在 LazyListState 里，只有这一格换成了别的
-        // 流（换筛选）才该从头来。
+        // 滑走会把整页拆掉，滑回来是重新组合；位置记在 LazyListState / LazyStaggeredGridState 里，
+        // 只有这一格换成了别的流（换筛选）才该从头来。
         if (previous !== store) {
             memory.generation = store.generation
             memory.swapGeneration = store.refreshSwapGeneration
             memory.seen = store.loaded
             memory.returnAnchor = null
-            if (previous != null) listState.scrollToItem(0)
+            if (previous != null) {
+                listState.scrollToItem(0)
+                gridState.scrollToItem(0)
+            }
         }
         if (!store.loaded) store.loadInitial()
     }
     // 刷新出新内容时，先让旧列表原地淡出，在完全透明时换上新批次并回到第一条，再淡入。
     // 这样既不会在顶上闪现新旧混排，也不影响倒序阅读时的原地增量插入。
-    LaunchedEffect(store, store.refreshSwapGeneration) {
+    LaunchedEffect(store, store.refreshSwapGeneration, isWaterfall) {
         if (memory.store === store && store.refreshSwapGeneration > memory.swapGeneration) {
             val canSwapFade = memory.seen && lastLiveSnapshot.entries.isNotEmpty()
             if (canSwapFade) {
@@ -1183,10 +1384,18 @@ private fun TimelinePage(
                 memory.returnAnchor = null
                 memory.seen = true
                 frozenSwap = null
-                listState.scrollToItem(0)
-                withFrameNanos { }
-                if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                if (isWaterfall) {
+                    gridState.scrollToItem(0)
+                    withFrameNanos { }
+                    if (gridState.firstVisibleItemIndex != 0 || gridState.firstVisibleItemScrollOffset != 0) {
+                        gridState.scrollToItem(0)
+                    }
+                } else {
                     listState.scrollToItem(0)
+                    withFrameNanos { }
+                    if (listState.firstVisibleItemIndex != 0 || listState.firstVisibleItemScrollOffset != 0) {
+                        listState.scrollToItem(0)
+                    }
                 }
                 listAlpha.animateTo(1f, tween(SwapFadeInMillis))
             } else {
@@ -1194,7 +1403,9 @@ private fun TimelinePage(
                 memory.generation = store.generation
                 memory.returnAnchor = null
                 frozenSwap = null
-                if (memory.seen) listState.scrollToItem(0)
+                if (memory.seen) {
+                    if (isWaterfall) gridState.scrollToItem(0) else listState.scrollToItem(0)
+                }
                 listAlpha.snapTo(1f)
             }
         }
@@ -1202,7 +1413,7 @@ private fun TimelinePage(
     // Every completed load of a fresh page lands the reader on the first card, including a
     // refresh started from the bottom accessory while scrolled deep in the list. 滑回来时
     // generation 没变，位置要留着，不能跟着再回一次顶。
-    LaunchedEffect(store.generation) {
+    LaunchedEffect(store.generation, isWaterfall) {
         if (store.generation > memory.generation) {
             if (memory.store === store &&
                 store.refreshSwapGeneration > memory.swapGeneration &&
@@ -1215,28 +1426,40 @@ private fun TimelinePage(
             memory.returnAnchor = null
             // 第一次装载不算刷新：这一页要么本来就停在第一条，要么刚被顶到模糊的下沿，
             // 两种位置都不该再被拉回顶部。
-            if (memory.seen) listState.glideToTop()
+            if (memory.seen) {
+                if (isWaterfall) gridState.glideToTop() else listState.glideToTop()
+            }
             memory.seen = true
         }
     }
     SyncDeletedStatuses(store)
-    LaunchedEffect(store.gapRestoreGeneration) {
+    LaunchedEffect(store.gapRestoreGeneration, isWaterfall) {
         val restore = store.takePendingGapRestore() ?: return@LaunchedEffect
         val total = store.entryCount()
         if (restore.targetIndex in 0 until total) {
-            listState.scrollToItem(restore.targetIndex, 0)
-            listState.scrollBy(-restore.itemOffset.toFloat())
+            if (isWaterfall) {
+                gridState.scrollToItem(restore.targetIndex, 0)
+                gridState.scrollBy(-restore.itemOffset.toFloat())
+            } else {
+                listState.scrollToItem(restore.targetIndex, 0)
+                listState.scrollBy(-restore.itemOffset.toFloat())
+            }
         }
     }
-    LaunchedEffect(listState, store) {
+    LaunchedEffect(listState, gridState, isWaterfall, store) {
         snapshotFlow {
-            val info = listState.layoutInfo
-            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
+            if (isWaterfall) {
+                val info = gridState.layoutInfo
+                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
+            } else {
+                val info = listState.layoutInfo
+                (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
+            }
         }.collect { (last, total) ->
             if (total > 0 && last >= total - 2 && store.items.isNotEmpty()) store.loadMore()
         }
     }
-    // 快照恢复之后落回上次停下的那张卡片。只落一次：之后的位置归 LazyListState 自己管。
+    // 快照恢复之后落回上次停下的那张卡片。只落一次：之后的位置归 LazyListState / LazyStaggeredGridState 自己管。
     // 落位之前不能开始记位置：那一刻列表还是空的，(0,0) 会把存档里的位置直接盖掉。
     var scrollReady by remember(store) { mutableStateOf(false) }
     LaunchedEffect(store, store.loaded) {
@@ -1246,7 +1469,14 @@ private fun TimelinePage(
         val target = store.takePendingScroll()
         if (target != null) {
             val last = store.entryCount() - 1
-            if (last >= 0) listState.scrollToItem(target.first.coerceIn(0, last), target.second)
+            if (last >= 0) {
+                val clamped = target.first.coerceIn(0, last)
+                if (isWaterfall) {
+                    gridState.scrollToItem(clamped, target.second)
+                } else {
+                    listState.scrollToItem(clamped, target.second)
+                }
+            }
         }
         scrollReady = true
     }
@@ -1262,16 +1492,22 @@ private fun TimelinePage(
     val currentPostIds by remember(store) {
         derivedStateOf { store.items.mapTo(HashSet()) { it.id } }
     }
-    LaunchedEffect(listState, store, seenOwner, seenClearVersion, seenTrackingActive) {
+    LaunchedEffect(listState, gridState, isWaterfall, store, seenOwner, seenClearVersion, seenTrackingActive) {
         if (!seenTrackingActive) {
             trackedEnterAt.clear()
             return@LaunchedEffect
         }
         snapshotFlow {
             val postIds = currentPostIds
-            listState.layoutInfo.visibleItemsInfo
-                .mapNotNull { info -> (info.key as? String)?.takeIf { it in postIds } }
-                .toSet()
+            if (isWaterfall) {
+                gridState.layoutInfo.visibleItemsInfo
+                    .mapNotNull { info -> (info.key as? String)?.takeIf { it in postIds } }
+                    .toSet()
+            } else {
+                listState.layoutInfo.visibleItemsInfo
+                    .mapNotNull { info -> (info.key as? String)?.takeIf { it in postIds } }
+                    .toSet()
+            }
         }.collectLatest { visibleIds ->
             val now = currentTimeMillis()
             val newlyReady = evaluateDwellSeenIds(visibleIds, trackedEnterAt, now, RecommendSeenDwellMillis)
@@ -1311,29 +1547,34 @@ private fun TimelinePage(
             }
         }
     }
-    LaunchedEffect(listState, store, scrollReady, scrollOwner) {
+    LaunchedEffect(listState, gridState, isWaterfall, store, scrollReady, scrollOwner) {
         if (!store.resumable || !scrollReady) return@LaunchedEffect
         snapshotFlow {
-            Triple(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset,
-                listState.isScrollInProgress,
-            )
+            if (isWaterfall) {
+                Triple(
+                    gridState.firstVisibleItemIndex,
+                    gridState.firstVisibleItemScrollOffset,
+                    gridState.isScrollInProgress,
+                )
+            } else {
+                Triple(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset,
+                    listState.isScrollInProgress,
+                )
+            }
         }.collectLatest { (index, offset, scrolling) ->
             if (scrolling) return@collectLatest
             delay(ScrollSaveDelayMillis)
             App.settings.applyFeedScroll(scrollOwner, store.key, index, offset)
         }
     }
-    DisposableEffect(listState, store, scrollReady, scrollOwner) {
+    DisposableEffect(listState, gridState, isWaterfall, store, scrollReady, scrollOwner) {
         onDispose {
             if (store.resumable && scrollReady) {
-                App.settings.applyFeedScroll(
-                    scrollOwner,
-                    store.key,
-                    listState.firstVisibleItemIndex,
-                    listState.firstVisibleItemScrollOffset,
-                )
+                val index = if (isWaterfall) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+                val offset = if (isWaterfall) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
+                App.settings.applyFeedScroll(scrollOwner, store.key, index, offset)
             }
         }
     }
@@ -1349,145 +1590,274 @@ private fun TimelinePage(
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
         val feedCardFrame = App.settings.feedCardFrame
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .scrollEndHaptic()
-                .overScrollVertical()
-                .graphicsLayer { alpha = listAlpha.value },
-            contentPadding = PaddingValues(
-                start = 12.dp,
-                top = topInset + 16.dp,
-                end = 12.dp,
-                bottom = 96.dp + navBottomPadding(),
-            ),
-            verticalArrangement = Arrangement.spacedBy(if (feedCardFrame) 8.dp else 0.dp),
-        ) {
-            if (activeFrozen == null && !pendingSwap && store.items.isEmpty()) {
-                item {
-                    when {
-                        store.refreshing -> LoadingState()
-                        store.error != null -> ErrorState(store.error!!) {
-                            scope.launch { store.refresh() }
+        val showEmpty = activeFrozen == null && !pendingSwap && store.items.isEmpty()
+        val showFilteredEmpty = rawHasPosts && entries.none { it is FeedEntry.Post }
+        val showFooter = activeFrozen != null || pendingSwap || store.items.isNotEmpty()
+
+        if (isWaterfall) {
+            val gridSpacing = if (waterfallColumns >= 3) 8.dp else 10.dp
+            val layoutDirection = LocalLayoutDirection.current
+            val horizontalPadding = if (waterfallColumns <= 1) {
+                rememberSingleColumnHorizontalPadding()
+            } else {
+                val safe = rememberHorizontalSafePadding()
+                PaddingValues(
+                    start = safe.calculateLeftPadding(layoutDirection) + 12.dp,
+                    end = safe.calculateRightPadding(layoutDirection) + 12.dp,
+                )
+            }
+            val effectiveKeepFrame = feedCardFrame || waterfallColumns >= 2
+            val compactCards = waterfallColumns >= 3
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(waterfallColumns),
+                state = gridState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollEndHaptic()
+                    .overScrollVertical()
+                    .graphicsLayer { alpha = listAlpha.value }
+                    .testTag("feed_waterfall_$page"),
+                contentPadding = PaddingValues(
+                    start = horizontalPadding.calculateLeftPadding(layoutDirection),
+                    top = topInset + 16.dp,
+                    end = horizontalPadding.calculateRightPadding(layoutDirection),
+                    bottom = 96.dp + navBottomPadding(),
+                ),
+                horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                verticalItemSpacing = 8.dp,
+            ) {
+                if (showEmpty) {
+                    item(key = "empty_state", span = StaggeredGridItemSpan.FullLine) {
+                        FeedEmptyOrErrorBlock(store = store, emptyText = emptyText, scope = scope)
+                    }
+                }
+                if (showFilteredEmpty) {
+                    item(key = "filtered_empty", span = StaggeredGridItemSpan.FullLine) {
+                        EmptyState("当前页微博均已被屏蔽规则隐藏")
+                    }
+                }
+                staggeredItemsIndexed(
+                    items = entries,
+                    key = { _, entry -> entry.key },
+                    contentType = { _, entry -> entry.contentTypeName() },
+                    span = { _, entry ->
+                        when (entry) {
+                            is FeedEntry.Gap, is FeedEntry.ReadMarker -> StaggeredGridItemSpan.FullLine
+                            is FeedEntry.Post -> StaggeredGridItemSpan.SingleLane
                         }
-                        store.loaded -> EmptyState(emptyText)
-                        else -> LoadingState()
+                    },
+                ) { entryIndex, entry ->
+                    TimelineEntryItem(
+                        entry = entry,
+                        entryIndex = entryIndex,
+                        entries = entries,
+                        store = store,
+                        nav = nav,
+                        scope = scope,
+                        feedCardFrame = effectiveKeepFrame,
+                        compact = compactCards,
+                        recordedSeenIds = recordedSeenIds,
+                        listState = null,
+                        gridState = gridState,
+                    )
+                }
+                if (showFooter) {
+                    item(key = "footer", span = StaggeredGridItemSpan.FullLine) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            FeedFooterBlock(store = store)
+                        }
                     }
                 }
             }
-            if (rawHasPosts && entries.none { it is FeedEntry.Post }) {
-                item(key = "filtered_empty") { EmptyState("当前页微博均已被屏蔽规则隐藏") }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollEndHaptic()
+                    .overScrollVertical()
+                    .graphicsLayer { alpha = listAlpha.value },
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = topInset + 16.dp,
+                    end = 12.dp,
+                    bottom = 96.dp + navBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (feedCardFrame) 8.dp else 0.dp),
+            ) {
+                if (showEmpty) {
+                    item { FeedEmptyOrErrorBlock(store = store, emptyText = emptyText, scope = scope) }
+                }
+                if (showFilteredEmpty) {
+                    item(key = "filtered_empty") { EmptyState("当前页微博均已被屏蔽规则隐藏") }
+                }
+                itemsIndexed(
+                    items = entries,
+                    key = { _, entry -> entry.key },
+                    contentType = { _, entry -> entry.contentTypeName() },
+                ) { entryIndex, entry ->
+                    TimelineEntryItem(
+                        entry = entry,
+                        entryIndex = entryIndex,
+                        entries = entries,
+                        store = store,
+                        nav = nav,
+                        scope = scope,
+                        feedCardFrame = feedCardFrame,
+                        compact = false,
+                        recordedSeenIds = recordedSeenIds,
+                        listState = listState,
+                        gridState = null,
+                    )
+                }
+                if (showFooter) {
+                    item { FeedFooterBlock(store = store) }
+                }
             }
-            itemsIndexed(
-                items = entries,
-                key = { _, entry -> entry.key },
-                contentType = { _, entry ->
-                    when (entry) {
-                        is FeedEntry.Gap -> "gap"
-                        is FeedEntry.ReadMarker -> "read_marker"
-                        is FeedEntry.Post -> "post"
-                    }
+        }
+    }
+}
+
+private fun FeedEntry.contentTypeName(): String = when (this) {
+    is FeedEntry.Gap -> "gap"
+    is FeedEntry.ReadMarker -> "read_marker"
+    is FeedEntry.Post -> "post"
+}
+
+@Composable
+private fun FeedEmptyOrErrorBlock(
+    store: FeedStore,
+    emptyText: String,
+    scope: CoroutineScope,
+) {
+    when {
+        store.refreshing -> LoadingState()
+        store.error != null -> ErrorState(store.error!!) {
+            scope.launch { store.refresh() }
+        }
+        store.loaded -> EmptyState(emptyText)
+        else -> LoadingState()
+    }
+}
+
+@Composable
+private fun FeedFooterBlock(store: FeedStore) {
+    if (store.loading) {
+        LoadingState()
+    } else if (store.end) {
+        Text(
+            text = "没有更多了",
+            color = COUITheme.colorScheme.onSurfaceSecondary,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(vertical = 16.dp),
+        )
+    }
+}
+
+@Composable
+private fun TimelineEntryItem(
+    entry: FeedEntry,
+    entryIndex: Int,
+    entries: List<FeedEntry>,
+    store: FeedStore,
+    nav: NavState,
+    scope: CoroutineScope,
+    feedCardFrame: Boolean,
+    compact: Boolean,
+    recordedSeenIds: MutableSet<String>,
+    listState: LazyListState?,
+    gridState: LazyStaggeredGridState?,
+) {
+    when (entry) {
+        is FeedEntry.Gap -> {
+            FeedGapCard(
+                gap = entry.gap,
+                modifier = if (feedCardFrame) Modifier else Modifier.padding(vertical = 6.dp),
+                onClick = { scope.launch { store.loadGap(entry.gap.id) } },
+            )
+        }
+        is FeedEntry.ReadMarker -> {
+            FeedReadMarker(
+                keepFrame = feedCardFrame,
+                refreshing = store.refreshing,
+                onClick = { scope.launch { store.refresh() } },
+            )
+        }
+        is FeedEntry.Post -> {
+            val status = entry.status
+            val index = entry.statusIndex
+            val origin = rememberExpandOrigin()
+            val topBar = LocalTopBarBounds.current
+            val bottomBar = LocalBottomBarBounds.current
+            val showDivider = gridState == null && !feedCardFrame && entries.drop(entryIndex + 1).firstOrNull {
+                it !is FeedEntry.Post || !App.repo.isDeleted(it.status.id)
+            } is FeedEntry.Post
+            // Hand the card's list/grid and bars to the origin so a return can lift the row out from
+            // under either the top bar or the floating bottom bar instead of drawing over them.
+            SideEffect {
+                if (gridState != null) {
+                    origin.attachToGridRow(gridState, status.id, topBar, bottomBar)
+                } else {
+                    origin.attachToRow(listState, status.id, topBar, bottomBar)
+                }
+                origin.originKey = "card:${status.id}"
+            }
+            if (PerfBenchHooks.enabled && index == 0) {
+                PerfBenchHooks.sampleExpandTarget = Triple(status.id, status.mid, origin)
+            }
+            val recordInteractionSeen: () -> Unit = {
+                if (store.tracksSeen && store.isSeenFilterActive() && recordedSeenIds.add(status.id)) {
+                    store.markSeenDetached(listOf(status.id))
+                }
+            }
+            StatusCard(
+                status = status,
+                modifier = Modifier.expandOrigin(origin).testTag("feed_card_$index"),
+                onOpen = {
+                    recordInteractionSeen()
+                    nav.push(Route.Detail(status.id, status.mid, store.readOnly), origin)
                 },
-            ) { entryIndex, entry ->
-                when (entry) {
-                    is FeedEntry.Gap -> {
-                        FeedGapCard(
-                            gap = entry.gap,
-                            modifier = if (feedCardFrame) Modifier else Modifier.padding(vertical = 6.dp),
-                            onClick = { scope.launch { store.loadGap(entry.gap.id) } },
-                        )
+                onUser = { nav.push(Route.Profile(it.id)) },
+                onImage = { pics, i ->
+                    recordInteractionSeen()
+                    nav.push(Route.Images(pics, i))
+                },
+                onVideo = {
+                    recordInteractionSeen()
+                    nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId))
+                },
+                onLike = {
+                    recordInteractionSeen()
+                    scope.launch { store.like(index) }
+                },
+                onRepost = {
+                    recordInteractionSeen()
+                    nav.push(
+                        Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Reposts),
+                        origin,
+                    )
+                },
+                onComment = {
+                    recordInteractionSeen()
+                    nav.push(
+                        Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Comments),
+                        origin,
+                    )
+                },
+                compact = compact,
+                actionsEnabled = !store.readOnly,
+                onOpenQuoted = { quoted, quotedOrigin ->
+                    recordInteractionSeen()
+                    if (gridState != null) {
+                        quotedOrigin.attachToGridRow(gridState, status.id, topBar, bottomBar)
+                    } else {
+                        quotedOrigin.attachToRow(listState, status.id, topBar, bottomBar)
                     }
-                    is FeedEntry.ReadMarker -> {
-                        FeedReadMarker(
-                            keepFrame = feedCardFrame,
-                            refreshing = store.refreshing,
-                            onClick = { scope.launch { store.refresh() } },
-                        )
-                    }
-                    is FeedEntry.Post -> {
-                        val status = entry.status
-                        val index = entry.statusIndex
-                        val origin = rememberExpandOrigin()
-                        val topBar = LocalTopBarBounds.current
-                        val bottomBar = LocalBottomBarBounds.current
-                        val showDivider = !feedCardFrame && entries.drop(entryIndex + 1).firstOrNull {
-                            it !is FeedEntry.Post || !App.repo.isDeleted(it.status.id)
-                        } is FeedEntry.Post
-                        // Hand the card's list and bars to the origin so a return can lift the row out from
-                        // under either the top bar or the floating bottom bar instead of drawing over them.
-                        SideEffect {
-                            origin.listState = listState
-                            origin.rowKey = status.id
-                            origin.originKey = "card:${status.id}"
-                            origin.topBar = topBar
-                            origin.bottomBar = bottomBar
-                        }
-                        val recordInteractionSeen: () -> Unit = {
-                            if (store.tracksSeen && store.isSeenFilterActive() && recordedSeenIds.add(status.id)) {
-                                store.markSeenDetached(listOf(status.id))
-                            }
-                        }
-                        StatusCard(
-                            status = status,
-                            modifier = Modifier.expandOrigin(origin).testTag("feed_card_$index"),
-                            onOpen = {
-                                recordInteractionSeen()
-                                nav.push(Route.Detail(status.id, status.mid, store.readOnly), origin)
-                            },
-                            onUser = { nav.push(Route.Profile(it.id)) },
-                            onImage = { pics, i ->
-                                recordInteractionSeen()
-                                nav.push(Route.Images(pics, i))
-                            },
-                            onVideo = {
-                                recordInteractionSeen()
-                                nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId))
-                            },
-                            onLike = {
-                                recordInteractionSeen()
-                                scope.launch { store.like(index) }
-                            },
-                            onRepost = {
-                                recordInteractionSeen()
-                                nav.push(
-                                    Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Reposts),
-                                    origin,
-                                )
-                            },
-                            onComment = {
-                                recordInteractionSeen()
-                                nav.push(
-                                    Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Comments),
-                                    origin,
-                                )
-                            },
-                            actionsEnabled = !store.readOnly,
-                            onOpenQuoted = { quoted, quotedOrigin ->
-                                recordInteractionSeen()
-                                quotedOrigin.attachToRow(listState, status.id, topBar, bottomBar)
-                                nav.push(Route.Detail(quoted.id, quoted.mid, store.readOnly), quotedOrigin)
-                            },
-                            keepFrame = feedCardFrame,
-                            showBottomDivider = showDivider,
-                        )
-                    }
-                }
-            }
-            if (activeFrozen != null || pendingSwap || store.items.isNotEmpty()) {
-                item {
-                    if (store.loading) {
-                        LoadingState()
-                    } else if (store.end) {
-                        Text(
-                            text = "没有更多了",
-                            color = COUITheme.colorScheme.onSurfaceSecondary,
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(vertical = 16.dp),
-                        )
-                    }
-                }
-            }
+                    nav.push(Route.Detail(quoted.id, quoted.mid, store.readOnly), quotedOrigin)
+                },
+                keepFrame = feedCardFrame,
+                showBottomDivider = showDivider,
+            )
         }
     }
 }
@@ -1498,13 +1868,38 @@ private fun TimelinePage(
  * instead, at a speed chosen so the whole trip takes roughly [GlideSeconds].
  */
 private suspend fun LazyListState.glideToTop() {
-    if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) return
+    glideToTopCore(
+        firstVisibleItemIndex = { firstVisibleItemIndex },
+        firstVisibleItemScrollOffset = { firstVisibleItemScrollOffset },
+        visibleAverageHeightPx = { layoutInfo.visibleItemsInfo.map { it.size }.average().toFloat() },
+        scrollBy = { scrollBy(it) },
+        snapToTop = { scrollToItem(0) },
+    )
+}
+
+private suspend fun LazyStaggeredGridState.glideToTop() {
+    glideToTopCore(
+        firstVisibleItemIndex = { firstVisibleItemIndex },
+        firstVisibleItemScrollOffset = { firstVisibleItemScrollOffset },
+        visibleAverageHeightPx = { layoutInfo.visibleItemsInfo.map { it.size.height }.average().toFloat() },
+        scrollBy = { scrollBy(it) },
+        snapToTop = { scrollToItem(0) },
+    )
+}
+
+private suspend fun glideToTopCore(
+    firstVisibleItemIndex: () -> Int,
+    firstVisibleItemScrollOffset: () -> Int,
+    visibleAverageHeightPx: () -> Float,
+    scrollBy: suspend (Float) -> Float,
+    snapToTop: suspend () -> Unit,
+) {
+    if (firstVisibleItemIndex() == 0 && firstVisibleItemScrollOffset() == 0) return
 
     // Item heights are only known once measured; the visible ones give a good average for the
     // off-screen stretch above the viewport.
-    val visible = layoutInfo.visibleItemsInfo
-    val averageHeight = visible.map { it.size }.average().toFloat().takeIf { it > 0f } ?: 800f
-    val estimated = firstVisibleItemIndex * averageHeight + firstVisibleItemScrollOffset
+    val averageHeight = visibleAverageHeightPx().takeIf { it > 0f && !it.isNaN() } ?: 800f
+    val estimated = firstVisibleItemIndex() * averageHeight + firstVisibleItemScrollOffset()
     val speed = (estimated / GlideSeconds).coerceIn(MinGlideSpeed, MaxGlideSpeed)
 
     val started = withFrameNanos { it }
@@ -1517,16 +1912,16 @@ private suspend fun LazyListState.glideToTop() {
 
         val rampIn = (elapsed / 0.08f).coerceIn(0f, 1f)
         // Only the last few hundred pixels ease out; a long tail would make the trip feel slow.
-        val settle = if (firstVisibleItemIndex == 0) {
-            (0.55f + 0.45f * (firstVisibleItemScrollOffset / 300f)).coerceIn(0.55f, 1f)
+        val settle = if (firstVisibleItemIndex() == 0) {
+            (0.55f + 0.45f * (firstVisibleItemScrollOffset() / 300f)).coerceIn(0.55f, 1f)
         } else {
             1f
         }
         scrollBy(-speed * rampIn * settle * dt)
 
-        if (firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset == 0) return
+        if (firstVisibleItemIndex() == 0 && firstVisibleItemScrollOffset() == 0) return
         if (elapsed > GlideSeconds * 2f) {
-            scrollToItem(0)
+            snapToTop()
             return
         }
     }
@@ -1539,11 +1934,9 @@ private fun FeedGapCard(
     onClick: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
-    Card(
+    CoboFeedCardSurface(
         modifier = modifier.fillMaxWidth().testTag("feed_gap_${gap.id}"),
-        cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        weight = CardDefaults.GroupWeight,
         onClick = if (gap.loading) null else onClick,
     ) {
         Row(
@@ -1597,11 +1990,9 @@ private fun FeedReadMarker(
     val scheme = COUITheme.colorScheme
     val markerModifier = Modifier.fillMaxWidth().testTag("feed_read_marker")
     if (keepFrame) {
-        Card(
+        CoboFeedCardSurface(
             modifier = markerModifier,
-            cornerRadius = CardDefaults.GroupCornerRadius,
             insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-            weight = CardDefaults.GroupWeight,
             onClick = if (refreshing) null else onClick,
         ) {
             Row(

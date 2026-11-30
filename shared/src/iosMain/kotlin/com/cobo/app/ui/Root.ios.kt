@@ -3,14 +3,14 @@ package com.cobo.app.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
+import io.github.suqi8.coui.kmp.utils.getRoundedCorner
 
 internal actual val platformUsesCustomEdgeSwipeBack: Boolean = true
 
 internal actual fun Modifier.platformRootSemantics(): Modifier = this
 
 @Composable
-internal actual fun rememberScreenCornerRadius(): Dp = 52.dp
+internal actual fun rememberScreenCornerRadius(): Dp = getRoundedCorner()
 
 @Composable
 actual fun CoboPredictiveBackHandler(nav: NavState) {

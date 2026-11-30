@@ -920,3 +920,9 @@ actual fun logDebug(tag: String, message: String) {
 actual fun logWarn(tag: String, message: String, throwable: Throwable?) {
     println("[$tag] WARN: $message ${throwable?.message.orEmpty()}")
 }
+
+actual fun platformPerfBenchEnabled(): Boolean =
+    platformPerfBenchMode().isNotEmpty()
+
+actual fun platformPerfBenchMode(): String =
+    platform.Foundation.NSProcessInfo.processInfo.environment["COBO_PERF_BENCH"]?.toString().orEmpty()

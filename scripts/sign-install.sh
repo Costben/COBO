@@ -79,6 +79,13 @@ security cms -D -i "$PROFILE" > "$WORKDIR/profile.plist"
 cp "$PROFILE" "$APP_DIR/embedded.mobileprovision"
 xattr -cr "$APP_DIR"
 
+# Debug builds put a "debug dylib" (Cobo.debug.dylib / __preview.dylib) at the bundle root,
+# which the main binary loads through @rpath. It is not nested inside Frameworks, so the
+# bundle signature below does not cover it and dyld refuses to launch the app unsigned.
+find "$APP_DIR" -maxdepth 1 -name "*.dylib" -print0 | while IFS= read -r -d '' item; do
+  codesign --force --sign "$IDENTITY" --timestamp=none "$item"
+done
+
 # Sign nested frameworks / dylibs / plugins first (if any)
 if [ -d "$APP_DIR/Frameworks" ]; then
   find "$APP_DIR/Frameworks" \( -name "*.dylib" -o -name "*.framework" \) -print0 | while IFS= read -r -d '' item; do

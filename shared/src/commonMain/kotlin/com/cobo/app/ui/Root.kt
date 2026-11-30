@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -25,12 +27,14 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -56,6 +60,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -67,6 +72,7 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.cobo.app.App
 import com.cobo.app.data.DetectedWeiboLink
+import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
 import com.cobo.app.data.ShareAction
@@ -109,6 +115,7 @@ import com.cobo.app.screen.VideoScreen
 import com.cobo.app.screen.VoteScreen
 import com.cobo.app.screen.WebScreen
 import com.cobo.app.ui.components.ConfirmDialog
+import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ImageSaver
 import com.cobo.app.ui.components.LocalImageSaver
 import com.cobo.app.ui.components.SaveImageItem
@@ -122,6 +129,9 @@ import io.github.suqi8.coui.kmp.basic.rememberToastHostState
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Messages
+import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
@@ -145,6 +155,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.time.TimeSource
 
 /**
  * How far a back gesture must pull before the page sits back on its card. A release from there
@@ -168,9 +179,11 @@ fun CoboRoot(
     onUpdateAutoPip: (Boolean, Float) -> Unit = { _, _ -> },
 ) {
     val nav = remember { NavState() }
+    val mainPaneNav = remember(nav) { nav.mainPaneHost() }
     val backDispatcher = remember { BackDispatcher() }
     val scope = rememberCoroutineScope()
     SideEffect { nav.attach(scope) }
+    TrackRecomposeCount("root")
 
     // The pane belongs to the tab it was opened from: switching tabs closes it, so the left list
     // and the right page never show two different sections.
@@ -233,121 +246,8 @@ fun CoboRoot(
     CoboPredictiveBackHandler(nav)
 
     val context = App.context
-    val linkHandler = remember(nav, scope, context) {
-        { raw: String ->
-            val current = nav.stack.lastOrNull()?.route
-            val readOnly = (current is Route.Detail && current.readOnly) || App.repo.guest
-            fun openWebPage(target: String) {
-                if (!App.settings.inAppBrowser && isExternalWebLink(target)) {
-                    openExternalUrl(context, target)
-                } else {
-                    val title = if (target.contains("service.account.weibo.com/reportspam", ignoreCase = true)) {
-                        "举报"
-                    } else {
-                        "网页"
-                    }
-                    nav.push(Route.Web(target, title))
-                }
-            }
-            fun openImageViewer(imageUrl: String) {
-                val normalized = normalizeWeiboMediaUrl(imageUrl)
-                nav.push(Route.Images(listOf(Pic(thumb = normalized, large = normalized)), 0))
-            }
-            fun dispatchResolved(url: String, allowShortLink: Boolean) {
-                val voteId = weiboVoteId(url)
-                val statusId = weiboStatusId(url)
-                val uid = weiboUserId(url)
-                val mention = weiboMentionName(url)
-                val topicId = superTopicId(url)
-                val topicQuery = weiboTopicQuery(url)
-                when {
-                    topicId != null -> nav.push(
-                        Route.SuperTopic(
-                            topicId,
-                            resolveWeiboLink(url) ?: "https://m.weibo.cn/p/index?containerid=$topicId",
-                        ),
-                    )
-                    topicQuery != null -> nav.push(Route.TopicFeed(topicQuery))
-                    voteId != null -> nav.push(
-                        if (readOnly) {
-                            Route.Web("https://vote.weibo.com/h5/index/index?vote_id=$voteId", "投票")
-                        } else Route.Vote(voteId),
-                    )
-                    isImageLink(url) -> openImageViewer(url)
-                    isWeiboPhotoPageLink(url) -> scope.launch {
-                        val resolvedTarget = resolveWeiboLink(url) ?: url
-                        val pics = App.repo.resolveWeiboPhotoPics(resolvedTarget)
-                        if (pics.isNotEmpty()) {
-                            nav.push(Route.Images(pics, 0))
-                        } else {
-                            openWebPage(resolvedTarget)
-                        }
-                    }
-                    isWeiboLiveLink(url) -> nav.push(Route.Video(resolveWeiboLink(url) ?: url, "直播", isLive = true))
-                    isVideoLink(url) -> nav.push(Route.Video(resolveWeiboLink(url) ?: url, "视频"))
-                    isWeiboWboxLink(url) ->
-                        App.toast("微博小程序（wbox）依赖官方客户端内核，第三方客户端暂不支持打开")
-                    url.contains("containerid=231601_", ignoreCase = true) ->
-                        App.toast("该微博卡片详情暂不支持在第三方客户端打开，可直接查看上方卡片图")
-                    statusId != null -> if (current is Route.Detail &&
-                        (current.id == statusId || (current.mid.isNotBlank() && current.mid == statusId))
-                    ) {
-                        App.requestDetailRefresh(current.id)
-                    } else {
-                        nav.push(Route.Detail(statusId, "", readOnly))
-                    }
-                    uid != null -> nav.push(Route.Profile(uid))
-                    // @ 只有昵称，得先换成 uid；换不到才退回内置 WebView。
-                    mention != null -> scope.launch {
-                        val target = runCatching { App.repo.uidForName(mention) }.getOrNull()
-                        if (target != null) {
-                            nav.push(Route.Profile(target))
-                        } else {
-                            resolveWeiboLink(raw)?.let { nav.push(Route.Web(it, mention)) }
-                        }
-                    }
-                    allowShortLink && isWeiboShortLink(url) -> scope.launch {
-                        val rawResolved = App.repo.resolveShortUrl(url)
-                        val resolved = unwrapWeiboLink(rawResolved)
-                        dispatchResolved(resolved, allowShortLink = false)
-                    }
-                    else -> resolveWeiboLink(url)?.let(::openWebPage)
-                }
-            }
-            // 「评论配图」是 weibo.cn/sinaurl?u=<图片直链>，流体云深链会包一层 sinaweibo://browser?url=<真实地址>，
-            // 或 m.weibo.cn/feature/openapp?scheme=...，先统一拆出真实地址再决定去哪。
-            when {
-                raw.startsWith("cobo://messages", ignoreCase = true) -> {
-                    nav.reset(Route.Main)
-                    nav.setTab(1)
-                    if (App.settings.messagesShowNotifications) {
-                        App.requestMessagesNotificationTab(NotificationTab.DirectMessage)
-                    }
-                }
-                raw.startsWith("cobo://notifications", ignoreCase = true) -> {
-                    val tabName = parseUrlQueryParam(raw, "tab")
-                    val targetTab = NotificationTab.entries.firstOrNull {
-                        it.name.equals(tabName, ignoreCase = true)
-                    } ?: NotificationTab.AtWeibo
-                    if (App.settings.messagesShowNotifications) {
-                        nav.reset(Route.Main)
-                        nav.setTab(1)
-                        App.requestMessagesNotificationTab(targetTab)
-                    } else if (targetTab == NotificationTab.DirectMessage) {
-                        nav.reset(Route.Main)
-                        nav.setTab(1)
-                    } else {
-                        if (current is Route.Notifications) {
-                            nav.popImmediate()
-                        }
-                        nav.push(Route.Notifications(targetTab))
-                    }
-                }
-                else -> dispatchResolved(unwrapWeiboLink(raw), allowShortLink = true)
-            }
-            Unit
-        }
-    }
+    val linkHandler = rememberLinkHandler(nav, scope, context)
+    val mainLinkHandler = rememberLinkHandler(mainPaneNav, scope, context)
 
     LaunchedEffect(App.deepLinkVersion) {
         val deepLink = App.consumeDeepLink() ?: return@LaunchedEffect
@@ -392,7 +292,7 @@ fun CoboRoot(
     // 缩略图把自己的屏幕位置登记在这里，看图页才能从被点的那张长出来、再缩回去。
     val imageOrigins = remember { ImageOrigins() }
     val expandOriginVisibility = remember(nav) {
-        ExpandOriginVisibility(nav.stack, paneEntry = { nav.paneEntry })
+        ExpandOriginVisibility(nav.stack, isPaneEntry = { nav.isPaneEntry(it) })
     }
 
     val autoPipSession = floatingVideoController.activeSession
@@ -441,24 +341,121 @@ fun CoboRoot(
                 }
             },
         ) {
+            // 压测探针：Compose 只在绘制节点自身被失效时才重跑 draw，根节点会一直复用缓存的
+            // 绘制指令，所以这里读一个每帧递增的状态强制它逐帧执行，才能量到真实的出图节奏。
+            val probeFrame = remember { mutableIntStateOf(0) }
+            if (PerfBenchHooks.enabled) {
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        withFrameNanos { probeFrame.intValue++ }
+                    }
+                }
+            }
             BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
                     .platformRootSemantics()
+                    .then(
+                        if (PerfBenchHooks.enabled) {
+                            Modifier.drawWithContent {
+                                @Suppress("UNUSED_EXPRESSION")
+                                probeFrame.intValue
+                                val tick = TimeSource.Monotonic.markNow()
+                                val intervalMs = RenderProbe.tick(tick)
+                                drawContent()
+                                RenderProbe.record(
+                                    intervalMs = intervalMs,
+                                    drawMs = tick.elapsedNow().inWholeMicroseconds / 1000.0,
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
             ) {
             val widthPx = constraints.maxWidth.toFloat()
             val windowWidth = maxWidth
+            val windowHeight = maxHeight
             val wide = windowWidth >= WideLayoutMinWidthDp.dp
+            val isLandscape = windowWidth > windowHeight
+            val screenConfig = remember(windowWidth, windowHeight, wide, isLandscape) {
+                ScreenConfig(
+                    screenWidth = windowWidth,
+                    screenHeight = windowHeight,
+                    isLandscape = isLandscape,
+                    isWide = wide,
+                )
+            }
+            val dualPaneMode = resolveDualPane(wide, App.settings.landscapeLayoutMode, nav.mainTab)
             SideEffect {
-                if (nav.wide != wide) nav.wide = wide
+                if (nav.wide != dualPaneMode) nav.wide = dualPaneMode
+            }
+            if (PerfBenchHooks.enabled) {
+                LaunchedEffect(PerfBenchHooks.step8Requested) {
+                    if (!PerfBenchHooks.step8Requested) return@LaunchedEffect
+                    val origMode = App.settings.landscapeLayoutMode
+                    val origSpeed = App.settings.animationSpeed
+                    val origBackStyle = App.settings.predictiveBackBackdropStyle
+                    try {
+                        App.settings.applyLandscapeLayoutMode(com.cobo.app.data.LandscapeLayoutMode.Waterfall)
+                        App.settings.applyAnimationSpeed(com.cobo.app.data.AnimationSpeed.Slow)
+                        kotlinx.coroutines.delay(500L)
+                        App.settings.applyPredictiveBackBackdropStyle(PredictiveBackBackdropStyle.Coui)
+                        val expandTarget = PerfBenchHooks.sampleExpandTarget
+                        if (expandTarget != null) {
+                            com.cobo.app.platform.logDebug("PerfBench", "step=8a_slow_expand_coui_push_pop")
+                            RenderProbe.beginPhase("expand_push_coui")
+                            nav.push(Route.Detail(expandTarget.first, expandTarget.second), expandTarget.third)
+                            kotlinx.coroutines.delay(950L)
+                            RenderProbe.beginPhase("expand_pop_coui")
+                            nav.pop()
+                            kotlinx.coroutines.delay(850L)
+                            App.settings.applyPredictiveBackBackdropStyle(PredictiveBackBackdropStyle.Dim)
+                            com.cobo.app.platform.logDebug("PerfBench", "step=8b_slow_expand_dim_push_pop")
+                            RenderProbe.beginPhase("expand_push_dim")
+                            nav.push(Route.Detail(expandTarget.first, expandTarget.second), expandTarget.third)
+                            kotlinx.coroutines.delay(950L)
+                            RenderProbe.beginPhase("expand_pop_dim")
+                            nav.pop()
+                            kotlinx.coroutines.delay(850L)
+                        }
+                        com.cobo.app.platform.logDebug("PerfBench", "step=8c_slow_slide_dim_settings_pop")
+                        RenderProbe.beginPhase("slide_push_settings")
+                        nav.push(Route.Settings)
+                        kotlinx.coroutines.delay(750L)
+                        RenderProbe.beginPhase("slide_push_predictive")
+                        nav.push(Route.PredictiveBackSettings)
+                        kotlinx.coroutines.delay(750L)
+                        RenderProbe.beginPhase("slide_pop_predictive")
+                        nav.pop()
+                        kotlinx.coroutines.delay(750L)
+                        RenderProbe.beginPhase("slide_pop_main")
+                        nav.pop()
+                        kotlinx.coroutines.delay(750L)
+                        RenderProbe.endPhase()
+                    } finally {
+                        App.settings.applyPredictiveBackBackdropStyle(origBackStyle)
+                        App.settings.applyAnimationSpeed(origSpeed)
+                        App.settings.applyLandscapeLayoutMode(origMode)
+                        PerfBenchHooks.step8Requested = false
+                    }
+                    com.cobo.app.platform.logDebug("PerfBench", "BENCH_DONE")
+                }
             }
             val screenCorner = rememberScreenCornerRadius()
+            LaunchedEffect(screenCorner, dualPaneMode, windowWidth, windowHeight) {
+                com.cobo.app.platform.logDebug(
+                    "PerfDiag",
+                    "root_config width=$windowWidth height=$windowHeight wide=$wide landscape=$isLandscape dualPane=$dualPaneMode screenCorner=$screenCorner",
+                )
+            }
             val cornerShape = remember(screenCorner) { SquircleShape(screenCorner) }
             val pageSurface = pageContainerColor()
             val gpuWarmup = rememberLayerPipelineWarmup(nav)
             val cornerPx = with(LocalDensity.current) { screenCorner.toPx() }
             val warmupExitLayer = rememberGraphicsLayer()
 
+            CompositionLocalProvider(LocalScreenConfig provides screenConfig) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -481,96 +478,167 @@ fun CoboRoot(
                     .layerBackdropIf(blur, rootBackdrop)
             ) {
                 Box(Modifier.fillMaxSize().background(pageSurface))
-                val paneEntry = nav.paneEntry
-                val inPane = paneEntry != null
-                // A pane entry is still drawn by the same RouteLayer, only inside a narrower box,
-                // so the list keeps its composition and scroll position when the pane opens.
+                val dualPaneLayout = dualPaneMode &&
+                    nav.stack.isNotEmpty() &&
+                    nav.stack[0].route is Route.Main
+                val firstFullscreenIndex = if (dualPaneLayout) nav.firstFullscreenIndex else 0
+                val paneEntries = if (dualPaneLayout) nav.paneEntries else emptyList()
                 val listPaneWidth = windowWidth * (ListPaneWeight / (ListPaneWeight + DetailPaneWeight))
                 val detailPaneWidth = windowWidth - listPaneWidth
                 val listPaneWidthPx = with(LocalDensity.current) { listPaneWidth.toPx() }
-                val paneFraction: () -> Float = {
-                    paneEntry?.progress?.value?.coerceIn(0f, 1f) ?: 0f
-                }
-                nav.stack.forEachIndexed { index, entry ->
-                    key(entry.id) {
-                        val isMainInPane = inPane && index == 0
-                        val isDetailInPane = inPane && index > 0
-                        val isActivePane = entry === paneEntry
-                        val lastIndex = when {
-                            !inPane -> nav.stack.lastIndex
-                            isDetailInPane -> index
-                            else -> 0
-                        }
+                val detailPaneWidthPx = (widthPx - listPaneWidthPx).coerceAtLeast(1f)
+
+                if (dualPaneLayout) {
+                    val mainEntry = nav.stack[0]
+                    val hasFullscreenOverlay = firstFullscreenIndex < nav.stack.size
+                    key(mainEntry.id) {
                         Box(
                             Modifier
-                                .then(
-                                    when {
-                                        !inPane -> Modifier.fillMaxSize()
-                                        isMainInPane -> Modifier
-                                            .align(Alignment.CenterStart)
-                                            .fillMaxHeight()
-                                            .layout { measurable, constraints ->
-                                                val f = paneFraction()
-                                                val targetW = lerp(
-                                                    constraints.maxWidth.toFloat(),
-                                                    listPaneWidthPx,
-                                                    f,
-                                                ).roundToInt().coerceIn(0, constraints.maxWidth)
-                                                val placeable = measurable.measure(
-                                                    constraints.copy(minWidth = targetW, maxWidth = targetW),
-                                                )
-                                                layout(placeable.width, placeable.height) {
-                                                    placeable.placeRelative(0, 0)
-                                                }
-                                            }
-                                        else -> Modifier
-                                            .align(Alignment.CenterStart)
-                                            .width(detailPaneWidth)
-                                            .fillMaxHeight()
-                                            .graphicsLayer {
-                                                val f = paneFraction()
-                                                translationX = lerp(widthPx, listPaneWidthPx, f)
-                                                alpha = entry.fade.value.coerceIn(0f, 1f)
-                                            }
-                                    }
-                                )
-                                .zIndex(
-                                    when {
-                                        !inPane -> if (index == nav.stack.lastIndex) 2f else 1f
-                                        isActivePane -> 2f
-                                        isDetailInPane -> 1.5f
-                                        else -> 1f
-                                    }
-                                )
+                                .align(Alignment.CenterStart)
+                                .width(listPaneWidth)
+                                .fillMaxHeight()
+                                .zIndex(1f),
                         ) {
                             RouteLayer(
-                                entry = entry,
-                                index = if (inPane) (if (isDetailInPane) index else 0) else index,
-                                lastIndex = lastIndex,
-                                inPane = inPane,
-                                widthPx = widthPx,
+                                entry = mainEntry,
+                                index = 0,
+                                lastIndex = 0,
+                                inPane = true,
+                                isRightPaneEntry = false,
+                                widthPx = listPaneWidthPx,
                                 screenCorner = screenCorner,
                                 nav = nav,
+                                mainPaneNav = mainPaneNav,
+                                mainLinkHandler = mainLinkHandler,
+                                firstFullscreenIndex = firstFullscreenIndex,
                             )
                         }
                     }
-                }
-                if (paneEntry != null) {
+
+                    // 右侧分栏：寄宿所有从主页/消息/我的打开的二级页与内部跳转栈；未打开任何右侧页面时显示当前 tab 提示。
+                    val rightPaneCoveredByContent by remember(nav, paneEntries.size) {
+                        derivedStateOf {
+                            paneEntries.any {
+                                !it.exiting && !it.previewing && !it.growsFromImage &&
+                                    it.progress.value >= 1f && it.fade.value >= 1f
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset { IntOffset(listPaneWidthPx.roundToInt(), 0) }
+                            .width(detailPaneWidth)
+                            .fillMaxHeight()
+                            .clipToBounds()
+                            .zIndex(1.5f),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(pageSurface)
+                                .zIndex(0f)
+                                .drawWithContent { if (!rightPaneCoveredByContent) drawContent() }
+                                .testTag("dual_pane_empty_placeholder"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val (placeholderText, placeholderIcon) = when (nav.mainTab) {
+                                1 -> "请在左边选择会话或通知查看" to COUIIcons.Messages
+                                2 -> "请在左边选择功能或设置" to COUIIcons.Settings
+                                else -> "请在左边选择微博进行浏览" to CoboIcons.FeedOutline
+                            }
+                            EmptyState(
+                                text = placeholderText,
+                                icon = placeholderIcon,
+                            )
+                        }
+
+                        val paneLast = paneEntries.lastOrNull()
+                        paneEntries.forEachIndexed { paneIndex, entry ->
+                            key(entry.id) {
+                                val isPaneTop = paneIndex == paneEntries.lastIndex
+                                val isPaneBelow = paneIndex == paneEntries.lastIndex - 1
+                                val paneTopProgress: () -> Float = { paneLast?.progress?.value?.coerceIn(0f, 1f) ?: 1f }
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            when {
+                                                isPaneTop -> {
+                                                    val f = entry.progress.value.coerceIn(0f, 1f)
+                                                    translationX = (1f - f) * detailPaneWidthPx
+                                                    alpha = entry.fade.value.coerceIn(0f, 1f)
+                                                }
+                                                isPaneBelow && !entry.exiting && paneLast != null -> {
+                                                    translationX = -paneTopProgress() * detailPaneWidthPx / RouteParallaxDivisor
+                                                    alpha = 1f
+                                                }
+                                                else -> {
+                                                    translationX = 0f
+                                                    alpha = 1f
+                                                }
+                                            }
+                                        }
+                                        .zIndex(if (isPaneTop) 2f else 1f),
+                                ) {
+                                    RouteLayer(
+                                        entry = entry,
+                                        index = paneIndex + 1,
+                                        lastIndex = paneEntries.size,
+                                        inPane = true,
+                                        isRightPaneEntry = true,
+                                        widthPx = detailPaneWidthPx,
+                                        screenCorner = screenCorner,
+                                        nav = nav,
+                                        mainPaneNav = mainPaneNav,
+                                        mainLinkHandler = mainLinkHandler,
+                                        firstFullscreenIndex = firstFullscreenIndex,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // The two panes share one surface tone, so a hairline is what tells the reader
                     // where the list ends.
-                    Box(
-                        Modifier
-                            .align(Alignment.CenterStart)
-                            .width(1.dp)
-                            .fillMaxHeight()
-                            .graphicsLayer {
-                                val f = paneFraction()
-                                translationX = lerp(widthPx, listPaneWidthPx, f)
-                                alpha = f
-                            }
-                            .background(COUITheme.colorScheme.dividerLine)
-                            .zIndex(2.5f)
-                    )
+                    if (!hasFullscreenOverlay) {
+                        Box(
+                            Modifier
+                                .align(Alignment.CenterStart)
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    translationX = listPaneWidthPx
+                                }
+                                .background(COUITheme.colorScheme.dividerLine)
+                                .zIndex(2.5f)
+                        )
+                    }
+                }
+
+                for (index in firstFullscreenIndex until nav.stack.size) {
+                    val entry = nav.stack[index]
+                    key(entry.id) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .zIndex(if (index == nav.stack.lastIndex) 4f else 3f),
+                        ) {
+                            RouteLayer(
+                                entry = entry,
+                                index = index,
+                                lastIndex = nav.stack.lastIndex,
+                                inPane = false,
+                                isRightPaneEntry = false,
+                                widthPx = widthPx,
+                                screenCorner = screenCorner,
+                                nav = nav,
+                                mainPaneNav = mainPaneNav,
+                                mainLinkHandler = mainLinkHandler,
+                                firstFullscreenIndex = nav.stack.size,
+                            )
+                        }
+                    }
                 }
                 val cornerMaskCache = remember(cornerShape) {
                     object {
@@ -579,8 +647,12 @@ fun CoboRoot(
                         var path: Path? = null
                     }
                 }
-                val showCornerMask by remember(nav) {
-                    derivedStateOf { nav.paneEntry == null && nav.stack.any { !it.expand && it.progress.value < 1f } }
+                val showCornerMask by remember(nav, dualPaneLayout) {
+                    derivedStateOf {
+                        nav.stack.any {
+                            !it.expand && it.progress.value < 1f && (!dualPaneLayout || !nav.isPaneEntry(it))
+                        }
+                    }
                 }
                 // 横滑转场时补齐四角底色，并缓存超椭圆轮廓避免每帧重复构路。
                 Box(
@@ -698,6 +770,7 @@ fun CoboRoot(
 
             // 更新提示挂在根节点：自动检查与设置页的手动检查都往 App.pendingUpdate 里写。
             UpdatePrompt()
+            }
             }
         }
     }
@@ -861,13 +934,35 @@ private fun RouteLayer(
     index: Int,
     lastIndex: Int,
     inPane: Boolean,
+    isRightPaneEntry: Boolean,
     widthPx: Float,
     screenCorner: Dp,
     nav: NavState,
+    mainPaneNav: NavState,
+    mainLinkHandler: (String) -> Unit,
+    firstFullscreenIndex: Int,
 ) {
     // Read in layer and draw blocks only, so a running gesture invalidates the layer
     // instead of recomposing the whole route.
     val progress: () -> Float = { entry.progress.value }
+    if (entry.route is Route.Detail || entry.route is Route.Images ||
+        (PerfBenchHooks.enabled && (entry.route is Route.Settings || entry.route is Route.PredictiveBackSettings))
+    ) {
+        val transitionTag = when (val r = entry.route) {
+            is Route.Detail -> "trans_detail:${r.id}"
+            is Route.Images -> "trans_images:${r.pics.size}"
+            is Route.Settings -> "trans_settings"
+            is Route.PredictiveBackSettings -> "trans_predictive_back"
+            else -> "trans_route"
+        }
+        TrackScrollFramePerf(
+            tag = transitionTag,
+            active = entry.animating || (entry.route is Route.Images && !entry.exiting && entry.progress.value < 0.999f),
+            infoProvider = {
+                "inPane=$inPane expand=${entry.expand} p=${(entry.progress.value * 100f).roundToInt()}% f=${(entry.fade.value * 100f).roundToInt()}% belowFrozen=${entry.belowFrozen}"
+            },
+        )
+    }
     val activeTop = nav.stack.lastOrNull { !it.exiting }
     val isTop = index == lastIndex
     val isActiveTop = entry === activeTop
@@ -894,11 +989,20 @@ private fun RouteLayer(
         else -> CardExpandTransitionDefaults.DimOnlyBackdropStyle
     }
 
+    val needsBlurBackdrop = blurEnabled &&
+        (backdropStyle == PredictiveBackBackdropStyle.Coui || backdropStyle == PredictiveBackBackdropStyle.Blur)
+
     // 已被上层静止不透明页面完全遮住的底层路由跳过整棵树绘制，节省 GPU 填充与模糊开销。
-    val covered by remember(inPane, index, nav.stack.size) {
+    val covered by remember(inPane, isRightPaneEntry, index, nav.stack.size, firstFullscreenIndex) {
         derivedStateOf {
-            !inPane && index >= 0 && nav.stack.drop(index + 1).any {
-                !it.exiting && !it.previewing && !it.growsFromImage && it.progress.value >= 1f
+            val checkFrom = when {
+                inPane && !isRightPaneEntry -> firstFullscreenIndex
+                index >= 0 -> index + 1
+                else -> nav.stack.size
+            }
+            checkFrom < nav.stack.size && nav.stack.drop(checkFrom).any {
+                !it.exiting && !it.previewing && !it.growsFromImage &&
+                    it.progress.value >= 1f && it.fade.value >= 1f
             }
         }
     }
@@ -935,35 +1039,51 @@ private fun RouteLayer(
                     belowTop -> -topProgress() * widthPx / RouteParallaxDivisor
                     else -> 0f
                 }
-                if (progress() < 1f || topProgress() < 1f) {
+                if (isTop && progress() < 1f) {
                     shape = cornerShape
                     clip = true
-                } else clip = false
+                } else {
+                    clip = false
+                }
             }
         }
         .drawWithContent {
             if (!covered) drawContent()
         }
-        .cardExpandBackdrop(
-            active = {
-                val mode = decision().mode
-                mode == RouteBackdropMode.CardExpandBackdrop || mode == RouteBackdropMode.PageBlurBackdrop
+        .then(
+            if (needsBlurBackdrop) {
+                Modifier.cardExpandBackdrop(
+                    active = {
+                        val mode = decision().mode
+                        mode == RouteBackdropMode.CardExpandBackdrop || mode == RouteBackdropMode.PageBlurBackdrop
+                    },
+                    progress = {
+                        val d = decision()
+                        if (d.mode == RouteBackdropMode.CardExpandBackdrop || d.mode == RouteBackdropMode.PageBlurBackdrop) {
+                            d.progress
+                        } else {
+                            0f
+                        }
+                    },
+                    style = if (top?.expand == true) cardBackdropStyle else pageBackdropStyle,
+                )
+            } else {
+                Modifier
             },
-            progress = {
-                val d = decision()
-                if (d.mode == RouteBackdropMode.CardExpandBackdrop || d.mode == RouteBackdropMode.PageBlurBackdrop) {
-                    d.progress
-                } else {
-                    0f
-                }
-            },
-            style = if (top?.expand == true) cardBackdropStyle else pageBackdropStyle,
         )
         .predictiveBackBackgroundScrim(
-            active = { decision().mode == RouteBackdropMode.PageDimScrim },
+            active = {
+                val mode = decision().mode
+                mode == RouteBackdropMode.PageDimScrim ||
+                    (!needsBlurBackdrop && mode == RouteBackdropMode.CardExpandBackdrop)
+            },
             backProgress = {
                 val d = decision()
-                if (d.mode == RouteBackdropMode.PageDimScrim) d.progress else 1f
+                when {
+                    d.mode == RouteBackdropMode.PageDimScrim -> d.progress
+                    !needsBlurBackdrop && d.mode == RouteBackdropMode.CardExpandBackdrop -> (1f - d.progress).coerceIn(0f, 1f)
+                    else -> 1f
+                }
             },
             maxAlpha = PredictiveBackMotionDefaults.BACK_SCRIM_MAX_ALPHA,
             color = Color.Black,
@@ -983,38 +1103,28 @@ private fun RouteLayer(
     // 消除转场期间底层 Feed + 顶栏模糊 + 底部熔球玻璃与前景详情页同时逐帧重绘造成的掉帧。
     // 看图页（growsFromImage）由页面自身驱动黑幕淡出与缩回动画，绝不可冻结成静态黑屏快照。
     val feedAutoPlay = LocalFeedVideoAutoPlay.current
-    val freezeSelf = !entry.growsFromImage && ((entry.expand && entry.animating) || entry.exiting || entry.previewing)
-    val freezeBelow = belowTop && !inPane && top != null && top.belowFrozen
-    val freezeSnapshot = freezeSelf || freezeBelow
-    val hasActiveNativeSurface = entry.hasNativeInteropView ||
-        entry.growsFromImage ||
-        (entry.route is Route.Main && feedAutoPlay?.activeKey != null)
     // 仅在当前路由为已稳定停靠的栈顶页（无进退场动画、无侧滑预览）时才允许信息流视频自动播放。
-    val feedVideoRouteActive = isTop && !entry.animating && !entry.exiting && !entry.previewing
+    val noFullscreenAbove = !inPane || firstFullscreenIndex >= nav.stack.size
+    val feedVideoRouteActive = (isTop || (inPane && !isRightPaneEntry && noFullscreenAbove)) &&
+        !entry.animating && !entry.exiting && !entry.previewing
+    val routeLinkHandler = if (entry.route is Route.Main) mainLinkHandler else LocalLinkHandler.current
+    val routeNav = if (entry.route is Route.Main) mainPaneNav else nav
 
     CompositionLocalProvider(
         LocalRouteTransition provides transition,
         LocalCurrentNavEntry provides entry,
         LocalBackRouteIsTop provides isActiveTop,
         LocalFeedVideoRouteActive provides feedVideoRouteActive,
+        LocalInDetailPane provides isRightPaneEntry,
+        LocalLinkHandler provides routeLinkHandler,
     ) {
         Box(layer) {
             if (entry.expand) {
                 ExpandLayer(entry, screenCorner, progress, { entry.fade.value }, { entry.offset.value }) {
-                    ExitSnapshotHost(
-                        exiting = freezeSnapshot,
-                        hasNativeView = hasActiveNativeSurface,
-                    ) {
-                        RouteContent(entry.route, nav)
-                    }
+                    RouteContent(entry.route, routeNav)
                 }
             } else {
-                ExitSnapshotHost(
-                    exiting = freezeSnapshot,
-                    hasNativeView = hasActiveNativeSurface,
-                ) {
-                    RouteContent(entry.route, nav)
-                }
+                RouteContent(entry.route, routeNav)
             }
         }
     }
@@ -1046,84 +1156,150 @@ private fun ExpandLayer(
     } else {
         ((fade() - 0.02f) / 0.24f).coerceIn(0f, 1f)
     }
+    fun warmingPush(): Boolean =
+        !exiting && !entry.animating && !entry.previewing && frameProgress(progress()) <= 0.0005f
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                val p = frameProgress(progress())
-                val dragOffset = offset()
-                val left = lerp(bounds.left, 0f, p) + dragOffset.x
-                val top = lerp(bounds.top, 0f, p) + dragOffset.y
-                val width = lerp(bounds.width, size.width, p)
-                val height = lerp(bounds.height, size.height, p)
-                val scale = if (size.width > 0f && width > 0f) width / size.width else 1f
-                transformOrigin = TransformOrigin(0f, 0f)
-                translationX = left
-                translationY = top
-                scaleX = scale
-                scaleY = scale
-                val radius = lerp(
-                    origin.cornerRadius.toPx(),
-                    screenCorner.toPx(),
-                    p,
-                ) / scale
-                if (p < 1f || dragOffset != Offset.Zero) {
-                    shape = ExpandShape(height / scale, radius)
-                    clip = true
-                } else {
-                    clip = false
-                }
-            }
-            .drawWithContent {
-                val p = frameProgress(progress())
-                if (!exiting && p <= 0.0005f) return@drawWithContent
-                drawContent()
-            },
-    ) {
-        // 底层：原卡片快照以正常 alpha=1 绘在下方（绝不修改 origin.layer.alpha，也无需 saveLayer）；
-        // 进场初段和退场末段当前景 contentAlpha < 1 时自然透出，前景完全不透明时跳过绘制。
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    val p = frameProgress(progress())
-                    val ca = contentAlpha(p)
-                    if (p < 1f || ca < 0.999f) {
-                        drawRect(surface)
-                        if (ca < 0.999f) {
-                            drawCardSnapshot(origin.layer, bounds)
-                        }
-                    }
-                },
-        )
+    DisposableEffect(origin) {
+        onDispose { origin.layer.alpha = 1f }
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        // 图层自身的 size 在首帧可能还没量出来，拿它当分母会退化成 1x 缩放，
+        // 于是详情页按原始像素塞进卡片矩形、下面空出一截。用根约束做兜底。
+        val rootWidthPx = constraints.maxWidth.toFloat()
+        val rootHeightPx = constraints.maxHeight.toFloat()
         Box(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     val p = frameProgress(progress())
-                    alpha = contentAlpha(p)
-                    translationY = -statusBarTop * (1f - p)
+                    val dragOffset = offset()
+                    val stageWidth = if (size.width > 0f) size.width else rootWidthPx
+                    val stageHeight = if (size.height > 0f) size.height else rootHeightPx
+                    val left = lerp(bounds.left, 0f, p) + dragOffset.x
+                    val top = lerp(bounds.top, 0f, p) + dragOffset.y
+                    val width = lerp(bounds.width, stageWidth, p)
+                    val height = lerp(bounds.height, stageHeight, p)
+                    // 等比缩放到「铺满落位矩形」：取两轴较大比例（cover），
+                    // 否则卡片宽高比与屏幕不一致时（瀑布流两栏卡片 ≈ 580×700 对 1194×834），
+                    // 按宽度缩放后页面只有 405pt 高却要塞进 700pt 的框，下面会空出一大块。
+                    val coverX = if (stageWidth > 0f && width > 0f) width / stageWidth else 1f
+                    val coverY = if (stageHeight > 0f && height > 0f) height / stageHeight else 1f
+                    val scale = maxOf(coverX, coverY)
+                    transformOrigin = TransformOrigin(0f, 0f)
+                    translationX = left
+                    translationY = top
+                    scaleX = scale
+                    scaleY = scale
+                    val radius = lerp(
+                        origin.cornerRadius.toPx(),
+                        screenCorner.toPx(),
+                        p,
+                    ) / scale
+                    if (p < 1f || dragOffset != Offset.Zero) {
+                        shape = ExpandShape(width / scale, height / scale, radius)
+                        clip = true
+                    } else {
+                        clip = false
+                    }
+                }
+                .drawWithContent {
+                    val p = frameProgress(progress())
+                    val warming = warmingPush()
+                    if (!exiting && p <= 0.0005f && (!warming || origin.layer.size.width <= 0 || origin.layer.size.height <= 0)) {
+                        return@drawWithContent
+                    }
+                    drawContent()
                 },
         ) {
-            Box(Modifier.fillMaxSize().background(surface)) { content() }
+            // 详情页只负责画页面本体与交叉淡入用的纯色遮罩；原卡片快照改由外层覆盖层绘制，
+            // 因为这一层会被整体缩小到卡片尺寸，装不下比屏幕高的卡片。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = frameProgress(progress())
+                        translationY = -statusBarTop * (1f - p)
+                    }
+                    .drawWithContent {
+                        val p = frameProgress(progress())
+                        val warming = warmingPush()
+                        val ca = contentAlpha(p)
+                        if (ca > 0.001f || warming) {
+                            drawContent()
+                        }
+                        val overlayAlpha = if (warming) 1f else (1f - ca).coerceIn(0f, 1f)
+                        if (overlayAlpha > 0.001f) {
+                            drawRect(surface.copy(alpha = overlayAlpha))
+                        }
+                    },
+            ) {
+                Box(Modifier.fillMaxSize().background(surface)) { content() }
+            }
         }
+        // 原卡片快照：在屏幕坐标系里按「当前落位矩形」裁剪后绘制。
+        // 不能塞进上面那个被整体缩放成卡片尺寸的图层——快照要按 screenWidth/cardWidth 预放大
+        // 才能抵消图层缩放，而放大后的高度一旦超过图层高度就会被录制裁掉，
+        // 于是比屏幕高的卡片返回时只剩上半截、图片整块丢失。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawWithContent {
+                    val p = frameProgress(progress())
+                    val ca = contentAlpha(p)
+                    val alpha = if (warmingPush()) 1f else (1f - ca).coerceIn(0f, 1f)
+                    drawCardSnapshot(
+                        layer = origin.layer,
+                        bounds = bounds,
+                        p = p,
+                        alpha = alpha,
+                        dragOffset = offset(),
+                        cornerRadius = origin.cornerRadius,
+                        screenCorner = screenCorner,
+                    )
+                },
+        )
     }
 }
 
 private fun DrawScope.drawCardSnapshot(
     layer: GraphicsLayer,
     bounds: Rect,
+    p: Float,
+    alpha: Float,
+    dragOffset: Offset,
+    cornerRadius: Dp,
+    screenCorner: Dp,
 ) {
+    if (alpha <= 0.001f) {
+        if (layer.alpha != 1f) layer.alpha = 1f
+        return
+    }
     val layerSize = layer.size
-    if (layerSize.width <= 0 || layerSize.height <= 0 || bounds.width <= 0f) return
-    val k = size.width / bounds.width
-    withTransform({ scale(k, k, pivot = Offset.Zero) }) {
-        clipRect(0f, 0f, bounds.width, bounds.height) {
-            drawLayer(layer)
+    if (layerSize.width <= 0 || layerSize.height <= 0) return
+    if (bounds.width <= 0f || bounds.height <= 0f) return
+    val left = lerp(bounds.left, 0f, p) + dragOffset.x
+    val top = lerp(bounds.top, 0f, p) + dragOffset.y
+    val width = lerp(bounds.width, size.width, p)
+    val height = lerp(bounds.height, size.height, p)
+    if (width <= 0f || height <= 0f) return
+    // 快照必须整张落在落位矩形里，两轴各用各的比例铺满。
+    // 用 cover（取两轴较大比例）会把卡片放大到铺满整屏后裁掉下半截，返回动画就只能缩回
+    // 「上面一半/上面 1/3」，图片往往正好在被裁掉的那部分里，看起来就像返回时把图片弄丢了；
+    // 而 p → 1 时快照 alpha 已经降到 0，所以这里两轴独立缩放不会有任何可见形变。
+    val scaleX = width / layerSize.width
+    val scaleY = height / layerSize.height
+    val radius = lerp(cornerRadius.toPx(), screenCorner.toPx(), p).coerceAtLeast(0f)
+    layer.alpha = alpha
+    withTransform({ translate(left, top) }) {
+        clipPath(Path().apply { addSquircleRect(width, height, radius) }) {
+            withTransform({ scale(scaleX, scaleY, pivot = Offset.Zero) }) {
+                drawLayer(layer)
+            }
         }
     }
 }
+
 
 @Composable
 private fun RouteContent(route: Route, nav: NavState) {
@@ -1180,22 +1356,152 @@ private fun RouteContent(route: Route, nav: NavState) {
 }
 
 internal data class ExpandShape(
+    private val widthPx: Float,
     private val heightPx: Float,
     private val radiusPx: Float,
 ) : Shape {
+    /** 宽度跟随图层自身宽度（整屏超椭圆圆角用）。 */
+    constructor(heightPx: Float, radiusPx: Float) : this(Float.NaN, heightPx, radiusPx)
+
     override fun createOutline(
         size: Size,
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val height = heightPx.coerceIn(0f, size.height)
+        // widthPx / heightPx 都是「图层局部坐标」，会被图层的缩放矩阵再乘一次。
+        // 转场时图层按 cover 缩放，局部宽度必须传「落位宽度 / 缩放」，
+        // 否则乘回缩放后比落位矩形还宽，超出的部分会盖住旁边的页面。
+        // 高度可以大于图层自身高度（卡片比屏幕高时就是这样），不能按 size.height 截断，
+        // 否则返回动画的落位矩形会被裁成半截。
+        val width = if (widthPx.isNaN()) size.width else widthPx.coerceAtLeast(0f)
+        val height = heightPx.coerceAtLeast(0f)
         val path = Path()
         path.addSquircleRect(
-            width = size.width,
+            width = width,
             height = height,
             cornerRadius = radiusPx.coerceAtLeast(0f),
         )
         return Outline.Generic(path)
+    }
+}
+
+@Composable
+private fun rememberLinkHandler(
+    nav: NavState,
+    scope: kotlinx.coroutines.CoroutineScope,
+    context: com.cobo.app.platform.PlatformContext,
+): (String) -> Unit = remember(nav, scope, context) {
+    { raw: String ->
+        val current = nav.stack.lastOrNull()?.route
+        val readOnly = (current is Route.Detail && current.readOnly) || App.repo.guest
+        fun openWebPage(target: String) {
+            if (!App.settings.inAppBrowser && isExternalWebLink(target)) {
+                openExternalUrl(context, target)
+            } else {
+                val title = if (target.contains("service.account.weibo.com/reportspam", ignoreCase = true)) {
+                    "举报"
+                } else {
+                    "网页"
+                }
+                nav.push(Route.Web(target, title))
+            }
+        }
+        fun openImageViewer(imageUrl: String) {
+            val normalized = normalizeWeiboMediaUrl(imageUrl)
+            nav.push(Route.Images(listOf(Pic(thumb = normalized, large = normalized)), 0))
+        }
+        fun dispatchResolved(url: String, allowShortLink: Boolean) {
+            val voteId = weiboVoteId(url)
+            val statusId = weiboStatusId(url)
+            val uid = weiboUserId(url)
+            val mention = weiboMentionName(url)
+            val topicId = superTopicId(url)
+            val topicQuery = weiboTopicQuery(url)
+            when {
+                topicId != null -> nav.push(
+                    Route.SuperTopic(
+                        topicId,
+                        resolveWeiboLink(url) ?: "https://m.weibo.cn/p/index?containerid=$topicId",
+                    ),
+                )
+                topicQuery != null -> nav.push(Route.TopicFeed(topicQuery))
+                voteId != null -> nav.push(
+                    if (readOnly) {
+                        Route.Web("https://vote.weibo.com/h5/index/index?vote_id=$voteId", "投票")
+                    } else Route.Vote(voteId),
+                )
+                isImageLink(url) -> openImageViewer(url)
+                isWeiboPhotoPageLink(url) -> scope.launch {
+                    val resolvedTarget = resolveWeiboLink(url) ?: url
+                    val pics = App.repo.resolveWeiboPhotoPics(resolvedTarget)
+                    if (pics.isNotEmpty()) {
+                        nav.push(Route.Images(pics, 0))
+                    } else {
+                        openWebPage(resolvedTarget)
+                    }
+                }
+                isWeiboLiveLink(url) -> nav.push(Route.Video(resolveWeiboLink(url) ?: url, "直播", isLive = true))
+                isVideoLink(url) -> nav.push(Route.Video(resolveWeiboLink(url) ?: url, "视频"))
+                isWeiboWboxLink(url) ->
+                    App.toast("微博小程序（wbox）依赖官方客户端内核，第三方客户端暂不支持打开")
+                url.contains("containerid=231601_", ignoreCase = true) ->
+                    App.toast("该微博卡片详情暂不支持在第三方客户端打开，可直接查看上方卡片图")
+                statusId != null -> if (current is Route.Detail &&
+                    (current.id == statusId || (current.mid.isNotBlank() && current.mid == statusId))
+                ) {
+                    App.requestDetailRefresh(current.id)
+                } else {
+                    nav.push(Route.Detail(statusId, "", readOnly))
+                }
+                uid != null -> nav.push(Route.Profile(uid))
+                // @ 只有昵称，得先换成 uid；换不到才退回内置 WebView。
+                mention != null -> scope.launch {
+                    val target = runCatching { App.repo.uidForName(mention) }.getOrNull()
+                    if (target != null) {
+                        nav.push(Route.Profile(target))
+                    } else {
+                        resolveWeiboLink(raw)?.let { nav.push(Route.Web(it, mention)) }
+                    }
+                }
+                allowShortLink && isWeiboShortLink(url) -> scope.launch {
+                    val rawResolved = App.repo.resolveShortUrl(url)
+                    val resolved = unwrapWeiboLink(rawResolved)
+                    dispatchResolved(resolved, allowShortLink = false)
+                }
+                else -> resolveWeiboLink(url)?.let(::openWebPage)
+            }
+        }
+        // 「评论配图」是 weibo.cn/sinaurl?u=<图片直链>，流体云深链会包一层 sinaweibo://browser?url=<真实地址>，
+        // 或 m.weibo.cn/feature/openapp?scheme=...，先统一拆出真实地址再决定去哪。
+        when {
+            raw.startsWith("cobo://messages", ignoreCase = true) -> {
+                nav.reset(Route.Main)
+                nav.setTab(1)
+                if (App.settings.messagesShowNotifications) {
+                    App.requestMessagesNotificationTab(NotificationTab.DirectMessage)
+                }
+            }
+            raw.startsWith("cobo://notifications", ignoreCase = true) -> {
+                val tabName = parseUrlQueryParam(raw, "tab")
+                val targetTab = NotificationTab.entries.firstOrNull {
+                    it.name.equals(tabName, ignoreCase = true)
+                } ?: NotificationTab.AtWeibo
+                if (App.settings.messagesShowNotifications) {
+                    nav.reset(Route.Main)
+                    nav.setTab(1)
+                    App.requestMessagesNotificationTab(targetTab)
+                } else if (targetTab == NotificationTab.DirectMessage) {
+                    nav.reset(Route.Main)
+                    nav.setTab(1)
+                } else {
+                    if (current is Route.Notifications) {
+                        nav.popImmediate()
+                    }
+                    nav.push(Route.Notifications(targetTab))
+                }
+            }
+            else -> dispatchResolved(unwrapWeiboLink(raw), allowShortLink = true)
+        }
     }
 }
 

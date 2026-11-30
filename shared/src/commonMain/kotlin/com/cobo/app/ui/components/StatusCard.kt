@@ -67,6 +67,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import com.cobo.app.App
 import com.cobo.app.data.BigPicInfo
 import com.cobo.app.data.ContentFilters
@@ -310,6 +314,7 @@ fun StatusCard(
                 fold = foldLongText,
                 fontSize = if (compact) 14.sp else 15.sp,
                 lineHeight = if (compact) 20.sp else 22.sp,
+                selectable = isDetail,
                 stripTrailingFullText = isDetail,
                 onExpandTruncated = onExpandTruncated,
             )
@@ -344,6 +349,7 @@ fun StatusCard(
                 onVideo = onVideo,
                 onCard = keepFrame,
                 foldLongText = foldLongText,
+                selectable = isDetail,
             )
         }
         val region = displayStatus.region.trim()
@@ -391,11 +397,9 @@ fun StatusCard(
         }
     }
     if (keepFrame) {
-        Card(
-            modifier = modifier.fillMaxWidth(),
-            cornerRadius = CardDefaults.GroupCornerRadius,
+        CoboFeedCardSurface(
+            modifier = modifier,
             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            weight = CardDefaults.GroupWeight,
             onClick = onOpen,
             content = content,
         )
@@ -638,6 +642,7 @@ private fun StatusMoreButton(
     onDelete: (() -> Unit)?,
 ) {
     val scheme = COUITheme.colorScheme
+    var menuMounted by remember(statusId) { mutableStateOf(false) }
     var expanded by remember(statusId) { mutableStateOf(false) }
     val optionSize =
         (if (onShareCard != null) 1 else 0) +
@@ -660,7 +665,10 @@ private fun StatusMoreButton(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = { expanded = true },
+                    onClick = {
+                        menuMounted = true
+                        expanded = true
+                    },
                 )
                 .padding(horizontal = 2.dp)
                 .semantics { contentDescription = "更多" }
@@ -674,6 +682,7 @@ private fun StatusMoreButton(
                 modifier = Modifier.size(15.dp),
             )
         }
+        if (menuMounted) {
         OverlayListPopup(
             show = expanded,
             popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
@@ -882,6 +891,7 @@ private fun StatusMoreButton(
                     )
                 }
             }
+        }
         }
     }
 }
@@ -1246,8 +1256,18 @@ private fun BigPicCard(
             ),
     ) {
         val origins = LocalImageOrigins.current
+        val platformContext = LocalPlatformContext.current
+        val bigPicDecodePx = if (compactThumb) 384 else 1200
+        val bigPicRequest = remember(bigPic.url, bigPicDecodePx, platformContext) {
+            ImageRequest.Builder(platformContext)
+                .data(bigPic.url)
+                .size(bigPicDecodePx, bigPicDecodePx)
+                .scale(Scale.FILL)
+                .precision(Precision.INEXACT)
+                .build()
+        }
         AsyncImage(
-            model = bigPic.url,
+            model = bigPicRequest,
             contentDescription = bigPic.title.ifBlank { null },
             contentScale = ContentScale.Crop,
             onSuccess = { state ->
@@ -1413,8 +1433,17 @@ fun ImageGrid(
                     },
                 ),
         ) {
+            val platformContext = LocalPlatformContext.current
+            val singlePicRequest = remember(pic.large, platformContext) {
+                ImageRequest.Builder(platformContext)
+                    .data(pic.large)
+                    .size(1200, 1200)
+                    .scale(Scale.FILL)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
             AsyncImage(
-                model = pic.large,
+                model = singlePicRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 alignment = if (isLong) Alignment.TopCenter else Alignment.Center,
@@ -1516,8 +1545,18 @@ fun ImageGrid(
                                     },
                                 ),
                         ) {
+                            val platformContext = LocalPlatformContext.current
+                            val cellDecodePx = if (visibleCount == 1 && !forceGridThumbSize) 1080 else 512
+                            val cellRequest = remember(shown, cellDecodePx, platformContext) {
+                                ImageRequest.Builder(platformContext)
+                                    .data(shown)
+                                    .size(cellDecodePx, cellDecodePx)
+                                    .scale(Scale.FILL)
+                                    .precision(Precision.INEXACT)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = shown,
+                                model = cellRequest,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 alignment = if (isLong) Alignment.TopCenter else Alignment.Center,
@@ -1890,6 +1929,7 @@ private fun FoldableWeiboText(
     fold: Boolean,
     fontSize: TextUnit,
     lineHeight: TextUnit,
+    selectable: Boolean = true,
     stripTrailingFullText: Boolean = false,
     onExpandTruncated: (() -> Unit)? = null,
 ) {
@@ -1922,6 +1962,7 @@ private fun FoldableWeiboText(
         html = displayHtml,
         fontSize = fontSize,
         lineHeight = lineHeight,
+        selectable = selectable,
         expandLabel = if (showExpand) "展开全文" else null,
         onExpand = when {
             folding -> ({ expanded = true })
@@ -1946,6 +1987,7 @@ fun RetweetBlock(
     /** 被转发的原博在信息流里是否折叠长文。 */
     foldLongText: Boolean = true,
     parentStatusId: String = "",
+    selectable: Boolean = true,
 ) {
     val scheme = COUITheme.colorScheme
     remember(status) { StatusMemory.remember(status) }
@@ -1991,6 +2033,7 @@ fun RetweetBlock(
                 fold = foldLongText,
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
+                selectable = selectable,
             )
         }
         if (status.isVote) {

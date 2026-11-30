@@ -124,19 +124,37 @@ private class ParsedWeiboContent(
 )
 
 private val HtmlAnchorOpenRegex = Regex("""<a\b[^>]*?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>""", RegexOption.IGNORE_CASE)
+private val HtmlNumericEntityDoubleEscapeRegex = Regex("&amp;#(\\d+);")
+private val HtmlBrRegex = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+private val HtmlClosePRegex = Regex("</p\\s*>", RegexOption.IGNORE_CASE)
+
+private const val ParsedContentCacheLimit = 512
+private val parsedContentCache = LinkedHashMap<String, ParsedWeiboContent>(128)
 
 private fun parseWeiboContent(html: String): ParsedWeiboContent {
     if (html.isBlank()) return ParsedWeiboContent("", emptyList())
-    return try {
-        var normalized = html
-        while (true) {
-            val next = normalized.replace(Regex("&amp;#(\\d+);"), "&#$1;")
-            if (next == normalized) break
-            normalized = next
+    parsedContentCache[html]?.let { return it }
+    val parsed = if (!html.contains('<') && !html.contains('&')) {
+        val cleaned = if (html.indexOf('\uFFFC') >= 0 || html.indexOf('\u200B') >= 0 || html.indexOf('\uFEFF') >= 0) {
+            html.filter { it != '\uFFFC' && it != '\u200B' && it != '\uFEFF' }
+        } else {
+            html
         }
-        normalized = normalized
-            .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n")
+        ParsedWeiboContent(cleaned, emptyList())
+    } else try {
+        var normalized = html
+        if (normalized.contains("&amp;#")) {
+            while (true) {
+                val next = normalized.replace(HtmlNumericEntityDoubleEscapeRegex, "&#$1;")
+                if (next == normalized) break
+                normalized = next
+            }
+        }
+        if (normalized.contains('<')) {
+            normalized = normalized
+                .replace(HtmlBrRegex, "\n")
+                .replace(HtmlClosePRegex, "\n")
+        }
 
         val plainBuilder = StringBuilder(normalized.length)
         val links = ArrayList<ParsedLink>()
@@ -195,6 +213,11 @@ private fun parseWeiboContent(html: String): ParsedWeiboContent {
     } catch (_: Throwable) {
         ParsedWeiboContent(stripHtml(html).replace("\uFFFC", ""), emptyList())
     }
+    if (parsedContentCache.size >= ParsedContentCacheLimit) {
+        parsedContentCache.keys.firstOrNull()?.let { parsedContentCache.remove(it) }
+    }
+    parsedContentCache[html] = parsed
+    return parsed
 }
 
 private fun linkStyles(color: Color?): TextLinkStyles? = color?.let {
@@ -508,18 +531,23 @@ private val ImgAttr = Regex("([A-Za-z-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
  * 所以逐个属性解析，而不是拿一条写死顺序的正则去匹配。
  */
 internal fun splitEmoji(html: String, urlOf: (String) -> String?): List<Pair<String?, String>> {
+    if (!html.contains('<') && !html.contains('[')) {
+        return listOf(null to html)
+    }
     val out = ArrayList<Pair<String?, String>>()
     var cursor = 0
-    ImgTag.findAll(html).forEach { match ->
-        val attrs = ImgAttr.findAll(match.value).associate {
-            it.groupValues[1].lowercase() to (it.groupValues[2].ifEmpty { it.groupValues[3] })
+    if (html.contains('<')) {
+        ImgTag.findAll(html).forEach { match ->
+            val attrs = ImgAttr.findAll(match.value).associate {
+                it.groupValues[1].lowercase() to (it.groupValues[2].ifEmpty { it.groupValues[3] })
+            }
+            val alt = attrs["alt"].orEmpty()
+            val src = attrs["src"].orEmpty()
+            if (alt.isBlank() || src.isBlank()) return@forEach
+            if (match.range.first > cursor) appendPlain(out, html.substring(cursor, match.range.first), urlOf)
+            out.add(normalizeImageUrl(src) to alt)
+            cursor = match.range.last + 1
         }
-        val alt = attrs["alt"].orEmpty()
-        val src = attrs["src"].orEmpty()
-        if (alt.isBlank() || src.isBlank()) return@forEach
-        if (match.range.first > cursor) appendPlain(out, html.substring(cursor, match.range.first), urlOf)
-        out.add(normalizeImageUrl(src) to alt)
-        cursor = match.range.last + 1
     }
     if (cursor < html.length) appendPlain(out, html.substring(cursor), urlOf)
     return out

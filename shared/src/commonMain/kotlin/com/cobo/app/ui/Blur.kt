@@ -1,9 +1,8 @@
 package com.cobo.app.ui
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
+
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -14,26 +13,31 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import io.github.suqi8.coui.kmp.basic.ChipTabGroup
+import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -41,8 +45,6 @@ import com.cobo.app.App
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlay
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.ChipTabData
-import io.github.suqi8.coui.kmp.basic.ChipTabGroup
-import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
@@ -68,16 +70,25 @@ fun listScrollAlpha(
     density: Density,
     startOffset: Dp = 0.dp,
     rampDistance: Dp = AppBarBlurOverlayDefaults.ScrollAlphaThresholdDp.dp,
-): Float {
-    val scrolled = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
-    else listState.firstVisibleItemScrollOffset.toFloat()
-    return AppBarBlurOverlayDefaults.scrollAlpha(
-        scrollPx = scrolled,
-        density = density,
-        startOffset = startOffset,
-        rampDistance = rampDistance,
-    )
-}
+): Float = scrollAlphaFromPx(
+    scrolled = listState.scrollPx(),
+    density = density,
+    startOffset = startOffset,
+    rampDistance = rampDistance,
+)
+
+/** 瀑布流版本的顶栏材质透明度换算，与 [listScrollAlpha] 口径一致。 */
+fun staggeredGridScrollAlpha(
+    gridState: LazyStaggeredGridState,
+    density: Density,
+    startOffset: Dp = 0.dp,
+    rampDistance: Dp = AppBarBlurOverlayDefaults.ScrollAlphaThresholdDp.dp,
+): Float = scrollAlphaFromPx(
+    scrolled = gridState.scrollPx(),
+    density = density,
+    startOffset = startOffset,
+    rampDistance = rampDistance,
+)
 
 /**
  * 双行顶栏（`TwoRowTopAppBar` / `SearchFilterTopAppBar` / 首页双行顶栏）的滚动淡入透明度：
@@ -87,15 +98,40 @@ fun twoRowListScrollAlpha(
     listState: LazyListState,
     density: Density,
     contentGap: Dp = AppBarBlurOverlayDefaults.ExtraHeight + 8.dp,
-): Float {
-    val scrolled = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
-    else listState.firstVisibleItemScrollOffset.toFloat()
-    return TwoRowTopAppBarDefaults.scrollAlpha(
-        scrollPx = scrolled,
-        density = density,
-        contentGap = contentGap,
-    )
-}
+): Float = TwoRowTopAppBarDefaults.scrollAlpha(
+    scrollPx = listState.scrollPx(),
+    density = density,
+    contentGap = contentGap,
+)
+
+/** 瀑布流版本的双行顶栏滚动淡入透明度，与 [twoRowListScrollAlpha] 口径一致。 */
+fun twoRowStaggeredGridScrollAlpha(
+    gridState: LazyStaggeredGridState,
+    density: Density,
+    contentGap: Dp = AppBarBlurOverlayDefaults.ExtraHeight + 8.dp,
+): Float = TwoRowTopAppBarDefaults.scrollAlpha(
+    scrollPx = gridState.scrollPx(),
+    density = density,
+    contentGap = contentGap,
+)
+
+private fun LazyListState.scrollPx(): Float =
+    if (firstVisibleItemIndex > 0) Float.MAX_VALUE else firstVisibleItemScrollOffset.toFloat()
+
+private fun LazyStaggeredGridState.scrollPx(): Float =
+    if (firstVisibleItemIndex > 0) Float.MAX_VALUE else firstVisibleItemScrollOffset.toFloat()
+
+private fun scrollAlphaFromPx(
+    scrolled: Float,
+    density: Density,
+    startOffset: Dp,
+    rampDistance: Dp,
+): Float = AppBarBlurOverlayDefaults.scrollAlpha(
+    scrollPx = scrolled,
+    density = density,
+    startOffset = startOffset,
+    rampDistance = rampDistance,
+)
 
 /** [listScrollAlpha] 的 draw 阶段 producer 封装，供 [AppBarSurface] / `TwoRowTopAppBar` 等复用。 */
 @Composable

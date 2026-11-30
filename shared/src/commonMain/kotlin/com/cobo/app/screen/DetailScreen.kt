@@ -48,6 +48,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -56,7 +58,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -87,6 +91,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -105,6 +110,10 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import com.cobo.app.App
 import com.cobo.app.data.Comment
 import com.cobo.app.data.CommentBadge
@@ -116,6 +125,7 @@ import com.cobo.app.data.DetailSectionTab
 import com.cobo.app.data.FilterSurface
 import com.cobo.app.data.HistoryImageArchiver
 import com.cobo.app.data.HistoryItem
+import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.Membership
 import com.cobo.app.data.MuteUserMode
 import com.cobo.app.data.Pic
@@ -140,7 +150,14 @@ import com.cobo.app.data.stripHtml
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.LocalImageOrigins
+import com.cobo.app.ui.LocalInDetailPane
+import com.cobo.app.ui.PerfBenchHooks
+import com.cobo.app.ui.PerfDiag
+import com.cobo.app.ui.ReportPaneScrolling
+import com.cobo.app.ui.TrackRecomposeCount
+import com.cobo.app.ui.TrackScrollFramePerf
 import com.cobo.app.ui.LocalRouteTransition
+import com.cobo.app.ui.LocalScreenConfig
 import com.cobo.app.ui.RouteTransition
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.extractResolvablePhotoLinksFromHtml
@@ -148,6 +165,8 @@ import com.cobo.app.ui.imageOrigin
 import com.cobo.app.ui.FloatingBarNonInteractiveThreshold
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.rememberFloatingBarScrollController
+import com.cobo.app.ui.rememberHorizontalSafePadding
+import com.cobo.app.ui.shouldSplitDetailScreen
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.pinnedRowsHeight
@@ -159,6 +178,7 @@ import com.cobo.app.ui.reportTopBarBottom
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
+import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.ComposerBottomSheet
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
@@ -216,6 +236,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
+import io.github.suqi8.coui.kmp.utils.PressFeedbackType
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -293,8 +314,49 @@ fun DetailScreen(
     var commentDialog by remember { mutableStateOf(false) }
     var activeCommentDetail by remember(id) { mutableStateOf<Comment?>(null) }
     var commentFilter by remember(id) { mutableStateOf(CommentFilterState()) }
+    val screenConfig = LocalScreenConfig.current
+    val inDetailPane = LocalInDetailPane.current
+    val isSplitLandscape = shouldSplitDetailScreen(
+        isLandscape = screenConfig.isLandscape,
+        inDetailPane = inDetailPane,
+        mode = App.settings.landscapeLayoutMode,
+    )
+    TrackRecomposeCount("detail:$id")
+    DisposableEffect(id, inDetailPane, isSplitLandscape) {
+        com.cobo.app.platform.logDebug(
+            "PerfDiag",
+            "detail_enter id=$id inPane=$inDetailPane split=$isSplitLandscape seeded=${status != null} blur=${App.settings.blurEffects} stackSize=${nav.stack.size} stack=[${PerfDiag.formatStack(nav)}]",
+        )
+        onDispose {
+            com.cobo.app.platform.logDebug("PerfDiag", "detail_dispose id=$id stackSize=${nav.stack.size}")
+        }
+    }
     val listState = rememberLazyListState()
+    val postListState = rememberLazyListState()
+    if (PerfBenchHooks.enabled) {
+        SideEffect {
+            PerfBenchHooks.activeDetailListState = listState
+            PerfBenchHooks.activeDetailCommentsCount = comments.size
+        }
+        DisposableEffect(id) {
+            onDispose {
+                if (PerfBenchHooks.activeDetailListState === listState) {
+                    PerfBenchHooks.activeDetailListState = null
+                    PerfBenchHooks.activeDetailCommentsCount = 0
+                }
+            }
+        }
+    }
+    val detailScrolling = listState.isScrollInProgress || (isSplitLandscape && postListState.isScrollInProgress)
+    ReportPaneScrolling(inDetailPane = inDetailPane, active = detailScrolling)
     BindScrollToTop(listState)
+    TrackScrollFramePerf(
+        tag = "detail:$id",
+        active = detailScrolling,
+        infoProvider = {
+            "inPane=$inDetailPane blur=${App.settings.blurEffects} c=${comments.size} r=${reposts.size} idx=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset} stackSize=${nav.stack.size} stack=[${PerfDiag.formatStack(nav)}]"
+        },
+    )
     var lazyViewportHeightPx by remember(id) { mutableIntStateOf(0) }
     var pinSectionMinHeight by remember(id, initialSection) {
         mutableStateOf(initialSection != DetailInitialSection.Body)
@@ -306,6 +368,12 @@ fun DetailScreen(
 
     // 切换评论筛选、排序或「评论 / 转发」标签前保持互动区高度兜底，防止列表因条目减少被拉回正文顶部。
     fun preserveSectionPositionBeforeSwitch() {
+        if (isSplitLandscape) {
+            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                scope.launch { listState.scrollToItem(0, 0) }
+            }
+            return
+        }
         if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
             pinSectionMinHeight = true
             val headerIdx = detailSectionHeaderIndex((status?.editCount ?: 0) > 0)
@@ -615,8 +683,12 @@ fun DetailScreen(
         }
     }
 
-    // 外侧点击评论/转发图标进来时，自动定位到「评论 / 转发」分组头；若正文加载后新增编辑记录条则同步校准。
-    LaunchedEffect(id, initialSection, status != null, (status?.editCount ?: 0) > 0) {
+    // 外侧点击评论/转发图标进来时，自动定位到「评论 / 转发」分组头；横屏左右分栏时右侧顶部就是互动区，无需跳滚。
+    LaunchedEffect(id, initialSection, isSplitLandscape, status != null, (status?.editCount ?: 0) > 0) {
+        if (isSplitLandscape) {
+            pendingSectionJump = false
+            return@LaunchedEffect
+        }
         if (!pendingSectionJump || userScrolled) return@LaunchedEffect
         val targetIdx = detailSectionHeaderIndex((status?.editCount ?: 0) > 0)
         withFrameNanos { }
@@ -628,9 +700,9 @@ fun DetailScreen(
     }
 
     var lastEditHistoryVisible by remember(id) { mutableStateOf((status?.editCount ?: 0) > 0) }
-    LaunchedEffect((status?.editCount ?: 0) > 0) {
+    LaunchedEffect((status?.editCount ?: 0) > 0, isSplitLandscape) {
         val nowHasHistory = (status?.editCount ?: 0) > 0
-        if (initialSection != DetailInitialSection.Body && nowHasHistory && !lastEditHistoryVisible && !userScrolled) {
+        if (!isSplitLandscape && initialSection != DetailInitialSection.Body && nowHasHistory && !lastEditHistoryVisible && !userScrolled) {
             withFrameNanos { }
             if (!userScrolled) {
                 listState.scrollToItem(detailSectionHeaderIndex(true))
@@ -708,7 +780,22 @@ fun DetailScreen(
     val detailBarScroll = rememberFloatingBarScrollController(
         enabled = autoHideFloatingBars,
         forceShow = repostDialog || commentDialog || activeCommentDetail != null || repostComment != null,
-        listState = listState,
+        hasScrollTarget = true,
+        isNearTop = { topSafeZonePx ->
+            val rightNearTop = listState.firstVisibleItemIndex == 0 &&
+                listState.firstVisibleItemScrollOffset <= topSafeZonePx
+            if (!isSplitLandscape) {
+                rightNearTop
+            } else {
+                val leftNearTop = postListState.firstVisibleItemIndex == 0 &&
+                    postListState.firstVisibleItemScrollOffset <= topSafeZonePx
+                rightNearTop && leftNearTop
+            }
+        },
+        isScrollInProgress = {
+            listState.isScrollInProgress || (isSplitLandscape && postListState.isScrollInProgress)
+        },
+        stateKey = Triple(listState, postListState, isSplitLandscape),
         topSafeZone = 16.dp,
     )
     val detailHideProgress = detailBarScroll.hideProgress
@@ -719,6 +806,420 @@ fun DetailScreen(
     val fillerTopPadPx = with(layoutDensity) { (topBarHeight + 8.dp).roundToPx() }
     val fillerHeaderAndFooterPx = with(layoutDensity) { 104.dp.roundToPx() }
     val fillerMinItemHeightPx = with(layoutDensity) { 80.dp.roundToPx() }
+
+    val postAuthorUid = status?.user?.id
+    val filterRules = ContentFilters.rules
+    val selfUid = App.repo.session?.uid
+    val unmutedComments = comments.filterNot {
+        shouldFilterComment(it, filterRules, selfUid)
+    }
+    val visibleComments = filterComments(unmutedComments, commentFilter, postAuthorUid, includeReplies = true)
+    val visibleReposts = reposts.filterNot {
+        shouldFilterStatus(it, filterRules, FilterSurface.Feed, selfUid)
+    }
+
+    fun LazyListScope.detailPostItems(targetListState: LazyListState) {
+        if (status != null && isDeletedArchive) {
+            item(key = "deleted_archive_banner") {
+                DeletedArchiveNoticeBanner(
+                    title = "已删除",
+                    message = "该微博已被删除，当前显示本地保存的历史快照（仅保留文字与图片）",
+                    isErrorTone = true,
+                    modifier = Modifier.testTag("detail_deleted_banner"),
+                )
+            }
+        } else if (status != null && offlineHistoryFallback) {
+            item(key = "offline_archive_banner") {
+                DeletedArchiveNoticeBanner(
+                    title = "离线快照",
+                    message = "当前无法连接微博，正在显示本地保存的历史快照（仅保留文字与图片）",
+                    isErrorTone = false,
+                    modifier = Modifier.testTag("detail_offline_banner"),
+                )
+            }
+        }
+
+        when {
+            status != null -> item(key = "status") {
+                StatusCard(
+                    status = status!!,
+                    onOpen = {},
+                    onDeleted = { nav.pop() },
+                    onUser = { if (it.id.isNotBlank()) nav.push(Route.Profile(it.id)) },
+                    onImage = { pics, i -> nav.push(Route.Images(pics, i)) },
+                    onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                    onLike = {
+                        val s = status ?: return@StatusCard
+                        scope.launch {
+                            App.toggleStatusLike(s)?.let { status = it }
+                        }
+                    },
+                    showActions = false,
+                    actionsEnabled = !effectiveReadOnly,
+                    onOpenQuoted = { quoted, quotedOrigin ->
+                        quotedOrigin.attachToRow(targetListState, "status", topBarBounds)
+                        nav.push(Route.Detail(quoted.id, quoted.mid, readOnly), quotedOrigin)
+                    },
+                    keepFrame = keepCardFrame,
+                    foldLongText = false,
+                    isDetail = true,
+                    allowDeleted = isDeletedArchive,
+                    deletedBadge = isDeletedArchive,
+                    onExpandTruncated = {
+                        val current = status
+                        scope.launch {
+                            runCatching { App.repo.detail(id, force = true) }
+                                .onSuccess { reloaded ->
+                                    val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, current)
+                                    if (merged != null) {
+                                        status = merged
+                                        persistViewedStatus(merged)
+                                    }
+                                }
+                                .onFailure { t ->
+                                    if (isDeletedStatusThrowable(t)) {
+                                        switchToDeletedArchive(t.message)
+                                    } else {
+                                        App.toast(t.message ?: "展开全文失败")
+                                    }
+                                }
+                        }
+                    },
+                )
+            }
+
+            detailError != null -> item {
+                ErrorState(detailError!!) {
+                    scope.launch {
+                        detailError = null
+                        runCatching { App.repo.detail(id, force = true) }
+                            .onSuccess { reloaded ->
+                                if (reloaded != null) {
+                                    status = reloaded
+                                    isDeletedArchive = false
+                                    persistViewedStatus(reloaded)
+                                } else {
+                                    detailError = "正文加载失败"
+                                }
+                            }
+                            .onFailure { t ->
+                                if (isDeletedStatusThrowable(t)) {
+                                    switchToDeletedArchive(t.message)
+                                } else {
+                                    detailError = t.message ?: "正文加载失败"
+                                }
+                            }
+                    }
+                }
+            }
+
+            else -> item { LoadingState() }
+        }
+
+        if (!isDeletedArchive && (status?.editCount ?: 0) > 0) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("detail_edit_history"),
+                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    onClick = { nav.push(Route.EditHistory(effectiveMid())) },
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            COUIIcons.Edit,
+                            null,
+                            Modifier.size(16.dp),
+                            tint = scheme.primary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "已编辑 ${status!!.editCount} 次",
+                            fontSize = 13.sp,
+                            color = scheme.onSurface,
+                        )
+                        Text(
+                            " · 查看编辑记录",
+                            fontSize = 13.sp,
+                            color = scheme.primary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun LazyListScope.detailInteractionItems(includeTailFiller: Boolean) {
+        if (isDeletedArchive) {
+            item(key = "deleted_archive_footer") {
+                Text(
+                    text = "该微博已被删除，历史快照仅保留文字与图片，不含评论、转发与视频",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceSecondary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                )
+            }
+            return
+        }
+        item(key = "section_header") {
+            Box(Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 32.dp)
+                        .padding(
+                            start = if (keepCardFrame) 16.dp else FlatCommentInset,
+                            end = if (keepCardFrame) 16.dp else FlatCommentInset,
+                            top = 6.dp,
+                            bottom = 4.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val repostCount = status?.reposts ?: reposts.size
+                    val commentCount = status?.comments ?: comments.size
+                    CommentFilterDropdownTitle(
+                        filter = commentFilter,
+                        defaultLabel = detailSectionTabLabel("评论", commentCount),
+                        showAuthorOption = !postAuthorUid.isNullOrBlank(),
+                        groupKey = "detail_comment_filter_$id",
+                        repostOptionLabel = detailSectionTabLabel("转发", repostCount),
+                        showingReposts = activeTab == DetailSectionTab.Reposts,
+                        onSelectReposts = {
+                            preserveSectionPositionBeforeSwitch()
+                            activeTab = DetailSectionTab.Reposts
+                        },
+                        onSelectAllComments = {
+                            preserveSectionPositionBeforeSwitch()
+                            activeTab = DetailSectionTab.Comments
+                            commentFilter = CommentFilterState()
+                        },
+                        onChange = {
+                            preserveSectionPositionBeforeSwitch()
+                            activeTab = DetailSectionTab.Comments
+                            commentFilter = it
+                        },
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AnimatedVisibility(
+                        visible = activeTab == DetailSectionTab.Comments,
+                        enter = fadeIn(tween(180, easing = LinearOutSlowInEasing)) +
+                            scaleIn(tween(180, easing = LinearOutSlowInEasing), initialScale = 0.92f) +
+                            expandHorizontally(
+                                animationSpec = tween(180, easing = LinearOutSlowInEasing),
+                                expandFrom = Alignment.End,
+                            ),
+                        exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) +
+                            scaleOut(tween(130, easing = FastOutLinearInEasing), targetScale = 0.92f) +
+                            shrinkHorizontally(
+                                animationSpec = tween(130, easing = FastOutLinearInEasing),
+                                shrinkTowards = Alignment.End,
+                            ),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Spacer(Modifier.width(8.dp))
+                            // COUI's ChipTab is a 32dp, 14sp control that dwarfs a 13sp section label,
+                            // so the two orders share one compact track instead.
+                            SortSwitch(
+                                selected = sort,
+                                onSelect = {
+                                    preserveSectionPositionBeforeSwitch()
+                                    switchSort(it)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (displayedTab == DetailSectionTab.Comments) {
+            val commentItemModifier = if (sortContentAlpha.value < 0.999f || sectionTabAlpha.value < 0.999f) {
+                Modifier.graphicsLayer { alpha = sortContentAlpha.value * sectionTabAlpha.value }
+            } else {
+                Modifier
+            }
+            itemsIndexed(
+                visibleComments,
+                key = { index, comment -> "${comment.id}#$index" },
+                contentType = { _, _ -> "comment" },
+            ) { index, comment ->
+                CommentCard(
+                    comment = comment,
+                    statusId = id,
+                    mid = effectiveMid(),
+                    modifier = commentItemModifier,
+                    likeTag = Modifier.testTag("comment_like_$index"),
+                    replyTag = Modifier.testTag("comment_reply_$index"),
+                    readOnly = readOnly,
+                    keepFrame = keepCardFrame,
+                    onOpenDetail = { activeCommentDetail = comment },
+                    onImage = { pics, index -> nav.push(Route.Images(pics, index)) },
+                    onRepost = { repostComment = it },
+                    onReport = { nav.push(Route.Web(commentReportUrl(effectiveMid(), it.id), "投诉")) },
+                    onUser = { nav.push(Route.Profile(it.id)) },
+                ) {
+                    val at = comments.indexOfFirst { it.id == comment.id }
+                    if (at < 0) return@CommentCard
+                    val current = comments[at]
+                    if (App.repo.isCommentLikeInFlight(current.id)) return@CommentCard
+                    scope.launch {
+                        // 先问再改：确认框弹着的这段时间列表可能刷新过，回来重新找一遍位置。
+                        if (!App.confirmLike(current.liked)) return@launch
+                        if (App.repo.isCommentLikeInFlight(current.id)) return@launch
+                        val now = comments.indexOfFirst { it.id == current.id }
+                        if (now < 0) return@launch
+                        comments[now] = current.copy(
+                            liked = !current.liked,
+                            likes = (current.likes + if (current.liked) -1 else 1).coerceAtLeast(0),
+                        )
+                        // Comment likes have their own endpoints; api/attitudes/* is statuses only.
+                        runCatching { App.repo.likeComment(current.id, current.liked) }
+                            .onFailure {
+                                val back = comments.indexOfFirst { it.id == current.id }
+                                if (back >= 0) comments[back] = current
+                                App.toast(it.message ?: "操作失败")
+                            }
+                    }
+                }
+            }
+
+            item(key = "section_footer") {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = sortContentAlpha.value * sectionTabAlpha.value },
+                ) {
+                    when {
+                        // An order switch keeps the old rows visible and reports progress in the
+                        // header, so it must not also drop a spinner under the list.
+                        switchingSort -> Unit
+                        loadingComments -> LoadingState()
+                        commentError != null -> ErrorState(commentError!!) {
+                            scope.launch { loadComments(true, force = true) }
+                        }
+                        commentFilter.isActive && unmutedComments.isNotEmpty() && visibleComments.isEmpty() -> Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = commentFilterEmptyMessage(commentFilter),
+                                fontSize = 13.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                if (!commentsEnd) {
+                                    TextButton(
+                                        text = "加载更多",
+                                        onClick = { scope.launch { loadComments(false, force = false) } },
+                                    )
+                                }
+                                TextButton(
+                                    text = "显示全部评论",
+                                    onClick = {
+                                        preserveSectionPositionBeforeSwitch()
+                                        commentFilter = CommentFilterState()
+                                    },
+                                )
+                            }
+                        }
+                        commentsEnd -> Text(
+                            if (comments.isNotEmpty() && unmutedComments.isEmpty()) "当前评论已被屏蔽规则隐藏" else "没有更多评论",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceSecondary,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        )
+                        comments.isNotEmpty() && unmutedComments.isEmpty() -> Text(
+                            "当前评论已被屏蔽规则隐藏",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceSecondary,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            val repostItemModifier = if (sectionTabAlpha.value < 0.999f) {
+                Modifier.graphicsLayer { alpha = sectionTabAlpha.value }
+            } else {
+                Modifier
+            }
+            itemsIndexed(
+                visibleReposts,
+                key = { index, repost -> "repost_${repost.id}#$index" },
+                contentType = { _, _ -> "repost" },
+            ) { _, repost ->
+                RepostRowCard(
+                    repost = repost,
+                    keepFrame = keepCardFrame,
+                    modifier = repostItemModifier,
+                    onUser = { nav.push(Route.Profile(it.id)) },
+                    onOpen = {
+                        nav.push(Route.Detail(repost.id, repost.mid, readOnly))
+                    },
+                )
+            }
+
+            item(key = "section_footer") {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = sectionTabAlpha.value },
+                ) {
+                    when {
+                        loadingReposts -> LoadingState()
+                        repostError != null -> ErrorState(repostError!!) {
+                            scope.launch { loadReposts(true, force = true) }
+                        }
+                        repostsEnd -> Text(
+                            when {
+                                reposts.isEmpty() -> "暂无转发"
+                                visibleReposts.isEmpty() -> "当前转发已被屏蔽规则隐藏"
+                                else -> "没有更多转发"
+                            },
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceSecondary,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        )
+                        reposts.isNotEmpty() && visibleReposts.isEmpty() -> Text(
+                            "当前转发已被屏蔽规则隐藏",
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceSecondary,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (includeTailFiller) {
+            val usableViewportPx = (lazyViewportHeightPx - fillerTopPadPx).coerceAtLeast(0)
+            val activeItemCount = if (displayedTab == DetailSectionTab.Comments) {
+                visibleComments.size
+            } else {
+                visibleReposts.size
+            }
+            val fillerPx = computeDetailSectionFillerHeightPx(
+                usableViewportPx = usableViewportPx,
+                activeItemCount = activeItemCount,
+                preservePosition = pinSectionMinHeight,
+                headerAndFooterPx = fillerHeaderAndFooterPx,
+                minItemHeightPx = fillerMinItemHeightPx,
+            )
+            if (fillerPx > 0) {
+                val fillerDp = with(layoutDensity) { fillerPx.toDp() }
+                item(key = "section_tail_filler") {
+                    Spacer(Modifier.height(fillerDp))
+                }
+            }
+        }
+    }
 
     // 进场期间由根部 ExitSnapshotHost 冻结单帧快照，无需切换 liveBackdropEnabled，
     // 避免展开结束瞬间底部悬浮工具栏从纯色跳变到玻璃材质闪一下。
@@ -732,412 +1233,74 @@ fun DetailScreen(
                 .background(pageContainerColor())
         ) {
             CompositionLocalProvider(LocalBackdrop provides if (liveBackdropEnabled) backdrop else null) {
-                LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { lazyViewportHeightPx = it.height }
-                    .scrollEndHaptic(),
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    top = topBarHeight + 8.dp,
-                    end = 12.dp,
-                    bottom = bottomBarHeight + 16.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (status != null && isDeletedArchive) {
-                    item(key = "deleted_archive_banner") {
-                        DeletedArchiveNoticeBanner(
-                            title = "已删除",
-                            message = "该微博已被删除，当前显示本地保存的历史快照（仅保留文字与图片）",
-                            isErrorTone = true,
-                            modifier = Modifier.testTag("detail_deleted_banner"),
-                        )
-                    }
-                } else if (status != null && offlineHistoryFallback) {
-                    item(key = "offline_archive_banner") {
-                        DeletedArchiveNoticeBanner(
-                            title = "离线快照",
-                            message = "当前无法连接微博，正在显示本地保存的历史快照（仅保留文字与图片）",
-                            isErrorTone = false,
-                            modifier = Modifier.testTag("detail_offline_banner"),
-                        )
-                    }
-                }
-
-                when {
-                    status != null -> item(key = "status") {
-                        StatusCard(
-                            status = status!!,
-                            onOpen = {},
-                            onDeleted = { nav.pop() },
-                            onUser = { if (it.id.isNotBlank()) nav.push(Route.Profile(it.id)) },
-                            onImage = { pics, i -> nav.push(Route.Images(pics, i)) },
-                            onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
-                            onLike = {
-                                val s = status ?: return@StatusCard
-                                scope.launch {
-                                    App.toggleStatusLike(s)?.let { status = it }
-                                }
-                            },
-                            showActions = false,
-                            actionsEnabled = !effectiveReadOnly,
-                            onOpenQuoted = { quoted, quotedOrigin ->
-                                quotedOrigin.attachToRow(listState, "status", topBarBounds)
-                                nav.push(Route.Detail(quoted.id, quoted.mid, readOnly), quotedOrigin)
-                            },
-                            keepFrame = keepCardFrame,
-                            foldLongText = false,
-                            isDetail = true,
-                            allowDeleted = isDeletedArchive,
-                            deletedBadge = isDeletedArchive,
-                            onExpandTruncated = {
-                                val current = status
-                                scope.launch {
-                                    runCatching { App.repo.detail(id, force = true) }
-                                        .onSuccess { reloaded ->
-                                            val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, current)
-                                            if (merged != null) {
-                                                status = merged
-                                                persistViewedStatus(merged)
-                                            }
-                                        }
-                                        .onFailure { t ->
-                                            if (isDeletedStatusThrowable(t)) {
-                                                switchToDeletedArchive(t.message)
-                                            } else {
-                                                App.toast(t.message ?: "展开全文失败")
-                                            }
-                                        }
-                                }
-                            },
-                        )
-                    }
-
-                    detailError != null -> item {
-                        ErrorState(detailError!!) {
-                            scope.launch {
-                                detailError = null
-                                runCatching { App.repo.detail(id, force = true) }
-                                    .onSuccess { reloaded ->
-                                        if (reloaded != null) {
-                                            status = reloaded
-                                            isDeletedArchive = false
-                                            persistViewedStatus(reloaded)
-                                        } else {
-                                            detailError = "正文加载失败"
-                                        }
-                                    }
-                                    .onFailure { t ->
-                                        if (isDeletedStatusThrowable(t)) {
-                                            switchToDeletedArchive(t.message)
-                                        } else {
-                                            detailError = t.message ?: "正文加载失败"
-                                        }
-                                    }
-                            }
-                        }
-                    }
-
-                    else -> item { LoadingState() }
-                }
-
-                if (!isDeletedArchive && (status?.editCount ?: 0) > 0) {
-                    item {
-                        Card(
+                if (isSplitLandscape && status != null) {
+                    val safePadding = rememberHorizontalSafePadding()
+                    val layoutDirection = LocalLayoutDirection.current
+                    Row(Modifier.fillMaxSize().testTag("detail_split_layout")) {
+                        LazyColumn(
+                            state = postListState,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("detail_edit_history"),
-                            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                            onClick = { nav.push(Route.EditHistory(effectiveMid())) },
+                                .weight(0.47f)
+                                .fillMaxHeight()
+                                .scrollEndHaptic()
+                                .testTag("detail_left_post_pane"),
+                            contentPadding = PaddingValues(
+                                start = 12.dp + safePadding.calculateLeftPadding(layoutDirection),
+                                top = topBarHeight + 8.dp,
+                                end = if (keepCardFrame) 6.dp else 10.dp,
+                                bottom = bottomBarHeight + 16.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    COUIIcons.Edit,
-                                    null,
-                                    Modifier.size(16.dp),
-                                    tint = scheme.primary,
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "已编辑 ${status!!.editCount} 次",
-                                    fontSize = 13.sp,
-                                    color = scheme.onSurface,
-                                )
-                                Text(
-                                    " · 查看编辑记录",
-                                    fontSize = 13.sp,
-                                    color = scheme.primary,
-                                )
-                            }
+                            detailPostItems(postListState)
                         }
-                    }
-                }
-
-                val postAuthorUid = status?.user?.id
-                val filterRules = ContentFilters.rules
-                val selfUid = App.repo.session?.uid
-                val unmutedComments = comments.filterNot {
-                    shouldFilterComment(it, filterRules, selfUid)
-                }
-                val visibleComments = filterComments(unmutedComments, commentFilter, postAuthorUid, includeReplies = true)
-                val visibleReposts = reposts.filterNot {
-                    shouldFilterStatus(it, filterRules, FilterSurface.Feed, selfUid)
-                }
-
-                if (isDeletedArchive) {
-                    item(key = "deleted_archive_footer") {
-                        Text(
-                            text = "该微博已被删除，历史快照仅保留文字与图片，不含评论、转发与视频",
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 20.dp),
-                        )
-                    }
-                } else {
-                item(key = "section_header") {
-                    Box(Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 32.dp)
-                                .padding(
-                                    start = if (keepCardFrame) 16.dp else FlatCommentInset,
-                                    end = if (keepCardFrame) 16.dp else FlatCommentInset,
-                                    top = 6.dp,
-                                    bottom = 4.dp,
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val repostCount = status?.reposts ?: reposts.size
-                            val commentCount = status?.comments ?: comments.size
-                            CommentFilterDropdownTitle(
-                                filter = commentFilter,
-                                defaultLabel = detailSectionTabLabel("评论", commentCount),
-                                showAuthorOption = !postAuthorUid.isNullOrBlank(),
-                                groupKey = "detail_comment_filter_$id",
-                                repostOptionLabel = detailSectionTabLabel("转发", repostCount),
-                                showingReposts = activeTab == DetailSectionTab.Reposts,
-                                onSelectReposts = {
-                                    preserveSectionPositionBeforeSwitch()
-                                    activeTab = DetailSectionTab.Reposts
-                                },
-                                onSelectAllComments = {
-                                    preserveSectionPositionBeforeSwitch()
-                                    activeTab = DetailSectionTab.Comments
-                                    commentFilter = CommentFilterState()
-                                },
-                                onChange = {
-                                    preserveSectionPositionBeforeSwitch()
-                                    activeTab = DetailSectionTab.Comments
-                                    commentFilter = it
-                                },
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.weight(1f),
+                        if (!keepCardFrame) {
+                            Box(
+                                Modifier
+                                    .padding(top = topBarHeight + 8.dp, bottom = bottomBarHeight + 16.dp)
+                                    .width(0.5.dp)
+                                    .fillMaxHeight()
+                                    .background(scheme.dividerLine),
                             )
-                            AnimatedVisibility(
-                                visible = activeTab == DetailSectionTab.Comments,
-                                enter = fadeIn(tween(180, easing = LinearOutSlowInEasing)) +
-                                    scaleIn(tween(180, easing = LinearOutSlowInEasing), initialScale = 0.92f) +
-                                    expandHorizontally(
-                                        animationSpec = tween(180, easing = LinearOutSlowInEasing),
-                                        expandFrom = Alignment.End,
-                                    ),
-                                exit = fadeOut(tween(130, easing = FastOutLinearInEasing)) +
-                                    scaleOut(tween(130, easing = FastOutLinearInEasing), targetScale = 0.92f) +
-                                    shrinkHorizontally(
-                                        animationSpec = tween(130, easing = FastOutLinearInEasing),
-                                        shrinkTowards = Alignment.End,
-                                    ),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Spacer(Modifier.width(8.dp))
-                                    // COUI's ChipTab is a 32dp, 14sp control that dwarfs a 13sp section label,
-                                    // so the two orders share one compact track instead.
-                                    SortSwitch(
-                                        selected = sort,
-                                        onSelect = {
-                                            preserveSectionPositionBeforeSwitch()
-                                            switchSort(it)
-                                        },
-                                    )
-                                }
-                            }
                         }
-                    }
-                }
-
-                if (displayedTab == DetailSectionTab.Comments) {
-                    itemsIndexed(visibleComments, key = { index, comment -> "${comment.id}#$index" }) { index, comment ->
-                        CommentCard(
-                            comment = comment,
-                            statusId = id,
-                            mid = effectiveMid(),
-                            modifier = Modifier.graphicsLayer {
-                                alpha = sortContentAlpha.value * sectionTabAlpha.value
-                            },
-                            likeTag = Modifier.testTag("comment_like_$index"),
-                            replyTag = Modifier.testTag("comment_reply_$index"),
-                            readOnly = readOnly,
-                            keepFrame = keepCardFrame,
-                            onOpenDetail = { activeCommentDetail = comment },
-                            onImage = { pics, index -> nav.push(Route.Images(pics, index)) },
-                            onRepost = { repostComment = it },
-                            onReport = { nav.push(Route.Web(commentReportUrl(effectiveMid(), it.id), "投诉")) },
-                            onUser = { nav.push(Route.Profile(it.id)) },
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .weight(0.53f)
+                                .fillMaxHeight()
+                                .onSizeChanged { lazyViewportHeightPx = it.height }
+                                .scrollEndHaptic()
+                                .testTag("detail_right_interaction_pane"),
+                            contentPadding = PaddingValues(
+                                start = if (keepCardFrame) 6.dp else 10.dp,
+                                top = topBarHeight + 8.dp,
+                                end = 12.dp + safePadding.calculateRightPadding(layoutDirection),
+                                bottom = bottomBarHeight + 16.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val at = comments.indexOfFirst { it.id == comment.id }
-                            if (at < 0) return@CommentCard
-                            val current = comments[at]
-                            if (App.repo.isCommentLikeInFlight(current.id)) return@CommentCard
-                            scope.launch {
-                                // 先问再改：确认框弹着的这段时间列表可能刷新过，回来重新找一遍位置。
-                                if (!App.confirmLike(current.liked)) return@launch
-                                if (App.repo.isCommentLikeInFlight(current.id)) return@launch
-                                val now = comments.indexOfFirst { it.id == current.id }
-                                if (now < 0) return@launch
-                                comments[now] = current.copy(
-                                    liked = !current.liked,
-                                    likes = (current.likes + if (current.liked) -1 else 1).coerceAtLeast(0),
-                                )
-                                // Comment likes have their own endpoints; api/attitudes/* is statuses only.
-                                runCatching { App.repo.likeComment(current.id, current.liked) }
-                                    .onFailure {
-                                        val back = comments.indexOfFirst { it.id == current.id }
-                                        if (back >= 0) comments[back] = current
-                                        App.toast(it.message ?: "操作失败")
-                                    }
-                            }
-                        }
-                    }
-
-                    item(key = "section_footer") {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer { alpha = sortContentAlpha.value * sectionTabAlpha.value },
-                        ) {
-                            when {
-                                // An order switch keeps the old rows visible and reports progress in the
-                                // header, so it must not also drop a spinner under the list.
-                                switchingSort -> Unit
-                                loadingComments -> LoadingState()
-                                commentError != null -> ErrorState(commentError!!) {
-                                    scope.launch { loadComments(true, force = true) }
-                                }
-                                commentFilter.isActive && unmutedComments.isNotEmpty() && visibleComments.isEmpty() -> Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    Text(
-                                        text = commentFilterEmptyMessage(commentFilter),
-                                        fontSize = 13.sp,
-                                        color = scheme.onSurfaceSecondary,
-                                    )
-                                    Spacer(Modifier.height(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        if (!commentsEnd) {
-                                            TextButton(
-                                                text = "加载更多",
-                                                onClick = { scope.launch { loadComments(false, force = false) } },
-                                            )
-                                        }
-                                        TextButton(
-                                            text = "显示全部评论",
-                                            onClick = {
-                                                preserveSectionPositionBeforeSwitch()
-                                                commentFilter = CommentFilterState()
-                                            },
-                                        )
-                                    }
-                                }
-                                commentsEnd -> Text(
-                                    if (comments.isNotEmpty() && unmutedComments.isEmpty()) "当前评论已被屏蔽规则隐藏" else "没有更多评论",
-                                    fontSize = 12.sp,
-                                    color = scheme.onSurfaceSecondary,
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                )
-                                comments.isNotEmpty() && unmutedComments.isEmpty() -> Text(
-                                    "当前评论已被屏蔽规则隐藏",
-                                    fontSize = 12.sp,
-                                    color = scheme.onSurfaceSecondary,
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                )
-                            }
+                            detailInteractionItems(includeTailFiller = false)
                         }
                     }
                 } else {
-                    itemsIndexed(visibleReposts, key = { index, repost -> "repost_${repost.id}#$index" }) { _, repost ->
-                        RepostRowCard(
-                            repost = repost,
-                            keepFrame = keepCardFrame,
-                            modifier = Modifier.graphicsLayer { alpha = sectionTabAlpha.value },
-                            onUser = { nav.push(Route.Profile(it.id)) },
-                            onOpen = {
-                                nav.push(Route.Detail(repost.id, repost.mid, readOnly))
-                            },
-                        )
-                    }
-
-                    item(key = "section_footer") {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer { alpha = sectionTabAlpha.value },
-                        ) {
-                            when {
-                                loadingReposts -> LoadingState()
-                                repostError != null -> ErrorState(repostError!!) {
-                                    scope.launch { loadReposts(true, force = true) }
-                                }
-                                repostsEnd -> Text(
-                                    when {
-                                        reposts.isEmpty() -> "暂无转发"
-                                        visibleReposts.isEmpty() -> "当前转发已被屏蔽规则隐藏"
-                                        else -> "没有更多转发"
-                                    },
-                                    fontSize = 12.sp,
-                                    color = scheme.onSurfaceSecondary,
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                )
-                                reposts.isNotEmpty() && visibleReposts.isEmpty() -> Text(
-                                    "当前转发已被屏蔽规则隐藏",
-                                    fontSize = 12.sp,
-                                    color = scheme.onSurfaceSecondary,
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                )
-                            }
-                        }
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .onSizeChanged { lazyViewportHeightPx = it.height }
+                            .scrollEndHaptic(),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            top = topBarHeight + 8.dp,
+                            end = 12.dp,
+                            bottom = bottomBarHeight + 16.dp,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        detailPostItems(listState)
+                        detailInteractionItems(includeTailFiller = true)
                     }
                 }
-
-                val usableViewportPx = (lazyViewportHeightPx - fillerTopPadPx).coerceAtLeast(0)
-                val activeItemCount = if (displayedTab == DetailSectionTab.Comments) {
-                    visibleComments.size
-                } else {
-                    visibleReposts.size
-                }
-                val fillerPx = computeDetailSectionFillerHeightPx(
-                    usableViewportPx = usableViewportPx,
-                    activeItemCount = activeItemCount,
-                    preservePosition = pinSectionMinHeight,
-                    headerAndFooterPx = fillerHeaderAndFooterPx,
-                    minItemHeightPx = fillerMinItemHeightPx,
-                )
-                if (fillerPx > 0) {
-                    val fillerDp = with(layoutDensity) { fillerPx.toDp() }
-                    item(key = "section_tail_filler") {
-                        Spacer(Modifier.height(fillerDp))
-                    }
-                }
-                }
-            }
             }
         }
 
@@ -1151,14 +1314,22 @@ fun DetailScreen(
                 // 就被糊住。改成 COUI 原生的随滚动出现 —— 在顶部时透明，内容滚进顶栏底下 30dp 内淡入；
                 // 模糊关掉时是同一条淡入曲线，只是淡进来的是实色而不是虚化。
                 val density = LocalDensity.current
+                val detailBarScrollFraction by remember(listState, postListState, isSplitLandscape, density) {
+                    derivedStateOf {
+                        val rightScrolled = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
+                        else listState.firstVisibleItemScrollOffset.toFloat()
+                        val leftScrolled = if (!isSplitLandscape) 0f
+                        else if (postListState.firstVisibleItemIndex > 0) Float.MAX_VALUE
+                        else postListState.firstVisibleItemScrollOffset.toFloat()
+                        val raw = AppBarBlurOverlayDefaults.scrollAlpha(maxOf(rightScrolled, leftScrolled), density)
+                            .coerceIn(0f, 1f)
+                        (raw * 32f).roundToInt() / 32f
+                    }
+                }
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
-                    scrollFraction = {
-                        val scrolled = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
-                        else listState.firstVisibleItemScrollOffset.toFloat()
-                        AppBarBlurOverlayDefaults.scrollAlpha(scrolled, density)
-                    },
+                    scrollFraction = { detailBarScrollFraction },
                 ) {
                     SmallTopAppBar(
                         title = "微博正文",
@@ -1220,20 +1391,21 @@ fun DetailScreen(
                 }
                 var toolbarHeightPx by remember { mutableIntStateOf(0) }
                 val toolbarExtraClearancePx = with(LocalDensity.current) { 24.dp.toPx() }
-                DetailFloatingToolbar(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .onSizeChanged { toolbarHeightPx = it.height }
-                        .graphicsLayer {
-                            val hp = detailHideProgress.value.coerceIn(0f, 1f)
-                            val travel = if (toolbarHeightPx > 0) toolbarHeightPx.toFloat() else toolbarExtraClearancePx * 5f
-                            translationY = hp * (travel + toolbarExtraClearancePx)
-                            alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
-                        }
-                        .padding(bottom = BottomFloatingNavigationBarDefaults.navigationBarPadding())
-                        .then(if (detailBarHidden) Modifier.clearAndSetSemantics {} else Modifier),
-                    barrierEnabled = !detailBarHidden,
-                ) {
+                    DetailFloatingToolbar(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .onSizeChanged { toolbarHeightPx = it.height }
+                            .graphicsLayer {
+                                val hp = detailHideProgress.value.coerceIn(0f, 1f)
+                                val travel = if (toolbarHeightPx > 0) toolbarHeightPx.toFloat() else toolbarExtraClearancePx * 5f
+                                translationY = hp * (travel + toolbarExtraClearancePx)
+                                alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
+                            }
+                            .padding(bottom = BottomFloatingNavigationBarDefaults.navigationBarPadding())
+                            .then(if (detailBarHidden) Modifier.clearAndSetSemantics {} else Modifier),
+                        barrierEnabled = !detailBarHidden,
+                        backdropEnabled = !detailBarHidden,
+                    ) {
                     DetailFloatingToolbarItem(
                         icon = CoboIcons.Repost,
                         count = fmtCount(current?.reposts ?: 0),
@@ -1536,17 +1708,15 @@ private fun RepostRowCard(
                         html = repost.textHtml,
                         fontSize = 14.sp,
                         lineHeight = 20.sp,
+                        selectable = false,
                     )
                 }
             }
         }
     }
     if (keepFrame) {
-        Card(
-            modifier = modifier.fillMaxWidth(),
-            cornerRadius = CardDefaults.GroupCornerRadius,
-            insideMargin = PaddingValues(0.dp),
-            weight = CardDefaults.GroupWeight,
+        CoboFeedCardSurface(
+            modifier = modifier,
             onClick = onOpen,
         ) { body() }
     } else {
@@ -1623,6 +1793,15 @@ internal fun CommentThumbnails(
                 height
             }
             val shown = pic.thumb.ifBlank { pic.large }
+            val platformContext = LocalPlatformContext.current
+            val thumbRequest = remember(shown, platformContext) {
+                ImageRequest.Builder(platformContext)
+                    .data(shown)
+                    .size(400, 400)
+                    .scale(Scale.FILL)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
             Box(
                 modifier = Modifier
                     .size(width, height)
@@ -1633,7 +1812,7 @@ internal fun CommentThumbnails(
                     .clickable { onImage(pics, index) },
             ) {
                 AsyncImage(
-                    model = shown,
+                    model = thumbRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alignment = if (isLong) Alignment.TopCenter else Alignment.Center,
@@ -1696,8 +1875,17 @@ internal fun CommentBadges(
         Spacer(Modifier.width(3.dp))
         // AsyncImage 在 Row 里仅限高、不设宽时首帧可能为 0 宽；按图集原比例（110x42≈2.62）预留并在成功回调校准。
         var ratio by remember(badge.pic) { mutableFloatStateOf(2.62f) }
+        val platformContext = LocalPlatformContext.current
+        val badgeRequest = remember(badge.pic, platformContext) {
+            ImageRequest.Builder(platformContext)
+                .data(badge.pic)
+                .size(256, 64)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .build()
+        }
         AsyncImage(
-            model = badge.pic,
+            model = badgeRequest,
             contentDescription = "粉丝标识",
             contentScale = ContentScale.Fit,
             onSuccess = { state ->
@@ -1730,7 +1918,7 @@ internal fun CommentHeaderBadges(
     comment: Comment,
     height: Dp,
 ) {
-    val showFan = runCatching { App.settings.showFanLevel }.getOrDefault(true)
+    val showFan = App.settings.showFanLevel
     CommentBadges(comment.badges, height, fanTier = comment.fanTier, showFanLevel = showFan)
     val user = comment.user
     val membership = user?.membership ?: Membership.None
@@ -1762,29 +1950,14 @@ internal fun CommentMoreButton(
     onReply: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
-        var expanded by remember(comment.id) { mutableStateOf(false) }
+    var menuMounted by remember(comment.id) { mutableStateOf(false) }
+    var expanded by remember(comment.id) { mutableStateOf(false) }
 
     fun copyText() {
         copyToClipboard(stripHtml(comment.textHtml), "comment")
         App.toast("已复制")
     }
 
-    val author = comment.user
-    val canMuteAuthor = author != null && author.id.isNotBlank() && author.id != App.repo.session?.uid
-    val entries = buildList {
-        add(CommentMenuEntry("复制", COUIIcons.Copy, true, ::copyText))
-        add(CommentMenuEntry("转发", COUIIcons.Forward, !readOnly, onRepost))
-        add(CommentMenuEntry("投诉", COUIIcons.Report, true, onReport))
-        add(CommentMenuEntry("回复", COUIIcons.Reply, !readOnly, onReply))
-        if (canMuteAuthor) {
-            add(
-                CommentMenuEntry("静音该用户", CoboIcons.Block, true) {
-                    ContentFilters.setMutedUser(author.id, author.name, MuteUserMode.All)
-                    App.toast("已静音「${author.name.ifBlank { author.id }}」")
-                },
-            )
-        }
-    }
     val buttonHeight = if (compact) 18.dp else 20.dp
     val iconSize = if (compact) 14.dp else 15.dp
     val squircleEnabled = isSquircleEnabled()
@@ -1797,9 +1970,12 @@ internal fun CommentMoreButton(
                 .widthIn(min = 24.dp)
                 .clip(moreButtonShape)
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = null,
                     indication = null,
-                ) { expanded = true }
+                ) {
+                    menuMounted = true
+                    expanded = true
+                }
                 .semantics { contentDescription = "更多" }
                 .testTag(if (compact) "reply_more_${comment.id}" else "comment_more_${comment.id}"),
             contentAlignment = Alignment.CenterEnd,
@@ -1811,39 +1987,59 @@ internal fun CommentMoreButton(
                 modifier = Modifier.size(iconSize),
             )
         }
-        OverlayListPopup(
-            show = expanded,
-            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-            onDismissRequest = { expanded = false },
-        ) {
-            val dismiss = LocalDismissState.current
-            ListPopupColumn {
-                entries.forEachIndexed { index, entry ->
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = entry.label,
-                            enabled = entry.enabled,
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = entry.icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                        tint = scheme.onSurfaceContainer,
-                                    )
-                                }
+        if (menuMounted) {
+            val author = comment.user
+            val canMuteAuthor = author != null && author.id.isNotBlank() && author.id != App.repo.session?.uid
+            val entries = remember(comment.id, readOnly, author?.id, canMuteAuthor) {
+                buildList {
+                    add(CommentMenuEntry("复制", COUIIcons.Copy, true, ::copyText))
+                    add(CommentMenuEntry("转发", COUIIcons.Forward, !readOnly, onRepost))
+                    add(CommentMenuEntry("投诉", COUIIcons.Report, true, onReport))
+                    add(CommentMenuEntry("回复", COUIIcons.Reply, !readOnly, onReply))
+                    if (canMuteAuthor && author != null) {
+                        add(
+                            CommentMenuEntry("静音该用户", CoboIcons.Block, true) {
+                                ContentFilters.setMutedUser(author.id, author.name, MuteUserMode.All)
+                                App.toast("已静音「${author.name.ifBlank { author.id }}」")
                             },
-                        ),
-                        optionSize = entries.size,
-                        isSelected = false,
-                        index = index,
-                        groupKey = "comment_more_${comment.id}",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            if (entry.enabled) entry.action()
-                        },
-                    )
+                        )
+                    }
+                }
+            }
+            OverlayListPopup(
+                show = expanded,
+                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                onDismissRequest = { expanded = false },
+            ) {
+                val dismiss = LocalDismissState.current
+                ListPopupColumn {
+                    entries.forEachIndexed { index, entry ->
+                        DropdownImpl(
+                            item = DropdownItem(
+                                text = entry.label,
+                                enabled = entry.enabled,
+                                icon = { iconModifier ->
+                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = entry.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = scheme.onSurfaceContainer,
+                                        )
+                                    }
+                                },
+                            ),
+                            optionSize = entries.size,
+                            isSelected = false,
+                            index = index,
+                            groupKey = "comment_more_${comment.id}",
+                            onSelectedIndexChange = {
+                                dismiss?.invoke()
+                                expanded = false
+                                if (entry.enabled) entry.action()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1976,7 +2172,7 @@ private fun CommentCard(    comment: Comment,
             Modifier
                 .fillMaxWidth()
                 .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = null,
                     indication = null,
                     onClick = onOpenDetail,
                 )
@@ -1990,7 +2186,7 @@ private fun CommentCard(    comment: Comment,
                 size = 34.dp,
                 verifiedKind = comment.user?.verifiedKind ?: VerifiedKind.None,
                 modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
+                    interactionSource = null,
                     indication = null,
                 ) { comment.user?.let(onUser) },
             )
@@ -2016,7 +2212,7 @@ private fun CommentCard(    comment: Comment,
                             modifier = Modifier
                                 .weight(1f, fill = false)
                                 .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
+                                    interactionSource = null,
                                     indication = null,
                                 ) { comment.user?.let(onUser) },
                         )
@@ -2035,6 +2231,7 @@ private fun CommentCard(    comment: Comment,
                     html = comment.textHtml,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
+                    selectable = false,
                 )
                 CommentInlinePics(comment, 96.dp, onImage)
                 comment.reply?.let { reply ->
@@ -2044,8 +2241,7 @@ private fun CommentCard(    comment: Comment,
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(nestedTone)
+                            .background(nestedTone, RoundedCornerShape(10.dp))
                             .padding(8.dp),
                     ) {
                         Text(
@@ -2053,7 +2249,7 @@ private fun CommentCard(    comment: Comment,
                             fontSize = 12.sp,
                             color = scheme.primary,
                             modifier = Modifier.clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = null,
                                 indication = null,
                             ) { reply.user?.let(onUser) },
                         )
@@ -2061,6 +2257,7 @@ private fun CommentCard(    comment: Comment,
                             html = reply.textHtml,
                             fontSize = 13.sp,
                             lineHeight = 18.sp,
+                            selectable = false,
                         )
                         CommentInlinePics(reply, 72.dp, onImage)
                     }
@@ -2081,8 +2278,7 @@ private fun CommentCard(    comment: Comment,
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(nestedTone)
+                            .background(nestedTone, RoundedCornerShape(10.dp))
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                     ) {
                         visible.forEach { reply ->
@@ -2142,10 +2338,8 @@ private fun CommentCard(    comment: Comment,
         }
     }
     if (keepFrame) {
-        Card(
-            modifier = modifier.fillMaxWidth(),
-            cornerRadius = CardDefaults.GroupCornerRadius,
-            weight = CardDefaults.GroupWeight,
+        CoboFeedCardSurface(
+            modifier = modifier,
         ) { body() }
     } else {
         Box(modifier.fillMaxWidth()) { body() }
@@ -2211,7 +2405,7 @@ internal fun ReplyRow(
             size = avatarSize,
             verifiedKind = reply.user?.verifiedKind ?: VerifiedKind.None,
             modifier = Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = null,
                 indication = null,
             ) { reply.user?.let(onUser) },
         )
@@ -2236,7 +2430,7 @@ internal fun ReplyRow(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = null,
                                 indication = null,
                             ) { reply.user?.let(onUser) },
                     )
@@ -2258,6 +2452,7 @@ internal fun ReplyRow(
                 html = reply.textHtml,
                 fontSize = bodySize,
                 lineHeight = bodyLineHeight,
+                selectable = !compact,
             )
             CommentInlinePics(reply, thumbSize, onImage, topGap = thumbGap)
             Spacer(Modifier.height(bottomGap))
@@ -2819,12 +3014,13 @@ internal fun <T> CompactSortSwitch(
 private fun DetailFloatingToolbar(
     modifier: Modifier = Modifier,
     barrierEnabled: Boolean = true,
+    backdropEnabled: Boolean = true,
     content: @Composable RowScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val scheme = COUITheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
-    val backdrop = LocalBackdrop.current
+    val backdrop = if (backdropEnabled) LocalBackdrop.current else null
     val barHeight = BottomFloatingToolbarDefaults.MenuViewHeight
     val cornerRadius = BottomFloatingToolbarDefaults.capsuleCornerRadius(height = barHeight)
     val squircleEnabled = isSquircleEnabled()

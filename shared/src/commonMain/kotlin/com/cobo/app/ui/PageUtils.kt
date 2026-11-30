@@ -1,7 +1,23 @@
 package com.cobo.app.ui
 
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.cobo.app.data.LandscapeLayoutMode
+import com.cobo.app.data.MaxLandscapeFeedColumns
+import com.cobo.app.data.MinLandscapeFeedColumns
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 
 /**
@@ -11,3 +27,88 @@ import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
  */
 @Composable
 fun pageContainerColor(): Color = AppBarBlurOverlayDefaults.containerColor()
+
+/** 根窗口尺寸与横竖屏配置，供瀑布流首页与左右分栏详情页读取。 */
+@Immutable
+data class ScreenConfig(
+    val screenWidth: Dp = 390.dp,
+    val screenHeight: Dp = 844.dp,
+    val isLandscape: Boolean = false,
+    val isWide: Boolean = false,
+)
+
+val LocalScreenConfig = staticCompositionLocalOf { ScreenConfig() }
+
+/** 当前详情页是否正寄宿在双栏布局的右侧分栏内；为 true 时内部保持单列排版不再二次拆栏。 */
+val LocalInDetailPane = staticCompositionLocalOf { false }
+
+/** 横屏模式下左右安全区（刘海/挖孔与侧边手势导航条）的水平内边距。 */
+@Composable
+fun rememberHorizontalSafePadding(): PaddingValues {
+    val direction = LocalLayoutDirection.current
+    val insets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
+        .only(WindowInsetsSides.Horizontal)
+        .asPaddingValues()
+    return PaddingValues(
+        start = insets.calculateLeftPadding(direction),
+        end = insets.calculateRightPadding(direction),
+    )
+}
+
+/** 横屏单列瀑布流居中留白，同时保留左右安全区。 */
+@Composable
+fun rememberSingleColumnHorizontalPadding(
+    basePadding: Dp = 12.dp,
+    maxContentWidth: Dp = 720.dp,
+): PaddingValues {
+    val safe = rememberHorizontalSafePadding()
+    val direction = LocalLayoutDirection.current
+    val config = LocalScreenConfig.current
+    val extra = if (config.isLandscape && config.screenWidth > maxContentWidth) {
+        (config.screenWidth - maxContentWidth) / 2f
+    } else {
+        0.dp
+    }
+    return PaddingValues(
+        start = maxOf(basePadding + safe.calculateLeftPadding(direction), extra),
+        end = maxOf(basePadding + safe.calculateRightPadding(direction), extra),
+    )
+}
+
+/** 夹紧横屏瀑布流列数到有效范围（1~4 列）。 */
+internal fun resolveWaterfallColumns(configuredColumns: Int): Int =
+    configuredColumns.coerceIn(MinLandscapeFeedColumns, MaxLandscapeFeedColumns)
+
+/** 当前窗口是否应在主页使用横屏瀑布流布局。 */
+internal fun shouldUseWaterfallFeed(
+    isLandscape: Boolean,
+    mode: LandscapeLayoutMode,
+): Boolean = isLandscape && mode == LandscapeLayoutMode.Waterfall
+
+/** 当前窗口是否应在根容器启用左右双栏（左列表 + 右详情/提示）。 */
+internal fun shouldUseDualPane(
+    isWide: Boolean,
+    mode: LandscapeLayoutMode,
+): Boolean = isWide && mode == LandscapeLayoutMode.DualPane
+
+/** 微博页所在的主标签页下标；「消息」「我」在它右边。 */
+internal const val WeiboMainTabIndex = 0
+
+/**
+ * 根容器是否启用左右双栏。
+ *
+ * 横屏布局模式只作用于微博页：「消息」与「我」页在宽屏下始终双栏，
+ * 微博页才由用户在「瀑布流 / 双栏」之间选择。
+ */
+internal fun resolveDualPane(
+    isWide: Boolean,
+    mode: LandscapeLayoutMode,
+    mainTab: Int,
+): Boolean = isWide && (mainTab != WeiboMainTabIndex || mode == LandscapeLayoutMode.DualPane)
+
+/** 详情页是否应拆分为左正文、右评论/转发区的横屏分栏。 */
+internal fun shouldSplitDetailScreen(
+    isLandscape: Boolean,
+    inDetailPane: Boolean,
+    mode: LandscapeLayoutMode,
+): Boolean = isLandscape && !inDetailPane && mode == LandscapeLayoutMode.Waterfall
