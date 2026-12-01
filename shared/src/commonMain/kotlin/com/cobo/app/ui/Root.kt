@@ -1283,18 +1283,22 @@ private fun DrawScope.drawCardSnapshot(
     val width = lerp(bounds.width, size.width, p)
     val height = lerp(bounds.height, size.height, p)
     if (width <= 0f || height <= 0f) return
-    // 快照必须整张落在落位矩形里，两轴各用各的比例铺满。
-    // 用 cover（取两轴较大比例）会把卡片放大到铺满整屏后裁掉下半截，返回动画就只能缩回
-    // 「上面一半/上面 1/3」，图片往往正好在被裁掉的那部分里，看起来就像返回时把图片弄丢了；
-    // 而 p → 1 时快照 alpha 已经降到 0，所以这里两轴独立缩放不会有任何可见形变。
-    val scaleX = width / layerSize.width
-    val scaleY = height / layerSize.height
     val radius = lerp(cornerRadius.toPx(), screenCorner.toPx(), p).coerceAtLeast(0f)
     layer.alpha = alpha
+    // 两轴共用一个比例（取较小的那个），整张卡片等比放进落位矩形：正文和图片不会被拉扁，
+    // 也不会被裁掉下半截。卡片比例与屏幕不一致时多出来的边由底层详情页补上，
+    // p → 1 之前快照已经淡到 0，看不出来。横竖屏一致。
+    val scale = minOf(width / layerSize.width, height / layerSize.height)
+    val drawnWidth = layerSize.width * scale
+    val drawnHeight = layerSize.height * scale
     withTransform({ translate(left, top) }) {
         clipPath(Path().apply { addSquircleRect(width, height, radius) }) {
-            withTransform({ scale(scaleX, scaleY, pivot = Offset.Zero) }) {
-                drawLayer(layer)
+            withTransform({
+                translate((width - drawnWidth) / 2f, (height - drawnHeight) / 2f)
+            }) {
+                withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
+                    drawLayer(layer)
+                }
             }
         }
     }
