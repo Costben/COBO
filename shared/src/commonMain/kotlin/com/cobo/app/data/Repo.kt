@@ -940,6 +940,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private fun isClientChannel(): Boolean =
         session?.let { it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() && it.uid.isNotBlank() } == true
 
+    /** 会话被拒/被风控的错误：客户端容器通道与网页接口的几种常见返回。 */
+    private fun isAuthRejection(e: Throwable): Boolean = when (e) {
+        is ApiHttpException -> e.code in setOf(401, 403, 418, 432)
+        is ApiException -> e.errno == "432" || e.errno in ContainerApi.AUTH_ERRNOS
+        else -> false
+    }
+
     private suspend fun <T> withContainerAuth(
         block: suspend (uid: String, gsid: String, aid: String) -> T,
     ): T {
@@ -1401,9 +1408,17 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
             extra.forEach { (k, v) -> params[k] = v }
             val endpoint = if (cid.startsWith("100103")) "searchall" else "cardlist"
-            val root = containerGet(endpoint, params)
-            enrichContainerLongTextCardsRoot(root)
-            return parseContainerCards(root)
+            val root = try {
+                containerGet(endpoint, params)
+            } catch (e: Throwable) {
+                // 客户端会话被风控拦截时搜索整页报错；搜索是公开内容，回落到下面按访客身份读。
+                if (!cid.startsWith("100103") || !isAuthRejection(e)) throw e
+                null
+            }
+            if (root != null) {
+                enrichContainerLongTextCardsRoot(root)
+                return parseContainerCards(root)
+            }
         }
         val params = LinkedHashMap<String, String?>()
         params["containerid"] = cid
@@ -2132,8 +2147,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         params["page_type"] = "searchall"
         params["page"] = page.coerceAtLeast(1).toString()
         if (isClientChannel()) {
-            val root = containerGet("searchall", params)
-            return parse(JSONObject().put("data", root))
+            val root = try {
+                containerGet("searchall", params)
+            } catch (e: Throwable) {
+                // 同 [container]：客户端搜索被风控拦下时，回落到下面的访客身份读取。
+                if (!isAuthRejection(e)) throw e
+                null
+            }
+            if (root != null) return parse(JSONObject().put("data", root))
         }
         val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie(), force)
         val items = parse(root)
