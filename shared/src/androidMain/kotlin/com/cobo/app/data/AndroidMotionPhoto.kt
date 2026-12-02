@@ -114,6 +114,7 @@ internal object AndroidMotionPhotoParser {
                 (declaresMotionPhoto || expectMotionPhoto) &&
                     it in 12 until bytes.size.toLong() && hasFtypAtTail(bytes, it.toInt())
             }
+            ?: MotionPhotoVendorSupport.detectVendorTrailerRange(bytes)?.tailLengthFromVideoStart
             ?: if (declaresMotionPhoto || expectMotionPhoto) {
                 findMp4LengthInBytes(bytes, requireFollowingBox = false)
             } else if (hasJpegHeader(bytes)) {
@@ -140,6 +141,18 @@ internal object AndroidMotionPhotoParser {
      */
     fun extract(bytes: ByteArray): MotionPhotoParts? {
         if (!hasJpegHeader(bytes)) return null
+        MotionPhotoVendorSupport.detectVendorTrailerRange(bytes)?.let { range ->
+            if (range.stillEnd >= MIN_STILL_JPEG_BYTES &&
+                range.videoStart >= range.stillEnd &&
+                range.videoStart + range.pureVideoLength <= bytes.size &&
+                range.pureVideoLength >= 12
+            ) {
+                return MotionPhotoParts(
+                    stillBytes = bytes.copyOfRange(0, range.stillEnd),
+                    videoBytes = bytes.copyOfRange(range.videoStart, range.videoStart + range.pureVideoLength),
+                )
+            }
+        }
         val info = parse(bytes)
         val videoLenLong = info.embeddedVideoLength ?: return null
         if (videoLenLong < 12L || videoLenLong >= bytes.size.toLong()) return null
@@ -147,9 +160,10 @@ internal object AndroidMotionPhotoParser {
         val stillLen = bytes.size - videoLen
         if (stillLen < MIN_STILL_JPEG_BYTES) return null
         if (!hasFtypAtTail(bytes, videoLen)) return null
+        val pureVideoLen = MotionPhotoVendorSupport.measurePureMp4Length(bytes, stillLen) ?: videoLen
         return MotionPhotoParts(
             stillBytes = bytes.copyOfRange(0, stillLen),
-            videoBytes = bytes.copyOfRange(stillLen, bytes.size),
+            videoBytes = bytes.copyOfRange(stillLen, stillLen + pureVideoLen),
         )
     }
 
@@ -234,6 +248,7 @@ internal object AndroidMotionPhotoParser {
                 (declaresMotionPhoto || expectMotionPhoto) &&
                     it in 12 until file.length() && hasFtypAtTail(file, it)
             }
+            ?: MotionPhotoVendorSupport.detectVendorTailLengthFromFile(file)
             ?: if (declaresMotionPhoto || expectMotionPhoto) {
                 findMp4LengthFromTail(file)
             } else if (hasJpegHeader(file)) {
@@ -258,7 +273,10 @@ internal object AndroidMotionPhotoParser {
     private fun declaresMotionPhotoXmp(xmp: String): Boolean =
         xmp.contains("GCamera:MotionPhoto=\"1\"") ||
             xmp.contains("GCamera:MicroVideo=\"1\"") ||
-            xmp.contains("OpCamera:OLivePhotoVersion=\"")
+            xmp.contains("OpCamera:OLivePhotoVersion=\"") ||
+            xmp.contains("VCamera:VMotionPhotoVersion=\"") ||
+            xmp.contains("MZCamera:LivePhoto=\"") ||
+            xmp.contains("Camera:MotionPhoto=\"1\"")
 
     private fun findDeclaredVideoLength(xmp: String): Long? =
         findContainerVideoLength(xmp)
@@ -391,17 +409,29 @@ internal object AndroidMotionPhotoParser {
 }
 
 /**
- * 将静图 JPEG 与标准 MP4 合成 Android 通用 Motion Photo（Google Motion Photo v1 + MicroVideo v1），
- * 兼容 ColorOS / Google Photos / HyperOS / OriginOS / OneUI 等系统相册识别播放。
- * 若原 JPEG 已带有 Ultra HDR GainMap 等 Container:Directory 项，则完整保留它们并在末尾追加 MotionPhoto 项。
+ * 将静图 JPEG 与标准 MP4 合成 Android 多厂商兼容的实况图（Google Motion Photo / 小米 / 荣耀 / 华为 /
+ * OPPO / vivo / 三星 / 魅族 / 努比亚）。若原 JPEG 已带有 Ultra HDR GainMap，则完整保留。
  */
 internal object MotionPhotoExporter {
+
+    private val GAINMAP_ITEM_LENGTH_REGEX = Regex(
+        """Item:Semantic="GainMap"[^>]*Item:Length="(\d+)"|Item:Length="(\d+)"[^>]*Item:Semantic="GainMap"""",
+        RegexOption.DOT_MATCHES_ALL,
+    )
 
     fun export(
         sourceImage: File,
         video: File?,
         destination: File,
         presentationTimestampUs: Long? = null,
+        profile: MotionPhotoExportProfile = MotionPhotoExportProfile.Standard,
+        photoWidth: Int = 0,
+        photoHeight: Int = 0,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+        videoRotation: Int = 0,
+        imageTime: Int = 0,
+        frameCount: Int = 0,
     ): File {
         require(sourceImage.isFile && AndroidMotionPhotoParser.hasJpegHeader(sourceImage)) {
             "Motion photo source image is not a readable JPEG"
@@ -417,16 +447,36 @@ internal object MotionPhotoExporter {
                 val motionVideo = requireNotNull(video?.takeIf { it.isFile && AndroidMotionPhotoParser.isIsoBmff(it) }) {
                     "Motion photo video is unavailable or not an MP4/ISO-BMFF stream"
                 }
-                val timestampUs = presentationTimestampUs
+                val timestampUs = (presentationTimestampUs
                     ?: sourceInfo.presentationTimestampUs
-                    ?: 0L
-                updateMotionPhotoXmp(
-                    image = staging,
-                    videoLength = motionVideo.length(),
-                    presentationTimestampUs = timestampUs,
-                )
-                FileOutputStream(staging, true).use { output ->
-                    motionVideo.inputStream().use { input -> input.copyTo(output) }
+                    ?: 0L).coerceAtLeast(0L)
+                if (profile == MotionPhotoExportProfile.Standard) {
+                    updateMotionPhotoXmp(
+                        image = staging,
+                        videoLength = motionVideo.length(),
+                        presentationTimestampUs = timestampUs,
+                    )
+                    FileOutputStream(staging, true).use { output ->
+                        motionVideo.inputStream().use { input -> input.copyTo(output) }
+                    }
+                } else {
+                    val cleanedVideo = VivoMotionPhotoSupport.stripTrailingVivoUuid(motionVideo.readBytes())
+                    val existingXmp = readStandardXmp(staging).orEmpty()
+                    val gainMapLen = extractGainMapLength(existingXmp)
+                    writeVendorMotionPhoto(
+                        staging = staging,
+                        cleanedVideo = cleanedVideo,
+                        gainMapLen = gainMapLen,
+                        timestampUs = timestampUs,
+                        profile = profile,
+                        photoWidth = photoWidth,
+                        photoHeight = photoHeight,
+                        videoWidth = videoWidth,
+                        videoHeight = videoHeight,
+                        videoRotation = videoRotation,
+                        imageTime = imageTime,
+                        frameCount = frameCount,
+                    )
                 }
             }
 
@@ -444,6 +494,163 @@ internal object MotionPhotoExporter {
             staging.delete()
             throw error
         }
+    }
+
+    private fun writeVendorMotionPhoto(
+        staging: File,
+        cleanedVideo: ByteArray,
+        gainMapLen: Long?,
+        timestampUs: Long,
+        profile: MotionPhotoExportProfile,
+        photoWidth: Int,
+        photoHeight: Int,
+        videoWidth: Int,
+        videoHeight: Int,
+        videoRotation: Int,
+        imageTime: Int,
+        frameCount: Int,
+    ) {
+        when (profile) {
+            MotionPhotoExportProfile.Xiaomi -> {
+                var jpeg = staging.readBytes()
+                if (gainMapLen == null) {
+                    jpeg = JpegExifPatcher.stripMpfApp2(jpeg)
+                }
+                jpeg = JpegExifPatcher.upsertExifIfdByteTags(jpeg, MotionPhotoVendorSupport.XIAOMI_EXIF_TAGS)
+                staging.writeBytes(jpeg)
+                val xmp = MotionPhotoVendorSupport.buildXiaomiXmp(timestampUs, cleanedVideo.size.toLong(), gainMapLen)
+                writeStandardXmp(staging, xmp)
+                FileOutputStream(staging, true).use { it.write(cleanedVideo) }
+            }
+            MotionPhotoExportProfile.Honor -> {
+                val uuidBox = MotionPhotoVendorSupport.buildHonorEisUuidBox(videoWidth, videoHeight, frameCount)
+                val coverFrame = imageTime.coerceAtLeast(1)
+                val versionSeg = "v2_f${coverFrame.coerceIn(1, 999).toString().padStart(2, '0')}"
+                val tail = MotionPhotoVendorSupport.buildLive60ByteTail(
+                    versionSeg = versionSeg,
+                    ratioSeg = "100:1000",
+                    liveLength = cleanedVideo.size.toLong() + uuidBox.size.toLong() + 20L,
+                )
+                writeStandardXmp(staging, MotionPhotoVendorSupport.buildHonorXmp(gainMapLen))
+                FileOutputStream(staging, true).use { output ->
+                    output.write(cleanedVideo)
+                    output.write(uuidBox)
+                    output.write(tail)
+                }
+            }
+            MotionPhotoExportProfile.Huawei -> {
+                val coverFrame = imageTime.coerceAtLeast(1)
+                val tail = MotionPhotoVendorSupport.buildLive60ByteTail(
+                    versionSeg = "v2_f$coverFrame",
+                    ratioSeg = "0:0",
+                    liveLength = cleanedVideo.size.toLong() + 20L,
+                )
+                val xmp = MotionPhotoVendorSupport.buildHuaweiXmp(
+                    ptsUs = timestampUs,
+                    totalVideoAndTailLength = cleanedVideo.size.toLong() + tail.size.toLong(),
+                    gainMapLength = gainMapLen,
+                )
+                writeStandardXmp(staging, xmp)
+                FileOutputStream(staging, true).use { output ->
+                    output.write(cleanedVideo)
+                    output.write(tail)
+                }
+            }
+            MotionPhotoExportProfile.Oppo -> {
+                val withLpex = VivoMotionPhotoSupport.insertLpexIntoMoov(
+                    mp4Bytes = cleanedVideo,
+                    photoWidth = photoWidth,
+                    photoHeight = photoHeight,
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight,
+                    rotation = videoRotation,
+                    ptsUs = timestampUs,
+                )
+                val trailer = MotionPhotoVendorSupport.buildOppoUuidTrailer(imageTime)
+                val xmp = MotionPhotoVendorSupport.buildOppoXmp(
+                    ptsUs = timestampUs,
+                    mp4Length = withLpex.size.toLong(),
+                    totalVideoAndTrailerLength = (withLpex.size + trailer.size).toLong(),
+                    gainMapLength = gainMapLen,
+                )
+                writeStandardXmp(staging, xmp)
+                FileOutputStream(staging, true).use { output ->
+                    output.write(withLpex)
+                    output.write(trailer)
+                }
+            }
+            MotionPhotoExportProfile.VivoSingle -> {
+                val withLpex = VivoMotionPhotoSupport.insertLpexIntoMoov(
+                    mp4Bytes = cleanedVideo,
+                    photoWidth = photoWidth,
+                    photoHeight = photoHeight,
+                    videoWidth = videoWidth,
+                    videoHeight = videoHeight,
+                    rotation = videoRotation,
+                    ptsUs = timestampUs,
+                )
+                val uuidTrailer = VivoMotionPhotoSupport.buildVivoUuidTrailer(imageTime)
+                val xmp = VivoMotionPhotoSupport.buildVivoSingleXmp(
+                    ptsUs = timestampUs,
+                    videoLength = (withLpex.size + uuidTrailer.size).toLong(),
+                    gainMapLength = gainMapLen,
+                )
+                writeStandardXmp(staging, xmp)
+                FileOutputStream(staging, true).use { output ->
+                    output.write(withLpex)
+                    output.write(uuidTrailer)
+                }
+            }
+            MotionPhotoExportProfile.Samsung -> {
+                val recHeader = MotionPhotoVendorSupport.buildSamsungSefRecordHeader()
+                val sefFooter = MotionPhotoVendorSupport.buildSamsungSefFooter(recHeader.size + cleanedVideo.size)
+                val xmp = MotionPhotoVendorSupport.buildSamsungXmp(
+                    ptsUs = timestampUs,
+                    mp4AndFooterLength = cleanedVideo.size.toLong() + sefFooter.size.toLong(),
+                    gainMapLength = gainMapLen,
+                )
+                writeStandardXmp(staging, xmp)
+                FileOutputStream(staging, true).use { output ->
+                    output.write(recHeader)
+                    output.write(cleanedVideo)
+                    output.write(sefFooter)
+                }
+            }
+            MotionPhotoExportProfile.Meizu -> {
+                if (gainMapLen == null) {
+                    staging.writeBytes(JpegExifPatcher.stripMpfApp2(staging.readBytes()))
+                }
+                val xmp = MotionPhotoVendorSupport.buildMeizuXmp(timestampUs, cleanedVideo.size.toLong(), gainMapLen)
+                writeStandardXmp(staging, xmp)
+                FileOutputStream(staging, true).use { it.write(cleanedVideo) }
+            }
+            MotionPhotoExportProfile.Nubia -> {
+                val xmp = MotionPhotoVendorSupport.buildNubiaXmp(
+                    ptsUs = timestampUs,
+                    mp4AndTailLength = cleanedVideo.size.toLong() + MotionPhotoVendorSupport.NUBIA_TAIL_LEN.toLong(),
+                    gainMapLength = gainMapLen,
+                )
+                writeStandardXmp(staging, xmp)
+                val patchedJpeg = JpegExifPatcher.upsertExifIfdUserComment(
+                    staging.readBytes(),
+                    MotionPhotoVendorSupport.NUBIA_LIVE_MARK,
+                )
+                staging.writeBytes(patchedJpeg)
+                val tail = MotionPhotoVendorSupport.buildNubiaTail(staging.length())
+                FileOutputStream(staging, true).use { output ->
+                    output.write(0)
+                    output.write(cleanedVideo)
+                    output.write(tail)
+                }
+            }
+            MotionPhotoExportProfile.Standard -> Unit
+        }
+    }
+
+    private fun extractGainMapLength(xmp: String): Long? {
+        val m = GAINMAP_ITEM_LENGTH_REGEX.find(xmp) ?: return null
+        val lenStr = m.groupValues[1].ifBlank { m.groupValues[2] }
+        return lenStr.toLongOrNull()?.takeIf { it > 0L }
     }
 
     private fun updateMotionPhotoXmp(

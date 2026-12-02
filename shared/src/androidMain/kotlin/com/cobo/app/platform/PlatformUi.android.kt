@@ -351,11 +351,14 @@ actual suspend fun saveVideoBytesToGallery(bytes: ByteArray, fileName: String): 
 
 actual suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: ByteArray): Result<Unit> =
     withContext(ioDispatcher) {
-        val combined = com.cobo.app.data.exportAndroidMotionPhotoBytes(imageBytes, videoBytes)
+        val profile = com.cobo.app.data.defaultMotionPhotoExportProfile()
+        val combined = com.cobo.app.data.exportAndroidMotionPhotoBytes(imageBytes, videoBytes, profile)
+        val now = currentTimeMillis()
         if (combined != null) {
-            saveImageBytesToGallery(combined, "cobo_live_${currentTimeMillis()}.jpg", "image/jpeg")
+            val fileName = com.cobo.app.data.motionPhotoFileName(profile, now)
+            saveImageBytesToGallery(combined, fileName, "image/jpeg")
         } else {
-            saveImageBytesToGallery(imageBytes, "cobo_${currentTimeMillis()}.jpg", "image/jpeg")
+            saveImageBytesToGallery(imageBytes, "cobo_${now}.jpg", "image/jpeg")
         }
     }
 
