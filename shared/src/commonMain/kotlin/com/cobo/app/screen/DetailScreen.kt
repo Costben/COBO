@@ -265,6 +265,7 @@ fun DetailScreen(
         )
     }
     var offlineHistoryFallback by remember(id) { mutableStateOf(false) }
+    var expandingFullText by remember(id) { mutableStateOf(false) }
     // 列表里点进来的、稍后再看或浏览历史离线快照先顶上：正文与图片已经有了，先画出来，接口回来再换。
     var status by remember(id) {
         val initial = if (isDeletedArchive && archivedHistoryStatus != null) {
@@ -652,8 +653,27 @@ fun DetailScreen(
 
     LaunchedEffect(id, mid) {
         App.detailRefreshEvents.collect { targetId ->
-            if (targetId == id || (mid.isNotBlank() && targetId == mid)) {
-                runCatching { App.repo.detail(id, force = true) }.getOrNull()?.let { status = it }
+            val currentId = effectiveId()
+            val currentMid = effectiveMid()
+            if (targetId == id || targetId == currentId || (currentMid.isNotBlank() && targetId == currentMid)) {
+                try {
+                    val reloaded = App.repo.detail(currentId, force = true)
+                    val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, status)
+                    if (merged != null) {
+                        status = merged
+                        isDeletedArchive = false
+                        offlineHistoryFallback = false
+                        persistViewedStatus(merged)
+                    }
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    if (isDeletedStatusThrowable(t)) {
+                        switchToDeletedArchive(t.message)
+                    } else {
+                        App.toast(t.message ?: "刷新失败")
+                    }
+                }
             }
         }
     }
@@ -865,24 +885,37 @@ fun DetailScreen(
                     isDetail = true,
                     allowDeleted = isDeletedArchive,
                     deletedBadge = isDeletedArchive,
+                    expandingTruncated = expandingFullText,
                     onExpandTruncated = {
-                        val current = status
+                        val current = status ?: return@StatusCard
+                        if (expandingFullText) return@StatusCard
+                        expandingFullText = true
                         scope.launch {
-                            runCatching { App.repo.detail(id, force = true) }
-                                .onSuccess { reloaded ->
-                                    val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, current)
-                                    if (merged != null) {
-                                        status = merged
-                                        persistViewedStatus(merged)
+                            try {
+                                val reloaded = App.repo.expandStatusLongText(current, force = true)
+                                val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, current)
+                                if (merged != null) {
+                                    status = merged
+                                    persistViewedStatus(merged)
+                                    val stillTruncated = merged.foldedTextHtml == null &&
+                                        com.cobo.app.data.isServerTruncatedHtml(merged.textHtml)
+                                    if (stillTruncated) {
+                                        App.toast("暂未获取到完整正文，请稍后重试")
                                     }
+                                } else {
+                                    App.toast("暂未获取到完整正文，请稍后重试")
                                 }
-                                .onFailure { t ->
-                                    if (isDeletedStatusThrowable(t)) {
-                                        switchToDeletedArchive(t.message)
-                                    } else {
-                                        App.toast(t.message ?: "展开全文失败")
-                                    }
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (t: Throwable) {
+                                if (isDeletedStatusThrowable(t)) {
+                                    switchToDeletedArchive(t.message)
+                                } else {
+                                    App.toast(t.message ?: "展开全文失败")
                                 }
+                            } finally {
+                                expandingFullText = false
+                            }
                         }
                     },
                 )

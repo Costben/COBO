@@ -7,9 +7,15 @@ object StatusMemory {
 
     fun remember(status: Status) {
         if (status.id.isBlank()) return
+        val existing = byId[status.id]
+        val toStore = if (existing != null && existing.editCount == status.editCount) {
+            mergeDetailStatusWithSeeded(status, existing) ?: status
+        } else {
+            status
+        }
         byId.remove(status.id)
-        byId[status.id] = status
-        if (status.mid.isNotBlank()) idByMid[status.mid] = status.id
+        byId[status.id] = toStore
+        if (toStore.mid.isNotBlank()) idByMid[toStore.mid] = toStore.id
         while (byId.size > Limit) {
             val eldest = byId.keys.firstOrNull() ?: break
             byId.remove(eldest)

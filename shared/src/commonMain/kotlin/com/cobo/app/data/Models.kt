@@ -1714,16 +1714,16 @@ private val FoldVoidTags = setOf("br", "img", "hr", "input", "meta", "link", "wb
 private const val FoldUrlTrailing = ".,;:!?)]}）】》〉」』\"'"
 
 private val TrailingFullTextLinkRegex = Regex(
-    """(?:[\s\u200b.…]|&nbsp;)*<a\b[^>]*>\s*全文\s*</a>(?:[\s\u200b]|<br\s*/?>|&nbsp;)*$""",
-    RegexOption.IGNORE_CASE,
+    """(?:[\s\u200b\uFEFF.…]|&nbsp;)*<a\b[^>]*>(?:[\s\u200b\uFEFF]|<span\b[^>]*>|</span>)*(?:全文|展开全文)(?:[\s\u200b\uFEFF]|<span\b[^>]*>|</span>)*</a>(?:[\s\u200b\uFEFF]|<br\s*/?>|&nbsp;)*$""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
 )
 private val ServerExpandSpanRegex = Regex(
     """<span[^>]*class=["']?expand["']?[^>]*>.*?</span>""",
-    RegexOption.IGNORE_CASE,
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
 )
 private val TrailingExpandSpanRegex = Regex(
-    """(?:[\s\u200b.…]|&nbsp;)*<span[^>]*class=["']?expand["']?[^>]*>.*?</span>(?:[\s\u200b]|<br\s*/?>|&nbsp;)*$""",
-    RegexOption.IGNORE_CASE,
+    """(?:[\s\u200b\uFEFF.…]|&nbsp;)*<span[^>]*class=["']?expand["']?[^>]*>.*?</span>(?:[\s\u200b\uFEFF]|<br\s*/?>|&nbsp;)*$""",
+    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
 )
 
 /** 服务端已截断并附带「全文」详情跳转链接的正文，避免再叠加一次本地「展开全文」。 */
@@ -1749,6 +1749,75 @@ internal fun extractLongTextContent(o: JSONObject?): String? {
 /** 服务端标记存在超长/扩展正文：除 `isLongText` / `truncated` 外，转发超长链会标记 `has_extra_text`。 */
 internal fun hasLongTextFlag(o: JSONObject?): Boolean =
     o != null && (o.optBoolean("isLongText") || o.optBoolean("truncated") || o.optBoolean("has_extra_text"))
+
+/**
+ * 判断详情接口返回的微博 JSON 是否仍然处于服务端截断态。
+ * - 若已携带 `longText.longTextContent` / `longText.content`，直接视为完整正文。
+ * - 若尾部带「全文 / 展开」截断标记，则优先对比可见宽度与服务端声明的 `textLength`，
+ *   缺失 `textLength` 时按足够宽松的 400 半角宽度预算判断是否仅为短预览（避免 7+ 短行预览被 `maxNewlines=6` 误判为全文）。
+ * - 若无截断标记但仍带长文标记：区分 `has_extra_text`、`textLength` 缺口与移动端直出完整正文。
+ */
+internal fun isDetailPayloadStillTruncated(payload: JSONObject, isMobile: Boolean): Boolean {
+    if (!extractLongTextContent(payload).isNullOrBlank()) return false
+    val rawText = payload.str("text")
+    if (rawText.isBlank()) return false
+    val hasMarker = hasServerTruncationMarker(rawText)
+    val flag = hasLongTextFlag(payload)
+    if (!hasMarker && !flag) return false
+    val stripped = stripTrailingFullTextMarker(rawText)
+    val plainWidth = displayWidthOf(chatPlainText(stripped))
+    val declaredLen = payload.int("textLength", 0)
+    return if (hasMarker) {
+        if (declaredLen > 0) {
+            plainWidth + 40 < declaredLen
+        } else {
+            foldWeiboHtml(stripped, budget = 400, maxNewlines = Int.MAX_VALUE) == null
+        }
+    } else {
+        when {
+            payload.optBoolean("has_extra_text") -> true
+            declaredLen > 0 -> plainWidth + 40 < declaredLen
+            isMobile -> false
+            else -> foldWeiboHtml(stripped, budget = 400, maxNewlines = Int.MAX_VALUE) == null
+        }
+    }
+}
+
+/**
+ * 将 `statuses/extend` 或 `ajax/statuses/longtext` 返回的完整正文应用到既有 [Status] 上，
+ * 保留列表/详情原有的配图、计数、互动状态与折叠态。
+ */
+internal fun applyExpandedLongTextToStatus(status: Status, ext: JSONObject): Status? {
+    val payload = ext.optJSONObject("data") ?: ext
+    val longContent = payload.str("longTextContent")
+        .ifBlank { ext.str("longTextContent") }
+        .ifBlank { extractLongTextContent(payload).orEmpty() }
+        .ifBlank { extractLongTextContent(ext).orEmpty() }
+    if (longContent.isBlank()) return null
+    val extUrls = payload.optJSONArray("url_struct")
+        ?: ext.optJSONArray("url_struct")
+        ?: payload.optJSONObject("longText")?.optJSONArray("url_struct")
+    val extTopics = payload.optJSONArray("topic_struct")
+        ?: ext.optJSONArray("topic_struct")
+        ?: payload.optJSONObject("longText")?.optJSONArray("topic_struct")
+    val htmlTextBase = formatContainerTextToHtml(longContent, extUrls, extTopics)
+    val cleanedHtml = stripTrailingFullTextMarker(htmlTextBase)
+    val finalHtml = enrichSuperTopicLinks(cleanedHtml, extUrls)
+    if (finalHtml.isBlank()) return null
+    val foldedHtml = if (!WeiboHtmlTagRegex.containsMatchIn(longContent)) {
+        foldWeiboText(longContent)
+            ?.let { formatContainerTextToHtml(it, extUrls, extTopics) }
+            ?.let { stripTrailingFullTextMarker(it) }
+            ?.let { enrichSuperTopicLinks(it, extUrls) }
+    } else {
+        foldWeiboHtml(finalHtml)
+    }
+    return status.copy(
+        textHtml = finalHtml,
+        foldedTextHtml = foldedHtml,
+        isLongText = true,
+    )
+}
 
 /**
  * 详情接口若偶发仍返回服务端截断版（无本地折叠版且尾部带「全文」截断标记），
@@ -2096,9 +2165,9 @@ internal fun stripTrailingFullTextMarker(html: String): String {
 private fun stripServerTruncationMarker(html: String): String {
     val withoutExpand = html.replace(ServerExpandSpanRegex, "")
     if (TrailingFullTextLinkRegex.containsMatchIn(withoutExpand)) {
-        return withoutExpand.trimEnd { it == '\u200b' || it.isWhitespace() }
+        return withoutExpand.trimEnd { it == '\u200b' || it == '\uFEFF' || it.isWhitespace() }
     }
-    return withoutExpand.trimEnd { it == '\u200b' || it == '.' || it == '…' || it.isWhitespace() }
+    return withoutExpand.trimEnd { it == '\u200b' || it == '\uFEFF' || it == '.' || it == '…' || it.isWhitespace() }
 }
 
 private fun enrichSuperTopicLinks(textHtml: String, urlStruct: JSONArray?): String {

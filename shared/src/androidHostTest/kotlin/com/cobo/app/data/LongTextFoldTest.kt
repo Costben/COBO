@@ -412,4 +412,192 @@ class LongTextFoldTest {
         val mergedEdited = mergeDetailStatusWithSeeded(shorterEditedDetail, seeded)!!
         assertEquals("作者编辑后的短正文", mergedEdited.plainText)
     }
+
+    @Test
+    fun trailingFullTextMarkerHandlesSpanVariantsAndPreservesTopicLinks() {
+        val spanVariant = "正文前面内容...<a href=\"/status/5370344640089373\"><span class=\"surl-text\">全文</span></a>\uFEFF<br/>"
+        assertTrue(isServerTruncatedHtml(spanVariant))
+        assertEquals("正文前面内容", stripTrailingFullTextMarker(spanVariant))
+
+        val expandLabelVariant = "正文前面内容...<a href=\"/status/5370344640089373\">展开全文</a>"
+        assertTrue(isServerTruncatedHtml(expandLabelVariant))
+        assertEquals("正文前面内容", stripTrailingFullTextMarker(expandLabelVariant))
+
+        val topicLink = "讨论 <a href=\"https://m.weibo.cn/search?q=%23%E5%85%A8%E6%96%87%23\">#全文#</a>"
+        assertFalse(isServerTruncatedHtml(topicLink))
+        assertEquals(topicLink, stripTrailingFullTextMarker(topicLink))
+
+        val mentionLink = "回复 <a href=\"/n/%E5%85%A8%E6%96%87\">@全文</a>"
+        assertFalse(isServerTruncatedHtml(mentionLink))
+        assertEquals(mentionLink, stripTrailingFullTextMarker(mentionLink))
+    }
+
+    @Test
+    fun detailPayloadStillTruncatedDistinguishesFullAndTruncatedPayloads() {
+        val full5370 = "有个事情在小红薯上吵得很凶，大家怎么看？<br /><br />简单来说，一个男生A在上海迪士尼玩的时候，丢了一枚戒指，国外买的，价值14万。女生B捡到了，当时她正在游玩，就把戒指放在包里，准备游玩结束送去游客中心。结果女生B的母亲发烧呕吐，她们就匆匆离开迪士尼，忘了戒指的事。<br /><br />回家后，B刷到A寻找戒指的帖子，她就立刻联系了A，见面归还。A提出要给B一万元的酬劳，B说没想到这么多，最后约定给8000就行。A说先给你3000，下个月生活费周转了，再给你5000.<br /><br />结果现在A就后悔，不愿给了。B很生气，把这事发到了网上，A也反驳她，发了帖子，底下吵成一团，大家怎么看？<br /><br />图1是女生B的发帖<br />图2是男生A的反驳<br />图3是A的寻物帖<br />剩下的聊天记录是他俩的交流，从感谢到撕"
+        val fullPayload = JSONObject(
+            """
+            {
+              "id": "5370344640089373",
+              "isLongText": true,
+              "textLength": 609,
+              "text": ${JSONObject.quote(full5370)}
+            }
+            """.trimIndent(),
+        )
+        assertFalse(isDetailPayloadStillTruncated(fullPayload, isMobile = true))
+        assertFalse(isDetailPayloadStillTruncated(fullPayload, isMobile = false))
+
+        val truncated5370 = "有个事情在小红薯上吵得很凶，大家怎么看？<br /><br />简单来说，一个男生A在上海迪士尼玩的时候，丢了一枚戒指，国外买的，价值14万。女生B捡到了，当时她正在游玩，就把戒指放在包里，准备游玩结束送去游客中心。结果女生B的母亲发烧呕吐，她们就匆匆离开迪士尼，忘了戒指的事。<br /><br />回家后，B刷到A寻找戒指的帖 ...<a href=\"/status/5370344640089373\">全文</a>"
+        val truncatedPayload = JSONObject(
+            """
+            {
+              "id": "5370344640089373",
+              "isLongText": true,
+              "textLength": 609,
+              "text": ${JSONObject.quote(truncated5370)}
+            }
+            """.trimIndent(),
+        )
+        assertTrue(isDetailPayloadStillTruncated(truncatedPayload, isMobile = true))
+        assertTrue(isDetailPayloadStillTruncated(truncatedPayload, isMobile = false))
+
+        // 7+ 短行服务端截断预览（无 textLength）不应因折行预算触发而被误判为全文
+        val eightShortLines = (1..8).joinToString("<br/>") { "第${it}行" } + "...<a href=\"/status/5370000000002001\">全文</a>"
+        val multiLineTruncated = JSONObject(
+            """
+            {
+              "id": "5370000000002001",
+              "isLongText": true,
+              "text": ${JSONObject.quote(eightShortLines)}
+            }
+            """.trimIndent(),
+        )
+        assertTrue(isDetailPayloadStillTruncated(multiLineTruncated, isMobile = true))
+
+        val extraTextOnly = JSONObject(
+            """
+            {
+              "id": "5370000000002002",
+              "isLongText": false,
+              "has_extra_text": true,
+              "text": "转发超长链截断正文"
+            }
+            """.trimIndent(),
+        )
+        assertTrue(isDetailPayloadStillTruncated(extraTextOnly, isMobile = false))
+
+        val withLongTextObj = JSONObject(
+            """
+            {
+              "id": "5370000000002003",
+              "isLongText": true,
+              "text": ${JSONObject.quote(truncated5370)},
+              "longText": {"longTextContent": ${JSONObject.quote(full5370)}}
+            }
+            """.trimIndent(),
+        )
+        assertFalse(isDetailPayloadStillTruncated(withLongTextObj, isMobile = true))
+        val withContentObj = JSONObject(
+            """
+            {
+              "id": "5370000000002004",
+              "has_extra_text": true,
+              "text": "截断正文",
+              "longText": {"content": "完整转发内容"}
+            }
+            """.trimIndent(),
+        )
+        assertFalse(isDetailPayloadStillTruncated(withContentObj, isMobile = false))
+    }
+
+    @Test
+    fun applyExpandedLongTextToStatusPopulatesFullAndFoldedTextWhilePreservingMetadata() {
+        val truncatedStatus = Status.from(
+            JSONObject(
+                """
+                {
+                  "id": "5370344640089373",
+                  "mid": "5370344640089373",
+                  "text": "回家后，B刷到A寻找戒指的帖 ...<a href=\"/status/5370344640089373\">全文</a>",
+                  "isLongText": true,
+                  "reposts_count": 1768,
+                  "comments_count": 4961,
+                  "attitudes_count": 197149,
+                  "pic_ids": ["006QGaP7ly1iji8n0ktsuj310o1tfwz7"],
+                  "pics": [{"pid": "006QGaP7ly1iji8n0ktsuj310o1tfwz7", "url": "https://wx1.sinaimg.cn/orj360/006QGaP7ly1iji8n0ktsuj310o1tfwz7.jpg", "large": {"url": "https://wx1.sinaimg.cn/large/006QGaP7ly1iji8n0ktsuj310o1tfwz7.jpg"}}]
+                }
+                """.trimIndent(),
+            ),
+            fullText = false,
+        )!!.copy(liked = true)
+
+        val fullBody = "有个事情在小红薯上吵得很凶，大家怎么看？" + "补充长文内容".repeat(40) + "剩下的聊天记录是他俩的交流，从感谢到撕...<a href=\"/status/5370344640089373\">全文</a>"
+        val extendResp = JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "ok": 1,
+                "longTextContent": ${JSONObject.quote(fullBody)}
+              }
+            }
+            """.trimIndent(),
+        )
+        val expanded = applyExpandedLongTextToStatus(truncatedStatus, extendResp)!!
+        assertTrue(expanded.isLongText)
+        assertFalse(isServerTruncatedHtml(expanded.textHtml))
+        assertTrue(expanded.plainText.endsWith("剩下的聊天记录是他俩的交流，从感谢到撕"))
+        assertNotNull(expanded.foldedTextHtml)
+        assertEquals(1, expanded.pics.size)
+        assertEquals(1768, expanded.reposts)
+        assertEquals(4961, expanded.comments)
+        assertEquals(197149, expanded.attitudes)
+        assertTrue(expanded.liked)
+
+        assertNull(applyExpandedLongTextToStatus(truncatedStatus, JSONObject("""{"ok":0,"data":{"longTextContent":""}}""")))
+    }
+
+    @Test
+    fun statusMemoryRememberDoesNotOverwriteFullTextWithTruncatedCopy() {
+        val id = "5370999999998888"
+        val fullBody = "完整正文内容".repeat(40)
+        val fullStatus = Status.from(
+            JSONObject(
+                """
+                {
+                  "id": "$id",
+                  "mid": "$id",
+                  "text": "截断版本",
+                  "isLongText": true,
+                  "edit_count": 1,
+                  "longText": {"longTextContent": ${JSONObject.quote(fullBody)}}
+                }
+                """.trimIndent(),
+            ),
+        )!!
+        val truncatedCopy = Status.from(
+            JSONObject(
+                """
+                {
+                  "id": "$id",
+                  "mid": "$id",
+                  "text": "截断版本",
+                  "isLongText": true,
+                  "edit_count": 1,
+                  "attitudes_count": 88
+                }
+                """.trimIndent(),
+            ),
+            fullText = false,
+        )!!
+
+        StatusMemory.remember(fullStatus)
+        StatusMemory.remember(truncatedCopy)
+
+        val remembered = StatusMemory.find(id)!!
+        assertEquals(fullBody, remembered.plainText)
+        assertNotNull(remembered.foldedTextHtml)
+        assertEquals(88, remembered.attitudes)
+    }
 }

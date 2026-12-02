@@ -76,6 +76,7 @@ import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
 import com.cobo.app.data.ShareAction
+import com.cobo.app.data.StatusMemory
 import com.cobo.app.data.Updater
 import com.cobo.app.data.decideShareAction
 import com.cobo.app.data.normalizeWeiboMediaUrl
@@ -1450,9 +1451,12 @@ private fun rememberLinkHandler(
                     App.toast("微博小程序（wbox）依赖官方客户端内核，第三方客户端暂不支持打开")
                 url.contains("containerid=231601_", ignoreCase = true) ->
                     App.toast("该微博卡片详情暂不支持在第三方客户端打开，可直接查看上方卡片图")
-                statusId != null -> if (current is Route.Detail &&
-                    (current.id == statusId || (current.mid.isNotBlank() && current.mid == statusId))
-                ) {
+                statusId != null -> if (current is Route.Detail && run {
+                    val remembered = StatusMemory.find(current.id)
+                    current.id == statusId ||
+                        (current.mid.isNotBlank() && current.mid == statusId) ||
+                        (remembered != null && (remembered.id == statusId || remembered.mid == statusId))
+                }) {
                     App.requestDetailRefresh(current.id)
                 } else {
                     nav.push(Route.Detail(statusId, "", readOnly))

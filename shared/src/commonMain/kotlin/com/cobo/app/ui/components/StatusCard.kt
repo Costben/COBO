@@ -152,6 +152,7 @@ import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** 去掉外框后补在列表 12dp 内边距上的横向留白，合计 16dp，与顶栏按钮外框对齐。 */
@@ -185,13 +186,42 @@ fun StatusCard(
     isDetail: Boolean = false,
     /** 详情页正文若仍处于服务端截断态，点击尾部「展开全文」时触发的重试补全回调。 */
     onExpandTruncated: (() -> Unit)? = null,
+    /** 详情页正处于「展开全文」网络补全中，显示加载态并防止重复点击。 */
+    expandingTruncated: Boolean = false,
     /** 允许渲染已删除微博的本地历史快照（浏览历史详情页使用）。 */
     allowDeleted: Boolean = false,
     /** 在卡片头部显示「已删除」标识并收起服务端写操作入口。 */
     deletedBadge: Boolean = false,
 ) {
-    val displayStatus = App.repo.editedStatus(status.id, status.mid) ?: status
-    if (!allowDeleted && App.repo.isDeleted(displayStatus.id)) return
+    val baseStatus = App.repo.editedStatus(status.id, status.mid) ?: status
+    if (!allowDeleted && App.repo.isDeleted(baseStatus.id)) return
+    var inlineExpandedText by remember(baseStatus.id) { mutableStateOf<Status?>(null) }
+    var expandingInline by remember(baseStatus.id) { mutableStateOf(false) }
+    val activeInlineExpanded = inlineExpandedText?.takeIf { it.editCount == baseStatus.editCount }
+    val cachedMemoryText = if (
+        activeInlineExpanded == null &&
+        !deletedBadge &&
+        baseStatus.foldedTextHtml == null &&
+        isServerTruncatedHtml(baseStatus.textHtml)
+    ) {
+        StatusMemory.find(baseStatus.id)?.takeIf { cached ->
+            cached.editCount == baseStatus.editCount &&
+                !isServerTruncatedHtml(cached.textHtml) &&
+                cached.plainText.length > baseStatus.plainText.length
+        }
+    } else {
+        null
+    }
+    val textOverlay = activeInlineExpanded ?: cachedMemoryText
+    val displayStatus = if (textOverlay != null) {
+        baseStatus.copy(
+            textHtml = textOverlay.textHtml,
+            foldedTextHtml = textOverlay.foldedTextHtml,
+            isLongText = baseStatus.isLongText || textOverlay.isLongText,
+        )
+    } else {
+        baseStatus
+    }
     // 列表画过就记住这条，详情页第一帧直接用它，不用再等接口。
     if (!deletedBadge) {
         remember(displayStatus) { StatusMemory.remember(displayStatus) }
@@ -307,6 +337,35 @@ fun StatusCard(
             onDelete = if (canDelete) { { if (!deleting) confirmDelete = true } } else null,
             deletedBadge = deletedBadge,
         )
+        val effectiveExpandTruncated: (() -> Unit)? = when {
+            onExpandTruncated != null -> onExpandTruncated
+            !isDetail && !deletedBadge -> {
+                {
+                    if (!expandingInline) {
+                        expandingInline = true
+                        scope.launch {
+                            try {
+                                val expanded = App.repo.expandStatusLongText(displayStatus, force = false)
+                                val stillTruncated = expanded.foldedTextHtml == null &&
+                                    isServerTruncatedHtml(expanded.textHtml)
+                                if (!stillTruncated && expanded.textHtml != displayStatus.textHtml) {
+                                    inlineExpandedText = expanded
+                                } else {
+                                    App.toast("暂未获取到完整正文，请点击卡片进入详情查看")
+                                }
+                            } catch (c: CancellationException) {
+                                throw c
+                            } catch (t: Throwable) {
+                                App.toast(t.message ?: "展开全文失败")
+                            } finally {
+                                expandingInline = false
+                            }
+                        }
+                    }
+                }
+            }
+            else -> null
+        }
         if (displayStatus.textHtml.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             FoldableWeiboText(
@@ -316,7 +375,9 @@ fun StatusCard(
                 lineHeight = if (compact) 20.sp else 22.sp,
                 selectable = isDetail,
                 stripTrailingFullText = isDetail,
-                onExpandTruncated = onExpandTruncated,
+                expandingTruncated = expandingTruncated || expandingInline,
+                forceExpanded = activeInlineExpanded != null,
+                onExpandTruncated = effectiveExpandTruncated,
             )
         }
         val showOuterVote = displayStatus.isVote && (
@@ -396,11 +457,12 @@ fun StatusCard(
             }
         }
     }
+    val cardOnClick = if (isDetail) null else onOpen
     if (keepFrame) {
         CoboFeedCardSurface(
             modifier = modifier,
             insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            onClick = onOpen,
+            onClick = cardOnClick,
             content = content,
         )
     } else {
@@ -408,7 +470,7 @@ fun StatusCard(
             Column(
                 modifier = modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onOpen)
+                    .then(if (cardOnClick != null) Modifier.clickable(onClick = cardOnClick) else Modifier)
                     // 列表左右各留 12dp，这里再补 4dp，内容左缘正好落在 16dp 的顶栏按钮外框上，
                     // 不再比返回/搜索按钮更靠外。
                     .padding(horizontal = FlatFrameInset, vertical = 12.dp),
@@ -1931,12 +1993,14 @@ private fun FoldableWeiboText(
     lineHeight: TextUnit,
     selectable: Boolean = true,
     stripTrailingFullText: Boolean = false,
+    expandingTruncated: Boolean = false,
+    forceExpanded: Boolean = false,
     onExpandTruncated: (() -> Unit)? = null,
 ) {
     val serverTruncated = remember(status.textHtml, status.foldedTextHtml) {
         status.foldedTextHtml == null && isServerTruncatedHtml(status.textHtml)
     }
-    val canRetryExpand = !fold && serverTruncated && onExpandTruncated != null
+    val canRetryExpand = serverTruncated && onExpandTruncated != null
     val fullHtml = remember(status.textHtml, stripTrailingFullText, canRetryExpand) {
         if (stripTrailingFullText || canRetryExpand) stripTrailingFullTextMarker(status.textHtml) else status.textHtml
     }
@@ -1950,7 +2014,10 @@ private fun FoldableWeiboText(
         }
     }
     val canFold = fold && !folded.isNullOrBlank() && folded != fullHtml
-    var expanded by remember(status.id) { mutableStateOf(false) }
+    var expanded by remember(status.id) { mutableStateOf(forceExpanded) }
+    LaunchedEffect(forceExpanded) {
+        if (forceExpanded) expanded = true
+    }
     val folding = canFold && !expanded
     val displayHtml = when {
         folding -> folded.orEmpty()
@@ -1963,8 +2030,13 @@ private fun FoldableWeiboText(
         fontSize = fontSize,
         lineHeight = lineHeight,
         selectable = selectable,
-        expandLabel = if (showExpand) "展开全文" else null,
+        expandLabel = when {
+            expandingTruncated -> "正在展开"
+            showExpand -> "展开全文"
+            else -> null
+        },
         onExpand = when {
+            expandingTruncated -> ({})
             folding -> ({ expanded = true })
             canRetryExpand -> onExpandTruncated
             else -> null

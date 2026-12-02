@@ -1251,13 +1251,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     private suspend fun fetchLongTextExtend(id: String, mid: String): JSONObject? {
-        val containerExt = try {
-            containerGet("statuses/extend", mapOf("id" to id))
-        } catch (e: Throwable) {
-            if (e is CancellationException) throw e
-            null
+        if (isClientChannel()) {
+            val containerExt = try {
+                containerGet("statuses/extend", mapOf("id" to id))
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                null
+            }
+            if (extractExtendLongContent(containerExt).isNotBlank()) return containerExt
         }
-        if (extractExtendLongContent(containerExt).isNotBlank()) return containerExt
 
         val cookieStr = cookie()
         if (!cookieStr.isNullOrBlank()) {
@@ -1284,10 +1286,38 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             if (extractExtendLongContent(deskExt).isNotBlank()) return deskExt
         }
-        return containerExt
+
+        val visitor = try {
+            visitorFor(null).takeIf { it.isNotBlank() }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            null
+        }
+        if (visitor != null && visitor != cookieStr) {
+            val visitorMobileExt = try {
+                Api.get(Api.url("https://m.weibo.cn/statuses/extend", mapOf("id" to id)), visitor, force = true)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                null
+            }
+            if (extractExtendLongContent(visitorMobileExt).isNotBlank()) return visitorMobileExt
+        }
+        if (visitor != null && visitor != deskCookie && queryId.isNotBlank()) {
+            val visitorDeskExt = try {
+                Api.getDesktop(
+                    Api.url("https://weibo.com/ajax/statuses/longtext", mapOf("id" to queryId)),
+                    visitor,
+                )
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                null
+            }
+            if (extractExtendLongContent(visitorDeskExt).isNotBlank()) return visitorDeskExt
+        }
+        return null
     }
 
-    private suspend fun enrichContainerLongTextObjects(roots: List<JSONObject>) {
+    private suspend fun enrichContainerLongTextObjects(roots: List<JSONObject>, force: Boolean = false) {
         if (!isClientChannel() || roots.isEmpty()) return
         val candidates = ArrayList<Pair<String, JSONObject>>()
         val seenIds = HashSet<String>()
@@ -1297,7 +1327,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val needsExtend = hasLongTextFlag(obj) &&
                 extractLongTextContent(obj).isNullOrBlank()
             if (id.isNotBlank() && needsExtend && seenIds.add(id)) {
-                val cached = longTextCache[id]
+                val cached = if (!force) longTextCache[id] else null
                 if (cached != null) {
                     applyExtendPayload(obj, cached)
                 } else {
@@ -2166,17 +2196,16 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return items
     }
 
-    private suspend fun enrichMobileDetailLongText(id: String, data: JSONObject) {
+    private suspend fun enrichMobileDetailLongText(id: String, data: JSONObject, force: Boolean = false) {
         suspend fun fill(target: JSONObject?, fallbackId: String) {
             if (target == null) return
             if (!extractLongTextContent(target).isNullOrBlank()) return
             val rawText = target.str("text")
-            val needs = hasServerTruncationMarker(rawText) ||
-                (hasLongTextFlag(target) && foldWeiboHtml(stripTrailingFullTextMarker(rawText)) == null)
+            val needs = hasServerTruncationMarker(rawText) || isDetailPayloadStillTruncated(target, isMobile = true)
             if (!needs) return
             val targetId = target.str("idstr").ifBlank { target.str("id") }.ifBlank { fallbackId }
             if (targetId.isBlank()) return
-            val cached = longTextCache[targetId]
+            val cached = if (!force) longTextCache[targetId] else null
             if (cached != null) {
                 applyExtendPayload(target, cached)
                 return
@@ -2195,27 +2224,85 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         fill(data.optJSONObject("retweeted_status"), "")
     }
 
+    /**
+     * 针对单条被服务端截断的长微博，就地拉取完整正文并回填到 [Status]：
+     * 优先走轻量 `statuses/extend` / `ajax/statuses/longtext`，缺失或仍截断时兜底重拉 `detail()`。
+     */
+    suspend fun expandStatusLongText(status: Status, force: Boolean = false): Status {
+        val targetId = status.id.ifBlank { status.mid }
+        val targetMid = status.mid.ifBlank { status.id }
+        if (targetId.isBlank()) return status
+        val cached = if (!force) longTextCache[targetId] else null
+        val ext = if (cached != null && extractExtendLongContent(cached).isNotBlank()) {
+            cached
+        } else {
+            fetchLongTextExtend(targetId, targetMid)
+        }
+        if (ext != null && extractExtendLongContent(ext).isNotBlank()) {
+            if (longTextCache.size > 200) longTextCache.clear()
+            longTextCache[targetId] = ext
+            applyExpandedLongTextToStatus(status, ext)?.let { expanded ->
+                StatusMemory.remember(expanded)
+                return expanded
+            }
+        }
+        val reloaded = detail(targetId, force = force)
+        val merged = mergeDetailStatusWithSeeded(reloaded, status) ?: status
+        StatusMemory.remember(merged)
+        return merged
+    }
+
     suspend fun detail(id: String, force: Boolean = false): Status? {
         val parsed: Status? = if (isClientChannel()) {
             val root = containerGet("statuses/show", mapOf("id" to id, "isGetLongText" to "1"))
             if (isDeletedStatusJson(root)) {
                 throw StatusDeletedException(deletedStatusReasonOf(root), ClientLogin.errorCode(root))
             }
-            enrichContainerLongTextObjects(listOf(root))
-            val stillTruncated = hasLongTextFlag(root) && extractLongTextContent(root).isNullOrBlank()
+            enrichContainerLongTextObjects(listOf(root), force = force)
+            val stillTruncated = isDetailPayloadStillTruncated(root, isMobile = false)
             val clientStatus = Status.from(root, fullText = !stillTruncated)
-            if (stillTruncated && !cookie().isNullOrBlank()) {
-                val mobileRoot = runCatching {
-                    get(Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)), cookie(), force)
-                }.getOrNull()
-                val mobileData = mobileRoot?.optJSONObject("data")
-                if (mobileData != null && !isDeletedStatusJson(mobileData)) {
-                    enrichMobileDetailLongText(id, mobileData)
-                    val mobileStillTruncated = extractLongTextContent(mobileData).isNullOrBlank() &&
-                        hasLongTextFlag(mobileData) &&
-                        hasServerTruncationMarker(mobileData.str("text")) &&
-                        foldWeiboHtml(stripTrailingFullTextMarker(mobileData.str("text"))) == null
-                    Status.from(mobileData, fullText = !mobileStillTruncated) ?: clientStatus
+            if (stillTruncated) {
+                val currentCookie = cookie()
+                var bestMobileData: JSONObject? = null
+                if (!currentCookie.isNullOrBlank()) {
+                    val mobileRoot = try {
+                        get(Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)), currentCookie, force)
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        null
+                    }
+                    val mobileData = mobileRoot?.optJSONObject("data")
+                    if (mobileData != null && !isDeletedStatusJson(mobileData)) {
+                        enrichMobileDetailLongText(id, mobileData, force = force)
+                        bestMobileData = mobileData
+                    }
+                }
+                if (bestMobileData == null || isDetailPayloadStillTruncated(bestMobileData, isMobile = true)) {
+                    val visitor = try {
+                        visitorFor(null).takeIf { it.isNotBlank() }
+                    } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
+                        null
+                    }
+                    if (visitor != null && visitor != currentCookie) {
+                        val visitorRoot = try {
+                            Api.get(Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)), visitor, force = true)
+                        } catch (e: Throwable) {
+                            if (e is CancellationException) throw e
+                            null
+                        }
+                        val visitorData = visitorRoot?.optJSONObject("data")
+                        if (visitorData != null && !isDeletedStatusJson(visitorData)) {
+                            enrichMobileDetailLongText(id, visitorData, force = force)
+                            if (bestMobileData == null || !isDetailPayloadStillTruncated(visitorData, isMobile = true)) {
+                                bestMobileData = visitorData
+                            }
+                        }
+                    }
+                }
+                if (bestMobileData != null) {
+                    val mobileStillTruncated = isDetailPayloadStillTruncated(bestMobileData, isMobile = true)
+                    Status.from(bestMobileData, fullText = !mobileStillTruncated) ?: clientStatus
                 } else {
                     clientStatus
                 }
@@ -2236,11 +2323,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (isDeletedStatusJson(data)) {
                     throw StatusDeletedException(deletedStatusReasonOf(data), ClientLogin.errorCode(data))
                 }
-                enrichMobileDetailLongText(id, data)
-                val mobileStillTruncated = extractLongTextContent(data).isNullOrBlank() &&
-                    hasLongTextFlag(data) &&
-                    hasServerTruncationMarker(data.str("text")) &&
-                    foldWeiboHtml(stripTrailingFullTextMarker(data.str("text"))) == null
+                enrichMobileDetailLongText(id, data, force = force)
+                val mobileStillTruncated = isDetailPayloadStillTruncated(data, isMobile = true)
                 Status.from(data, fullText = !mobileStillTruncated)
             } else {
                 null
