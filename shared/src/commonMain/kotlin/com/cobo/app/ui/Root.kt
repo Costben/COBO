@@ -1184,9 +1184,14 @@ private fun ExpandLayer(
                     // 等比缩放到「铺满落位矩形」：取两轴较大比例（cover），
                     // 否则卡片宽高比与屏幕不一致时（瀑布流两栏卡片 ≈ 580×700 对 1194×834），
                     // 按宽度缩放后页面只有 405pt 高却要塞进 700pt 的框，下面会空出一大块。
+                    // 但卡片本身可能比屏幕高（展开全部媒体后一张卡片能到三四个屏高），
+                    // 这时 cover 大于 1，页面会先被放大再裁进卡片矩形——返回和进场时看起来
+                    // 就是详情页突然放大、右侧缺字。所以封顶在 1：需要放大时改为按宽度贴合，
+                    // 多出来的高度落到屏幕外，绝不把正文字号放大。
                     val coverX = if (stageWidth > 0f && width > 0f) width / stageWidth else 1f
                     val coverY = if (stageHeight > 0f && height > 0f) height / stageHeight else 1f
-                    val scale = maxOf(coverX, coverY)
+                    val cover = maxOf(coverX, coverY)
+                    val scale = if (cover > 1f) minOf(coverX, 1f) else cover
                     transformOrigin = TransformOrigin(0f, 0f)
                     translationX = left
                     translationY = top
