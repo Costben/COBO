@@ -50,6 +50,9 @@ enum class PlatformOrientation {
     Landscape,
     LandscapeLeft,
     LandscapeRight,
+
+    /** 跟随设备重力感应自动横竖屏，忽略系统「自动旋转」开关。 */
+    Sensor,
     Unspecified,
 }
 

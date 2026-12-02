@@ -429,6 +429,7 @@ actual fun setScreenOrientation(orientation: PlatformOrientation) {
         PlatformOrientation.Landscape -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         PlatformOrientation.LandscapeLeft -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         PlatformOrientation.LandscapeRight -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        PlatformOrientation.Sensor -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
         PlatformOrientation.Unspecified -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
     activity.runOnUiThread {

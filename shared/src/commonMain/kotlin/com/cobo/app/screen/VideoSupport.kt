@@ -19,6 +19,62 @@ import com.cobo.app.ui.resolveWeiboLink
 import com.cobo.app.ui.unwrapWeiboLink
 import kotlinx.coroutines.withContext
 
+/** 单个可切换的清晰度：`label` 是展示名（原画 / 1080P / 720P / 高清 / 标清）。 */
+data class VideoQualityOption(
+    val label: String,
+    val url: String,
+)
+
+private val QualityLabelParamRegex = Regex("""[?&]label=([^&]+)""")
+
+/** 从微博播放地址的 `label=` 参数识别清晰度，例如 `label=mp4_1080p`。 */
+internal fun qualityLabelFromUrl(url: String): String? {
+    val lower = url.lowercase()
+    val raw = QualityLabelParamRegex.find(lower)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+    return when {
+        raw.isBlank() -> null
+        raw.contains("origin") -> "原画"
+        raw.contains("4k") || raw.contains("2160") -> "4K"
+        raw.contains("1080") -> "1080P"
+        raw.contains("720") -> "720P"
+        raw.contains("hd") -> "高清"
+        raw.contains("ld") || raw.contains("sd") -> "标清"
+        else -> null
+    }
+}
+
+/** 从 `urls` 对象的键识别清晰度，例如 `mp4_1080p_mp4`。 */
+internal fun qualityLabelFromKey(key: String): String? {
+    val lower = key.lowercase()
+    return when {
+        lower.contains("origin") -> "原画"
+        lower.contains("4k") || lower.contains("2160") -> "4K"
+        lower.contains("1080") -> "1080P"
+        lower.contains("720") -> "720P"
+        lower.contains("hd") -> "高清"
+        lower.contains("ld") || lower.contains("sd") -> "标清"
+        else -> null
+    }
+}
+
+/** 合并多个候选地址，保留显式标签，缺失时按 URL 的 `label` 参数或序号补齐并去重。 */
+internal fun buildQualityOptions(
+    candidates: List<Pair<String?, String>>,
+): List<VideoQualityOption> {
+    val seen = HashSet<String>()
+    val out = ArrayList<VideoQualityOption>(candidates.size)
+    candidates.forEachIndexed { index, (explicitLabel, rawUrl) ->
+        val url = normalizeStreamHttps(rawUrl)
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return@forEachIndexed
+        if (!seen.add(url)) return@forEachIndexed
+        val label = explicitLabel?.trim()?.takeIf { it.isNotBlank() }
+            ?: qualityLabelFromUrl(url)
+            ?: "源${index + 1}"
+        out.add(VideoQualityOption(label, url))
+    }
+    return out
+}
+
 sealed interface ResolvedVideo {
     data class DirectStream(
         val url: String,
@@ -27,6 +83,8 @@ sealed interface ResolvedVideo {
         val title: String = "",
         val isLive: Boolean = false,
         val mimeTypeHint: String = "",
+        /** 同一视频可用的清晰度，顺序保持接口返回的高到低。 */
+        val qualityOptions: List<VideoQualityOption> = emptyList(),
     ) : ResolvedVideo
 
     data class WebPage(
@@ -248,6 +306,7 @@ internal fun parseWeiboLiveRoomJson(root: JSONObject, fallbackUrl: String = ""):
             referer = "https://weibo.com/",
             title = title,
             isLive = false,
+            qualityOptions = buildQualityOptions(replayCandidates.map { null to it }),
         )
     }
     if (liveCandidates.isNotEmpty() && (status == 1 || status < 0)) {
@@ -257,6 +316,7 @@ internal fun parseWeiboLiveRoomJson(root: JSONObject, fallbackUrl: String = ""):
             referer = "https://weibo.com/",
             title = title,
             isLive = true,
+            qualityOptions = buildQualityOptions(liveCandidates.map { null to it }),
         )
     }
 
@@ -493,9 +553,12 @@ private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
         val title = info.optString("title")
         val urls = info.optJSONObject("urls")
         val rawUrls = ArrayList<String>()
+        val keyedCandidates = ArrayList<Pair<String?, String>>()
         if (urls != null) {
             for (k in urls.keys()) {
-                rawUrls.add(urls.optString(k))
+                val value = urls.optString(k)
+                rawUrls.add(value)
+                keyedCandidates.add(qualityLabelFromKey(k) to value)
             }
         }
         val preferred = collectUniqueHttpUrls(
@@ -522,6 +585,15 @@ private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
             referer = "https://weibo.com/",
             title = title,
             isLive = isLivePlay,
+            qualityOptions = buildQualityOptions(
+                keyedCandidates + listOf(
+                    "原画" to info.optString("replay_origin_url"),
+                    "高清" to info.optString("replay_hd"),
+                    "标清" to info.optString("replay_ld"),
+                    "高清" to info.optString("stream_url_hd"),
+                    null to info.optString("stream_url"),
+                ) + preferred.map { null to it },
+            ),
         )
         return probeStreamMedia(raw) ?: fallback.takeIf { it.isNotBlank() }?.let {
             probeStreamMedia(raw.copy(url = it, fallbackUrl = ""))
@@ -575,6 +647,7 @@ private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
                 referer = "https://m.weibo.cn/",
                 title = obj.optString("summary"),
                 isLive = isLiveObj,
+                qualityOptions = buildQualityOptions(candidates.map { null to it }),
             )
             return probeStreamMedia(raw) ?: raw
         }

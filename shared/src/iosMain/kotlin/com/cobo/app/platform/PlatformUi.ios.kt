@@ -606,6 +606,7 @@ actual fun setScreenOrientation(orientation: PlatformOrientation) {
         PlatformOrientation.Landscape -> UIInterfaceOrientationMaskLandscape
         PlatformOrientation.LandscapeLeft -> UIInterfaceOrientationMaskLandscapeLeft
         PlatformOrientation.LandscapeRight -> UIInterfaceOrientationMaskLandscapeRight
+        PlatformOrientation.Sensor -> UIInterfaceOrientationMaskAllButUpsideDown
         PlatformOrientation.Unspecified -> UIInterfaceOrientationMaskAllButUpsideDown
     }
     postNotification("CoboOrientationChanged", "mask", NSNumber(unsignedLong = mask))

@@ -55,7 +55,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -121,7 +120,6 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -175,6 +173,7 @@ import com.cobo.app.ui.ImageOrigins
 import com.cobo.app.ui.LocalFloatingVideoController
 import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalRouteTransition
+import com.cobo.app.ui.LocalScreenConfig
 import com.cobo.app.ui.LongImageAspect
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.Route
@@ -233,6 +232,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.Lock
 import io.github.suqi8.coui.kmp.icon.extended.Pause
 import io.github.suqi8.coui.kmp.icon.extended.Play
+import io.github.suqi8.coui.kmp.icon.extended.RotateLeft
 import io.github.suqi8.coui.kmp.icon.extended.Share
 import io.github.suqi8.coui.kmp.overlay.OverlayCascadingListPopup
 import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
@@ -2432,9 +2432,12 @@ fun VideoScreen(
             val player = remember(existingFloating) { existingFloating?.player ?: PlatformVideoPlayer() }
             var controlsVisible by remember { mutableStateOf(true) }
             var controlsInteractionTick by remember { mutableIntStateOf(0) }
-            var landscape by remember { mutableStateOf(false) }
+            // 播放器默认跟随重力感应横竖屏；点旋转按钮则锁定到指定方向。
+            var orientationOverride by remember { mutableStateOf<PlatformOrientation?>(null) }
+            val isLandscapeView = LocalScreenConfig.current.isLandscape
             var speed by remember(player) { mutableFloatStateOf(existingFloating?.request?.playbackSpeed ?: 1f) }
             var speedMenu by remember { mutableStateOf(false) }
+            var qualityMenu by remember { mutableStateOf(false) }
             var longPressSpeedActive by remember { mutableStateOf(false) }
             var longPressSpeedLocked by remember { mutableStateOf(false) }
             var scrubbing by remember { mutableStateOf(false) }
@@ -2558,30 +2561,45 @@ fun VideoScreen(
                 keepScreenOn(shouldKeepVideoScreenOn(player.isPlaying, player.isBuffering))
             }
 
-            LaunchedEffect(controlsVisible, controlsInteractionTick, player.isPlaying, speedMenu, scrubbing) {
-                if (shouldAutoHideVideoControls(App.settings.autoHideFloatingBars, controlsVisible, player.isPlaying, scrubbing) && !speedMenu) {
+            LaunchedEffect(controlsVisible, controlsInteractionTick, player.isPlaying, speedMenu, qualityMenu, scrubbing) {
+                if (shouldAutoHideVideoControls(App.settings.autoHideFloatingBars, controlsVisible, player.isPlaying, scrubbing) && !speedMenu && !qualityMenu) {
                     delay(3000L)
                     controlsVisible = false
                 }
             }
 
             val videoTransition = LocalRouteTransition.current
-            LaunchedEffect(landscape) {
-                setScreenOrientation(if (landscape) PlatformOrientation.Landscape else PlatformOrientation.Portrait)
+            fun restoreAppOrientation() {
+                setScreenOrientation(
+                    if (App.settings.allowLandscape) PlatformOrientation.Unspecified
+                    else PlatformOrientation.Portrait,
+                )
+            }
+            // 播放器单独跟随重力感应自动横竖屏，不受「允许横屏」设置与系统自动旋转开关限制；
+            // 点旋转按钮时锁定到指定方向，直到再次切换或退出播放器。
+            // 竖屏内容只按竖屏播放；只有画面本身是宽比高大的视频才允许重力感应横屏。
+            val isWideVideo = player.videoWidth > 0 && player.videoWidth > player.videoHeight
+            LaunchedEffect(orientationOverride, isWideVideo) {
+                setScreenOrientation(
+                    orientationOverride
+                        ?: if (isWideVideo) PlatformOrientation.Sensor else PlatformOrientation.Portrait,
+                )
             }
 
             CouiSystemBarsEffect(
                 darkStatusBarIcons = false,
                 darkNavigationBarIcons = false,
-                statusBarVisible = !landscape && (controlsVisible || speedMenu),
-                navigationBarVisible = !landscape && (controlsVisible || speedMenu),
+                statusBarVisible = !isLandscapeView && (controlsVisible || speedMenu || qualityMenu),
+                navigationBarVisible = !isLandscapeView && (controlsVisible || speedMenu || qualityMenu),
                 active = { videoTransition?.exiting?.invoke() != true },
             )
 
             DisposableEffect(Unit) {
                 onDispose {
                     keepScreenOn(false)
-                    setScreenOrientation(PlatformOrientation.Portrait)
+                    // 播放器退出时恢复「允许横屏」设置对应的方向，避免把整个 App 永久锁在竖屏，
+                    // 也避免返回上一层后仍停在横屏排版。
+                    restoreAppOrientation()
                     writeScreenBrightness(-1f)
                     if (!handedOffToFloating) {
                         player.release()
@@ -2625,15 +2643,36 @@ fun VideoScreen(
                 }
             }
 
+            fun switchQuality(nextUrl: String) {
+                if (nextUrl.isBlank() || nextUrl == currentStream.url) return
+                val position = player.currentPositionMs
+                val wasPlaying = player.isPlaying
+                val nextOption = currentStream.qualityOptions.firstOrNull { it.url == nextUrl }
+                currentStream = currentStream.copy(
+                    url = nextUrl,
+                    fallbackUrl = currentStream.qualityOptions.firstOrNull { it.url != nextUrl }?.url.orEmpty(),
+                )
+                qualityMenu = false
+                scope.launch {
+                    delay(250L)
+                    if (position > 0L) player.seekTo(position)
+                    if (wasPlaying) player.play()
+                }
+                flash("已切换至${nextOption?.label ?: "该清晰度"}")
+            }
+
             fun handleBack() {
+                if (qualityMenu) {
+                    qualityMenu = false
+                    return
+                }
                 if (speedMenu) {
                     speedMenu = false
                     return
                 }
-                if (landscape) {
-                    landscape = false
-                    return
-                }
+                // 返回键直接退出播放器，不先退出横屏；退出时恢复 App 的方向设置，
+                // 避免返回上一层后仍停留在横屏的双栏 / 瀑布流排版。
+                restoreAppOrientation()
                 if (shouldAutoFloatVideoOnBack(App.settings.videoAutoFloatOnBack, player.isPlaying, player.errorMessage != null)) {
                     enterFloatingAndClose()
                 } else {
@@ -3132,11 +3171,21 @@ fun VideoScreen(
                             .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                     ) {
+                        val displayPos = if (scrubbing) scrubMs else player.currentPositionMs
+                        val durMs = player.durationMs
+                        val effectiveDur = durMs.coerceAtLeast(1L)
+                        val intentState = when {
+                            durMs <= 0L -> IntentSliderPlaybackState.LoadingInitial
+                            player.isBuffering -> IntentSliderPlaybackState.LoadingBuffering
+                            player.isPlaying -> IntentSliderPlaybackState.Playing
+                            else -> IntentSliderPlaybackState.Paused
+                        }
+                        // 播放控制按钮独占一行，进度条在下面单独一行。
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(24.dp, Alignment.CenterHorizontally),
+                                .padding(bottom = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             HighlightedIconButton(
@@ -3183,56 +3232,122 @@ fun VideoScreen(
                                 )
                             }
                         }
-                        Row(
+                        IntentSlider(
+                            value = displayPos.coerceIn(0L, effectiveDur).toFloat(),
+                            onValueChange = { next ->
+                                scrubbing = true
+                                scrubMs = next.roundToLong()
+                            },
+                            secondaryValue = player.bufferedPositionMs.coerceIn(0L, effectiveDur).toFloat(),
+                            onValueChangeFinished = {
+                                player.seekTo(scrubMs)
+                                scrubbing = false
+                            },
+                            valueRange = 0f..effectiveDur.toFloat(),
+                            enabled = durMs > 0L,
+                            followSystemTheme = false,
+                            materialBackdrop = false,
+                            conicLight = true,
+                            showThumb = false,
+                            playbackState = intentState,
+                            size = IntentSliderSize.Default,
+                            horizontalPadding = 2.dp,
+                            colors = IntentSliderDefaults.fixedColors(
+                                conicLightColor = COUITheme.colorScheme.primary,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            val displayPos = if (scrubbing) scrubMs else player.currentPositionMs
-                            val durMs = player.durationMs
-                            val effectiveDur = durMs.coerceAtLeast(1L)
-                            Text(
-                                text = formatVideoTime(displayPos),
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                modifier = Modifier.widthIn(min = 44.dp),
-                            )
-                            val intentState = when {
-                                durMs <= 0L -> IntentSliderPlaybackState.LoadingInitial
-                                player.isBuffering -> IntentSliderPlaybackState.LoadingBuffering
-                                player.isPlaying -> IntentSliderPlaybackState.Playing
-                                else -> IntentSliderPlaybackState.Paused
+                            Column {
+                                Text(
+                                    text = formatVideoTime(displayPos),
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    lineHeight = 14.sp,
+                                )
+                                Text(
+                                    text = formatVideoTime(durMs),
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp,
+                                    lineHeight = 13.sp,
+                                )
                             }
-                            IntentSlider(
-                                value = displayPos.coerceIn(0L, effectiveDur).toFloat(),
-                                onValueChange = { next ->
-                                    scrubbing = true
-                                    scrubMs = next.roundToLong()
-                                },
-                                secondaryValue = player.bufferedPositionMs.coerceIn(0L, effectiveDur).toFloat(),
-                                onValueChangeFinished = {
-                                    player.seekTo(scrubMs)
-                                    scrubbing = false
-                                },
-                                valueRange = 0f..effectiveDur.toFloat(),
-                                enabled = durMs > 0L,
-                                followSystemTheme = false,
-                                materialBackdrop = false,
-                                conicLight = true,
-                                showThumb = false,
-                                playbackState = intentState,
-                                size = IntentSliderSize.Default,
-                                colors = IntentSliderDefaults.fixedColors(
-                                    conicLightColor = COUITheme.colorScheme.primary,
-                                ),
-                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
-                            )
-                            Text(
-                                text = formatVideoTime(durMs),
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 12.sp,
-                                modifier = Modifier.widthIn(min = 44.dp),
-                                textAlign = TextAlign.End,
-                            )
+                            Spacer(Modifier.weight(1f))
+                            if (!liveMode && currentStream.qualityOptions.size > 1) {
+                                Box {
+                                    VideoSpeedPill(
+                                        text = currentStream.qualityOptions
+                                            .firstOrNull { it.url == currentStream.url }?.label
+                                            ?: currentStream.qualityOptions.first().label,
+                                        onClick = {
+                                            controlsInteractionTick++
+                                            qualityMenu = !qualityMenu
+                                            speedMenu = false
+                                        },
+                                    )
+                                    OverlayListPopup(
+                                        show = qualityMenu,
+                                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                        onDismissRequest = { qualityMenu = false },
+                                    ) {
+                                        val dismiss = LocalDismissState.current
+                                        val options = currentStream.qualityOptions
+                                        ListPopupColumn {
+                                            options.forEachIndexed { idx, option ->
+                                                DropdownImpl(
+                                                    item = DropdownItem(text = option.label),
+                                                    optionSize = options.size,
+                                                    isSelected = option.url == currentStream.url,
+                                                    index = idx,
+                                                    groupKey = "video_quality",
+                                                    onSelectedIndexChange = {
+                                                        controlsInteractionTick++
+                                                        switchQuality(option.url)
+                                                        dismiss?.invoke()
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (player.videoWidth > player.videoHeight && player.videoWidth > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 2.dp)
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = {
+                                                controlsInteractionTick++
+                                                orientationOverride = if (isLandscapeView) {
+                                                    PlatformOrientation.Portrait
+                                                } else {
+                                                    PlatformOrientation.Landscape
+                                                }
+                                            },
+                                        )
+                                        .semantics {
+                                            contentDescription = if (isLandscapeView) "切换为竖屏" else "切换为横屏"
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = COUIIcons.RotateLeft,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
