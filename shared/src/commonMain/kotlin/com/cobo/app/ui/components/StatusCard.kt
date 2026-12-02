@@ -97,6 +97,8 @@ import com.cobo.app.data.foldWeiboHtml
 import com.cobo.app.data.isServerTruncatedHtml
 import com.cobo.app.data.stripTrailingFullTextMarker
 import com.cobo.app.data.superTopicId
+import com.cobo.app.data.videoCoverCount
+import com.cobo.app.data.videoPicsMissingCovers
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.ExpandOrigin
 import com.cobo.app.ui.FeedInlineVideoPreview
@@ -1141,11 +1143,31 @@ fun StatusMedia(
     } else {
         status.pics
     }
+    // 搜索、话题等列表通道对多视频微博只回首条视频的封面，其余视频连缩略图都没有。
+    // 卡片先按降级数据渲染，拿到详情后再换成带封面的图集。
+    val cachedVideoPics = if (repoReady && status.id.isNotBlank()) {
+        App.repo.cachedVideoPics(status.id)
+    } else {
+        null
+    }
+    val effectiveBasePics = if (cachedVideoPics != null && videoCoverCount(cachedVideoPics) > videoCoverCount(basePics)) {
+        cachedVideoPics
+    } else {
+        basePics
+    }
+    val needsVideoCovers = repoReady &&
+        status.id.isNotBlank() &&
+        videoPicsMissingCovers(effectiveBasePics)
+    LaunchedEffect(status.id, needsVideoCovers) {
+        if (needsVideoCovers) {
+            App.repo.resolveVideoPics(status.id)
+        }
+    }
     val needsFullPics = repoReady &&
         status.id.isNotBlank() &&
         status.pics.isNotEmpty() &&
-        status.picNum > basePics.size
-    LaunchedEffect(status.id, status.picNum, basePics.size) {
+        status.picNum > effectiveBasePics.size
+    LaunchedEffect(status.id, status.picNum, effectiveBasePics.size) {
         if (needsFullPics) {
             App.repo.resolveFullPics(status.id, status.picNum)
         }
@@ -1157,8 +1179,8 @@ fun StatusMedia(
         Spacer(Modifier.height(8.dp))
         VideoCard(video, compact, onVideo)
     }
-    val resolvableInlineLinks = remember(status.id, status.textHtml, basePics) {
-        if (basePics.isEmpty()) extractResolvablePhotoLinksFromHtml(status.textHtml) else emptyList()
+    val resolvableInlineLinks = remember(status.id, status.textHtml, effectiveBasePics) {
+        if (effectiveBasePics.isEmpty()) extractResolvablePhotoLinksFromHtml(status.textHtml) else emptyList()
     }
     var resolvedInlinePics by remember(status.id, resolvableInlineLinks) {
         mutableStateOf(
@@ -1171,7 +1193,7 @@ fun StatusMedia(
             resolvedInlinePics = App.repo.resolveInlineImageLinks(resolvableInlineLinks)
         }
     }
-    val rawPics = if (basePics.isNotEmpty()) basePics else resolvedInlinePics
+    val rawPics = if (effectiveBasePics.isNotEmpty()) effectiveBasePics else resolvedInlinePics
     val effectivePics = remember(status.id, rawPics) {
         if (status.id.isNotBlank() && rawPics.any { it.isVideo && it.videoStatusId.isBlank() }) {
             rawPics.map { pic ->

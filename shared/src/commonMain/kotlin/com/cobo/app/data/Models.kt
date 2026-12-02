@@ -306,6 +306,15 @@ data class Pic(
     fun resolvedLiveVideoUsid(): String = extractLiveVideoUsid(live)
 }
 
+/** 图集里有封面的视频数；搜索、话题等列表通道降级时除首条外都是 0。 */
+internal fun videoCoverCount(pics: List<Pic>): Int = pics.count { it.isVideo && it.thumb.isNotBlank() }
+
+/** 多视频图集里还有视频没拿到封面，说明这份数据被列表通道降级过。 */
+internal fun videoPicsMissingCovers(pics: List<Pic>): Boolean {
+    val videos = pics.count { it.isVideo }
+    return videos >= 2 && videoCoverCount(pics) < videos
+}
+
 // 实况视频地址：m.weibo.cn 放在 videoSrc，weibo.com 的 pic_infos 放在 video。
 internal fun liveVideoUrl(pic: JSONObject): String {
     if (!pic.str("type").equals("livephoto", ignoreCase = true)) return ""

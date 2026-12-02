@@ -374,6 +374,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private val fullPicsFailedAt = SynchronizedMap<String, Long>()
     private val fullPicsGate = Semaphore(3)
 
+    /** 搜索、话题等列表通道只回多视频微博首条视频的封面，按需从详情补齐后的图集缓存。 */
+    val resolvedVideoPics = mutableStateMapOf<String, List<Pic>>()
+
+    private val videoPicsFlightLock = Mutex()
+    private val videoPicsInFlight = HashMap<String, CompletableDeferred<List<Pic>?>>()
+    private val videoPicsFailedAt = SynchronizedMap<String, Long>()
+
     /** 本次会话内关注/取关过的用户状态覆盖，跨卡片、详情页与个人主页即时同步。 */
     val followStateOverrides = mutableStateMapOf<String, Boolean>()
 
@@ -535,6 +542,19 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     fun cachedFullPics(statusId: String): List<Pic>? =
         statusId.takeIf { it.isNotBlank() }?.let { resolvedFullPics[it] }
+
+    fun cachedVideoPics(statusId: String): List<Pic>? =
+        statusId.takeIf { it.isNotBlank() }?.let { resolvedVideoPics[it] }
+
+    private fun putVideoPicsOnMain(statusId: String, pics: List<Pic>) {
+        if (statusId.isBlank()) return
+        if (resolvedVideoPics.size >= FULL_PICS_CACHE_LIMIT && statusId !in resolvedVideoPics) {
+            val eldest = resolvedVideoPics.keys.firstOrNull()
+            if (eldest != null) resolvedVideoPics.remove(eldest)
+        }
+        resolvedVideoPics[statusId] = pics
+        videoPicsFailedAt.remove(statusId)
+    }
 
     private fun putFullPicsOnMain(statusId: String, pics: List<Pic>) {
         if (statusId.isBlank() || pics.size <= 9) return
@@ -833,6 +853,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         cloudFavoritesVersion++
         resolvedFullPics.clear()
         fullPicsFailedAt.clear()
+        resolvedVideoPics.clear()
+        videoPicsFailedAt.clear()
     }
 
     private suspend fun configFor(cookie: String, force: Boolean = false): Config {
@@ -1431,7 +1453,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 enrichContainerLongTextArray(arr)
                 val items = statusesOf(arr)
                 val next = root.str("max_id").takeIf { it.isNotBlank() && it != "0" && it != sinceId }
-                return FeedPage(items, next)
+                return FeedPage(enrichDowngradedMultiVideoStatuses(items), next)
             }
             val params = LinkedHashMap<String, String?>()
             params["containerid"] = cid
@@ -1447,7 +1469,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             if (root != null) {
                 enrichContainerLongTextCardsRoot(root)
-                return parseContainerCards(root)
+                val parsed = parseContainerCards(root)
+                return parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
             }
         }
         val params = LinkedHashMap<String, String?>()
@@ -1463,7 +1486,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             throw ApiException(message)
         }
-        return page
+        return page.copy(items = enrichDowngradedMultiVideoStatuses(page.items))
     }
 
     /**
@@ -2340,31 +2363,65 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return videoPics.size >= 2 && videoPics.any { it.thumb.isBlank() || it.durationSec <= 0 }
     }
 
+    /** 多视频图集的完整度：先比封面数，再比时长数，最后比视频条数。 */
+    private fun videoPicsScore(pics: List<Pic>): Int =
+        videoCoverCount(pics) * 1_000_000 +
+            pics.count { it.isVideo && it.durationSec > 0 } * 1_000 +
+            pics.count { it.isVideo }
+
     /**
-     * 旧版客户端通道对多视频混排微博只返回第 1 条视频的封面与时长，其余视频以 `url_struct` 链接降级；
-     * 检测到此类微博时按需补拉一次标准详情（`weibo.com/ajax/statuses/show` 或 `m.weibo.cn/statuses/show`），
-     * 补齐全部子视频的封面、时长与直链。
+     * 依次问客户端容器、`m.weibo.cn/statuses/show` 与 `weibo.com/ajax/statuses/show`，
+     * 取封面最全的一份图集；某一通道已补齐全部封面就不再继续请求。
+     */
+    private suspend fun fetchMultiVideoPics(statusId: String): List<Pic> {
+        var best = emptyList<Pic>()
+        fun complete(pics: List<Pic>): Boolean {
+            val videos = pics.count { it.isVideo }
+            return videos >= 2 && videoCoverCount(pics) >= videos
+        }
+        suspend fun consider(pics: List<Pic>) {
+            if (videoPicsScore(pics) > videoPicsScore(best)) best = pics
+        }
+
+        suspend fun fromMobile(): List<Pic> = runCatching {
+            val root = get(
+                Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to statusId)),
+                cookie(),
+                force = false,
+            )
+            Status.from(root.optJSONObject("data"))?.pics.orEmpty()
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+
+        suspend fun fromDesktop(): List<Pic> = runCatching {
+            val authCookie = desktopCookieOrNull() ?: visitorFor(null)
+            val root = Api.getDesktop(
+                Api.url("https://weibo.com/ajax/statuses/show", mapOf("id" to statusId)),
+                authCookie,
+            )
+            Status.from(root)?.pics.orEmpty()
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
+
+        if (isClientChannel()) {
+            consider(
+                runCatching {
+                    Status.from(containerGet("statuses/show", mapOf("id" to statusId, "isGetLongText" to "1")))
+                        ?.pics.orEmpty()
+                }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList()),
+            )
+        }
+        if (!complete(best)) consider(fromMobile())
+        if (!complete(best)) consider(fromDesktop())
+        return best
+    }
+
+    /**
+     * 旧版客户端通道与搜索通道对多视频混排微博只返回第 1 条视频的封面与时长，其余视频以 `url_struct`
+     * 链接降级；检测到此类微博时按需补拉一次标准详情，补齐全部子视频的封面、时长与直链。
      */
     private suspend fun enrichDowngradedMultiVideoStatus(status: Status): Status {
         if (!needsMultiVideoEnrichment(status) || status.id.isBlank()) return status
-        val rich = runCatching {
-            val authCookie = desktopCookieOrNull() ?: visitorFor(null)
-            val root = Api.getDesktop(
-                Api.url("https://weibo.com/ajax/statuses/show", mapOf("id" to status.id)),
-                authCookie,
-            )
-            Status.from(root)
-        }.getOrNull()?.takeIf { it.pics.count { p -> p.isVideo } >= 2 }
-            ?: runCatching {
-                val root = get(
-                    Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to status.id)),
-                    cookie(),
-                    force = false,
-                )
-                Status.from(root.optJSONObject("data"))
-            }.getOrNull()?.takeIf { it.pics.count { p -> p.isVideo } >= 2 }
-            ?: return status
-        return status.copy(pics = rich.pics, video = rich.video)
+        val pics = resolveVideoPics(status.id) ?: return status
+        return if (videoPicsScore(pics) > videoPicsScore(status.pics)) status.copy(pics = pics) else status
     }
 
     private suspend fun enrichDowngradedMultiVideoStatuses(items: List<Status>): List<Status> {
@@ -2374,6 +2431,55 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (needsMultiVideoEnrichment(st)) async { enrichDowngradedMultiVideoStatus(st) }
                 else async { st }
             }.awaitAll()
+        }
+    }
+
+    /**
+     * 卡片渲染多视频微博时按需调用：把封面最全的一份图集写入 [resolvedVideoPics]，
+     * 供同一张卡片在重组时替换掉降级数据。并发请求按微博 ID 合并，失败后一分钟内不再重试。
+     */
+    suspend fun resolveVideoPics(statusId: String): List<Pic>? {
+        if (statusId.isBlank()) return null
+        val cached = withContext(Dispatchers.Main.immediate) { resolvedVideoPics[statusId] }
+        if (cached != null) return cached
+        val failedAt = videoPicsFailedAt[statusId] ?: 0L
+        if (failedAt > 0L && currentTimeMillis() - failedAt < FULL_PICS_FAIL_COOLDOWN_MS) return null
+
+        var created: CompletableDeferred<List<Pic>?>? = null
+        val deferred = videoPicsFlightLock.withLock {
+            videoPicsInFlight[statusId] ?: CompletableDeferred<List<Pic>?>().also {
+                videoPicsInFlight[statusId] = it
+                created = it
+            }
+        }
+        val mine = created ?: return deferred.await()
+
+        var outcome: List<Pic>? = null
+        try {
+            val fetched = fullPicsGate.withPermit { fetchMultiVideoPics(statusId) }
+            if (videoCoverCount(fetched) > 0) {
+                withContext(Dispatchers.Main.immediate) { putVideoPicsOnMain(statusId, fetched) }
+                outcome = fetched
+            } else {
+                videoPicsFailedAt[statusId] = currentTimeMillis()
+            }
+            return outcome
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            videoPicsFailedAt[statusId] = currentTimeMillis()
+            return null
+        } finally {
+            if (!mine.isCompleted) {
+                mine.complete(outcome)
+            }
+            withContext(NonCancellable) {
+                videoPicsFlightLock.withLock {
+                    if (videoPicsInFlight[statusId] === mine) {
+                        videoPicsInFlight.remove(statusId)
+                    }
+                }
+            }
         }
     }
 
