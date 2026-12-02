@@ -39,6 +39,7 @@ expect class PlatformVideoPlayer() {
         looping: Boolean = false,
         muted: Boolean = false,
         autoPlay: Boolean = true,
+        mimeTypeHint: String = "",
     )
 
     fun setLocalMedia(

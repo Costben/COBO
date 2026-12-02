@@ -20,9 +20,12 @@ import io.ktor.client.request.forms.formData
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.readRawBytes
+import io.ktor.utils.io.readAvailable
 import io.ktor.http.ContentType
 import io.ktor.http.Headers
 import io.ktor.http.HttpHeaders
@@ -93,6 +96,45 @@ actual object PlatformHttp {
             headers.forEach { (k, v) -> header(k, v) }
         }
         toResponse(url, headers, resp)
+    }
+
+    actual suspend fun getPrefix(
+        url: String,
+        headers: Map<String, String>,
+        maxBytes: Int,
+    ): PlatformHttpResponse = withContext(ioDispatcher) {
+        val cap = maxBytes.coerceAtLeast(1)
+        val mergedHeaders = LinkedHashMap<String, String>(headers.size + 1).apply {
+            putAll(headers)
+            if (keys.none { it.equals("Range", ignoreCase = true) }) {
+                put("Range", "bytes=0-${cap - 1}")
+            }
+        }
+        client.prepareGet(url) {
+            mergedHeaders.forEach { (k, v) -> header(k, v) }
+        }.execute { resp ->
+            val channel = resp.bodyAsChannel()
+            val buf = ByteArray(cap)
+            var total = 0
+            while (total < cap) {
+                val n = channel.readAvailable(buf, total, cap - total)
+                if (n <= 0) break
+                total += n
+            }
+            val rawBytes = if (total == buf.size) buf else buf.copyOf(total)
+            val allHeaders = LinkedHashMap<String, List<String>>()
+            resp.headers.names().forEach { name ->
+                allHeaders[name] = resp.headers.getAll(name).orEmpty()
+            }
+            PlatformHttpResponse(
+                code = resp.status.value,
+                bodyText = rawBytes.decodeToString(),
+                bodyBytes = rawBytes,
+                headers = allHeaders,
+                setCookies = resp.headers.getAll(HttpHeaders.SetCookie).orEmpty(),
+                location = resp.headers[HttpHeaders.Location],
+            )
+        }
     }
 
     actual suspend fun postForm(

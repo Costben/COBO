@@ -24,6 +24,12 @@ expect object PlatformHttp {
         followRedirects: Boolean = true,
     ): PlatformHttpResponse
 
+    suspend fun getPrefix(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        maxBytes: Int = 4096,
+    ): PlatformHttpResponse
+
     suspend fun postForm(
         url: String,
         form: Map<String, String>,

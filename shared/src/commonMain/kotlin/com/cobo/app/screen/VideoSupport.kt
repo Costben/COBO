@@ -26,6 +26,7 @@ sealed interface ResolvedVideo {
         val referer: String = "",
         val title: String = "",
         val isLive: Boolean = false,
+        val mimeTypeHint: String = "",
     ) : ResolvedVideo
 
     data class WebPage(
@@ -97,10 +98,54 @@ internal fun extractHtmlVideoUrl(html: String, baseUrl: String): String? {
     return null
 }
 
-private fun normalizeStreamHttps(raw: String): String = when {
-    raw.startsWith("//") -> "https:$raw"
-    raw.startsWith("http://", ignoreCase = true) -> "https://" + raw.substring(7)
-    else -> raw
+private fun normalizeStreamHttps(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return ""
+    val absolute = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+    return if (absolute.startsWith("http://", ignoreCase = true) &&
+        (absolute.contains("weibocdn.com", ignoreCase = true) ||
+            absolute.contains("weibo.com", ignoreCase = true) ||
+            absolute.contains("sinaimg.cn", ignoreCase = true) ||
+            absolute.contains("alicdn.com", ignoreCase = true))
+    ) {
+        "https://" + absolute.substring("http://".length)
+    } else {
+        absolute
+    }
+}
+
+private fun collectUniqueHttpUrls(vararg rawCandidates: String?): List<String> {
+    val out = ArrayList<String>()
+    val seen = HashSet<String>()
+    for (raw in rawCandidates) {
+        val candidate = normalizeStreamHttps(raw.orEmpty())
+        if ((candidate.startsWith("http://", true) || candidate.startsWith("https://", true)) &&
+            !candidate.contains("wblive-out.api.weibo.com/2/wblive/room/play", ignoreCase = true) &&
+            seen.add(candidate)
+        ) {
+            out.add(candidate)
+        }
+    }
+    return out
+}
+
+private fun playbackListUrls(arr: com.cobo.app.json.JSONArray?): List<String> {
+    if (arr == null) return emptyList()
+    val mp4s = ArrayList<String>()
+    val others = ArrayList<String>()
+    for (i in 0 until arr.length()) {
+        val entry = arr.optJSONObject(i) ?: continue
+        val play = entry.optJSONObject("play_info") ?: entry
+        val url = play.optString("url").trim()
+        if (url.isBlank()) continue
+        val mime = play.optString("mime")
+        if (mime.contains("mp4", ignoreCase = true) || url.contains(".mp4", ignoreCase = true)) {
+            mp4s.add(url)
+        } else {
+            others.add(url)
+        }
+    }
+    return mp4s + others
 }
 
 internal fun parseWeiboLiveRoomJson(root: JSONObject, fallbackUrl: String = ""): ResolvedVideo? {
@@ -109,21 +154,112 @@ internal fun parseWeiboLiveRoomJson(root: JSONObject, fallbackUrl: String = ""):
         fallbackUrl.isNotBlank() -> "https://weibo.com/l/wblive/m/show/$fallbackUrl"
         else -> ""
     }
-    val code = root.optInt("code", 100000)
-    if (code != 100000 && root.optJSONObject("data") == null) {
+    val code = root.optInt("code", -1)
+    val errorCode = root.optInt("error_code", 0)
+    val msg = root.optString("msg")
+    if (errorCode == 27401 ||
+        (code != -1 &&
+            code != 100000 &&
+            msg.contains("LiveRoom", ignoreCase = true) &&
+            msg.contains("not exists", ignoreCase = true))
+    ) {
         return ResolvedVideo.LiveUnavailable(
             message = "该直播已结束或直播间已关闭",
             webUrl = defaultWebUrl,
         )
     }
-    val data = root.optJSONObject("data") ?: root
+    if (errorCode != 0 || (code != -1 && code != 100000)) return null
+    val data = root.optJSONObject("data") ?: return null
     val item = data.optJSONObject("item") ?: data
-    val screenName = item.optJSONObject("user_info")?.optString("screen_name").orEmpty()
-        .ifBlank { data.optJSONObject("user_info")?.optString("screen_name").orEmpty() }
+    val userInfo = data.optJSONObject("user_info")
+        ?: data.optJSONObject("anchor_info")
+        ?: item.optJSONObject("user_info")
+    val screenName = userInfo?.optString("screen_name").orEmpty()
+        .ifBlank { userInfo?.optString("name").orEmpty() }
     val title = item.optString("title")
+        .ifBlank { item.optString("desc") }
         .ifBlank { data.optString("title") }
+        .ifBlank { data.optString("desc") }
         .ifBlank { if (screenName.isNotBlank()) "${screenName}的直播" else "" }
-    val status = item.optInt("status", data.optInt("status", -1))
+    val status = item.optInt("status", -1).takeIf { it >= 0 }
+        ?: item.optInt("live_status", -1).takeIf { it >= 0 }
+        ?: data.optInt("status", -1).takeIf { it >= 0 }
+        ?: data.optInt("live_status", -1)
+
+    val streamInfo = item.optJSONObject("stream_info") ?: data.optJSONObject("stream_info")
+    val pull = streamInfo?.optJSONObject("pull")
+    val streamReplayObj = streamInfo?.optJSONObject("replay_url")
+    val itemReplayObj = item.optJSONObject("replay_url")
+    val replayInfo = item.optJSONObject("replay_info") ?: data.optJSONObject("replay_info")
+
+    val replayCandidates = collectUniqueHttpUrls(
+        item.optString("replay_origin_url"),
+        data.optString("replay_origin_url"),
+        streamReplayObj?.optString("origin"),
+        streamReplayObj?.optString("hd"),
+        streamReplayObj?.optString("ld"),
+        streamReplayObj?.optString("hls"),
+        streamReplayObj?.optString("url"),
+        if (streamReplayObj == null) streamInfo?.optString("replay_url") else null,
+        streamInfo?.optString("replay_origin_url"),
+        streamInfo?.optString("replay_hd"),
+        streamInfo?.optString("replay_ld"),
+        item.optString("replay_hd"),
+        data.optString("replay_hd"),
+        itemReplayObj?.optString("origin"),
+        itemReplayObj?.optString("hd"),
+        itemReplayObj?.optString("ld"),
+        itemReplayObj?.optString("hls"),
+        itemReplayObj?.optString("url"),
+        if (itemReplayObj == null) item.optString("replay_url") else null,
+        item.optString("replay_hd_url"),
+        item.optString("replay_ld"),
+        data.optString("replay_ld"),
+        item.optString("replay_ld_url"),
+        replayInfo?.optString("replay_origin_url"),
+        replayInfo?.optString("replay_hd"),
+        replayInfo?.optString("replay_ld"),
+        replayInfo?.optString("url"),
+        replayInfo?.optString("hls"),
+        *playbackListUrls(item.optJSONArray("playback_list")).toTypedArray(),
+        *playbackListUrls(streamInfo?.optJSONArray("playback_list")).toTypedArray(),
+        *playbackListUrls(data.optJSONArray("playback_list")).toTypedArray(),
+    )
+
+    val liveCandidates = collectUniqueHttpUrls(
+        pull?.optString("live_origin_hls_url"),
+        item.optString("live_origin_hls_url"),
+        pull?.optString("live_hd_hls_url"),
+        pull?.optString("live_ld_hls_url"),
+        pull?.optString("live_hls"),
+        item.optString("live_hd"),
+        item.optString("live_ld"),
+        pull?.optString("live_origin_flv_url"),
+        item.optString("live_origin_flv_url"),
+        pull?.optString("live_flv"),
+        item.optString("hls"),
+        data.optString("hls"),
+    )
+
+    if (replayCandidates.isNotEmpty()) {
+        return ResolvedVideo.DirectStream(
+            url = replayCandidates.first(),
+            fallbackUrl = replayCandidates.getOrNull(1) ?: liveCandidates.firstOrNull().orEmpty(),
+            referer = "https://weibo.com/",
+            title = title,
+            isLive = false,
+        )
+    }
+    if (liveCandidates.isNotEmpty() && (status == 1 || status < 0)) {
+        return ResolvedVideo.DirectStream(
+            url = liveCandidates.first(),
+            fallbackUrl = liveCandidates.getOrNull(1).orEmpty(),
+            referer = "https://weibo.com/",
+            title = title,
+            isLive = true,
+        )
+    }
+
     val limitType = item.optJSONObject("watch_limit_info")?.optInt("type", 0)
         ?: data.optJSONObject("watch_limit_info")?.optInt("type", 0)
         ?: 0
@@ -141,33 +277,7 @@ internal fun parseWeiboLiveRoomJson(root: JSONObject, fallbackUrl: String = ""):
             webUrl = defaultWebUrl,
         )
     }
-    val streamInfo = item.optJSONObject("stream_info") ?: data.optJSONObject("stream_info")
-    val pull = streamInfo?.optJSONObject("pull")
-    val candidates = listOfNotNull(
-        pull?.optString("live_origin_hls_url")?.takeIf { it.isNotBlank() },
-        pull?.optString("live_hd_hls_url")?.takeIf { it.isNotBlank() },
-        pull?.optString("live_ld_hls_url")?.takeIf { it.isNotBlank() },
-        pull?.optString("live_origin_flv_url")?.takeIf { it.isNotBlank() },
-        item.optString("replay_origin_url").takeIf { it.isNotBlank() },
-        data.optString("replay_origin_url").takeIf { it.isNotBlank() },
-        item.optString("replay_url").takeIf { it.isNotBlank() },
-        item.optString("replay_ld_url").takeIf { it.isNotBlank() },
-        item.optString("hls").takeIf { it.isNotBlank() },
-    )
-    val primary = candidates.firstOrNull()
-    if (!primary.isNullOrBlank()) {
-        val normalized = normalizeStreamHttps(primary)
-        val fallback = candidates.getOrNull(1)?.let(::normalizeStreamHttps).orEmpty()
-        val isReplay = status == 2 || status == 3
-        return ResolvedVideo.DirectStream(
-            url = normalized,
-            fallbackUrl = fallback,
-            referer = "https://weibo.com/",
-            title = title,
-            isLive = !isReplay && (status == 1 || normalized.contains("live")),
-        )
-    }
-    if (status == 2 || status == 3) {
+    if (status >= 2) {
         return ResolvedVideo.LiveUnavailable(
             message = "直播已结束，暂无回放",
             title = title,
@@ -175,6 +285,103 @@ internal fun parseWeiboLiveRoomJson(root: JSONObject, fallbackUrl: String = ""):
         )
     }
     return null
+}
+
+internal fun classifyProbedStreamMedia(
+    stream: ResolvedVideo.DirectStream,
+    code: Int,
+    contentType: String,
+    bodyBytes: ByteArray,
+    fullPlaylistText: String? = null,
+): ResolvedVideo.DirectStream? {
+    if (code == 403 || code == 404 || code == 410 || code >= 500) return null
+    val text = fullPlaylistText ?: bodyBytes.decodeToString()
+    val trimmed = text.trimStart()
+    val lowerCt = contentType.lowercase()
+    if (lowerCt.contains("text/html") ||
+        lowerCt.contains("application/json") ||
+        trimmed.startsWith("<!doctype", ignoreCase = true) ||
+        trimmed.startsWith("<html", ignoreCase = true) ||
+        trimmed.startsWith("{")
+    ) {
+        return null
+    }
+    if (trimmed.startsWith("#EXTM3U", ignoreCase = true) ||
+        lowerCt.contains("mpegurl") ||
+        isM3u8Stream(stream.url)
+    ) {
+        val isMaster = text.contains("#EXT-X-STREAM-INF:", ignoreCase = true)
+        val isVod = text.contains("#EXT-X-ENDLIST", ignoreCase = true) ||
+            text.contains("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true)
+        val inferredLive = when {
+            isMaster -> stream.isLive
+            isVod -> false
+            trimmed.startsWith("#EXTM3U", ignoreCase = true) -> true
+            else -> stream.isLive
+        }
+        return stream.copy(
+            isLive = inferredLive,
+            mimeTypeHint = "application/x-mpegURL",
+        )
+    }
+    if ((bodyBytes.size >= 8 &&
+            bodyBytes[4] == 'f'.code.toByte() &&
+            bodyBytes[5] == 't'.code.toByte() &&
+            bodyBytes[6] == 'y'.code.toByte() &&
+            bodyBytes[7] == 'p'.code.toByte()) ||
+        lowerCt.contains("video/mp4")
+    ) {
+        return stream.copy(isLive = false, mimeTypeHint = "video/mp4")
+    }
+    if ((bodyBytes.size >= 3 &&
+            bodyBytes[0] == 'F'.code.toByte() &&
+            bodyBytes[1] == 'L'.code.toByte() &&
+            bodyBytes[2] == 'V'.code.toByte()) ||
+        lowerCt.contains("video/x-flv")
+    ) {
+        return stream.copy(mimeTypeHint = "video/x-flv")
+    }
+    return stream
+}
+
+private suspend fun probeStreamMedia(stream: ResolvedVideo.DirectStream): ResolvedVideo.DirectStream? {
+    if (!stream.url.startsWith("http://", true) && !stream.url.startsWith("https://", true)) {
+        return stream
+    }
+    val referer = stream.referer.ifBlank { defaultRefererFor(stream.url) }
+    val headers = buildMap {
+        put("User-Agent", Api.WEB_UA)
+        if (referer.isNotBlank()) put("Referer", referer)
+    }
+    val resp = runCatching {
+        PlatformHttp.getPrefix(stream.url, headers, maxBytes = 4096)
+    }.getOrNull() ?: return stream
+
+    val contentType = resp.header("Content-Type").orEmpty()
+    val initialText = resp.bodyBytes.decodeToString()
+    val looksLikeM3u8 = initialText.trimStart().startsWith("#EXTM3U", ignoreCase = true) ||
+        contentType.contains("mpegurl", ignoreCase = true) ||
+        isM3u8Stream(stream.url)
+    var fullPlaylistText: String? = null
+    if (looksLikeM3u8 &&
+        !initialText.contains("#EXT-X-ENDLIST", ignoreCase = true) &&
+        !initialText.contains("#EXT-X-PLAYLIST-TYPE:VOD", ignoreCase = true) &&
+        resp.bodyBytes.size >= 4096
+    ) {
+        val fullResp = runCatching {
+            PlatformHttp.getPrefix(stream.url, headers, maxBytes = 512 * 1024)
+        }.getOrNull()
+        if (fullResp != null && fullResp.code in 200..299 && fullResp.bodyBytes.isNotEmpty()) {
+            fullPlaylistText = fullResp.bodyBytes.decodeToString()
+        }
+    }
+    return classifyProbedStreamMedia(
+        stream = stream,
+        code = resp.code,
+        contentType = contentType,
+        bodyBytes = resp.bodyBytes,
+        fullPlaylistText = fullPlaylistText,
+    )
 }
 
 internal fun extractSignedUrlExpireEpochSec(url: String): Long? {
@@ -262,55 +469,230 @@ internal fun pickRefreshedVideoFromStatus(
 
 private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
     val cookie = App.repo.desktopCookieOrNull() ?: App.repo.cookie()
+    val mobileCookie = App.repo.cookie()
     val payload = JSONObject()
         .put("Component_Play_Playinfo", JSONObject().put("oid", fid))
         .toString()
-    val url = "https://weibo.com/tv/api/component?page=${urlEncode("/tv/show/$fid")}"
-    val headers = buildMap {
-        put("User-Agent", Api.DESKTOP_UA)
-        put("Referer", "https://weibo.com/tv/show/$fid")
-        put("Origin", "https://weibo.com")
-        put("X-Requested-With", "XMLHttpRequest")
-        if (!cookie.isNullOrBlank()) put("Cookie", cookie)
-    }
-    val resp = runCatching { PlatformHttp.postForm(url, mapOf("data" to payload), headers) }.getOrNull() ?: return null
-    val root = runCatching { JSONObject(resp.bodyText) }.getOrNull() ?: return null
-    val info = root.optJSONObject("data")?.optJSONObject("Component_Play_Playinfo") ?: return null
-    val title = info.optString("title")
-    val urls = info.optJSONObject("urls")
-    val preferred = ArrayList<String>()
-    if (urls != null) {
-        for (k in urls.keys()) {
-            val v = urls.optString(k).trim()
-            if (v.isNotBlank()) preferred.add(if (v.startsWith("//")) "https:$v" else v)
+
+    suspend fun parseComponent(url: String, ua: String, referer: String, origin: String, ck: String?): ResolvedVideo? {
+        val headers = buildMap {
+            put("User-Agent", ua)
+            put("Referer", referer)
+            put("Origin", origin)
+            put("X-Requested-With", "XMLHttpRequest")
+            if (!ck.isNullOrBlank()) put("Cookie", ck)
+        }
+        val resp = runCatching { PlatformHttp.postForm(url, mapOf("data" to payload), headers) }.getOrNull() ?: return null
+        val root = runCatching { JSONObject(resp.bodyText) }.getOrNull() ?: return null
+        val info = root.optJSONObject("data")?.optJSONObject("Component_Play_Playinfo") ?: return null
+        val liveIdFromPlay = info.optString("live_id").takeIf { it.isNotBlank() }
+            ?: info.optJSONObject("live_info")?.optString("live_id")?.takeIf { it.isNotBlank() }
+        if (liveIdFromPlay != null) {
+            resolveWeiboLive(liveIdFromPlay)?.takeIf { it is ResolvedVideo.DirectStream }?.let { return it }
+        }
+        val title = info.optString("title")
+        val urls = info.optJSONObject("urls")
+        val rawUrls = ArrayList<String>()
+        if (urls != null) {
+            for (k in urls.keys()) {
+                rawUrls.add(urls.optString(k))
+            }
+        }
+        val preferred = collectUniqueHttpUrls(
+            *rawUrls.toTypedArray(),
+            info.optString("replay_origin_url"),
+            info.optString("replay_hd"),
+            info.optString("replay_ld"),
+            *playbackListUrls(info.optJSONArray("playback_list")).toTypedArray(),
+            info.optString("stream_url_hd"),
+            info.optString("stream_url"),
+        )
+        val best = preferred.firstOrNull() ?: return null
+        val fallback = preferred.getOrNull(1).orEmpty()
+        val liveStatus = info.optInt("live_status", -1)
+        val isLivePlay = (info.optInt("is_live", 0) == 1 ||
+            info.optBoolean("is_live", false) ||
+            info.optString("object_type").equals("live", ignoreCase = true)) &&
+            liveStatus != 3 &&
+            info.optString("replay_hd").isBlank() &&
+            info.optString("replay_origin_url").isBlank()
+        val raw = ResolvedVideo.DirectStream(
+            url = best,
+            fallbackUrl = fallback,
+            referer = "https://weibo.com/",
+            title = title,
+            isLive = isLivePlay,
+        )
+        return probeStreamMedia(raw) ?: fallback.takeIf { it.isNotBlank() }?.let {
+            probeStreamMedia(raw.copy(url = it, fallbackUrl = ""))
         }
     }
-    val single = info.optString("stream_url_hd").ifBlank { info.optString("stream_url") }.trim()
-    if (single.isNotBlank()) preferred.add(if (single.startsWith("//")) "https:$single" else single)
-    val best = preferred.firstOrNull { it.startsWith("http", true) } ?: return null
-    val fallback = preferred.drop(1).firstOrNull { it.startsWith("http", true) }.orEmpty()
-    return ResolvedVideo.DirectStream(
-        url = best,
-        fallbackUrl = fallback,
-        referer = "https://weibo.com/",
-        title = title,
-        isLive = false,
-    )
+
+    parseComponent(
+        url = "https://weibo.com/tv/api/component?page=${urlEncode("/tv/show/$fid")}",
+        ua = Api.DESKTOP_UA,
+        referer = "https://weibo.com/tv/show/$fid",
+        origin = "https://weibo.com",
+        ck = cookie,
+    )?.let { return it }
+
+    parseComponent(
+        url = "https://h5.video.weibo.com/api/component?page=${urlEncode("/show/$fid")}",
+        ua = Api.WEB_UA,
+        referer = "https://h5.video.weibo.com/show/$fid",
+        origin = "https://h5.video.weibo.com",
+        ck = mobileCookie,
+    )?.let { return it }
+
+    val objResp = runCatching {
+        val objHeaders = buildMap {
+            put("User-Agent", Api.WEB_UA)
+            put("Referer", "https://m.weibo.cn/")
+            if (!mobileCookie.isNullOrBlank()) put("Cookie", mobileCookie)
+        }
+        PlatformHttp.get("https://m.weibo.cn/s/video/object?object_id=${urlEncode(fid)}", objHeaders)
+    }.getOrNull()
+    val objRoot = objResp?.let { runCatching { JSONObject(it.bodyText) }.getOrNull() }
+    val obj = objRoot?.optJSONObject("data")?.optJSONObject("object")
+    if (obj != null) {
+        val objLiveId = obj.optString("live_id").takeIf { it.isNotBlank() }
+        if (objLiveId != null) {
+            resolveWeiboLive(objLiveId)?.takeIf { it is ResolvedVideo.DirectStream }?.let { return it }
+        }
+        val stream = obj.optJSONObject("stream")
+        val candidates = collectUniqueHttpUrls(
+            stream?.optString("hd_url"),
+            stream?.optString("url"),
+            stream?.optString("ld_url"),
+        )
+        val best = candidates.firstOrNull()
+        if (best != null) {
+            val isLiveObj = obj.optString("object_type").equals("live", ignoreCase = true) ||
+                stream?.optInt("live_status", -1) == 1
+            val raw = ResolvedVideo.DirectStream(
+                url = best,
+                fallbackUrl = candidates.getOrNull(1).orEmpty(),
+                referer = "https://m.weibo.cn/",
+                title = obj.optString("summary"),
+                isLive = isLiveObj,
+            )
+            return probeStreamMedia(raw) ?: raw
+        }
+    }
+    return null
 }
 
 private suspend fun resolveWeiboLive(rawUrl: String): ResolvedVideo? {
     val liveId = extractWeiboLiveId(rawUrl) ?: return null
-    val cookie = App.repo.desktopCookieOrNull() ?: App.repo.cookie()
-    val apiUrl = "https://weibo.com/l/pc/live/detail?live_id=${urlEncode(liveId)}"
-    val headers = buildMap {
-        put("User-Agent", Api.DESKTOP_UA)
-        put("Referer", "https://weibo.com/")
-        put("X-Requested-With", "XMLHttpRequest")
-        if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+    val encodedId = urlEncode(liveId)
+    val desktopCookie = App.repo.desktopCookieOrNull() ?: App.repo.cookie()
+    val mobileCookie = App.repo.cookie()
+    var unavailableFallback: ResolvedVideo.LiveUnavailable? = null
+
+    suspend fun verifyCandidateStream(stream: ResolvedVideo.DirectStream): ResolvedVideo.DirectStream? {
+        probeStreamMedia(stream)?.let { return it }
+        if (stream.fallbackUrl.isNotBlank() && stream.fallbackUrl != stream.url) {
+            val fallbackLooksReplay = !stream.isLive ||
+                stream.fallbackUrl.contains("replay", ignoreCase = true) ||
+                stream.fallbackUrl.endsWith(".mp4", ignoreCase = true)
+            probeStreamMedia(
+                stream.copy(
+                    url = stream.fallbackUrl,
+                    fallbackUrl = "",
+                    isLive = if (fallbackLooksReplay) false else stream.isLive,
+                ),
+            )?.let { return it }
+        }
+        return null
     }
-    val resp = runCatching { PlatformHttp.get(apiUrl, headers) }.getOrNull() ?: return null
-    val root = runCatching { JSONObject(resp.bodyText) }.getOrNull() ?: return null
-    return parseWeiboLiveRoomJson(root, rawUrl)
+
+    val roomEndpoints = listOf(
+        Triple(
+            "https://weibo.com/l/!/2/wblive/room/show_pc_live.json?live_id=$encodedId",
+            Api.DESKTOP_UA,
+            "https://weibo.com/l/wblive/p/show/$encodedId" to desktopCookie,
+        ),
+        Triple(
+            "https://weibo.com/l/pc/anchor/live?live_id=$encodedId",
+            Api.WEB_UA,
+            "https://weibo.com/l/wblive/m/show/$encodedId" to (mobileCookie ?: desktopCookie),
+        ),
+    )
+
+    for ((endpoint, ua, refAndCookie) in roomEndpoints) {
+        val (referer, ck) = refAndCookie
+        val headers = buildMap {
+            put("User-Agent", ua)
+            put("Referer", referer)
+            put("X-Requested-With", "XMLHttpRequest")
+            if (!ck.isNullOrBlank()) put("Cookie", ck)
+        }
+        val resp = runCatching { PlatformHttp.get(endpoint, headers) }.getOrNull() ?: continue
+        val root = runCatching { JSONObject(resp.bodyText) }.getOrNull() ?: continue
+        when (val parsed = parseWeiboLiveRoomJson(root, rawUrl)) {
+            is ResolvedVideo.DirectStream -> verifyCandidateStream(parsed)?.let { return it }
+            is ResolvedVideo.LiveUnavailable -> if (unavailableFallback == null) unavailableFallback = parsed
+            else -> Unit
+        }
+    }
+
+    // 兜底调 room/play（即便 show_pc_live 报错，公开回放往往仍能 302 跳转到 live.video.weibocdn.com 直链）。
+    val playHeaders = buildMap {
+        put("User-Agent", Api.WEB_UA)
+        put("Referer", "https://weibo.com/")
+        if (!mobileCookie.isNullOrBlank()) put("Cookie", mobileCookie)
+    }
+    val playResp = runCatching {
+        PlatformHttp.get(
+            "https://wblive-out.api.weibo.com/2/wblive/room/play?id=$encodedId",
+            headers = playHeaders,
+            followRedirects = false,
+        )
+    }.getOrNull()
+    if (playResp != null) {
+        val loc = normalizeStreamHttps(playResp.location.orEmpty())
+        if (loc.startsWith("http://", true) || loc.startsWith("https://", true)) {
+            val candidate = ResolvedVideo.DirectStream(
+                url = loc,
+                referer = "https://weibo.com/",
+                isLive = false,
+            )
+            probeStreamMedia(candidate)?.let { return it }
+        }
+        if (playResp.isSuccessful && playResp.bodyText.trimStart().startsWith("{")) {
+            val root = runCatching { JSONObject(playResp.bodyText) }.getOrNull()
+            val media = root?.optJSONObject("media_info") ?: root
+            if (media != null) {
+                val replays = collectUniqueHttpUrls(
+                    media.optString("replay_origin_url"),
+                    media.optString("replay_hd"),
+                    media.optString("replay_ld"),
+                )
+                val lives = collectUniqueHttpUrls(
+                    media.optString("live_hd"),
+                    media.optString("live_ld"),
+                    media.optString("stream_url_hd"),
+                    media.optString("stream_url"),
+                )
+                val isReplay = replays.isNotEmpty() ||
+                    media.optInt("live_status", -1) == 3 ||
+                    media.optInt("real_status", -1) == 3
+                val primaryList = if (replays.isNotEmpty()) replays else lives
+                val first = primaryList.firstOrNull()
+                if (first != null) {
+                    val candidate = ResolvedVideo.DirectStream(
+                        url = first,
+                        fallbackUrl = primaryList.getOrNull(1).orEmpty(),
+                        referer = "https://weibo.com/",
+                        isLive = !isReplay,
+                    )
+                    verifyCandidateStream(candidate)?.let { return it }
+                }
+            }
+        }
+    }
+
+    return unavailableFallback
 }
 
 private suspend fun resolveBilibiliVideo(bvid: String): ResolvedVideo? {
@@ -350,17 +732,23 @@ suspend fun refreshPlayableVideo(
     statusId: String = "",
     isLive: Boolean = false,
 ): ResolvedVideo? = withContext(ioDispatcher) {
-    if (isLive || isWeiboLiveLink(url)) {
-        resolveWeiboLive(url)?.let { return@withContext it }
+    if (isLive || (!isDirectVideoStream(url) && !isM3u8Stream(url) && isWeiboLiveLink(url))) {
+        resolveWeiboLive(url)?.takeIf { it is ResolvedVideo.DirectStream }?.let { return@withContext it }
     }
     val effectiveFid = fid.ifBlank { extractWeiboVideoFid(url).orEmpty() }
     if (effectiveFid.isNotBlank()) {
         resolveWeiboFid(effectiveFid)?.let { return@withContext it }
     }
     if (statusId.isNotBlank()) {
-        val status = runCatching { App.repo.detail(statusId) }.getOrNull()
+        val status = runCatching { App.repo.detail(statusId, force = true) }.getOrNull()
         if (status != null) {
-            pickRefreshedVideoFromStatus(status)?.let { return@withContext it }
+            pickRefreshedVideoFromStatus(status)?.let { refreshed ->
+                return@withContext probeStreamMedia(refreshed) ?: refreshed
+            }
+            val statusFid = status.video?.fid.orEmpty()
+            if (statusFid.isNotBlank() && statusFid != effectiveFid) {
+                resolveWeiboFid(statusFid)?.let { return@withContext it }
+            }
         }
     }
     null
@@ -374,39 +762,63 @@ suspend fun resolvePlayableVideo(
 ): ResolvedVideo = withContext(ioDispatcher) {
     val unwrapped = unwrapWeiboLink(rawUrl)
     val target = resolveWeiboLink(unwrapped) ?: unwrapped
-    if (isLive || isWeiboLiveLink(target)) {
-        resolveWeiboLive(target)?.let { return@withContext it }
-    }
-    if (isDirectVideoStream(target)) {
-        if (shouldRefreshDirectStreamBeforePlay(target, fid, statusId, isLive)) {
-            refreshPlayableVideo(target, fid, statusId, isLive)?.let { return@withContext it }
+    val normalizedTarget = normalizeStreamHttps(target).ifBlank { target }
+    val liveId = extractWeiboLiveId(rawUrl) ?: extractWeiboLiveId(normalizedTarget)
+    var liveUnavailable: ResolvedVideo.LiveUnavailable? = null
+    if (isLive || (!isDirectVideoStream(normalizedTarget) && !isM3u8Stream(normalizedTarget) && (liveId != null || isWeiboLiveLink(normalizedTarget)))) {
+        when (val liveRes = resolveWeiboLive(normalizedTarget.takeIf { extractWeiboLiveId(it) != null } ?: liveId ?: normalizedTarget)) {
+            is ResolvedVideo.DirectStream -> return@withContext liveRes
+            is ResolvedVideo.LiveUnavailable -> liveUnavailable = liveRes
+            else -> Unit
         }
-        return@withContext ResolvedVideo.DirectStream(
-            url = target,
-            referer = defaultRefererFor(target),
+    }
+    if (isDirectVideoStream(normalizedTarget) || isM3u8Stream(normalizedTarget)) {
+        if (shouldRefreshDirectStreamBeforePlay(normalizedTarget, fid, statusId, isLive)) {
+            refreshPlayableVideo(normalizedTarget, fid, statusId, isLive)?.let { return@withContext it }
+        }
+        val base = ResolvedVideo.DirectStream(
+            url = normalizedTarget,
+            referer = defaultRefererFor(normalizedTarget),
             isLive = isLive,
         )
+        if (isLive || isM3u8Stream(normalizedTarget) || normalizedTarget.contains("live.video.weibocdn.com", ignoreCase = true)) {
+            probeStreamMedia(base)?.let { return@withContext it }
+        } else {
+            return@withContext base
+        }
     }
-    val effectiveFid = fid.ifBlank { extractWeiboVideoFid(target).orEmpty() }
+    val effectiveFid = fid.ifBlank { extractWeiboVideoFid(normalizedTarget).orEmpty() }
     if (effectiveFid.isNotBlank()) {
         resolveWeiboFid(effectiveFid)?.let { return@withContext it }
     }
-    extractBilibiliBvid(target)?.let { bvid ->
+    extractBilibiliBvid(normalizedTarget)?.let { bvid ->
         resolveBilibiliVideo(bvid)?.let { return@withContext it }
     }
     if (statusId.isNotBlank()) {
-        val status = runCatching { App.repo.detail(statusId) }.getOrNull()
+        val status = runCatching { App.repo.detail(statusId, force = true) }.getOrNull()
         if (status != null) {
-            pickRefreshedVideoFromStatus(status)?.let { return@withContext it }
+            pickRefreshedVideoFromStatus(status)?.let { picked ->
+                probeStreamMedia(picked)?.let { return@withContext it }
+            }
+            val refreshedFid = status.video?.fid.orEmpty()
+            if (refreshedFid.isNotBlank() && refreshedFid != effectiveFid) {
+                resolveWeiboFid(refreshedFid)?.let { return@withContext it }
+            }
+            val refreshedUrl = status.video?.url.orEmpty()
+            if (refreshedUrl.isNotBlank() && refreshedUrl != normalizedTarget && isWeiboLiveLink(refreshedUrl)) {
+                resolveWeiboLive(refreshedUrl)?.takeIf { it is ResolvedVideo.DirectStream }?.let { return@withContext it }
+            }
         }
     }
-    val finalUrl = runCatching { Api.resolveRedirect(target, App.repo.cookie()) }.getOrDefault(target)
-    if (isDirectVideoStream(finalUrl)) {
-        return@withContext ResolvedVideo.DirectStream(
-            url = finalUrl,
+    if (liveUnavailable != null) return@withContext liveUnavailable
+    val finalUrl = runCatching { Api.resolveRedirect(normalizedTarget, App.repo.cookie()) }.getOrDefault(normalizedTarget)
+    if (isDirectVideoStream(finalUrl) || isM3u8Stream(finalUrl)) {
+        val base = ResolvedVideo.DirectStream(
+            url = normalizeStreamHttps(finalUrl).ifBlank { finalUrl },
             referer = defaultRefererFor(finalUrl),
             isLive = isLive,
         )
+        probeStreamMedia(base)?.let { return@withContext it }
     }
     extractWeiboVideoFid(finalUrl)?.let { resolvedFid ->
         resolveWeiboFid(resolvedFid)?.let { return@withContext it }
@@ -420,11 +832,12 @@ suspend fun resolvePlayableVideo(
     }.getOrNull()
     if (!html.isNullOrBlank()) {
         extractHtmlVideoUrl(html, finalUrl)?.let { extracted ->
-            return@withContext ResolvedVideo.DirectStream(
+            val base = ResolvedVideo.DirectStream(
                 url = extracted,
                 referer = defaultRefererFor(extracted).ifBlank { finalUrl },
                 isLive = isLive,
             )
+            probeStreamMedia(base)?.let { return@withContext it }
         }
     }
     ResolvedVideo.WebPage(url = finalUrl)

@@ -16,3 +16,4 @@
 
 # Media3 播放器的可选组件按需反射加载
 -dontwarn androidx.media3.**
+-keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { <init>(...); }

@@ -382,6 +382,7 @@ actual class PlatformVideoPlayer actual constructor() {
         looping: Boolean,
         muted: Boolean,
         autoPlay: Boolean,
+        mimeTypeHint: String,
     ) {
         val nsUrl = NSURL.URLWithString(url) ?: run {
             _errorMessage = "无效视频地址"

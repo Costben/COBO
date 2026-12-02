@@ -569,6 +569,73 @@ internal fun isLivePageInfo(page: JSONObject): Boolean {
     return urlCandidates.any { it.isNotBlank() && com.cobo.app.ui.isWeiboLiveLink(it) }
 }
 
+private fun isRoomPlayWrapperUrl(url: String): Boolean =
+    url.contains("wblive-out.api.weibo.com/2/wblive/room/play", ignoreCase = true)
+
+private fun normalizeLiveCandidateUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank() || isRoomPlayWrapperUrl(trimmed)) return ""
+    val absolute = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+    if (!absolute.startsWith("http://", ignoreCase = true) && !absolute.startsWith("https://", ignoreCase = true)) {
+        return ""
+    }
+    return if (absolute.startsWith("http://", ignoreCase = true) &&
+        (absolute.contains("weibocdn.com", ignoreCase = true) ||
+            absolute.contains("weibo.com", ignoreCase = true) ||
+            absolute.contains("sinaimg.cn", ignoreCase = true) ||
+            absolute.contains("alicdn.com", ignoreCase = true))
+    ) {
+        "https://" + absolute.substring("http://".length)
+    } else {
+        absolute
+    }
+}
+
+private fun firstNonBlankLiveUrl(vararg candidates: String): String {
+    for (candidate in candidates) {
+        val normalized = normalizeLiveCandidateUrl(candidate)
+        if (normalized.isNotBlank()) return normalized
+    }
+    return ""
+}
+
+private fun extractLiveReplayUrl(page: JSONObject, media: JSONObject?): String {
+    val streamInfo = media?.optJSONObject("stream_info") ?: page.optJSONObject("stream_info")
+    val streamReplayObj = streamInfo?.optJSONObject("replay_url")
+    val mediaReplayObj = media?.optJSONObject("replay_url")
+    val mediaReplayInfo = media?.optJSONObject("replay_info") ?: page.optJSONObject("replay_info")
+    return firstNonBlankLiveUrl(
+        media?.str("replay_origin_url").orEmpty(),
+        page.str("replay_origin_url"),
+        streamReplayObj?.str("origin").orEmpty(),
+        streamReplayObj?.str("hd").orEmpty(),
+        streamReplayObj?.str("ld").orEmpty(),
+        streamReplayObj?.str("hls").orEmpty(),
+        streamReplayObj?.str("url").orEmpty(),
+        if (streamReplayObj == null) streamInfo?.str("replay_url").orEmpty() else "",
+        streamInfo?.str("replay_origin_url").orEmpty(),
+        streamInfo?.str("replay_hd").orEmpty(),
+        streamInfo?.str("replay_ld").orEmpty(),
+        mediaReplayObj?.str("origin").orEmpty(),
+        mediaReplayObj?.str("hd").orEmpty(),
+        mediaReplayObj?.str("ld").orEmpty(),
+        mediaReplayObj?.str("hls").orEmpty(),
+        mediaReplayObj?.str("url").orEmpty(),
+        if (mediaReplayObj == null) media?.str("replay_url").orEmpty() else "",
+        media?.str("replay_hd").orEmpty(),
+        page.str("replay_hd"),
+        media?.str("replay_ld").orEmpty(),
+        page.str("replay_ld"),
+        mediaReplayInfo?.str("replay_origin_url").orEmpty(),
+        mediaReplayInfo?.str("replay_hd").orEmpty(),
+        mediaReplayInfo?.str("replay_ld").orEmpty(),
+        mediaReplayInfo?.str("url").orEmpty(),
+        mediaReplayInfo?.str("hls").orEmpty(),
+        firstPlaybackUrl(media?.optJSONArray("playback_list")),
+        firstPlaybackUrl(streamInfo?.optJSONArray("playback_list")),
+    )
+}
+
 internal fun extractVideoInfo(page: JSONObject, fallbackPics: List<Pic> = emptyList()): VideoInfo? {
     val media = page.optJSONObject("media_info")
     val urlsObj = page.optJSONObject("urls")
@@ -594,14 +661,13 @@ internal fun extractVideoInfo(page: JSONObject, fallbackPics: List<Pic> = emptyL
     } else {
         null
     }
-    val liveIsReplay = livePage && liveStatus == 3
+    val explicitReplayUrl = if (livePage) extractLiveReplayUrl(page, media) else ""
+    val liveIsReplay = livePage && (liveStatus == 3 || explicitReplayUrl.isNotBlank())
     val directUrl = if (livePage) {
         if (liveIsReplay) {
-            media?.str("replay_hd").orEmpty()
-                .ifBlank { media?.str("replay_ld").orEmpty() }
-                .ifBlank { firstPlaybackUrl(media?.optJSONArray("playback_list")) }
-                .ifBlank { media?.str("stream_url_hd").orEmpty() }
-                .ifBlank { media?.str("stream_url").orEmpty() }
+            explicitReplayUrl
+                .ifBlank { normalizeLiveCandidateUrl(media?.str("stream_url_hd").orEmpty()) }
+                .ifBlank { normalizeLiveCandidateUrl(media?.str("stream_url").orEmpty()) }
         } else {
             ""
         }

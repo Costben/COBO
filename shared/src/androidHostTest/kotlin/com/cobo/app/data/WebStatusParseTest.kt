@@ -467,5 +467,33 @@ class WebStatusParseTest {
         assertNotNull(parsedReplay.video)
         assertFalse(parsedReplay.video!!.isLive)
         assertEquals("https://live.video.weibocdn.com/replay_index.m3u8", parsedReplay.video!!.url)
+
+        val staleLiveStatus = JSONObject(
+            """
+            {
+              "id": "5370000000000012",
+              "mid": "5370000000000012",
+              "text": "直播状态滞后但有回放",
+              "page_info": {
+                "type": "live",
+                "object_type": "live",
+                "page_title": "回放标题",
+                "media_info": {
+                  "live_id": "$liveId",
+                  "live_status": 2,
+                  "stream_info": {
+                    "replay_url": {
+                      "hd": "http://live.video.weibocdn.com/stale_replay.mp4"
+                    }
+                  }
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsedStaleReplay = Status.from(staleLiveStatus)!!
+        assertNotNull(parsedStaleReplay.video)
+        assertFalse(parsedStaleReplay.video!!.isLive)
+        assertEquals("https://live.video.weibocdn.com/stale_replay.mp4", parsedStaleReplay.video!!.url)
     }
 }

@@ -86,6 +86,45 @@ actual object PlatformHttp {
         execute(targetClient, request)
     }
 
+    actual suspend fun getPrefix(
+        url: String,
+        headers: Map<String, String>,
+        maxBytes: Int,
+    ): PlatformHttpResponse = withContext(ioDispatcher) {
+        val cap = maxBytes.coerceAtLeast(1)
+        val mergedHeaders = LinkedHashMap<String, String>(headers.size + 1).apply {
+            putAll(headers)
+            if (keys.none { it.equals("Range", ignoreCase = true) }) {
+                put("Range", "bytes=0-${cap - 1}")
+            }
+        }
+        val request = Request.Builder().url(url).applyHeaders(mergedHeaders).get().build()
+        sharedOkHttpClient.newCall(request).execute().use { resp ->
+            val buf = ByteArray(cap)
+            var total = 0
+            resp.body?.byteStream()?.use { stream ->
+                while (total < cap) {
+                    val read = stream.read(buf, total, cap - total)
+                    if (read <= 0) break
+                    total += read
+                }
+            }
+            val rawBytes = if (total == buf.size) buf else buf.copyOf(total)
+            val headersMap = LinkedHashMap<String, List<String>>()
+            for (name in resp.headers.names()) {
+                headersMap[name] = resp.headers.values(name)
+            }
+            PlatformHttpResponse(
+                code = resp.code,
+                bodyText = rawBytes.decodeToString(),
+                bodyBytes = rawBytes,
+                headers = headersMap,
+                setCookies = resp.headers.values("Set-Cookie"),
+                location = resp.header("Location"),
+            )
+        }
+    }
+
     actual suspend fun postForm(
         url: String,
         form: Map<String, String>,

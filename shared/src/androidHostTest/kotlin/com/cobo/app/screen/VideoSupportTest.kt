@@ -192,6 +192,89 @@ class VideoSupportTest {
         )
         val missing = parseWeiboLiveRoomJson(notExistsJson, id) as ResolvedVideo.LiveUnavailable
         assertEquals("该直播已结束或直播间已关闭", missing.message)
+
+        // 用户不存在或其他非房间不存在错误应返回 null，以便继续尝试 room/play 等兜底接口
+        val apiErrorJson = JSONObject("""{"code":999999,"msg":"User does not exists!","error_code":20003,"data":[]}""")
+        assertNull(parseWeiboLiveRoomJson(apiErrorJson, id))
+
+        // 状态仍为 1 或 2 但实际已有回放地址时，应优先识别为回放（isLive = false）
+        val staleLiveWithReplay = JSONObject(
+            """
+            {
+              "code": 100000,
+              "data": {
+                "status": 1,
+                "title": "回放已生成但状态未更新",
+                "stream_info": {
+                  "pull": {"live_origin_hls_url": "http://al.pull.live.weibo.com/live/stale.m3u8"},
+                  "replay_url": {"hd": "http://live.video.weibocdn.com/replay_ready.mp4"}
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsedStale = parseWeiboLiveRoomJson(staleLiveWithReplay, id) as ResolvedVideo.DirectStream
+        assertFalse(parsedStale.isLive)
+        assertEquals("https://live.video.weibocdn.com/replay_ready.mp4", parsedStale.url)
+
+        val endedWithBoth = JSONObject(
+            """
+            {
+              "code": 100000,
+              "data": {
+                "status": 2,
+                "replay_hd": "http://live.video.weibocdn.com/replay_hd.m3u8",
+                "stream_info": {
+                  "pull": {"live_origin_hls_url": "http://al.pull.live.weibo.com/live/dead.m3u8"}
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsedEndedBoth = parseWeiboLiveRoomJson(endedWithBoth, id) as ResolvedVideo.DirectStream
+        assertFalse(parsedEndedBoth.isLive)
+        assertEquals("https://live.video.weibocdn.com/replay_hd.m3u8", parsedEndedBoth.url)
+    }
+
+    @Test
+    fun classifiesProbedStreamsByMagicBytesAndHlsEndlist() {
+        val base = ResolvedVideo.DirectStream(
+            url = "https://live.video.weibocdn.com/001DEXcplx08ejI3Oi48010f1200f6iU0E01a",
+            isLive = true,
+        )
+        assertNull(classifyProbedStreamMedia(base, code = 403, contentType = "", bodyBytes = ByteArray(0)))
+        assertNull(classifyProbedStreamMedia(base, code = 404, contentType = "", bodyBytes = ByteArray(0)))
+        assertNull(
+            classifyProbedStreamMedia(
+                base,
+                code = 200,
+                contentType = "text/html; charset=utf-8",
+                bodyBytes = "<html>error</html>".encodeToByteArray(),
+            ),
+        )
+        assertNull(
+            classifyProbedStreamMedia(
+                base,
+                code = 200,
+                contentType = "application/json",
+                bodyBytes = """{"error":"expired"}""".encodeToByteArray(),
+            ),
+        )
+
+        val mp4Header = byteArrayOf(0, 0, 0, 20, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte())
+        val mp4Result = classifyProbedStreamMedia(base, code = 206, contentType = "application/octet-stream", bodyBytes = mp4Header)!!
+        assertFalse(mp4Result.isLive)
+        assertEquals("video/mp4", mp4Result.mimeTypeHint)
+
+        val vodM3u8 = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10.0,\nseg0.ts\n#EXT-X-ENDLIST\n".encodeToByteArray()
+        val vodHlsResult = classifyProbedStreamMedia(base, code = 200, contentType = "application/vnd.apple.mpegurl", bodyBytes = vodM3u8)!!
+        assertFalse(vodHlsResult.isLive)
+        assertEquals("application/x-mpegURL", vodHlsResult.mimeTypeHint)
+
+        val liveM3u8 = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:101\n#EXTINF:4.0,\nseg101.ts\n".encodeToByteArray()
+        val liveHlsResult = classifyProbedStreamMedia(base.copy(isLive = false), code = 200, contentType = "application/x-mpegURL", bodyBytes = liveM3u8)!!
+        assertTrue(liveHlsResult.isLive)
+        assertEquals("application/x-mpegURL", liveHlsResult.mimeTypeHint)
     }
 
     @Test

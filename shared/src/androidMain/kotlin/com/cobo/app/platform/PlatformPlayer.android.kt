@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -175,6 +176,7 @@ actual class PlatformVideoPlayer actual constructor() {
         looping: Boolean,
         muted: Boolean,
         autoPlay: Boolean,
+        mimeTypeHint: String,
     ) {
         if (released) return
         _errorMessage = null
@@ -187,7 +189,18 @@ actual class PlatformVideoPlayer actual constructor() {
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
         val dsFactory = DefaultDataSource.Factory(AndroidPlatformHolder.requireContext(), httpFactory)
-        val mediaSource = DefaultMediaSourceFactory(dsFactory).createMediaSource(MediaItem.fromUri(url))
+        val effectiveMime = mimeTypeHint.ifBlank {
+            if (com.cobo.app.screen.isM3u8Stream(url)) MimeTypes.APPLICATION_M3U8 else ""
+        }
+        val mediaItem = MediaItem.Builder()
+            .setUri(url)
+            .apply {
+                if (effectiveMime.isNotBlank()) {
+                    setMimeType(effectiveMime)
+                }
+            }
+            .build()
+        val mediaSource = DefaultMediaSourceFactory(dsFactory).createMediaSource(mediaItem)
         exoPlayer.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         exoPlayer.volume = if (muted) 0f else 1f
         exoPlayer.setMediaSource(mediaSource)

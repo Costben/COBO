@@ -2345,7 +2345,9 @@ fun VideoScreen(
     val scope = rememberCoroutineScope()
     val floatingController = LocalFloatingVideoController.current
     val density = LocalDensity.current.density
-    val liveRequested = remember(url, isLive) { isLive || isWeiboLiveLink(url) }
+    val liveRequested = remember(url, isLive) {
+        isLive || (!isDirectVideoStream(url) && !isM3u8Stream(url) && isWeiboLiveLink(url))
+    }
     val browserFallbackUrl = remember(url) {
         val unwrapped = unwrapWeiboLink(url)
         resolveWeiboLink(unwrapped) ?: unwrapped
@@ -2364,6 +2366,8 @@ fun VideoScreen(
                 )
                 !liveRequested &&
                     isDirectVideoStream(url) &&
+                    !isM3u8Stream(url) &&
+                    !url.contains("live.video.weibocdn.com", ignoreCase = true) &&
                     !shouldRefreshDirectStreamBeforePlay(url, fid, statusId, false) -> {
                     ResolvedVideo.DirectStream(url, referer = defaultRefererFor(url), isLive = false)
                 }
@@ -2524,6 +2528,7 @@ fun VideoScreen(
                         looping = false,
                         muted = false,
                         autoPlay = true,
+                        mimeTypeHint = currentStream.mimeTypeHint,
                     )
                 }
             }
@@ -2915,7 +2920,12 @@ fun VideoScreen(
                                         put("User-Agent", Api.WEB_UA)
                                         if (currentStream.referer.isNotBlank()) put("Referer", currentStream.referer)
                                     }
-                                    player.setMedia(currentStream.url, headers, autoPlay = true)
+                                    player.setMedia(
+                                        url = currentStream.url,
+                                        headers = headers,
+                                        autoPlay = true,
+                                        mimeTypeHint = currentStream.mimeTypeHint,
+                                    )
                                 },
                             )
                             TextButton(
