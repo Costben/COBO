@@ -867,7 +867,7 @@ fun DetailScreen(
                     onDeleted = { nav.pop() },
                     onUser = { if (it.id.isNotBlank()) nav.push(Route.Profile(it.id)) },
                     onImage = { pics, i -> nav.push(Route.Images(pics, i)) },
-                    onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                    onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                     onLike = {
                         val s = status ?: return@StatusCard
                         scope.launch {

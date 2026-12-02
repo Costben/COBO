@@ -40,6 +40,21 @@ import platform.Foundation.NSNull
 import platform.Foundation.NSOperationQueue
 import platform.Foundation.NSURL
 import platform.Foundation.NSValue
+import platform.MediaPlayer.MPChangePlaybackPositionCommandEvent
+import platform.MediaPlayer.MPMediaItemPropertyArtist
+import platform.MediaPlayer.MPMediaItemPropertyPlaybackDuration
+import platform.MediaPlayer.MPMediaItemPropertyTitle
+import platform.MediaPlayer.MPNowPlayingInfoCenter
+import platform.MediaPlayer.MPNowPlayingInfoPropertyElapsedPlaybackTime
+import platform.MediaPlayer.MPNowPlayingInfoPropertyIsLiveStream
+import platform.MediaPlayer.MPNowPlayingInfoPropertyPlaybackRate
+import platform.MediaPlayer.MPNowPlayingPlaybackStatePaused
+import platform.MediaPlayer.MPNowPlayingPlaybackStatePlaying
+import platform.MediaPlayer.MPNowPlayingPlaybackStateUnknown
+import platform.MediaPlayer.MPRemoteCommand
+import platform.MediaPlayer.MPRemoteCommandCenter
+import platform.MediaPlayer.MPRemoteCommandHandlerStatusCommandFailed
+import platform.MediaPlayer.MPRemoteCommandHandlerStatusSuccess
 import platform.QuartzCore.CATransaction
 import platform.UIKit.UIColor
 import platform.UIKit.UIImage
@@ -173,6 +188,14 @@ actual class PlatformVideoPlayer actual constructor() {
     private var systemMediaEnabled: Boolean = false
     private var mediaIsLive: Boolean = false
 
+    private var nowPlayingTitle: String = ""
+    private var nowPlayingArtist: String = ""
+    private var nowPlayingArtworkUrl: String = ""
+    private var lastNowPlayingDurationMs: Long = -1L
+    private var lastNowPlayingPlaying: Boolean = false
+    private var remoteCommandsConfigured: Boolean = false
+    private var remoteCommandRegistrations: MutableList<Pair<MPRemoteCommand, Any>> = mutableListOf()
+
     private var pipController: AVPictureInPictureController? = null
     private var pipDelegate: IosPipDelegate? = null
     private var pipStateListener: ((Boolean) -> Unit)? = null
@@ -263,18 +286,131 @@ actual class PlatformVideoPlayer actual constructor() {
         title: String,
         isLive: Boolean,
         enabled: Boolean,
+        artist: String,
+        artworkUrl: String,
     ) {
         mediaIsLive = isLive
         systemMediaEnabled = enabled
+        nowPlayingTitle = title
+        nowPlayingArtist = artist
+        nowPlayingArtworkUrl = artworkUrl
         dispatch_async(dispatch_get_main_queue()) {
             if (released) return@dispatch_async
             if (enabled) {
                 ensureAudioSession()
                 ensurePipControllerOnMain()
+                ensureRemoteCommands()
+                updateNowPlaying()
             } else {
                 pipController?.canStartPictureInPictureAutomaticallyFromInline = false
+                clearNowPlaying()
             }
         }
+    }
+
+    /** 把当前播放状态写进系统「正在播放」，锁屏、控制中心与灵动岛都读取这份数据。 */
+    private fun updateNowPlaying() {
+        if (!systemMediaEnabled || released) return
+        val info = mutableMapOf<Any?, Any?>(
+            MPMediaItemPropertyTitle to nowPlayingTitle.ifBlank { "微博视频" },
+            MPNowPlayingInfoPropertyPlaybackRate to if (_isPlaying) desiredSpeed.toDouble() else 0.0,
+        )
+        if (nowPlayingArtist.isNotBlank()) {
+            info[MPMediaItemPropertyArtist] = nowPlayingArtist
+        }
+        if (_durationMs > 0L) {
+            info[MPMediaItemPropertyPlaybackDuration] = _durationMs / 1000.0
+        }
+        if (mediaIsLive) {
+            info[MPNowPlayingInfoPropertyIsLiveStream] = true
+        } else {
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = _currentPositionMs / 1000.0
+        }
+        val center = MPNowPlayingInfoCenter.defaultCenter()
+        center.nowPlayingInfo = info
+        center.playbackState =
+            if (_isPlaying) MPNowPlayingPlaybackStatePlaying else MPNowPlayingPlaybackStatePaused
+        lastNowPlayingPlaying = _isPlaying
+        lastNowPlayingDurationMs = _durationMs
+    }
+
+    private fun clearNowPlaying() {
+        lastNowPlayingPlaying = false
+        lastNowPlayingDurationMs = -1L
+        val center = MPNowPlayingInfoCenter.defaultCenter()
+        center.nowPlayingInfo = null
+        center.playbackState = MPNowPlayingPlaybackStateUnknown
+    }
+
+    private fun ensureRemoteCommands() {
+        if (remoteCommandsConfigured) return
+        remoteCommandsConfigured = true
+        val center = MPRemoteCommandCenter.sharedCommandCenter()
+        val weakSelf = WeakReference(this)
+        center.playCommand.addTargetWithHandler { _ ->
+            val self = weakSelf.get()
+            if (self == null || self.released) {
+                MPRemoteCommandHandlerStatusCommandFailed
+            } else {
+                self.play()
+                MPRemoteCommandHandlerStatusSuccess
+            }
+        }.let { remoteCommandRegistrations += center.playCommand to it }
+        center.pauseCommand.addTargetWithHandler { _ ->
+            val self = weakSelf.get()
+            if (self == null || self.released) {
+                MPRemoteCommandHandlerStatusCommandFailed
+            } else {
+                self.pause()
+                MPRemoteCommandHandlerStatusSuccess
+            }
+        }.let { remoteCommandRegistrations += center.pauseCommand to it }
+        center.togglePlayPauseCommand.addTargetWithHandler { _ ->
+            val self = weakSelf.get()
+            if (self == null || self.released) {
+                MPRemoteCommandHandlerStatusCommandFailed
+            } else {
+                if (self._isPlaying) self.pause() else self.play()
+                MPRemoteCommandHandlerStatusSuccess
+            }
+        }.let { remoteCommandRegistrations += center.togglePlayPauseCommand to it }
+        center.changePlaybackPositionCommand.addTargetWithHandler { event ->
+            val self = weakSelf.get()
+            val seconds = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime
+            if (self == null || self.released || seconds == null) {
+                MPRemoteCommandHandlerStatusCommandFailed
+            } else {
+                self.seekTo((seconds * 1000.0).toLong())
+                MPRemoteCommandHandlerStatusSuccess
+            }
+        }.let { remoteCommandRegistrations += center.changePlaybackPositionCommand to it }
+        center.skipForwardCommand.preferredIntervals = listOf(5)
+        center.skipForwardCommand.addTargetWithHandler { _ ->
+            val self = weakSelf.get()
+            if (self == null || self.released || self.mediaIsLive) {
+                MPRemoteCommandHandlerStatusCommandFailed
+            } else {
+                self.seekTo(self._currentPositionMs + 5_000L)
+                MPRemoteCommandHandlerStatusSuccess
+            }
+        }.let { remoteCommandRegistrations += center.skipForwardCommand to it }
+        center.skipBackwardCommand.preferredIntervals = listOf(5)
+        center.skipBackwardCommand.addTargetWithHandler { _ ->
+            val self = weakSelf.get()
+            if (self == null || self.released || self.mediaIsLive) {
+                MPRemoteCommandHandlerStatusCommandFailed
+            } else {
+                self.seekTo(self._currentPositionMs - 5_000L)
+                MPRemoteCommandHandlerStatusSuccess
+            }
+        }.let { remoteCommandRegistrations += center.skipBackwardCommand to it }
+    }
+
+    private fun removeRemoteCommands() {
+        val registrations = remoteCommandRegistrations
+        remoteCommandRegistrations = mutableListOf()
+        registrations.forEach { (command, token) -> command.removeTarget(token) }
+        remoteCommandsConfigured = false
     }
 
     actual fun setSystemPipStateListener(listener: ((Boolean) -> Unit)?) {
@@ -374,6 +510,7 @@ actual class PlatformVideoPlayer actual constructor() {
             avPlayer.pause()
             _isPlaying = false
         }
+        updateNowPlaying()
     }
 
     actual fun setMedia(
@@ -463,6 +600,7 @@ actual class PlatformVideoPlayer actual constructor() {
             avPlayer.play()
             if (desiredSpeed != 1f) avPlayer.rate = desiredSpeed
             _isPlaying = true
+            updateNowPlaying()
         }
     }
 
@@ -471,6 +609,7 @@ actual class PlatformVideoPlayer actual constructor() {
             if (released) return@dispatch_async
             avPlayer.pause()
             _isPlaying = false
+            updateNowPlaying()
         }
     }
 
@@ -481,6 +620,7 @@ actual class PlatformVideoPlayer actual constructor() {
             avPlayer.seekToTime(CMTimeMakeWithSeconds(sec, 600))
             _currentPositionMs = positionMs.coerceAtLeast(0L)
             _isEnded = false
+            updateNowPlaying()
         }
     }
 
@@ -490,6 +630,7 @@ actual class PlatformVideoPlayer actual constructor() {
             if (!released && isPlaying) {
                 avPlayer.rate = desiredSpeed
             }
+            updateNowPlaying()
         }
     }
 
@@ -524,6 +665,7 @@ actual class PlatformVideoPlayer actual constructor() {
             _isEnded = false
             _hasRenderedFirstFrame = false
             _isLayerReady = false
+            clearNowPlaying()
         }
     }
 
@@ -538,6 +680,8 @@ actual class PlatformVideoPlayer actual constructor() {
             pipController = null
             pipDelegate = null
             pipStateListener = null
+            removeRemoteCommands()
+            clearNowPlaying()
             ActivePipRetainer.release(this)
             stillImage = null
             posterImage = null
@@ -605,6 +749,13 @@ actual class PlatformVideoPlayer actual constructor() {
         val status = avPlayer.timeControlStatus
         _isBuffering = status == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
         _isPlaying = status == AVPlayerTimeControlStatusPlaying || avPlayer.rate > 0f
+
+        if (systemMediaEnabled &&
+            (_isPlaying != lastNowPlayingPlaying ||
+                abs(_durationMs - lastNowPlayingDurationMs) > 500L)
+        ) {
+            updateNowPlaying()
+        }
     }
 }
 

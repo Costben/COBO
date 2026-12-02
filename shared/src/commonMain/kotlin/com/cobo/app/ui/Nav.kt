@@ -315,6 +315,8 @@ sealed interface Route {
         val isLive: Boolean = false,
         val fid: String = "",
         val statusId: String = "",
+        /** 封面图地址，用于系统媒体通知与「正在播放」大图。 */
+        val cover: String = "",
     ) : Route
     data class Vote(val voteId: String) : Route
     /** 临时对比页，验完删。 */

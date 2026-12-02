@@ -27,6 +27,8 @@ expect class PlatformVideoPlayer() {
         title: String,
         isLive: Boolean,
         enabled: Boolean = true,
+        artist: String = "",
+        artworkUrl: String = "",
     )
 
     fun setSystemPipStateListener(listener: ((Boolean) -> Unit)?)

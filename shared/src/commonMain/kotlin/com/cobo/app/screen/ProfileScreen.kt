@@ -1500,7 +1500,7 @@ private fun ProfileContentPagerPage(
                         onOpen = { nav.push(Route.Detail(status.id, status.mid), origin) },
                         onUser = { nav.push(Route.Profile(it.id)) },
                         onImage = { pics, i -> nav.push(Route.Images(pics, i)) },
-                        onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                        onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                         onLike = {
                             scope.launch {
                                 val updated = App.toggleStatusLike(status) ?: return@launch
@@ -1560,7 +1560,7 @@ private fun ProfileContentPagerPage(
                     topOuterCornerRadius = CardDefaults.GroupCornerRadius,
                     topOuterWeight = CardDefaults.GroupWeight,
                     onPhotoClick = { pics, idx -> nav.push(Route.Images(pics, idx)) },
-                    onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                    onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                     onOpenPost = {
                         if (it.id.isNotBlank() || it.mid.isNotBlank()) {
                             nav.push(Route.Detail(it.id, it.mid))

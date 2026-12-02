@@ -748,6 +748,7 @@ fun ImageViewerScreen(
                                         isLive = isWeiboLiveLink(pagePic.videoUrl),
                                         fid = pagePic.videoFid,
                                         statusId = pagePic.videoStatusId,
+                                        cover = pagePic.large.ifBlank { pagePic.thumb },
                                     ),
                                 )
                             } else {
@@ -2341,6 +2342,7 @@ fun VideoScreen(
     isLive: Boolean = false,
     fid: String = "",
     statusId: String = "",
+    cover: String = "",
 ) {
     val scope = rememberCoroutineScope()
     val floatingController = LocalFloatingVideoController.current
@@ -2490,11 +2492,13 @@ fun VideoScreen(
                 }
             }
 
-            LaunchedEffect(player, currentStream.title, title, liveMode) {
+            LaunchedEffect(player, currentStream.title, title, liveMode, cover) {
                 player.configureSystemMedia(
                     title = currentStream.title.ifBlank { title },
                     isLive = liveMode,
                     enabled = true,
+                    artist = "",
+                    artworkUrl = cover,
                 )
             }
 
@@ -2513,6 +2517,17 @@ fun VideoScreen(
                     }
                     player.setSystemPipStateListener(null)
                 }
+            }
+
+            // 直链开头拿不到清晰度列表时，后台补一次完整流信息，只更新菜单不动当前播放地址。
+            LaunchedEffect(Unit) {
+                if (currentStream.qualityOptions.size > 1) return@LaunchedEffect
+                val snapshotUrl = currentStream.url
+                val enriched = enrichDirectStreamQuality(currentStream, fid, statusId)
+                    ?: return@LaunchedEffect
+                if (currentStream.url != snapshotUrl) return@LaunchedEffect
+                if (currentStream.qualityOptions.size > 1) return@LaunchedEffect
+                currentStream = enriched
             }
 
             LaunchedEffect(player, effectivePlaybackSpeed) {
@@ -2629,6 +2644,7 @@ fun VideoScreen(
                             fid = fid,
                             statusId = statusId,
                             playbackSpeed = speed,
+                            cover = cover,
                         ),
                         player = player,
                         initialAspectRatio = videoAspectRatio(),

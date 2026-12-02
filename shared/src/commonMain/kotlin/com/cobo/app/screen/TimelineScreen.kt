@@ -1824,7 +1824,7 @@ private fun TimelineEntryItem(
                 },
                 onVideo = {
                     recordInteractionSeen()
-                    nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId))
+                    nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover))
                 },
                 onLike = {
                     recordInteractionSeen()

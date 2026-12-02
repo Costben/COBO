@@ -840,7 +840,7 @@ private fun StatusFeedList(
                         items = wallItems,
                         horizontalPadding = 0.dp,
                         onPhotoClick = { pics, idx -> nav.push(Route.Images(pics, idx)) },
-                        onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                        onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                         onOpenPost = { nav.push(Route.Detail(it.id, it.mid, store.readOnly)) },
                     )
                 }
@@ -863,7 +863,7 @@ private fun StatusFeedList(
                         onOpen = { nav.push(Route.Detail(status.id, status.mid, store.readOnly), origin) },
                         onUser = { nav.push(Route.Profile(it.id)) },
                         onImage = { pics, i -> nav.push(Route.Images(pics, i)) },
-                        onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                        onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                         onLike = {
                             val rawIdx = store.items.indexOfFirst { it.id == status.id }
                             if (rawIdx >= 0) scope.launch { store.like(rawIdx) }

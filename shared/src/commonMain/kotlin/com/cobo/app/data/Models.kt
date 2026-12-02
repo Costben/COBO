@@ -509,6 +509,16 @@ internal fun mixMediaPicsOf(o: JSONObject): List<Pic>? {
     return out.takeIf { it.isNotEmpty() }
 }
 
+/** 混排视频条目的封面可能挂在 `page_info` 内，逐层兜底，避免九宫格只剩空白占位。 */
+private fun videoPayloadCover(data: JSONObject, media: JSONObject?): String {
+    val direct = videoCoverUrl(data, media, emptyList())
+    if (direct.isNotBlank()) return direct
+    val pageInfo = data.optJSONObject("page_info") ?: return ""
+    val nested = videoCoverUrl(pageInfo, pageInfo.optJSONObject("media_info"), emptyList())
+    if (nested.isNotBlank()) return nested
+    return pageInfo.optJSONObject("page_pic")?.str("url").orEmpty()
+}
+
 private fun videoGridPicOf(data: JSONObject, fallbackEntryId: String = ""): Pic? {
     val parsed = extractVideoInfo(data)
     val fallbackFid = fallbackEntryId.trim().takeIf { it.contains(":") }
@@ -516,7 +526,7 @@ private fun videoGridPicOf(data: JSONObject, fallbackEntryId: String = ""): Pic?
         val media = data.optJSONObject("media_info")
         VideoInfo(
             title = data.str("page_title").ifBlank { data.str("title") }.ifBlank { data.str("content1") },
-            cover = videoCoverUrl(data, media, emptyList()),
+            cover = videoPayloadCover(data, media),
             url = "https://video.weibo.com/show?fid=$fid",
             durationSec = videoDurationSec(data, media),
             fid = fid,
@@ -532,9 +542,10 @@ private fun videoGridPicOf(data: JSONObject, fallbackEntryId: String = ""): Pic?
     val h = pagePic?.int("height")?.takeIf { it > 0 }
         ?: picBig?.int("height")?.takeIf { it > 0 }
         ?: media?.int("video_height") ?: 0
+    val cover = info.cover.ifBlank { videoPayloadCover(data, media) }
     return Pic(
-        thumb = info.cover,
-        large = info.cover,
+        thumb = cover,
+        large = cover,
         width = w,
         height = h,
         videoUrl = info.url,
@@ -781,6 +792,7 @@ internal fun extractExtraVideosFromUrlStruct(
             ?: entry.optJSONObject("media_info")?.let { extractVideoInfo(entry) }
         val title = nestedInfo?.title?.ifBlank { entry.str("url_title") } ?: entry.str("url_title")
         val cover = nestedInfo?.cover.orEmpty()
+            .ifBlank { videoPayloadCover(entry, entry.optJSONObject("media_info")) }
         val url = nestedInfo?.url?.ifBlank { "https://video.weibo.com/show?fid=$fid" }
             ?: "https://video.weibo.com/show?fid=$fid"
         out.add(

@@ -374,7 +374,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                     },
                                     onUser = { if (it.id.isNotBlank()) nav.push(Route.Profile(it.id)) },
                                     onImage = { pics, idx -> nav.push(Route.Images(pics, idx)) },
-                                    onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId)) },
+                                    onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                                     onLike = { scope.launch { feed.like(index) } },
                                     onRepost = {
                                         nav.push(

@@ -16,6 +16,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -29,13 +31,23 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.Image
+import com.cobo.app.playback.SystemMediaSession
 import com.cobo.app.shared.R
 import java.io.File
 
 @Stable
 actual class PlatformVideoPlayer actual constructor() {
     private val mainHandler = Handler(Looper.getMainLooper())
-    internal val exoPlayer: ExoPlayer = ExoPlayer.Builder(AndroidPlatformHolder.requireContext()).build()
+    internal val exoPlayer: ExoPlayer = ExoPlayer.Builder(AndroidPlatformHolder.requireContext())
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build(),
+            true,
+        )
+        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .build()
 
     private var _isPlaying by mutableStateOf(false)
     private var _isBuffering by mutableStateOf(false)
@@ -74,12 +86,24 @@ actual class PlatformVideoPlayer actual constructor() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying = isPlaying
             syncPositions()
+            if (isPlaying) SystemMediaSession.ensureService()
+            SystemMediaSession.notifyStateChanged()
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             _isBuffering = playbackState == Player.STATE_BUFFERING
             _isEnded = playbackState == Player.STATE_ENDED
             syncPositions()
+            SystemMediaSession.notifyStateChanged()
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            syncPositions()
+            SystemMediaSession.notifyStateChanged()
         }
 
         override fun onRenderedFirstFrame() {
@@ -149,8 +173,25 @@ actual class PlatformVideoPlayer actual constructor() {
         _isPosterReady = image != null
     }
 
-    actual fun configureSystemMedia(title: String, isLive: Boolean, enabled: Boolean) {
-        // Android system PiP is controlled at Activity level via MainActivity.
+    actual fun configureSystemMedia(
+        title: String,
+        isLive: Boolean,
+        enabled: Boolean,
+        artist: String,
+        artworkUrl: String,
+    ) {
+        if (released) return
+        if (!enabled) {
+            SystemMediaSession.releasePlayer(exoPlayer)
+            return
+        }
+        SystemMediaSession.bindPlayer(exoPlayer)
+        SystemMediaSession.updateMetadata(
+            title = title,
+            artist = artist,
+            isLive = isLive,
+            artworkUrl = artworkUrl,
+        )
     }
 
     actual fun setSystemPipStateListener(listener: ((Boolean) -> Unit)?) {
@@ -289,6 +330,7 @@ actual class PlatformVideoPlayer actual constructor() {
         released = true
         mainHandler.removeCallbacks(ticker)
         AndroidPlatformHolder.removePipListener(pipStateObserver)
+        SystemMediaSession.releasePlayer(exoPlayer)
         exoPlayer.removeListener(playerListener)
         exoPlayer.release()
     }

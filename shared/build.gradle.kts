@@ -88,6 +88,7 @@ kotlin {
             api(libs.media3.exoplayer)
             api(libs.media3.exoplayer.hls)
             api(libs.media3.ui)
+            implementation(libs.androidx.media)
             implementation(libs.zxing.core)
         }
         getByName("androidHostTest").dependencies {

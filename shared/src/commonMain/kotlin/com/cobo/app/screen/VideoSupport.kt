@@ -57,22 +57,55 @@ internal fun qualityLabelFromKey(key: String): String? {
     }
 }
 
-/** 合并多个候选地址，保留显式标签，缺失时按 URL 的 `label` 参数或序号补齐并去重。 */
+/**
+ * 合并多个候选地址：按地址去重，再按清晰度标签去重（先出现的优先），
+ * 只有全部候选都没有可识别标签时才用「源 N」兜底，避免菜单里出现看不懂的条目。
+ */
 internal fun buildQualityOptions(
     candidates: List<Pair<String?, String>>,
 ): List<VideoQualityOption> {
-    val seen = HashSet<String>()
-    val out = ArrayList<VideoQualityOption>(candidates.size)
-    candidates.forEachIndexed { index, (explicitLabel, rawUrl) ->
+    val seenUrls = HashSet<String>()
+    val resolved = ArrayList<Pair<String?, String>>(candidates.size)
+    candidates.forEach { (explicitLabel, rawUrl) ->
         val url = normalizeStreamHttps(rawUrl)
-        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return@forEachIndexed
-        if (!seen.add(url)) return@forEachIndexed
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return@forEach
+        if (!seenUrls.add(url)) return@forEach
         val label = explicitLabel?.trim()?.takeIf { it.isNotBlank() }
             ?: qualityLabelFromUrl(url)
-            ?: "源${index + 1}"
-        out.add(VideoQualityOption(label, url))
+        resolved.add(label to url)
+    }
+    val named = resolved.filter { it.first != null }
+    val pool = named.ifEmpty { resolved }
+    val seenLabels = HashSet<String>()
+    val out = ArrayList<VideoQualityOption>(pool.size)
+    pool.forEachIndexed { index, (label, url) ->
+        val finalLabel = label ?: "源${index + 1}"
+        if (!seenLabels.add(finalLabel.lowercase())) return@forEachIndexed
+        out.add(VideoQualityOption(finalLabel, url))
     }
     return out
+}
+
+/**
+ * 让当前正在播放的地址一定能出现在清晰度里，否则菜单会高亮错误的档位。
+ * 优先把同一条流的条目替换成当前地址，其次补一条「当前」放在最前。
+ */
+internal fun mergeQualityOptionsWithCurrent(
+    options: List<VideoQualityOption>,
+    currentUrl: String,
+): List<VideoQualityOption> {
+    if (options.isEmpty()) return options
+    val current = normalizeStreamHttps(currentUrl)
+    if (options.any { it.url == current }) return options
+    val currentPath = current.substringBefore('?')
+    val samePathIndex = options.indexOfFirst { it.url.substringBefore('?') == currentPath }
+    if (samePathIndex >= 0) {
+        return options.toMutableList().also {
+            it[samePathIndex] = it[samePathIndex].copy(url = current)
+        }
+    }
+    val label = qualityLabelFromUrl(current) ?: "当前"
+    return options.toMutableList().also { it.add(0, VideoQualityOption(label, current)) }
 }
 
 sealed interface ResolvedVideo {
@@ -825,6 +858,29 @@ suspend fun refreshPlayableVideo(
         }
     }
     null
+}
+
+/**
+ * 直链播放时接口只返回一条流，按 fid / 微博 ID 再拉一次完整列表补上清晰度，
+ * 播放地址保持不变，避免把已经开始的播放打断。
+ */
+internal suspend fun enrichDirectStreamQuality(
+    base: ResolvedVideo.DirectStream,
+    fid: String,
+    statusId: String,
+): ResolvedVideo.DirectStream? {
+    if (fid.isBlank() && statusId.isBlank()) return null
+    val resolved = runCatching {
+        refreshPlayableVideo(base.url, fid, statusId, base.isLive)
+    }.getOrNull() as? ResolvedVideo.DirectStream ?: return null
+    if (resolved.qualityOptions.size < 2) return null
+    return resolved.copy(
+        url = base.url,
+        fallbackUrl = base.fallbackUrl.ifBlank {
+            resolved.qualityOptions.firstOrNull { it.url != base.url }?.url.orEmpty()
+        },
+        qualityOptions = mergeQualityOptionsWithCurrent(resolved.qualityOptions, base.url),
+    )
 }
 
 suspend fun resolvePlayableVideo(

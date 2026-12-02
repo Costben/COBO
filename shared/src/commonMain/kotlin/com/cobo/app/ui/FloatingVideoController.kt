@@ -208,6 +208,8 @@ data class FloatingVideoRequest(
     val fid: String = "",
     val statusId: String = "",
     val playbackSpeed: Float = 1f,
+    /** 封面图地址，用于系统媒体通知与「正在播放」大图。 */
+    val cover: String = "",
 )
 
 @Stable
@@ -290,11 +292,13 @@ fun FloatingVideoOverlay(
     val density = LocalDensity.current
 
     val player = session.player
-    LaunchedEffect(player, session.request.title, session.request.isLive) {
+    LaunchedEffect(player, session.request.title, session.request.isLive, session.request.cover) {
         player.configureSystemMedia(
             title = session.request.title,
             isLive = session.request.isLive,
             enabled = true,
+            artist = "",
+            artworkUrl = session.request.cover,
         )
     }
     androidx.compose.runtime.DisposableEffect(player, controller) {
@@ -395,6 +399,7 @@ fun FloatingVideoOverlay(
                                     isLive = session.request.isLive,
                                     fid = session.request.fid,
                                     statusId = session.request.statusId,
+                                    cover = session.request.cover,
                                 ),
                             )
                         },
@@ -472,6 +477,7 @@ fun FloatingVideoOverlay(
                                     isLive = session.request.isLive,
                                     fid = session.request.fid,
                                     statusId = session.request.statusId,
+                                    cover = session.request.cover,
                                 ),
                             )
                         },
