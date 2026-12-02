@@ -33,8 +33,10 @@ import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.components.BackIconButton
+import com.cobo.app.ui.components.ExternalAppPromptDialog
 import com.cobo.app.ui.components.WeiboWebView
 import com.cobo.app.ui.components.cleanMobileChromeUserAgent
+import com.cobo.app.ui.components.rememberExternalAppPromptHandler
 import com.cobo.app.ui.openExternalUrl
 import com.cobo.app.ui.pageContainerColor
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
@@ -54,6 +56,10 @@ import kotlinx.coroutines.launch
 fun WebScreen(nav: NavState, url: String, title: String) {
     var canGoBack by remember { mutableStateOf(false) }
     var webView by remember { mutableStateOf<PlatformWebViewHandle?>(null) }
+    var pageTitle by remember(url, title) { mutableStateOf(title) }
+    val appPrompt = rememberExternalAppPromptHandler(
+        onLoadFallback = { webView?.loadUrl(it) },
+    )
 
     fun currentPageUrl(): String =
         webView?.currentUrl
@@ -70,7 +76,7 @@ fun WebScreen(nav: NavState, url: String, title: String) {
             PinnedBarDensity {
                 SmallTopAppBar(
                     color = pageContainerColor(),
-                    title = title,
+                    title = pageTitle,
                     navigationIcon = {
                         BackIconButton {
                             if (canGoBack) webView?.goBack() else nav.pop()
@@ -99,20 +105,33 @@ fun WebScreen(nav: NavState, url: String, title: String) {
     ) { padding ->
         val webUserAgent = remember(url, App.repo.session?.loginType) {
             val host = parseUrlHost(url)
+            val isWeibo = CookieVault.isWeibo(host)
             val isDesktopWeibo = host == "weibo.com" || host == "www.weibo.com"
-            if (App.repo.session?.loginType == com.cobo.app.data.LOGIN_TYPE_CLIENT && isDesktopWeibo) {
-                Api.DESKTOP_UA
-            } else {
-                Api.WEB_UA
+            when {
+                App.repo.session?.loginType == com.cobo.app.data.LOGIN_TYPE_CLIENT && isDesktopWeibo ->
+                    Api.DESKTOP_UA
+                isWeibo -> Api.WEB_UA
+                else -> cleanMobileChromeUserAgent(defaultWebUserAgent())
             }
         }
-        WeiboWebView(
-            url = url,
-            modifier = Modifier.fillMaxSize().padding(padding),
-            userAgent = webUserAgent,
-            onCreated = { webView = it },
-            onBackAvailable = { canGoBack = it },
-        )
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            WeiboWebView(
+                url = url,
+                modifier = Modifier.fillMaxSize(),
+                userAgent = webUserAgent,
+                onCreated = { webView = it },
+                onBackAvailable = { canGoBack = it },
+                onTitleChanged = { newTitle ->
+                    if (title.isBlank() || title == "网页") {
+                        pageTitle = newTitle
+                    }
+                },
+                onCustomSchemeGesture = { target, hasGesture ->
+                    appPrompt.handle(target, hasGesture)
+                },
+            )
+            ExternalAppPromptDialog(appPrompt)
+        }
     }
 }
 

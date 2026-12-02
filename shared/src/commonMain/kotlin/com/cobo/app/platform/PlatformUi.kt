@@ -64,8 +64,19 @@ data class PickedMedia(
     val liveVideoFileName: String? = null,
 )
 
+data class ExternalAppTarget(
+    val url: String,
+    val scheme: String,
+    val appName: String = "",
+    val packageName: String = "",
+    val fallbackUrl: String? = null,
+    val isInstalled: Boolean = false,
+)
+
 expect fun copyToClipboard(text: String, label: String = "")
 expect fun openExternalUrl(url: String)
+expect fun inspectExternalAppLink(url: String): ExternalAppTarget?
+expect fun launchExternalAppLink(url: String): Boolean
 expect fun shareText(text: String, title: String = "")
 expect fun shareImageBytes(bytes: ByteArray, fileName: String, mime: String = "image/jpeg")
 
@@ -169,4 +180,6 @@ expect fun PlatformWeiboWebView(
     onConsoleMessage: (String) -> Unit = {},
     onReceivedError: (String, Int, String) -> Unit = { _, _, _ -> },
     onJsBridgeAlt: ((String) -> Unit)? = null,
+    onTitleChanged: (String) -> Unit = {},
+    onCustomSchemeGesture: ((String, Boolean) -> Boolean)? = null,
 )

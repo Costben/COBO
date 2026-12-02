@@ -194,6 +194,8 @@ actual fun PlatformWeiboWebView(
     onConsoleMessage: (String) -> Unit,
     onReceivedError: (String, Int, String) -> Unit,
     onJsBridgeAlt: ((String) -> Unit)?,
+    onTitleChanged: (String) -> Unit,
+    onCustomSchemeGesture: ((String, Boolean) -> Boolean)?,
 ) {
     val context = LocalContext.current
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
@@ -209,6 +211,8 @@ actual fun PlatformWeiboWebView(
     val currentOnConsoleMessage by rememberUpdatedState(onConsoleMessage)
     val currentOnReceivedError by rememberUpdatedState(onReceivedError)
     val currentOnJsBridgeAlt by rememberUpdatedState(onJsBridgeAlt)
+    val currentOnTitleChanged by rememberUpdatedState(onTitleChanged)
+    val currentOnCustomSchemeGesture by rememberUpdatedState(onCustomSchemeGesture)
 
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val pendingPopups = remember { mutableListOf<WebView>() }
@@ -230,7 +234,7 @@ actual fun PlatformWeiboWebView(
     val handle = remember { PlatformWebViewHandle() }
     var loadedUrl by remember { mutableStateOf(url) }
 
-    fun routePopupTarget(parent: WebView, target: String) {
+    fun routePopupTarget(parent: WebView, target: String, hasGesture: Boolean) {
         if (target.isBlank()) return
         if (currentOnUrlLoading(handle, target)) return
         if (isStandardWebScheme(target)) {
@@ -239,6 +243,7 @@ actual fun PlatformWeiboWebView(
             }
             return
         }
+        if (currentOnCustomSchemeGesture?.invoke(target, hasGesture) == true) return
         if (currentOnCustomScheme(target)) return
         extractWebViewFallbackUrl(target)?.let { parent.loadUrl(it) }
     }
@@ -287,6 +292,11 @@ actual fun PlatformWeiboWebView(
                     currentOnProgressChanged(handle, newProgress)
                 }
 
+                override fun onReceivedTitle(view: WebView?, title: String?) {
+                    val trimmed = title?.trim().orEmpty()
+                    if (trimmed.isNotBlank()) currentOnTitleChanged(trimmed)
+                }
+
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
                     currentOnConsoleMessage("${consoleMessage.messageLevel()}: ${consoleMessage.message()}")
                     return false
@@ -303,11 +313,11 @@ actual fun PlatformWeiboWebView(
                     val popupWebView = WebView(parent.context)
                     pendingPopups.add(popupWebView)
                     var routed = false
-                    fun routeOnce(popup: WebView, target: String) {
+                    fun routeOnce(popup: WebView, target: String, gesture: Boolean) {
                         if (routed || target.isBlank() || target.equals("about:blank", ignoreCase = true)) return
                         routed = true
                         popup.stopLoading()
-                        routePopupTarget(parent, target)
+                        routePopupTarget(parent, target, gesture)
                         mainHandler.post {
                             pendingPopups.remove(popup)
                             popup.destroy()
@@ -322,12 +332,12 @@ actual fun PlatformWeiboWebView(
                         ): Boolean {
                             val target = request.url?.toString().orEmpty()
                             if (target.isBlank() || target.equals("about:blank", ignoreCase = true)) return false
-                            routeOnce(popup, target)
+                            routeOnce(popup, target, request.hasGesture() || isUserGesture)
                             return true
                         }
 
                         override fun onPageStarted(popup: WebView, url: String?, favicon: Bitmap?) {
-                            routeOnce(popup, url.orEmpty())
+                            routeOnce(popup, url.orEmpty(), isUserGesture)
                         }
                     }
                     transport.webView = popupWebView
@@ -369,6 +379,7 @@ actual fun PlatformWeiboWebView(
                     val target = request.url?.toString().orEmpty()
                     if (currentOnUrlLoading(handle, target)) return true
                     if (isStandardWebScheme(target)) return false
+                    if (currentOnCustomSchemeGesture?.invoke(target, request.hasGesture()) == true) return true
                     if (currentOnCustomScheme(target)) return true
                     extractWebViewFallbackUrl(target)?.let { view.loadUrl(it) }
                     return true

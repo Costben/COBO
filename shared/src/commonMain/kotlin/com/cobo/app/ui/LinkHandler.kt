@@ -414,20 +414,55 @@ fun extractSinaImageUrlsFromHtml(html: String): List<String> {
     return out.toList()
 }
 
-private val ExternalVideoHosts = listOf(
-    "iqiyi.com",
-    "v.qq.com",
-    "bilibili.com",
-    "b23.tv",
-    "youku.com",
-    "mgtv.com",
-    "ixigua.com",
-    "miaopai.com",
-    "pearvideo.com",
-    "acfun.cn",
-    "le.com",
-    "tv.sohu.com",
-)
+private val IqiyiVideoPathRegex = Regex("""/(?:v_|w_|a_)""")
+private val BiliBvidPathRegex = Regex("""/bv[0-9a-z]{10}\b""", RegexOption.IGNORE_CASE)
+private val IxiguaNumericVideoRegex = Regex("""^/\d+/?$""")
+
+private fun isExternalVideoPageUrl(host: String, uriPath: String, query: String): Boolean {
+    fun hostMatches(domain: String) = host == domain || host.endsWith(".$domain")
+    return when {
+        hostMatches("iqiyi.com") -> {
+            if (host == "vip.iqiyi.com" || host == "act.iqiyi.com" || uriPath.startsWith("/vip/")) {
+                false
+            } else {
+                IqiyiVideoPathRegex.containsMatchIn(uriPath)
+            }
+        }
+        hostMatches("youku.com") -> {
+            (host == "v.youku.com" && uriPath.startsWith("/v_show/")) ||
+                uriPath.startsWith("/video/") ||
+                uriPath.startsWith("/alipay_video/") ||
+                uriPath.startsWith("/mid_video/") ||
+                param(query, "vid") != null
+        }
+        hostMatches("v.qq.com") -> {
+            uriPath.startsWith("/x/cover/") ||
+                uriPath.startsWith("/x/page/") ||
+                uriPath.startsWith("/x/m/play") ||
+                uriPath == "/play.html" ||
+                uriPath.startsWith("/txp/")
+        }
+        hostMatches("bilibili.com") -> {
+            uriPath.startsWith("/video/") ||
+                uriPath.startsWith("/bangumi/play/") ||
+                uriPath.startsWith("/festival/") ||
+                BiliBvidPathRegex.containsMatchIn(uriPath)
+        }
+        hostMatches("b23.tv") -> true
+        hostMatches("mgtv.com") -> uriPath.startsWith("/b/") || uriPath.startsWith("/l/")
+        hostMatches("ixigua.com") -> {
+            uriPath.startsWith("/video/") ||
+                uriPath.startsWith("/i") ||
+                IxiguaNumericVideoRegex.matches(uriPath)
+        }
+        hostMatches("miaopai.com") -> true
+        hostMatches("pearvideo.com") -> uriPath.startsWith("/video_")
+        hostMatches("acfun.cn") -> uriPath.startsWith("/v/")
+        hostMatches("le.com") -> uriPath.startsWith("/ptv/vplay/") || uriPath.startsWith("/vplay_")
+        hostMatches("tv.sohu.com") -> uriPath.startsWith("/v/") || uriPath.endsWith(".shtml")
+        else -> false
+    }
+}
 
 private val LivePathIdRegex = Regex(
     """/(?:(?:l/)?(?:wblive|weibolive)/(?:m|p)/)?show/([0-9]+:[0-9a-zA-Z_-]+|[0-9]{10,})""",
@@ -545,7 +580,7 @@ fun isVideoLink(raw: String): Boolean {
     if (host == "video.weibo.com" || host == "h5.video.weibo.com") return true
     if ((host == "weibo.com" || host == "www.weibo.com") && uriPath.startsWith("/tv/")) return true
     if (host == "m.weibo.cn" && (uriPath.startsWith("/s/video/") || uriPath.startsWith("/z/video/"))) return true
-    return ExternalVideoHosts.any { domain -> host == domain || host.endsWith(".$domain") }
+    return isExternalVideoPageUrl(host, uriPath, uri.rawQuery.orEmpty())
 }
 
 /**

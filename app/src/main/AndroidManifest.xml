@@ -17,6 +17,57 @@
         android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="youku" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="iqiyi" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="tenvideo" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="bilibili" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="imgotv" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="mgtv" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="taobao" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="tbopen" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="tmall" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="openapp.jdmobile" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="pinduoduo" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="pddopen" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="weixin" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="alipays" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="alipayqr" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="mqq" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="mqqapi" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="mqqwpa" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="snssdk1128" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="xhsdiscover" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="zhihu" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="orpheus" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="qqmusic" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="kwai" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="baiduboxapp" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="baidunetdisk" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="quark" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="ucbrowser" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="damai" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="taopiaopiao" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="maoyan" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="meituan" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="imeituan" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="eleme" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="amapuri" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="baidumap" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="sinaweibo" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="weibo" /></intent>
+    </queries>
+
     <application
         android:name=".CoboApplication"
         android:allowBackup="false"

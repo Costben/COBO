@@ -113,6 +113,8 @@ actual fun PlatformWeiboWebView(
     onConsoleMessage: (String) -> Unit,
     onReceivedError: (String, Int, String) -> Unit,
     onJsBridgeAlt: ((String) -> Unit)?,
+    onTitleChanged: (String) -> Unit,
+    onCustomSchemeGesture: ((String, Boolean) -> Boolean)?,
 ) {
     val currentOnCreated by rememberUpdatedState(onCreated)
     val currentOnBackAvailable by rememberUpdatedState(onBackAvailable)
@@ -125,6 +127,8 @@ actual fun PlatformWeiboWebView(
     val currentOnCloseWindow by rememberUpdatedState(onCloseWindow)
     val currentOnReceivedError by rememberUpdatedState(onReceivedError)
     val currentOnJsBridgeAlt by rememberUpdatedState(onJsBridgeAlt)
+    val currentOnTitleChanged by rememberUpdatedState(onTitleChanged)
+    val currentOnCustomSchemeGesture by rememberUpdatedState(onCustomSchemeGesture)
 
     val handle = remember { PlatformWebViewHandle() }
     var loadedUrl by remember { mutableStateOf(url) }
@@ -176,7 +180,8 @@ actual fun PlatformWeiboWebView(
                         lower.startsWith("data:") ||
                         lower.startsWith("blob:")
                     if (!isStandard) {
-                        if (!currentOnCustomScheme(target)) {
+                        val handledByGesture = currentOnCustomSchemeGesture?.invoke(target, true) == true
+                        if (!handledByGesture && !currentOnCustomScheme(target)) {
                             com.cobo.app.ui.components.extractWebViewFallbackUrl(target)?.let { fallback ->
                                 handle.loadUrl(fallback)
                             }
@@ -208,6 +213,8 @@ actual fun PlatformWeiboWebView(
             @ObjCSignatureOverride
             override fun webView(webView: WKWebView, didFinishNavigation: WKNavigation?) {
                 val cur = webView.URL?.absoluteString.orEmpty()
+                val pageTitle = webView.title?.trim().orEmpty()
+                if (pageTitle.isNotBlank()) currentOnTitleChanged(pageTitle)
                 currentOnProgressChanged(handle, 100)
                 syncCookiesFromWebView(webView) {
                     currentOnBackAvailable(webView.canGoBack)

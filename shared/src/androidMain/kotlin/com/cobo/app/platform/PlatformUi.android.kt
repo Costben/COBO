@@ -83,6 +83,84 @@ actual fun openExternalUrl(url: String) {
     }
 }
 
+private val InternalOrWebSchemes = setOf(
+    "http", "https", "about", "javascript", "data", "blob", "file", "content", "cobo",
+)
+
+private fun buildExternalAppIntent(url: String): Intent? {
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) return null
+    val rawScheme = trimmed.substringBefore(':', "").lowercase()
+    if (rawScheme.isBlank() || rawScheme in InternalOrWebSchemes) return null
+    val intent = if (trimmed.startsWith("intent://", ignoreCase = true)) {
+        runCatching { Intent.parseUri(trimmed, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return null
+    } else {
+        Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+    }
+    intent.component = null
+    intent.selector = null
+    intent.addCategory(Intent.CATEGORY_BROWSABLE)
+    return intent
+}
+
+actual fun inspectExternalAppLink(url: String): ExternalAppTarget? {
+    val ctx = AndroidPlatformHolder.currentActivity() ?: AndroidPlatformHolder.appContext ?: return null
+    val intent = buildExternalAppIntent(url) ?: return null
+    val scheme = intent.scheme?.lowercase()
+        ?: url.trim().substringBefore(':', "").lowercase()
+    if (scheme.isBlank() || scheme in InternalOrWebSchemes) return null
+    val fallbackUrl = com.cobo.app.ui.components.extractWebViewFallbackUrl(url)
+    val pm = ctx.packageManager
+    val resolved = runCatching {
+        pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+    }.getOrNull()
+    if (resolved != null && resolved.activityInfo?.packageName != ctx.packageName) {
+        val pkg = resolved.activityInfo.packageName.orEmpty()
+        val label = runCatching { resolved.loadLabel(pm).toString().trim() }.getOrDefault("")
+        return ExternalAppTarget(
+            url = url,
+            scheme = scheme,
+            appName = label,
+            packageName = pkg,
+            fallbackUrl = fallbackUrl,
+            isInstalled = true,
+        )
+    }
+    val explicitPkg = intent.`package`?.takeIf { it.isNotBlank() && it != ctx.packageName }.orEmpty()
+    if (explicitPkg.isNotBlank()) {
+        val appInfo = runCatching { pm.getApplicationInfo(explicitPkg, 0) }.getOrNull()
+        val label = if (appInfo != null) {
+            runCatching { pm.getApplicationLabel(appInfo).toString().trim() }.getOrDefault("")
+        } else {
+            ""
+        }
+        return ExternalAppTarget(
+            url = url,
+            scheme = scheme,
+            appName = label,
+            packageName = explicitPkg,
+            fallbackUrl = fallbackUrl,
+            isInstalled = appInfo != null,
+        )
+    }
+    return ExternalAppTarget(
+        url = url,
+        scheme = scheme,
+        fallbackUrl = fallbackUrl,
+        isInstalled = false,
+    )
+}
+
+actual fun launchExternalAppLink(url: String): Boolean {
+    val ctx = AndroidPlatformHolder.currentActivity() ?: AndroidPlatformHolder.appContext ?: return false
+    val intent = buildExternalAppIntent(url) ?: return false
+    if (ctx !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    return runCatching {
+        ctx.startActivity(intent)
+        true
+    }.getOrDefault(false)
+}
+
 actual fun shareText(text: String, title: String) {
     val ctx = AndroidPlatformHolder.currentActivity() ?: AndroidPlatformHolder.appContext ?: return
     runCatching {

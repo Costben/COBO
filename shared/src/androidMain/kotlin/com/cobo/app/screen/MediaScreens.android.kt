@@ -6,7 +6,11 @@ import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect as AndroidRect
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -23,6 +27,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,15 +59,21 @@ import coil3.imageLoader
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import com.cobo.app.data.Api
+import com.cobo.app.data.CookieVault
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformFile
+import com.cobo.app.platform.defaultWebUserAgent
 import com.cobo.app.platform.keepScreenOn
 import com.cobo.app.platform.openExternalUrl
+import com.cobo.app.platform.parseUrlHost
 import com.cobo.app.platform.sha256Hex
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.NavState
+import com.cobo.app.ui.components.ExternalAppPromptDialog
+import com.cobo.app.ui.components.cleanMobileChromeUserAgent
 import com.cobo.app.ui.components.downloadMediaToFile
-import com.cobo.app.ui.resolveWeiboLink
+import com.cobo.app.ui.components.isStandardWebScheme
+import com.cobo.app.ui.components.rememberExternalAppPromptHandler
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Text
@@ -370,6 +381,12 @@ internal actual fun PlatformWebVideoPlayer(
     var customView by remember { mutableStateOf<View?>(null) }
     var customCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var webVideoPlaying by remember(pageUrl) { mutableStateOf(false) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val pendingPopups = remember { mutableListOf<WebView>() }
+    val appPrompt = rememberExternalAppPromptHandler(
+        onLoadFallback = { webView?.loadUrl(it) },
+        onNotify = onFlash,
+    )
 
     LaunchedEffect(webVideoPlaying, customView != null) {
         keepScreenOn(webVideoPlaying || customView != null)
@@ -396,7 +413,7 @@ internal actual fun PlatformWebVideoPlayer(
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -462,17 +479,36 @@ internal actual fun PlatformWebVideoPlayer(
                 factory = { ctx ->
                     WebView(ctx).apply {
                         val wv = this
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
                         CookieManager.getInstance().apply {
                             setAcceptCookie(true)
                             setAcceptThirdPartyCookies(wv, true)
                         }
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
                         settings.useWideViewPort = true
                         settings.loadWithOverviewMode = true
+                        settings.allowContentAccess = true
+                        settings.loadsImagesAutomatically = true
+                        settings.cacheMode = WebSettings.LOAD_DEFAULT
+                        settings.textZoom = 100
+                        settings.setSupportZoom(true)
+                        settings.builtInZoomControls = true
+                        settings.displayZoomControls = false
+                        settings.javaScriptCanOpenWindowsAutomatically = true
+                        settings.setSupportMultipleWindows(true)
                         settings.mediaPlaybackRequiresUserGesture = false
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        settings.userAgentString = Api.WEB_UA
+                        val isWeiboPage = CookieVault.isWeibo(parseUrlHost(pageUrl))
+                        settings.userAgentString = if (isWeiboPage) {
+                            Api.WEB_UA
+                        } else {
+                            cleanMobileChromeUserAgent(defaultWebUserAgent())
+                        }
                         addJavascriptInterface(
                             object {
                                 @JavascriptInterface
@@ -490,6 +526,53 @@ internal actual fun PlatformWebVideoPlayer(
                         webChromeClient = object : WebChromeClient() {
                             override fun onReceivedTitle(view: WebView?, t: String?) {
                                 if (!t.isNullOrBlank()) pageTitle = t
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?,
+                            ): Boolean {
+                                val parent = view ?: return false
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                val popupWebView = WebView(parent.context)
+                                pendingPopups.add(popupWebView)
+                                var routed = false
+                                fun routeOnce(popup: WebView, target: String, gesture: Boolean) {
+                                    if (routed || target.isBlank() || target.equals("about:blank", ignoreCase = true)) return
+                                    routed = true
+                                    popup.stopLoading()
+                                    if (isStandardWebScheme(target)) {
+                                        parent.loadUrl(target)
+                                    } else {
+                                        appPrompt.handle(target, gesture)
+                                    }
+                                    mainHandler.post {
+                                        pendingPopups.remove(popup)
+                                        popup.destroy()
+                                    }
+                                }
+                                popupWebView.settings.javaScriptEnabled = true
+                                popupWebView.settings.userAgentString = parent.settings.userAgentString
+                                popupWebView.webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        popup: WebView,
+                                        request: WebResourceRequest,
+                                    ): Boolean {
+                                        val target = request.url?.toString().orEmpty()
+                                        if (target.isBlank() || target.equals("about:blank", ignoreCase = true)) return false
+                                        routeOnce(popup, target, request.hasGesture() || isUserGesture)
+                                        return true
+                                    }
+
+                                    override fun onPageStarted(popup: WebView, url: String?, favicon: Bitmap?) {
+                                        routeOnce(popup, url.orEmpty(), isUserGesture)
+                                    }
+                                }
+                                transport.webView = popupWebView
+                                resultMsg.sendToTarget()
+                                return true
                             }
 
                             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
@@ -516,10 +599,10 @@ internal actual fun PlatformWebVideoPlayer(
                                 if (host == "app.iqiyi.com" || host == "d.iqiyi.com" || host == "mbdapp.iqiyi.com") {
                                     return true
                                 }
-                                if (target.startsWith("http://", true) || target.startsWith("https://", true)) {
+                                if (isStandardWebScheme(target)) {
                                     return false
                                 }
-                                resolveWeiboLink(target)?.let { view.loadUrl(it) }
+                                appPrompt.handle(target, request.hasGesture())
                                 return true
                             }
 
@@ -538,6 +621,13 @@ internal actual fun PlatformWebVideoPlayer(
                 },
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 onRelease = { view ->
+                    pendingPopups.forEach { popup ->
+                        runCatching {
+                            popup.stopLoading()
+                            popup.destroy()
+                        }
+                    }
+                    pendingPopups.clear()
                     view.stopLoading()
                     view.destroy()
                     if (webView === view) webView = null
@@ -551,5 +641,7 @@ internal actual fun PlatformWebVideoPlayer(
                 modifier = Modifier.fillMaxSize().background(Color.Black),
             )
         }
+
+        ExternalAppPromptDialog(appPrompt)
     }
 }

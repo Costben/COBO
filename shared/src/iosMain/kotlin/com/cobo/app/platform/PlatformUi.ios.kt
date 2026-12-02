@@ -112,6 +112,33 @@ actual fun openExternalUrl(url: String) {
     }
 }
 
+private val IosInternalOrWebSchemes = setOf(
+    "http", "https", "about", "javascript", "data", "blob", "file", "cobo",
+)
+
+actual fun inspectExternalAppLink(url: String): ExternalAppTarget? {
+    val trimmed = url.trim()
+    val scheme = trimmed.substringBefore(':', "").lowercase()
+    if (scheme.isBlank() || scheme in IosInternalOrWebSchemes) return null
+    val nsUrl = NSURL.URLWithString(trimmed) ?: return null
+    val canOpen = runCatching { UIApplication.sharedApplication.canOpenURL(nsUrl) }.getOrDefault(false)
+    val fallbackUrl = com.cobo.app.ui.components.extractWebViewFallbackUrl(trimmed)
+    return ExternalAppTarget(
+        url = trimmed,
+        scheme = scheme,
+        fallbackUrl = fallbackUrl,
+        isInstalled = canOpen,
+    )
+}
+
+actual fun launchExternalAppLink(url: String): Boolean {
+    val nsUrl = NSURL.URLWithString(url.trim()) ?: return false
+    dispatch_async(dispatch_get_main_queue()) {
+        UIApplication.sharedApplication.openURL(nsUrl, options = emptyMap<Any?, Any>(), completionHandler = null)
+    }
+    return true
+}
+
 internal fun findKeyWindow(): UIWindow? {
     val windows = UIApplication.sharedApplication.windows
     return windows.firstOrNull { (it as? UIWindow)?.isKeyWindow() == true } as? UIWindow
