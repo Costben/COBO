@@ -2370,8 +2370,41 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             pics.count { it.isVideo }
 
     /**
+     * 多视频微博在不同通道的条目数并不一致：列表通道给全了视频条目却没有封面，
+     * 详情通道通常只回前 10 条但都带封面。以条目最全的一份为基准，按 fid 逐条回填，
+     * 既不丢视频，也能拿到封面和时长。
+     */
+    private fun mergeVideoPics(base: List<Pic>, extra: List<Pic>): List<Pic> {
+        if (extra.isEmpty()) return base
+        if (base.isEmpty()) return extra
+        val extraVideos = extra.filter { it.isVideo }
+        val byFid = HashMap<String, Pic>(extraVideos.size)
+        extraVideos.forEach { pic ->
+            val fid = pic.videoFid.trim()
+            if (fid.isNotBlank() && fid !in byFid) byFid[fid] = pic
+        }
+        var videoIndex = -1
+        return base.map { pic ->
+            if (!pic.isVideo) return@map pic
+            videoIndex++
+            val fid = pic.videoFid.trim()
+            val match = (if (fid.isNotBlank()) byFid[fid] else null) ?: extraVideos.getOrNull(videoIndex)
+            if (match == null) {
+                pic
+            } else {
+                pic.copy(
+                    thumb = pic.thumb.ifBlank { match.thumb },
+                    large = pic.large.ifBlank { match.large.ifBlank { match.thumb } },
+                    videoTitle = pic.videoTitle.ifBlank { match.videoTitle },
+                    durationSec = if (pic.durationSec > 0) pic.durationSec else match.durationSec,
+                )
+            }
+        }
+    }
+
+    /**
      * 依次问客户端容器、`m.weibo.cn/statuses/show` 与 `weibo.com/ajax/statuses/show`，
-     * 取封面最全的一份图集；某一通道已补齐全部封面就不再继续请求。
+     * 把各路结果按视频条目合并；某一通道已补齐全部封面就不再继续请求。
      */
     private suspend fun fetchMultiVideoPics(statusId: String): List<Pic> {
         var best = emptyList<Pic>()
@@ -2379,8 +2412,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val videos = pics.count { it.isVideo }
             return videos >= 2 && videoCoverCount(pics) >= videos
         }
-        suspend fun consider(pics: List<Pic>) {
-            if (videoPicsScore(pics) > videoPicsScore(best)) best = pics
+        fun absorb(pics: List<Pic>) {
+            if (pics.isEmpty()) return
+            val incoming = pics.count { it.isVideo }
+            val current = best.count { it.isVideo }
+            best = if (best.isEmpty() || incoming > current) {
+                mergeVideoPics(pics, best)
+            } else {
+                mergeVideoPics(best, pics)
+            }
         }
 
         suspend fun fromMobile(): List<Pic> = runCatching {
@@ -2402,15 +2442,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
 
         if (isClientChannel()) {
-            consider(
+            absorb(
                 runCatching {
                     Status.from(containerGet("statuses/show", mapOf("id" to statusId, "isGetLongText" to "1")))
                         ?.pics.orEmpty()
                 }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList()),
             )
         }
-        if (!complete(best)) consider(fromMobile())
-        if (!complete(best)) consider(fromDesktop())
+        if (!complete(best)) absorb(fromMobile())
+        if (!complete(best)) absorb(fromDesktop())
         return best
     }
 

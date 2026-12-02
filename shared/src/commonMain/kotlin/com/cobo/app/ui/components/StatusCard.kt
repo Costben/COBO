@@ -1431,10 +1431,11 @@ internal fun resolveImageGridDisplay(
             ImageGridDisplaySpec(visibleCount = visible, overflowCount = (safeTotal - visible).coerceAtLeast(0))
         }
         OverNineImageDisplayMode.ExpandAll -> {
-            if (safeLoaded >= safeTotal) {
+            // 全部展开：已经拿到超过 9 张就一张不漏地铺开；只有还停在 9 张以内时才留「+N」兜底，
+            // 等详情（第 10~18 张配图 / 多视频封面）回填后自动铺满。
+            if (safeLoaded > 9) {
                 ImageGridDisplaySpec(visibleCount = safeLoaded, overflowCount = 0)
             } else {
-                // 尚未补齐第 10~18 张实体图时先以 9 张 + 剩余角标兜底，待详情列表回填后自动全部展开。
                 val visible = minOf(safeLoaded, 9)
                 ImageGridDisplaySpec(visibleCount = visible, overflowCount = (safeTotal - visible).coerceAtLeast(0))
             }
