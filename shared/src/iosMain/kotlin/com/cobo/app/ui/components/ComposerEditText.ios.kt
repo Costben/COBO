@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -68,6 +69,9 @@ internal actual fun PlatformComposerEditText(
         cursorBrush = SolidColor(primaryColor),
         minLines = minLines,
         maxLines = maxLines,
+        visualTransformation = remember(primaryColor, state.value.selection.end) {
+            MentionHighlightVisualTransformation(primaryColor, state.value.selection.end)
+        },
         decorationBox = { innerTextField ->
             Box {
                 if (state.text.isEmpty() && hint.isNotEmpty()) {

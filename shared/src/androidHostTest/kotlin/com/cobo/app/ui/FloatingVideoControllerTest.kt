@@ -169,4 +169,39 @@ class FloatingVideoControllerTest {
         assertTrue(controller.requestSystemPip(0.1f))
         assertEquals(MinPipAspectRatio, receivedRatio, 1e-4f)
     }
+
+    @Test
+    fun systemPipHostFailureDoesNotFallThroughToPlayerRequest() {
+        var hostCalls = 0
+        var fallbackCalls = 0
+
+        val result = dispatchSystemPipRequest(
+            aspectRatio = 5f,
+            hostHandler = { ratio ->
+                hostCalls++
+                assertEquals(MaxPipAspectRatio, ratio, 1e-4f)
+                false
+            },
+            fallback = {
+                fallbackCalls++
+                true
+            },
+        )
+
+        assertFalse(result)
+        assertEquals(1, hostCalls)
+        assertEquals(0, fallbackCalls)
+
+        assertTrue(
+            dispatchSystemPipRequest(
+                aspectRatio = 0.1f,
+                hostHandler = null,
+                fallback = {
+                    fallbackCalls++
+                    true
+                },
+            ),
+        )
+        assertEquals(1, fallbackCalls)
+    }
 }

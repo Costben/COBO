@@ -65,6 +65,7 @@ import com.cobo.app.ui.components.ActionIcon
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ComposerSuggestPanel
 import com.cobo.app.ui.components.LoadingState
+import com.cobo.app.ui.components.MentionHighlightVisualTransformation
 import com.cobo.app.ui.components.VisibilityPickerDialog
 import com.cobo.app.ui.components.VisibilityPill
 import com.cobo.app.ui.components.WeiboEmojiPanel
@@ -192,7 +193,15 @@ fun PublishScreen(
                         .associate { it.key to true } + liveEnabled
                 }
                 if (!userEditedVisibility) {
-                    visibility = fresh.visibility.toWeiboVisibility()
+                    val mapped = fresh.visibility.toWeiboVisibility()
+                    visibility = if (mapped is WeiboVisibility.Group && mapped.groupName.isBlank()) {
+                        val groupTitle = runCatching {
+                            App.repo.followGroups().firstOrNull { it.gid == mapped.listId }?.title
+                        }.getOrNull().orEmpty()
+                        if (groupTitle.isNotBlank()) mapped.copy(groupName = groupTitle) else mapped
+                    } else {
+                        mapped
+                    }
                 }
             } else if (editingStatus == null) {
                 error = "未获取到微博详情"
@@ -333,13 +342,19 @@ fun PublishScreen(
                                                 text = field.text.trim(),
                                                 mediaEntries = entries,
                                                 visible = visibility.code,
+                                                listId = visibility.listId,
                                             )
                                             App.toast("已保存修改")
                                             nav.pop()
                                         } else {
                                             val ids = mediaItems.mapNotNull { uploadedByKey[it.key] }
                                             progress = "正在发布…"
-                                            App.repo.publish(field.text.trim(), ids, visibility.code)
+                                            App.repo.publish(
+                                                text = field.text.trim(),
+                                                picIds = ids,
+                                                visible = visibility.code,
+                                                listId = visibility.listId,
+                                            )
                                             App.toast("发布成功")
                                             App.notifyPublished()
                                             nav.pop()
@@ -380,6 +395,7 @@ fun PublishScreen(
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
+            val mentionHighlightColor = COUITheme.colorScheme.primary
             TextField(
                 value = field,
                 onValueChange = {
@@ -391,6 +407,9 @@ fun PublishScreen(
                 backgroundMode = TextFieldMode.Line,
                 minLines = 7,
                 maxLines = 14,
+                visualTransformation = remember(mentionHighlightColor, field.selection.end) {
+                    MentionHighlightVisualTransformation(mentionHighlightColor, field.selection.end)
+                },
             )
             if (activeTrigger != null) {
                 Spacer(Modifier.height(8.dp))
@@ -536,17 +555,16 @@ fun PublishScreen(
         )
     }
 
-    if (visibilityDialog) {
-        VisibilityPickerDialog(
-            selected = visibility,
-            onPick = {
-                userEditedVisibility = true
-                visibility = it
-                visibilityDialog = false
-            },
-            onDismiss = { visibilityDialog = false },
-        )
-    }
+    VisibilityPickerDialog(
+        show = visibilityDialog,
+        selected = visibility,
+        onPick = {
+            userEditedVisibility = true
+            visibility = it
+            visibilityDialog = false
+        },
+        onDismiss = { visibilityDialog = false },
+    )
 }
 
 @Composable

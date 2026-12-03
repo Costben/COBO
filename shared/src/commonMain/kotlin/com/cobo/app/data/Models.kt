@@ -1043,7 +1043,9 @@ internal fun parseStatusVisibility(o: JSONObject): StatusVisibility? {
         return when (visibilityTitle) {
             "公开" -> StatusVisibility(type = 0, label = "公开")
             "仅自己可见", "私密" -> StatusVisibility(type = 1, label = "仅自己可见")
+            "密友可见", "密友" -> StatusVisibility(type = 2, label = visibilityTitle)
             "仅好友可见", "好友圈" -> StatusVisibility(type = 6, label = visibilityTitle)
+            "仅粉丝可见", "仅粉丝", "粉丝可见" -> StatusVisibility(type = 10, label = visibilityTitle)
             else -> if (visibilityTitle.isNotBlank()) StatusVisibility(type = -1, label = visibilityTitle) else null
         }
     }

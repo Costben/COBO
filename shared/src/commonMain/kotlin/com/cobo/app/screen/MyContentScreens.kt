@@ -59,6 +59,7 @@ import com.cobo.app.data.Status
 import com.cobo.app.data.extractMediaWallItems
 import com.cobo.app.data.parseWeiboTimeMillis
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.CoboTwoRowSegmentTopAppBar
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
@@ -81,11 +82,12 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
-import com.cobo.app.ui.listScrollAlpha
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
 import com.cobo.app.ui.reportTopBarBottom
+import com.cobo.app.ui.topBarScrollPx
+import com.cobo.app.ui.twoRowPagerScrollAlpha
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.DropdownEntry
@@ -102,6 +104,7 @@ import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
@@ -183,7 +186,9 @@ fun FavoritesScreen(
     val backdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
     val topBarBounds = remember { TopBarBounds() }
-    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    val topBarHeight = pinnedHeight(
+        TwoRowTopAppBarDefaults.segmentBarHeight(firstRowHeight = TwoRowTopAppBarDefaults.FirstRowHeight),
+    )
 
     var menuExpanded by remember { mutableStateOf(false) }
     var albumMode by remember { mutableStateOf(false) }
@@ -275,41 +280,27 @@ fun FavoritesScreen(
                 val selectedIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
                 val onReadLaterTab = selectedIdx == readLaterTabIndex
                 Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                    AppBarSurface(
-                        modifier = Modifier.fillMaxWidth().reportTopBarBottom(topBarBounds),
-                        containerColor = pageContainerColor(),
-                        scrollFraction = {
-                            val activeIdx = pagerState.currentPage.coerceIn(0, listStates.lastIndex)
-                            listScrollAlpha(listStates[activeIdx], barDensity)
+                    CoboTwoRowSegmentTopAppBar(
+                        title = "收藏",
+                        tabs = tabs,
+                        selectedTabIndex = selectedIdx,
+                        onTabSelected = { idx ->
+                            scope.launch { pagerState.animateScrollToPage(idx) }
                         },
-                    ) {
-                        SmallTopAppBar(
-                            title = "",
-                            color = Color.Transparent,
-                            showDivider = false,
-                            gradientGlass = false,
-                            navigationIcon = { BackIconButton { nav.pop() } },
-                            segmentButton = {
-                                TabRowWithContour(
-                                    tabs = tabs,
-                                    selectedTabIndex = selectedIdx,
-                                    onTabSelected = { idx ->
-                                        scope.launch { pagerState.animateScrollToPage(idx) }
-                                    },
-                                    colors = if (blur) {
-                                        TabRowDefaults.tabRowColors()
-                                    } else {
-                                        TabRowDefaults.opaqueTabRowColors()
-                                    },
-                                    height = TopAppBarDefaults.SegmentButtonHeight,
-                                    segmentPadding = if (guest) 12.dp else 10.dp,
-                                    backdrop = LocalBackdrop.current,
-                                    commitOnRelease = true,
-                                    dragSelectionEnabled = true,
-                                    touchMotionEnabled = true,
-                                )
-                            },
-                            actions = {
+                        modifier = Modifier.fillMaxWidth().reportTopBarBottom(topBarBounds),
+                        navigationIcon = { BackIconButton { nav.pop() } },
+                        scrollFraction = {
+                            twoRowPagerScrollAlpha(
+                                pagerState = pagerState,
+                                pageCount = listStates.size,
+                                density = barDensity,
+                                contentGap = AppBarBlurOverlayDefaults.ExtraHeight + 4.dp,
+                            ) { idx ->
+                                listStates[idx].topBarScrollPx()
+                            }
+                        },
+                        tabTestTag = "favorites_tabs",
+                        actions = {
                                 Box {
                                     HighlightedIconButton(
                                         onClick = { menuExpanded = true },
@@ -491,9 +482,8 @@ fun FavoritesScreen(
                                         onDismissRequest = { menuExpanded = false },
                                     )
                                 }
-                            },
-                        )
-                    }
+                        },
+                    )
                     if (filterOpen || filterInset > 0.dp) {
                         Box(
                             Modifier

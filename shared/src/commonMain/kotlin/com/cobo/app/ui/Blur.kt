@@ -1,30 +1,13 @@
 package com.cobo.app.ui
 
 import androidx.compose.foundation.layout.Box
-
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
-import io.github.suqi8.coui.kmp.basic.ChipTabGroup
-import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +28,15 @@ import com.cobo.app.App
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlay
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.ChipTabData
+import io.github.suqi8.coui.kmp.basic.SearchFilterTopAppBar
+import io.github.suqi8.coui.kmp.basic.TwoRowSegmentTopAppBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.theme.COUITheme
 
 /** 设置里的「模糊效果」。关掉后顶栏与玻璃面改画纯色，滑动时不再重采样背后的内容。 */
 @Composable
@@ -115,11 +101,42 @@ fun twoRowStaggeredGridScrollAlpha(
     contentGap = contentGap,
 )
 
-private fun LazyListState.scrollPx(): Float =
-    if (firstVisibleItemIndex > 0) Float.MAX_VALUE else firstVisibleItemScrollOffset.toFloat()
+/**
+ * 横向分页容器对应的双行顶栏渐变透明度，直接委托给 COUI [TwoRowTopAppBarDefaults.pagerScrollAlpha]。
+ */
+fun twoRowPagerScrollAlpha(
+    pagerState: PagerState,
+    pageCount: Int,
+    density: Density,
+    contentGap: Dp = AppBarBlurOverlayDefaults.ExtraHeight + 8.dp,
+    scrollPxForPage: (Int) -> Float,
+): Float = TwoRowTopAppBarDefaults.pagerScrollAlpha(
+    pagerState = pagerState,
+    pageCount = pageCount,
+    density = density,
+    contentGap = contentGap,
+    scrollPxForPage = scrollPxForPage,
+)
 
-private fun LazyStaggeredGridState.scrollPx(): Float =
-    if (firstVisibleItemIndex > 0) Float.MAX_VALUE else firstVisibleItemScrollOffset.toFloat()
+/**
+ * 单行底栏向双行顶栏零下凹交叉淡入时计算底层单行 alpha，
+ * 直接委托给 COUI [TwoRowTopAppBarDefaults.zeroDipCrossfadeBottomAlpha]。
+ */
+fun zeroDipCrossfadeBottomAlpha(targetAlpha: Float, topLayerAlpha: Float): Float =
+    TwoRowTopAppBarDefaults.zeroDipCrossfadeBottomAlpha(
+        targetAlpha = targetAlpha,
+        topLayerAlpha = topLayerAlpha,
+    )
+
+/** 列表用于驱动顶栏渐变材质的滚动像素：位于顶部时为 0，越过首项后封顶。 */
+fun LazyListState.topBarScrollPx(): Float = TwoRowTopAppBarDefaults.scrollPx(this)
+
+/** 瀑布流用于驱动顶栏渐变材质的滚动像素，与 [topBarScrollPx] 口径一致。 */
+fun LazyStaggeredGridState.topBarScrollPx(): Float = TwoRowTopAppBarDefaults.scrollPx(this)
+
+private fun LazyListState.scrollPx(): Float = topBarScrollPx()
+
+private fun LazyStaggeredGridState.scrollPx(): Float = topBarScrollPx()
 
 private fun scrollAlphaFromPx(
     scrolled: Float,
@@ -236,12 +253,8 @@ fun SearchBarBackdropHost(
 }
 
 /**
- * 对齐 ColorOS 17 便签的双行毛玻璃顶栏（搜索/标题行 + 筛选胶囊行）：
- * 1. 所有采样源均使用真正的 [LayerBackdrop]（严禁用自定义包装类包在外部导致 `acquireConsumer` 失效、采样退化成纯色实心）；
- * 2. 第二行 `ChipTabGroup` 直接采样录有「底层实时页面 + 顶栏渐进模糊与轻雾提亮」的 `materialBackdrop`：
- *    未选中胶囊带真实 40px 磨砂模糊且滚过暗图不发黑，选中胶囊与四宫格圆钮保持半透奶白/深灰玻璃高光；
- * 3. 第一行搜索栏采样独立的 `searchRowBackdrop`（仅向离屏层录制底层页面 + 克制雾面，不向屏幕多画像素），
- *    避免直接采原图过透染脏，也避免采顶栏顶部 ~90% 遮罩而变纯白失透。
+ * 对齐 ColorOS 17 双行筛选顶栏：直接委托给 COUI 官方 [SearchFilterTopAppBar]，
+ * 统一走库内 `twoRowAppBarMaterialRamp` 6 段渐进模糊蒙层与 `SharedTopStripBackdrop`。
  */
 @Composable
 fun CoboSearchFilterTopAppBar(
@@ -262,181 +275,63 @@ fun CoboSearchFilterTopAppBar(
     firstRow: @Composable () -> Unit,
 ) {
     val blur = blurEffectsEnabled()
-    val dark = isDarkTheme()
-    val density = LocalDensity.current
-    val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-    val hasFilters = filters != null
-    val extraHeight = if (hasFilters) {
-        TwoRowTopAppBarDefaults.ExtraHeight
-    } else {
-        AppBarBlurOverlayDefaults.ExtraHeight
-    }
-    val rowsHeight = firstRowHeight + if (hasFilters) {
-        rowGap + filterRowHeight + TwoRowTopAppBarDefaults.SecondRowBottom
-    } else {
-        0.dp
-    }
-    val barHeight = statusBarTop + rowsHeight
+    SearchFilterTopAppBar(
+        filters = filters,
+        selectedFilter = selectedFilter,
+        onFilterSelected = onFilterSelected,
+        modifier = modifier,
+        firstRowHeight = firstRowHeight,
+        filterRowHeight = filterRowHeight,
+        rowGap = rowGap,
+        leadingIcon = leadingIcon,
+        onLeadingIconClick = onLeadingIconClick,
+        filterContentPadding = filterContentPadding,
+        containerColor = containerColor,
+        backdrop = if (blur) backdrop else null,
+        scrollFraction = scrollFraction,
+        platformRenderer = false,
+        filtersAlpha = filtersAlpha,
+        searchRow = firstRow,
+    )
+}
 
-    val upstreamLayer = backdrop as? LayerBackdrop
-    val currentScroll by rememberUpdatedState(scrollFraction)
-    val veilColor = if (dark) Color.Black else containerColor
-    val searchVeilMax = if (dark) SearchBarDarkVeilMax else SearchBarLightVeilMax
-    val chipExtraVeilMax = if (dark) 0.08f else 0.22f
-
-    var materialCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val materialBackdrop = if (upstreamLayer != null) {
-        rememberLayerBackdrop(upstream = upstreamLayer) {
-            drawRect(containerColor)
-            val coords = materialCoords
-            if (coords != null && coords.isAttached) {
-                with(upstreamLayer) {
-                    drawBackdrop(
-                        density = this@rememberLayerBackdrop,
-                        coordinates = coords,
-                        layerBlock = null,
-                        downscaleFactor = 1,
-                    )
-                }
-            }
-            drawContent()
-            // 仅在录制层给第二行下缘补一层极轻雾面（不影响屏幕上的渐隐底边），防止黑图滚到胶囊底边时发暗。
-            val extra = chipExtraVeilMax * currentScroll().coerceIn(0f, 1f)
-            if (extra > 0f) drawRect(veilColor, alpha = extra)
-        }
-    } else {
-        null
-    }
-
-    var searchCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val searchRowBackdrop = if (upstreamLayer != null) {
-        rememberLayerBackdrop(upstream = upstreamLayer) {
-            drawRect(containerColor)
-            val coords = searchCoords
-            if (coords != null && coords.isAttached) {
-                with(upstreamLayer) {
-                    drawBackdrop(
-                        density = this@rememberLayerBackdrop,
-                        coordinates = coords,
-                        layerBlock = null,
-                        downscaleFactor = 1,
-                    )
-                }
-            }
-            val a = searchVeilMax * currentScroll().coerceIn(0f, 1f)
-            if (a > 0f) drawRect(veilColor, alpha = a)
-        }
-    } else {
-        null
-    }
-
-    val effectiveFirstRowBackdrop: Backdrop? = if (blur) (searchRowBackdrop ?: backdrop) else null
-    val effectiveChipBackdrop: Backdrop? = if (blur) (materialBackdrop ?: backdrop) else null
-
-    CompositionLocalProvider(LocalEdgeToEdge provides true) {
-        Layout(
-            modifier = modifier,
-            content = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(barHeight + extraHeight)
-                        .onGloballyPositioned { materialCoords = it }
-                        .then(
-                            if (blur && materialBackdrop != null) {
-                                Modifier.layerBackdrop(materialBackdrop)
-                            } else {
-                                Modifier
-                            },
-                        ),
-                ) {
-                    if (blur) {
-                        AppBarBlurOverlay(
-                            scrollFraction = scrollFraction,
-                            modifier = Modifier.fillMaxWidth().height(barHeight),
-                            containerColor = containerColor,
-                            backdrop = backdrop,
-                            extraHeight = extraHeight,
-                            platformRenderer = false,
-                        ) {}
-                    } else {
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(barHeight)
-                                .drawWithContent {
-                                    val a = scrollFraction().coerceIn(0f, 1f)
-                                    if (a > 0f) drawRect(containerColor, alpha = a)
-                                },
-                        )
-                    }
-                }
-                // 仅录离屏搜索栏背景层（空节点不向屏幕输出像素，避免叠加或遮挡 AppBarBlurOverlay）。
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(barHeight + extraHeight)
-                        .onGloballyPositioned { searchCoords = it }
-                        .then(
-                            if (blur && searchRowBackdrop != null) {
-                                Modifier.layerBackdrop(searchRowBackdrop)
-                            } else {
-                                Modifier
-                            },
-                        ),
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
-                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
-                        .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top)),
-                ) {
-                    CompositionLocalProvider(LocalBackdrop provides effectiveFirstRowBackdrop) {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(firstRowHeight),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            firstRow()
-                        }
-                    }
-                    if (filters != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(
-                                    top = rowGap,
-                                    bottom = TwoRowTopAppBarDefaults.SecondRowBottom,
-                                )
-                                .height(filterRowHeight)
-                                .graphicsLayer {
-                                    alpha = filtersAlpha().coerceIn(0f, 1f)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ChipTabGroup(
-                                tabs = filters,
-                                selectedIndex = selectedFilter,
-                                onSelectedChange = onFilterSelected,
-                                modifier = Modifier.fillMaxWidth(),
-                                leadingIcon = leadingIcon,
-                                onLeadingIconClick = onLeadingIconClick,
-                                contentPadding = filterContentPadding,
-                                backdrop = effectiveChipBackdrop,
-                            )
-                        }
-                    }
-                }
-            },
-        ) { measurables, constraints ->
-            val material = measurables[0].measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-            val searchLayer = measurables[1].measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
-            val rows = measurables[2].measure(constraints.copy(minHeight = 0))
-            layout(rows.width, rows.height) {
-                material.placeRelative(0, 0)
-                searchLayer.placeRelative(0, 0)
-                rows.placeRelative(0, 0)
-            }
-        }
-    }
+/**
+ * 对齐 ColorOS 17「与电脑互联」的双行分段顶栏：
+ * 直接委托给 COUI 官方 [TwoRowSegmentTopAppBar]（`platformRenderer = false` 适配页面自录 `LayerBackdrop`）。
+ */
+@Composable
+fun CoboTwoRowSegmentTopAppBar(
+    title: String,
+    tabs: List<String>,
+    selectedTabIndex: Int,
+    onTabSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    firstRowHeight: Dp = TwoRowTopAppBarDefaults.FirstRowHeight,
+    titleColor: Color = COUITheme.colorScheme.onSurface,
+    navigationIcon: (@Composable () -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+    containerColor: Color = pageContainerColor(),
+    backdrop: Backdrop? = LocalBackdrop.current,
+    scrollFraction: () -> Float = { 1f },
+    tabTestTag: String? = null,
+    onTabReselected: ((Int) -> Unit)? = null,
+) {
+    val blur = blurEffectsEnabled()
+    TwoRowSegmentTopAppBar(
+        title = title,
+        tabs = tabs,
+        selectedTabIndex = selectedTabIndex,
+        onTabSelected = onTabSelected,
+        modifier = modifier,
+        firstRowHeight = firstRowHeight,
+        titleColor = titleColor,
+        navigationIcon = navigationIcon,
+        actions = actions,
+        containerColor = containerColor,
+        backdrop = if (blur) backdrop else null,
+        scrollFraction = scrollFraction,
+        platformRenderer = false,
+        tabTestTag = tabTestTag,
+        onTabReselected = onTabReselected,
+    )
 }

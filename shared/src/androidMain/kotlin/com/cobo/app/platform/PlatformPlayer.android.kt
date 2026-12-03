@@ -32,21 +32,23 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil3.Image
 import com.cobo.app.playback.SystemMediaSession
+import com.cobo.app.playback.shouldSyncSystemMedia
 import com.cobo.app.shared.R
 import java.io.File
+
+private val movieAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+    .setUsage(C.USAGE_MEDIA)
+    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+    .build()
 
 @Stable
 actual class PlatformVideoPlayer actual constructor() {
     private val mainHandler = Handler(Looper.getMainLooper())
+    // 默认不申请音频焦点也不持有唤醒锁，仅在 configureSystemMedia(enabled = true) 启用系统媒体控制时开启，
+    // 避免实况图等轻量内联播放打断外部音乐或拉起前台媒体服务。
     internal val exoPlayer: ExoPlayer = ExoPlayer.Builder(AndroidPlatformHolder.requireContext())
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            true,
-        )
-        .setWakeMode(C.WAKE_MODE_LOCAL)
+        .setAudioAttributes(movieAudioAttributes, false)
+        .setWakeMode(C.WAKE_MODE_NONE)
         .build()
 
     private var _isPlaying by mutableStateOf(false)
@@ -67,6 +69,7 @@ actual class PlatformVideoPlayer actual constructor() {
         private set
 
     private var pipListener: ((Boolean) -> Unit)? = null
+    private var systemMediaEnabled = false
     private var released = false
 
     private val ticker = object : Runnable {
@@ -82,19 +85,26 @@ actual class PlatformVideoPlayer actual constructor() {
         pipListener?.invoke(active)
     }
 
+    private fun isSystemMediaActive(): Boolean =
+        !released && shouldSyncSystemMedia(systemMediaEnabled, SystemMediaSession.isBoundPlayer(exoPlayer))
+
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying = isPlaying
             syncPositions()
-            if (isPlaying) SystemMediaSession.ensureService()
-            SystemMediaSession.notifyStateChanged()
+            if (isSystemMediaActive()) {
+                if (isPlaying) SystemMediaSession.ensureService()
+                SystemMediaSession.notifyStateChanged()
+            }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             _isBuffering = playbackState == Player.STATE_BUFFERING
             _isEnded = playbackState == Player.STATE_ENDED
             syncPositions()
-            SystemMediaSession.notifyStateChanged()
+            if (isSystemMediaActive()) {
+                SystemMediaSession.notifyStateChanged()
+            }
         }
 
         override fun onPositionDiscontinuity(
@@ -103,7 +113,9 @@ actual class PlatformVideoPlayer actual constructor() {
             reason: Int,
         ) {
             syncPositions()
-            SystemMediaSession.notifyStateChanged()
+            if (isSystemMediaActive()) {
+                SystemMediaSession.notifyStateChanged()
+            }
         }
 
         override fun onRenderedFirstFrame() {
@@ -181,6 +193,9 @@ actual class PlatformVideoPlayer actual constructor() {
         artworkUrl: String,
     ) {
         if (released) return
+        systemMediaEnabled = enabled
+        exoPlayer.setAudioAttributes(movieAudioAttributes, enabled)
+        exoPlayer.setWakeMode(if (enabled) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE)
         if (!enabled) {
             SystemMediaSession.releasePlayer(exoPlayer)
             return
@@ -192,6 +207,10 @@ actual class PlatformVideoPlayer actual constructor() {
             isLive = isLive,
             artworkUrl = artworkUrl,
         )
+        if (exoPlayer.isPlaying) {
+            SystemMediaSession.ensureService()
+            SystemMediaSession.notifyStateChanged()
+        }
     }
 
     actual fun setSystemPipStateListener(listener: ((Boolean) -> Unit)?) {
@@ -328,6 +347,7 @@ actual class PlatformVideoPlayer actual constructor() {
     actual fun release() {
         if (released) return
         released = true
+        systemMediaEnabled = false
         mainHandler.removeCallbacks(ticker)
         AndroidPlatformHolder.removePipListener(pipStateObserver)
         SystemMediaSession.releasePlayer(exoPlayer)

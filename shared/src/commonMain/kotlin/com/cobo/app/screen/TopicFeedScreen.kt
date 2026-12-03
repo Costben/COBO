@@ -67,7 +67,8 @@ import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.layerBackdropIf
-import com.cobo.app.ui.twoRowListScrollAlpha
+import com.cobo.app.ui.topBarScrollPx
+import com.cobo.app.ui.twoRowPagerScrollAlpha
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
@@ -283,8 +284,14 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                     filterContentPadding = PaddingValues(horizontal = horizontalPadding),
                     containerColor = pageContainerColor(),
                     scrollFraction = {
-                        val activeIdx = pagerState.currentPage.coerceIn(0, listStates.lastIndex)
-                        twoRowListScrollAlpha(listStates[activeIdx], barDensity, contentGap = 8.dp)
+                        twoRowPagerScrollAlpha(
+                            pagerState = pagerState,
+                            pageCount = channels.size,
+                            density = barDensity,
+                            contentGap = 8.dp,
+                        ) { idx ->
+                            listStates[idx].topBarScrollPx()
+                        }
                     },
                 ) {
                     Row(

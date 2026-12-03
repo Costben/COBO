@@ -337,10 +337,14 @@ object ContainerApi {
         text: String,
         visible: Int = 0,
         media: List<UploadedMedia> = emptyList(),
+        listId: String? = null,
     ): LinkedHashMap<String, String> {
         val parts = linkedMapOf<String, String>()
         parts["content"] = text
         parts["visible"] = visible.toString()
+        if (visible == 3 && !listId.isNullOrBlank()) {
+            parts["list_id"] = listId
+        }
         if (media.isNotEmpty()) {
             parts["media"] = buildPublishMediaJson(media)
         }
@@ -352,8 +356,9 @@ object ContainerApi {
         text: String,
         visible: Int = 0,
         media: List<UploadedMedia> = emptyList(),
+        listId: String? = null,
     ): LinkedHashMap<String, String> {
-        val parts = buildPublishParts(text, visible, media)
+        val parts = buildPublishParts(text, visible, media, listId)
         parts["mid"] = mid
         return parts
     }
@@ -363,11 +368,15 @@ object ContainerApi {
         text: String,
         visible: Int = 0,
         media: List<UploadedMedia> = emptyList(),
+        listId: String? = null,
     ): LinkedHashMap<String, String> {
         val parts = linkedMapOf<String, String>()
         parts["id"] = id
         parts["status"] = text
         parts["visible"] = visible.toString()
+        if (visible == 3 && !listId.isNullOrBlank()) {
+            parts["list_id"] = listId
+        }
         if (media.isNotEmpty()) {
             parts["media"] = buildPublishMediaJson(media)
         }
@@ -380,8 +389,9 @@ object ContainerApi {
         text: String,
         visible: Int = 0,
         media: List<UploadedMedia> = emptyList(),
+        listId: String? = null,
     ): LinkedHashMap<String, String> {
-        val parts = buildRepostParts(originalId, text, visible, media)
+        val parts = buildRepostParts(originalId, text, visible, media, listId)
         parts["mid"] = mid
         return parts
     }

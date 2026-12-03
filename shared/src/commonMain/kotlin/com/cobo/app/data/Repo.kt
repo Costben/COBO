@@ -969,6 +969,17 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         else -> false
     }
 
+    /**
+     * appkey 授权不足。微博按 appkey 等级放行容器通道的写接口，收紧后返回
+     * `40314 / 10005`（`permission denied! Need a high level appkey!`）。
+     * 这类错误换 appkey 无解，只能改走网页通道。
+     */
+    private fun isAppkeyRejection(e: Throwable): Boolean {
+        val errno = (e as? ApiException)?.errno
+        if (errno == "40314" || errno == "10005") return true
+        return e.message?.contains("high level appkey", ignoreCase = true) == true
+    }
+
     private suspend fun <T> withContainerAuth(
         block: suspend (uid: String, gsid: String, aid: String) -> T,
     ): T {
@@ -3457,51 +3468,108 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return added
     }
 
+    /**
+     * 关注 / 取消关注。
+     *
+     * 容器通道的 `friendships/create`、`friendships/destroy` 要求 Share appkey 拿到该接口授权，
+     * 微博收紧后只会返回 `40314 permission denied! Need a high level appkey!`。这种情况改走网页通道：
+     * 先试 H5 的 `m.weibo.cn/api/friendships/create`（带 `st`），再退桌面 AJAX
+     * `weibo.com/ajax/friendships/create`（写操作必须 form-encoded，`create` 用 `friend_uid`、
+     * `destory` 用 `uid`，拼写按上游实际实现保留）。
+     */
     suspend fun follow(uid: String, follow: Boolean): Boolean {
         if (uid.isBlank()) throw ApiException("用户不存在")
         if (!followInFlight.add(uid)) return false
         try {
+            var lastFailure: Throwable? = null
             if (isClientChannel()) {
-                containerPost(
-                    if (follow) "friendships/create" else "friendships/destroy",
-                    form = mapOf("uid" to uid),
-                )
-                withContext(Dispatchers.Main.immediate) {
-                    recordFollowState(uid, follow)
+                try {
+                    containerPost(
+                        if (follow) "friendships/create" else "friendships/destroy",
+                        form = mapOf("uid" to uid),
+                    )
+                    applyFollow(uid, follow)
+                    return true
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    if (!isAppkeyRejection(t)) throw t
+                    lastFailure = t
                 }
+            }
+            try {
+                followViaMobileWeb(uid, follow)
+                applyFollow(uid, follow)
                 return true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                lastFailure = t
             }
-            val cookie = loginCookie()
-            val url = if (follow) {
-                "https://m.weibo.cn/api/friendships/create"
-            } else {
-                // The mobile web app really uses this spelling for unfollow.
-                "https://m.weibo.cn/api/friendships/destory"
+            try {
+                followViaDesktop(uid, follow)
+                applyFollow(uid, follow)
+                return true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                lastFailure = t
             }
-            var st = st()
-            var root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
-            if (!root.has("data") && root.optInt("ok", 0) != 1 &&
-                root.str("msg").contains("st", ignoreCase = true)
-            ) {
-                st = config(force = true).st
-                root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
-            }
-            val ok = root.has("data") || root.optInt("ok", 0) == 1
-            if (!ok) throw ApiException(root.str("msg", "操作失败"))
-            App.cache.invalidate(
-                Api.url(
-                    "https://m.weibo.cn/api/container/getIndex",
-                    mapOf("type" to "uid", "value" to uid),
-                ),
-                cookie,
-            )
-            withContext(Dispatchers.Main.immediate) {
-                recordFollowState(uid, follow)
-            }
-            return true
+            throw lastFailure?.takeIf { it is ApiException && !isAppkeyRejection(it) }
+                ?: ApiException("关注失败，请稍后重试")
         } finally {
             followInFlight.remove(uid)
         }
+    }
+
+    /** 跟随关注状态变化刷新个人主页缓存，并落一次本地覆盖值。 */
+    private suspend fun applyFollow(uid: String, follow: Boolean) {
+        App.cache.invalidate(
+            Api.url(
+                "https://m.weibo.cn/api/container/getIndex",
+                mapOf("type" to "uid", "value" to uid),
+            ),
+            loginCookie(),
+        )
+        withContext(Dispatchers.Main.immediate) {
+            recordFollowState(uid, follow)
+        }
+    }
+
+    private suspend fun followViaMobileWeb(uid: String, follow: Boolean) {
+        val cookie = loginCookie()
+        val url = if (follow) {
+            "https://m.weibo.cn/api/friendships/create"
+        } else {
+            // The mobile web app really uses this spelling for unfollow.
+            "https://m.weibo.cn/api/friendships/destory"
+        }
+        var st = st()
+        var root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
+        if (!root.has("data") && root.optInt("ok", 0) != 1 &&
+            root.str("msg").contains("st", ignoreCase = true)
+        ) {
+            st = config(force = true).st
+            root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
+        }
+        val ok = root.has("data") || root.optInt("ok", 0) == 1
+        if (!ok) {
+            throw ApiException(
+                root.str("msg", "操作失败"),
+                root.str("errno").ifBlank { null },
+            )
+        }
+    }
+
+    /**
+     * 桌面端关注：网页版对这两个接口的参数名不对称——关注传 `friend_uid`，
+     * 取消关注传 `uid`，而且取消关注的路径上游拼成了 `destory`。
+     */
+    private suspend fun followViaDesktop(uid: String, follow: Boolean) {
+        if (!hasDesktopCookie()) throw ApiException(LOGIN_REQUIRED)
+        val path = if (follow) "/ajax/friendships/create" else "/ajax/friendships/destory"
+        val form = if (follow) mapOf("friend_uid" to uid) else mapOf("uid" to uid)
+        checkDesktopOk(desktopPost(path, form = form), "操作失败")
     }
 
     suspend fun comment(
@@ -3629,13 +3697,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         text: String,
         visible: Int = 0,
         picIds: List<String> = emptyList(),
+        listId: String? = null,
     ): Boolean {
         val ok = if (isClientChannel()) {
             if (picIds.isNotEmpty()) {
                 val mediaList = picIds.map { fid ->
                     uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
                 }
-                val parts = ContainerApi.buildRepostParts(id, text, visible, mediaList)
+                val parts = ContainerApi.buildRepostParts(id, text, visible, mediaList, listId)
                 containerPostMultipart(
                     "statuses/repost",
                     parts = parts,
@@ -3646,14 +3715,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     ),
                 )
             } else {
-                containerPost(
-                    "statuses/repost",
-                    form = mapOf(
-                        "id" to id,
-                        "status" to text,
-                        "visible" to visible.toString(),
-                    ),
+                val form = linkedMapOf(
+                    "id" to id,
+                    "status" to text,
+                    "visible" to visible.toString(),
                 )
+                if (visible == 3 && !listId.isNullOrBlank()) {
+                    form["list_id"] = listId
+                }
+                containerPost("statuses/repost", form = form)
             }
             true
         } else {
@@ -3662,6 +3732,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             form["mid"] = mid.ifBlank { id }
             form["content"] = if (picIds.isNotEmpty() && text.isBlank()) "转发微博" else text
             if (visible != 0) form["visible"] = visible.toString()
+            if (visible == 3 && !listId.isNullOrBlank()) form["list_id"] = listId
             if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
             postOk("https://m.weibo.cn/api/statuses/repost", form)
         }
@@ -3682,6 +3753,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         text: String,
         mediaEntries: List<EditableStatusMedia>,
         visible: Int = 0,
+        listId: String? = null,
     ): Status {
         if (!isClientChannel()) {
             throw ApiException("网页登录暂不支持编辑微博，请使用客户端登录后重试")
@@ -3715,6 +3787,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 text = text,
                 visible = visible,
                 media = mediaList,
+                listId = listId,
             )
             containerPostMultipart("statuses/modify_repost", parts = parts)
         } else {
@@ -3723,6 +3796,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 text = text,
                 visible = visible,
                 media = mediaList,
+                listId = listId,
             )
             containerPostMultipart("statuses/modify_weibo", parts = parts)
         }
@@ -3743,7 +3817,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 editCount = status.editCount + 1,
                 visibility = when (visible) {
                     1 -> StatusVisibility(type = 1, label = "私密")
+                    2 -> StatusVisibility(type = 2, label = "密友可见")
+                    3 -> StatusVisibility(type = 3, label = "指定分组可见", listId = listId.orEmpty())
                     6 -> StatusVisibility(type = 6, label = "好友圈")
+                    10 -> StatusVisibility(type = 10, label = "仅粉丝可见")
                     else -> null
                 },
             )
@@ -3757,18 +3834,24 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return updated
     }
 
-    suspend fun publish(text: String, picIds: List<String>, visible: Int = 0): Boolean {
+    suspend fun publish(
+        text: String,
+        picIds: List<String>,
+        visible: Int = 0,
+        listId: String? = null,
+    ): Boolean {
         val ok = if (isClientChannel()) {
             val mediaList = picIds.map { fid ->
                 uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
             }
-            val parts = ContainerApi.buildPublishParts(text, visible, mediaList)
+            val parts = ContainerApi.buildPublishParts(text, visible, mediaList, listId)
             containerPostMultipart("statuses/send", parts = parts)
             true
         } else {
             val form = LinkedHashMap<String, String>()
             form["content"] = text
             form["visible"] = visible.toString()
+            if (visible == 3 && !listId.isNullOrBlank()) form["list_id"] = listId
             if (picIds.isNotEmpty()) form["pic_ids"] = picIds.joinToString(",")
             postOk("https://m.weibo.cn/api/statuses/update", form)
         }
@@ -5195,7 +5278,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return updated
     }
 
-    suspend fun userStatuses(uid: String, sinceId: String? = null, force: Boolean = false): FeedPage =
+    suspend fun userStatuses(
+        uid: String,
+        sinceId: String? = null,
+        force: Boolean = false,
+        feature: Int? = null,
+    ): FeedPage =
         resolveUserStatusesWithFallback(
             uid = uid,
             sinceId = sinceId,
@@ -5206,6 +5294,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 params["containerid"] = "107603$uid"
                 params["count"] = "20"
                 params["isGetLongText"] = "1"
+                if (feature != null) params["feature"] = feature.toString()
                 if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
                 val root = containerGet("profile/statuses", params)
                 enrichContainerLongTextCardsRoot(root)
@@ -5213,17 +5302,22 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
             },
             fetchMobile = {
-                container("107603$uid", sinceId, force = force, allowClientChannel = false)
+                val extra = if (feature != null) mapOf("feature" to feature.toString()) else emptyMap()
+                container("107603$uid", sinceId, extra = extra, force = force, allowClientChannel = false)
             },
             fetchDesktop = {
-                desktopUserStatusesWithVisitorFallback(uid, sinceId)
+                desktopUserStatusesWithVisitorFallback(uid, sinceId, feature)
             },
         )
 
-    private suspend fun desktopUserStatusesWithVisitorFallback(uid: String, cursor: String?): FeedPage? {
+    private suspend fun desktopUserStatusesWithVisitorFallback(
+        uid: String,
+        cursor: String?,
+        feature: Int? = null,
+    ): FeedPage? {
         val primary = desktopCookieOrNull()
         if (!primary.isNullOrBlank()) {
-            val authed = runCatching { desktopUserStatuses(uid, cursor, primary) }
+            val authed = runCatching { desktopUserStatuses(uid, cursor, primary, feature) }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             if (authed != null) return authed
@@ -5232,7 +5326,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
         if (!visitor.isNullOrBlank() && visitor != primary) {
-            val guestPage = runCatching { desktopUserStatuses(uid, cursor, visitor) }
+            val guestPage = runCatching { desktopUserStatuses(uid, cursor, visitor, feature) }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             if (guestPage != null && guestPage.items.isNotEmpty()) return guestPage
@@ -5244,6 +5338,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         uid: String,
         cursor: String?,
         desk: String? = desktopCookieOrNull(),
+        feature: Int? = null,
     ): FeedPage? {
         if (desk.isNullOrBlank()) return null
         var page = 1
@@ -5257,7 +5352,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val params = LinkedHashMap<String, String?>()
         params["uid"] = uid
         params["page"] = page.toString()
-        params["feature"] = "0"
+        params["feature"] = (feature ?: 0).toString()
         if (since.isNotBlank()) params["since_id"] = since
         val root = Api.getDesktop(
             Api.url("https://weibo.com/ajax/statuses/mymblog", params),

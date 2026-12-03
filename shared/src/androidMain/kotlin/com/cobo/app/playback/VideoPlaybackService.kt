@@ -72,9 +72,17 @@ class VideoPlaybackService : Service() {
             ACTION_REWIND -> SystemMediaSession.seekBy(-SEEK_STEP_MS)
             ACTION_FORWARD -> SystemMediaSession.seekBy(SEEK_STEP_MS)
             ACTION_DISMISS -> {
-                if (!SystemMediaSession.isPlaying) stopPlayback()
-                return START_NOT_STICKY
+                if (!SystemMediaSession.isPlaying) {
+                    if (!startedForeground) runCatching { promoteForegroundIfNeeded() }
+                    stopPlayback()
+                    return START_NOT_STICKY
+                }
             }
+        }
+        // 若由 startForegroundService 拉起但到达时会话已释放，仍须先兑现一次 startForeground 再 stopSelf，
+        // 避免 Android 抛出 ForegroundServiceDidNotStartInTimeException。
+        if (shouldPromoteForegroundBeforeStop(startedForeground, SystemMediaSession.hasSession)) {
+            runCatching { promoteForegroundIfNeeded() }
         }
         refresh()
         return START_NOT_STICKY
@@ -122,19 +130,24 @@ class VideoPlaybackService : Service() {
         stopSelf()
     }
 
+    private fun promoteForegroundIfNeeded(notification: Notification = buildNotification()) {
+        if (startedForeground) return
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+        )
+        startedForeground = true
+    }
+
     private fun showNotification() {
         val notification = buildNotification()
         if (startedForeground) {
             (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
                 .notify(NOTIFICATION_ID, notification)
         } else {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
-            startedForeground = true
+            promoteForegroundIfNeeded(notification)
         }
     }
 

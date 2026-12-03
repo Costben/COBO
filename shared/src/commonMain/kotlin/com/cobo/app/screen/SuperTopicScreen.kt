@@ -79,7 +79,8 @@ import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.layerBackdropIf
-import com.cobo.app.ui.twoRowListScrollAlpha
+import com.cobo.app.ui.topBarScrollPx
+import com.cobo.app.ui.twoRowPagerScrollAlpha
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
@@ -439,8 +440,14 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                     filterContentPadding = PaddingValues(horizontal = horizontalPadding),
                     containerColor = pageContainerColor(),
                     scrollFraction = {
-                        val activeTab = tabs[pagerState.currentPage.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))]
-                        twoRowListScrollAlpha(listStateFor(activeTab), barDensity, contentGap = 8.dp)
+                        twoRowPagerScrollAlpha(
+                            pagerState = pagerState,
+                            pageCount = tabs.size,
+                            density = barDensity,
+                            contentGap = 8.dp,
+                        ) { idx ->
+                            listStateFor(tabs[idx]).topBarScrollPx()
+                        }
                     },
                 ) {
                     Row(

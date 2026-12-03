@@ -6,26 +6,39 @@ import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.setStatusBarDarkIcons
 import com.cobo.app.platform.urlEncode
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -52,6 +65,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -65,6 +79,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
@@ -116,12 +131,16 @@ import com.cobo.app.ui.MeIconTint
 import com.cobo.app.ui.MeIcons
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.TopBarBounds
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.rememberBarDensity
+import com.cobo.app.ui.reportTopBarBottom
+import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalBottomBarBounds
 import com.cobo.app.ui.LocalTopBarBounds
@@ -168,8 +187,9 @@ import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.StickySegmentTabBarOverlay
+import io.github.suqi8.coui.kmp.basic.StickyTwoRowBarUnderlay
 import io.github.suqi8.coui.kmp.basic.TabRowDefaults
-import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
@@ -198,10 +218,12 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
@@ -209,25 +231,33 @@ import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
+import io.github.suqi8.coui.kmp.basic.RegisterScrollToTopHeaderReset
 import androidx.compose.ui.layout.onSizeChanged
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.MaterialShadowEdgeDefaults
 import io.github.suqi8.coui.kmp.basic.materialShadowEdge
+import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.basic.scrollToTopOnTap
+import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.basic.ExpandableIndicator
 import io.github.suqi8.coui.kmp.icon.extended.Ok
 import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 
 internal data class CoverContrast(
     val useWhiteContent: Boolean = false,
@@ -307,15 +337,26 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     // 这里只收一份镜像，不参与页面布局。
     var profileUser by remember(uid) { mutableStateOf<User?>(null) }
     val backdrop = rememberLayerBackdrop()
-    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    val blur = blurEffectsEnabled()
+    val barDensity = rememberBarDensity()
+    val density = LocalDensity.current
+    val firstRowHeight = TopAppBarDefaults.SmallTopAppBarCenterHeight
+    val topBarHeight = pinnedHeight(firstRowHeight)
+    val statusBarPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val tabDockedTopPx = statusBarPx + with(barDensity) {
+        (firstRowHeight + TwoRowTopAppBarDefaults.SecondRowGap).toPx()
+    }
+    val tabDockedBottomPx = tabDockedTopPx + with(barDensity) {
+        (TabRowDefaults.TabRowWithContourHeight + TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
+    }
     val listState = rememberLazyListState()
     val tabState = remember(uid) { ProfileTabState() }
-    val density = LocalDensity.current
+    val topBarBounds = remember { TopBarBounds() }
     var activeCoverUrl by remember(uid) { mutableStateOf<String?>(null) }
-    val scrollAlpha = remember(tabState, listState, density) {
+    val scrollAlpha = remember(tabState, listState, barDensity) {
         {
             val scrolled = tabState.effectiveScrollOffsetPx(listState)
-            AppBarBlurOverlayDefaults.scrollAlpha(scrolled, density)
+            AppBarBlurOverlayDefaults.scrollAlpha(scrolled, barDensity)
         }
     }
     val scrolledPastCover by remember(scrollAlpha) {
@@ -329,52 +370,136 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         manageStatusBar = isTopRoute,
     )
     val titleColor = if (coverContrast.useWhiteContent) Color.White else COUITheme.colorScheme.onSurface
+    val animatedTitleColor by animateColorAsState(
+        targetValue = titleColor,
+        animationSpec = tween(durationMillis = 50),
+        label = "profileTitleColor",
+    )
+    PlatformBackHandler(enabled = tabState.searchExpanded) { tabState.cancelSearch() }
     Box(Modifier.fillMaxSize().background(pageContainerColor())) {
         // 内容铺到顶栏底下，滚动后顶栏的渐变玻璃才渐入；未滑动时完全透明不模糊封面。
-        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffectsEnabled(), backdrop)) {
-            CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {
-                ProfileContent(
-                    nav = nav,
-                    uid = uid,
-                    modifier = Modifier.fillMaxSize(),
-                    topInset = topBarHeight,
-                    listState = listState,
-                    state = tabState,
-                    onActiveCover = { activeCoverUrl = it },
-                    onUser = { profileUser = it },
-                )
-            }
-        }
-        CompositionLocalProvider(
-            LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null,
-            LocalEdgeToEdge provides true,
-        ) {
-            PinnedBarDensity {
-                AppBarSurface(
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                    containerColor = pageContainerColor(),
-                    scrollFraction = scrollAlpha,
-                ) {
-                    SmallTopAppBar(
-                        title = "主页",
-                        titleColor = titleColor,
-                        color = Color.Transparent,
-                        showDivider = false,
-                        gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
-                        actions = {
-                            ProfileMoreAction(
-                                tag = tag,
-                                uid = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() },
-                                user = profileUser,
-                                nav = nav,
-                                onSelect = { picked -> FollowTags.set(key, picked) },
-                            )
-                        },
+        CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
+            Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop)) {
+                CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
+                    ProfileContent(
+                        nav = nav,
+                        uid = uid,
+                        modifier = Modifier.fillMaxSize(),
+                        topInset = topBarHeight,
+                        tabDockedTopPx = tabDockedTopPx,
+                        tabDockedBottomPx = tabDockedBottomPx,
+                        listState = listState,
+                        state = tabState,
+                        onActiveCover = { activeCoverUrl = it },
+                        onUser = { profileUser = it },
                     )
                 }
             }
         }
+
+        // 双行连续玻璃顶栏材质（单行 -> 双行零下凹渐进过渡），位于 layerBackdrop 之外，
+        // 第二行置空 Spacer 且关闭顶栏默认滚动回顶手势，确保未吸顶时下层封面/关注按钮完全可点。
+        ProfileTwoRowBarUnderlay(
+            tabState = tabState,
+            firstRowHeight = firstRowHeight,
+            tabDockedTopPx = tabDockedTopPx,
+            backdrop = if (blur) backdrop else null,
+            row1Alpha = scrollAlpha,
+            topBarBounds = topBarBounds,
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+        )
+
+        // 吸顶分段标签栏直接挂在全屏根 Box，避免未吸顶时被顶栏自身高度裁切而无法点击。
+        ProfileFloatingTabBar(
+            tabState = tabState,
+            tabDockedTopPx = tabDockedTopPx,
+            backdrop = if (blur) backdrop else null,
+            row1Alpha = scrollAlpha,
+        )
+
+        val row1Backdrop = rememberAppBarVeiledBackdrop(
+            scrollFraction = scrollAlpha,
+            containerColor = pageContainerColor(),
+            backdrop = if (blur) backdrop else null,
+        )
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blur) (row1Backdrop ?: backdrop) else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                        .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+                        .then(if (!tabState.searchExpanded) Modifier.scrollToTopOnTap() else Modifier),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(firstRowHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ProfileTopAppBarSearchBar(
+                            query = tabState.searchInput,
+                            onQueryChange = { next ->
+                                tabState.searchInput = next
+                                if (next.isBlank()) tabState.filter.update(query = "")
+                            },
+                            expanded = tabState.searchExpanded,
+                            onExpandedChange = { isExpanded ->
+                                if (isExpanded) tabState.openSearch() else tabState.cancelSearch()
+                            },
+                            onSearch = { tabState.commitSearch(it) },
+                            onCancel = { tabState.cancelSearch() },
+                            modifier = Modifier.testTag("profile_search_bar"),
+                            titleContent = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    BackIconButton { nav.pop() }
+                                    Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
+                                    Text(
+                                        text = "主页",
+                                        fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
+                                        fontWeight = FontWeight(550),
+                                        color = animatedTitleColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = TopAppBarDefaults.ActionIconGap),
+                                    )
+                                }
+                            },
+                            extraActions = {
+                                ProfileContentFilterAction(
+                                    filter = tabState.filter,
+                                    onOpenDateFilter = { tabState.filterSheetOpen = true },
+                                )
+                                ProfileMoreAction(
+                                    tag = tag,
+                                    uid = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() },
+                                    user = profileUser,
+                                    nav = nav,
+                                    onSelect = { picked -> FollowTags.set(key, picked) },
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        ProfileDateRangeSheet(
+            show = tabState.filterSheetOpen,
+            filter = tabState.filter,
+            onDismissRequest = { tabState.filterSheetOpen = false },
+        )
     }
 }
 
@@ -821,11 +946,46 @@ class ProfileTabState {
     var loadedUid by mutableStateOf<String?>(null)
     val albumWall = ProfileMediaWallState()
     val videoWall = ProfileMediaWallState()
+    val filter = ProfileFilterState()
+    var filterSheetOpen by mutableStateOf(false)
+    var searchExpanded by mutableStateOf(false)
+    var searchInput by mutableStateOf("")
+
+    fun openSearch() {
+        searchExpanded = true
+    }
+
+    fun commitSearch(raw: String = searchInput) {
+        searchInput = raw
+        filter.update(query = raw)
+    }
+
+    fun cancelSearch() {
+        searchInput = ""
+        searchExpanded = false
+        filter.update(query = "")
+    }
 
     var selectedTabIndex by mutableIntStateOf(0)
+    var targetTabIndex by mutableIntStateOf(0)
+    var pagerScrollInProgress by mutableStateOf(false)
     var headerCollapsePx by mutableFloatStateOf(0f)
+    var headerTailOffsetPx by mutableFloatStateOf(0f)
+    var topBouncePx by mutableFloatStateOf(0f)
+    var baseHeaderHeightPx by mutableIntStateOf(0)
     var usingTabbedLayout by mutableStateOf(false)
     internal var pagerListStates: Map<Int, LazyListState> = emptyMap()
+    internal var pullDragPxProvider: () -> Float = { 0f }
+    internal var onSelectTab: (Int) -> Unit = {}
+
+    fun dockCollapsePx(tabBandTopPx: Float, tabDockedTopPx: Float): Float =
+        (baseHeaderHeightPx + tabBandTopPx - tabDockedTopPx).coerceAtLeast(0f)
+
+    fun tailCollapsePx(tabBandTopPx: Float, tabDockedTopPx: Float): Float =
+        (baseHeaderHeightPx - dockCollapsePx(tabBandTopPx, tabDockedTopPx)).coerceAtLeast(0f)
+
+    fun tabCurrentTopPx(tabBandTopPx: Float, tabDockedTopPx: Float): Float =
+        (baseHeaderHeightPx + tabBandTopPx - headerCollapsePx + pullDragPxProvider()).coerceAtLeast(tabDockedTopPx)
 
     fun activeListStateOrNull(): LazyListState? =
         if (usingTabbedLayout) pagerListStates[selectedTabIndex] else null
@@ -838,11 +998,7 @@ class ProfileTabState {
         val activeList = pagerListStates[selectedTabIndex] ?: fallbackListState
         val subOffset = if (activeList.firstVisibleItemIndex > 0) Float.MAX_VALUE
         else activeList.firstVisibleItemScrollOffset.toFloat()
-        return if (headerCollapsePx >= 1f) {
-            maxOf(headerCollapsePx, headerCollapsePx + subOffset)
-        } else {
-            subOffset
-        }
+        return maxOf(headerCollapsePx + headerTailOffsetPx, headerCollapsePx + subOffset)
     }
 }
 
@@ -852,12 +1008,180 @@ private enum class ProfileContentTab(val label: String) {
     Videos("视频"),
 }
 
+private val ProfileTabBandTop = 8.dp
+
+private val NoOpNestedScrollConnection = object : NestedScrollConnection {}
+
+/**
+ * 个人主页 & 「我」页的双行玻璃顶栏底衬：委托给 COUI [StickyTwoRowBarUnderlay]，
+ * 吸顶前由单行 [AppBarBlurOverlay] 护住第一行与状态栏，靠近吸顶时零下凹渐入双行 [TwoRowTopAppBar]。
+ */
+@Composable
+internal fun ProfileTwoRowBarUnderlay(
+    tabState: ProfileTabState,
+    firstRowHeight: Dp,
+    tabDockedTopPx: Float,
+    backdrop: Backdrop?,
+    row1Alpha: () -> Float,
+    modifier: Modifier = Modifier,
+    topBarBounds: TopBarBounds? = null,
+) {
+    val blur = blurEffectsEnabled()
+    val containerColor = pageContainerColor()
+    val density = LocalDensity.current
+    val barDensity = rememberBarDensity()
+    val tabBandTopPx = with(density) { ProfileTabBandTop.toPx() }
+    val rampPx = with(barDensity) { TwoRowTopAppBarDefaults.ScrollAlphaRampDistance.toPx() }
+    val dockFraction: () -> Float = {
+        val dock = tabState.dockCollapsePx(tabBandTopPx, tabDockedTopPx)
+        ProfileHeaderCollapseMath.dockFraction(
+            headerCollapsePx = tabState.headerCollapsePx,
+            dockCollapsePx = dock,
+            rampPx = rampPx,
+        )
+    }
+    val row2Alpha: () -> Float = { (row1Alpha() * dockFraction()).coerceIn(0f, 1f) }
+
+    PinnedBarDensity {
+        StickyTwoRowBarUnderlay(
+            row1Alpha = row1Alpha,
+            row2Alpha = row2Alpha,
+            modifier = modifier,
+            twoRowBarModifier = if (topBarBounds != null) Modifier.reportTopBarBottom(topBarBounds) else Modifier,
+            firstRowHeight = firstRowHeight,
+            secondRowHeight = TwoRowTopAppBarDefaults.SegmentSecondRowHeight,
+            containerColor = containerColor,
+            backdrop = if (blur) backdrop else null,
+            platformRenderer = false,
+        )
+    }
+}
+
+/**
+ * 个人主页 & 「我」页外置分段标签栏：委托给 COUI [StickySegmentTabBarOverlay]，
+ * 挂载于 `layerBackdrop` 之外的根容器并随头部折叠吸顶，下方附带激活态筛选摘要栏。
+ */
+@Composable
+internal fun ProfileFloatingTabBar(
+    tabState: ProfileTabState,
+    tabDockedTopPx: Float,
+    backdrop: Backdrop?,
+    row1Alpha: () -> Float,
+    modifier: Modifier = Modifier,
+    interactive: Boolean = true,
+) {
+    if (tabState.baseHeaderHeightPx <= 0) return
+    val blur = blurEffectsEnabled()
+    val density = LocalDensity.current
+    val barDensity = rememberBarDensity()
+    val tabBandTopPx = with(density) { ProfileTabBandTop.toPx() }
+    val rampPx = with(barDensity) { TwoRowTopAppBarDefaults.ScrollAlphaRampDistance.toPx() }
+    val dockFraction: () -> Float = {
+        val dock = tabState.dockCollapsePx(tabBandTopPx, tabDockedTopPx)
+        ProfileHeaderCollapseMath.dockFraction(
+            headerCollapsePx = tabState.headerCollapsePx,
+            dockCollapsePx = dock,
+            rampPx = rampPx,
+        )
+    }
+    val row2Alpha: () -> Float = { (row1Alpha() * dockFraction()).coerceIn(0f, 1f) }
+    val targetId = tabState.user?.id ?: tabState.resolvedUid
+    val isSelf = !App.repo.guest && !targetId.isNullOrBlank() && targetId == App.repo.session?.uid
+    val tabs = remember(tabState.filter.publish, isSelf) {
+        listOf(
+            tabState.filter.publish.tabLabel(isSelf),
+            ProfileContentTab.Album.label,
+            ProfileContentTab.Videos.label,
+        )
+    }
+    var pendingTab by remember(tabState) { mutableStateOf<Int?>(null) }
+    var publishMenuExpanded by remember(tabState) { mutableStateOf(false) }
+    LaunchedEffect(tabState.selectedTabIndex, tabState.pagerScrollInProgress) {
+        if (!tabState.pagerScrollInProgress) pendingTab = null
+    }
+    val activeTabIndex = (pendingTab ?: tabState.targetTabIndex).coerceIn(0, tabs.lastIndex)
+    val tabContentColor = COUITheme.colorScheme.onSurface
+
+    PinnedBarDensity {
+        StickySegmentTabBarOverlay(
+            tabs = tabs,
+            selectedTabIndex = activeTabIndex,
+            onTabSelected = { idx ->
+                if (idx != tabState.selectedTabIndex) pendingTab = idx
+                tabState.onSelectTab(idx)
+            },
+            offsetYPx = { tabState.tabCurrentTopPx(tabBandTopPx, tabDockedTopPx) },
+            modifier = modifier,
+            row2Alpha = row2Alpha,
+            containerColor = pageContainerColor(),
+            backdrop = if (blur) backdrop else null,
+            interactive = interactive,
+            tabTestTag = "profile_content_tabs",
+            onTabReselected = { idx -> if (idx == 0) publishMenuExpanded = true },
+            tabContent = { index, label, _ ->
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = tabContentColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (index == 0) {
+                            Spacer(Modifier.width(2.dp))
+                            Icon(
+                                COUIIcons.Basic.ExpandableIndicator,
+                                contentDescription = null,
+                                tint = tabContentColor,
+                                modifier = Modifier.size(10.dp),
+                            )
+                        }
+                    }
+                    if (index == 0) {
+                        OverlayCascadingListPopup(
+                            show = publishMenuExpanded,
+                            entries = listOf(
+                                DropdownEntry(
+                                    items = ProfilePublishFilter.entries.map { option ->
+                                        DropdownItem(
+                                            text = option.displayLabel(isSelf),
+                                            selected = tabState.filter.publish == option,
+                                            onClick = {
+                                                publishMenuExpanded = false
+                                                tabState.filter.update(publish = option)
+                                            },
+                                        )
+                                    },
+                                ),
+                            ),
+                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                            onDismissRequest = { publishMenuExpanded = false },
+                        )
+                    }
+                }
+            },
+        )
+    }
+}
+
 @Composable
 fun ProfileContent(
     nav: NavState,
     uid: String?,
     modifier: Modifier = Modifier,
     topInset: Dp = 0.dp,
+    tabDockedTopPx: Float = 0f,
+    tabDockedBottomPx: Float = 0f,
     extraBottom: Dp = 0.dp,
     listState: LazyListState = rememberLazyListState(),
     state: ProfileTabState? = null,
@@ -873,23 +1197,103 @@ fun ProfileContent(
     val videoListState = rememberLazyListState()
     val pullState = rememberFullPagePullToRefreshState()
     val density = LocalDensity.current
+    val barDensity = rememberBarDensity()
+    val dockRampPx = with(barDensity) { TwoRowTopAppBarDefaults.ScrollAlphaRampDistance.toPx() }
+    val maxTopBouncePx = with(density) { 48.dp.toPx() }
+    var topBounceJob by remember { mutableStateOf<Job?>(null) }
+    var headerFlingJob by remember { mutableStateOf<Job?>(null) }
+    var headerAutoRetractJob by remember { mutableStateOf<Job?>(null) }
     val topInsetPx = with(density) { topInset.toPx() }
-    var baseHeaderHeightPx by remember { mutableIntStateOf(0) }
+    val effectiveDockedTopPx = if (tabDockedTopPx > 0f) {
+        tabDockedTopPx
+    } else {
+        topInsetPx + with(density) { TwoRowTopAppBarDefaults.SecondRowGap.toPx() }
+    }
+    val effectiveDockedBottomPx = if (tabDockedBottomPx > 0f) {
+        tabDockedBottomPx
+    } else {
+        effectiveDockedTopPx + with(density) {
+            (TabRowDefaults.TabRowWithContourHeight + TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
+        }
+    }
+    val tabBandTopPx = with(density) { ProfileTabBandTop.toPx() }
 
     val pagerStatesMap = remember(listState, albumListState, videoListState) {
         mapOf(0 to listState, 1 to albumListState, 2 to videoListState)
     }
-    DisposableEffect(tabState, pagerStatesMap) {
+
+    fun autoRetractHeaderIfNeeded(pageIndex: Int) {
+        val targetState = pagerStatesMap[pageIndex] ?: return
+        val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+        val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+        val target = ProfileHeaderCollapseMath.retractTargetForScrolledTab(
+            currentCollapsePx = tabState.headerCollapsePx,
+            currentTailOffsetPx = tabState.headerTailOffsetPx,
+            dockCollapsePx = dock,
+            tailCollapsePx = tailMax,
+            tabScrollPx = targetState.topBarScrollPx(),
+        ) ?: return
+        topBounceJob?.cancel()
+        tabState.topBouncePx = 0f
+        headerFlingJob?.cancel()
+        headerAutoRetractJob?.cancel()
+        val startCollapse = tabState.headerCollapsePx
+        val startTail = tabState.headerTailOffsetPx
+        val (targetCollapse, targetTail) = target
+        val collapseDelta = (targetCollapse - startCollapse).coerceAtLeast(0f)
+        val tailDelta = (targetTail - startTail).coerceAtLeast(0f)
+        val total = collapseDelta + tailDelta
+        if (total <= 0.5f) {
+            tabState.headerCollapsePx = targetCollapse
+            tabState.headerTailOffsetPx = targetTail
+            return
+        }
+        headerAutoRetractJob = scope.launch {
+            Animatable(0f).animateTo(
+                targetValue = total,
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+            ) {
+                val progress = value
+                if (progress <= collapseDelta) {
+                    tabState.headerCollapsePx = startCollapse + progress
+                    tabState.headerTailOffsetPx = startTail
+                } else {
+                    tabState.headerCollapsePx = targetCollapse
+                    tabState.headerTailOffsetPx = startTail + (progress - collapseDelta)
+                }
+            }
+            tabState.headerCollapsePx = targetCollapse
+            tabState.headerTailOffsetPx = targetTail
+        }
+    }
+
+    DisposableEffect(tabState, pagerStatesMap, pagerState, pullState, scope, tabBandTopPx, effectiveDockedTopPx) {
         tabState.pagerListStates = pagerStatesMap
         tabState.usingTabbedLayout = true
+        tabState.pullDragPxProvider = { pullState.dragOffset + tabState.topBouncePx }
+        tabState.onSelectTab = { idx ->
+            autoRetractHeaderIfNeeded(idx)
+            scope.launch { pagerState.animateScrollToPage(idx) }
+        }
         onDispose {
             if (tabState.pagerListStates === pagerStatesMap) {
                 tabState.usingTabbedLayout = false
+                tabState.pullDragPxProvider = { 0f }
+                tabState.onSelectTab = {}
             }
         }
     }
     LaunchedEffect(pagerState.currentPage) {
         tabState.selectedTabIndex = pagerState.currentPage
+    }
+    LaunchedEffect(pagerState.settledPage, tabBandTopPx, effectiveDockedTopPx) {
+        autoRetractHeaderIfNeeded(pagerState.settledPage)
+    }
+    LaunchedEffect(pagerState.targetPage) {
+        tabState.targetTabIndex = pagerState.targetPage
+    }
+    LaunchedEffect(pagerState.isScrollInProgress) {
+        tabState.pagerScrollInProgress = pagerState.isScrollInProgress
     }
 
     fun mediaWallStateFor(tab: ProfileContentTab): ProfileMediaWallState =
@@ -897,6 +1301,8 @@ fun ProfileContent(
 
     fun persistProfileCache(target: String, cachedAtMs: Long = currentTimeMillis()) {
         if (target.isBlank()) return
+        // 筛选后的列表不是这个人的全量主页，写进缓存会在退出重进时串味。
+        if (tabState.filter.active) return
         if (tabState.items.isEmpty() && !tabState.albumWall.loaded && !tabState.videoWall.loaded) return
         SharedProfileStatusesCache.put(
             key = profileCacheKey(target),
@@ -933,23 +1339,49 @@ fun ProfileContent(
         tabState.loading = true
         if (reset && showRefresh) tabState.refreshing = true
         try {
-            val page = App.repo.userStatuses(target, if (reset) null else tabState.sinceId, force = force)
+            val filter = tabState.filter
             if (reset) {
                 tabState.items.clear()
                 tabState.end = false
             }
             val known = tabState.items.mapTo(HashSet()) { it.id }
+            var cursor = if (reset) null else tabState.sinceId
             var added = 0
-            page.items.forEach {
-                if (known.add(it.id)) {
-                    tabState.items.add(it)
-                    added++
+            var pages = 0
+            var ended = false
+            while (true) {
+                val page = if (filter.publish.fromLikes) {
+                    App.repo.likedStatuses(target, cursor, force = force && pages == 0)
+                } else {
+                    App.repo.userStatuses(
+                        target,
+                        cursor,
+                        force = force && pages == 0,
+                        feature = filter.serverFeature,
+                    )
                 }
+                pages++
+                page.items.forEach { status ->
+                    if (!filter.matches(status)) return@forEach
+                    if (known.add(status.id)) {
+                        tabState.items.add(status)
+                        added++
+                    }
+                }
+                val pageEnded = page.items.isEmpty() || page.sinceId.isNullOrBlank()
+                cursor = page.sinceId
+                if (pageEnded) {
+                    ended = true
+                    break
+                }
+                // 不筛选时维持原来的「一次滚动拉一页」；筛选条件可能把整页吃空，最多连拉几页补齐。
+                if (!filter.active) break
+                if (added >= 10 || pages >= 4) break
             }
-            tabState.sinceId = page.sinceId
-            if (page.items.isEmpty() || page.sinceId.isNullOrBlank() || (!reset && added == 0)) {
-                tabState.end = true
-            }
+            tabState.sinceId = cursor
+            tabState.end = ended ||
+                (added == 0 && !filter.active) ||
+                (added == 0 && pages >= 4)
             tabState.error = null
             tabState.loadedUid = target
             persistProfileCache(target)
@@ -962,6 +1394,38 @@ fun ProfileContent(
             tabState.loading = false
             tabState.refreshing = false
         }
+    }
+
+    // 搜索框输入防抖：输入停顿后自动按关键词筛选；清空或显式提交则立即生效。
+    LaunchedEffect(tabState.searchInput, tabState.searchExpanded) {
+        val normalized = tabState.searchInput.trim()
+        if (normalized == tabState.filter.query) return@LaunchedEffect
+        if (normalized.isEmpty()) {
+            tabState.filter.update(query = "")
+            return@LaunchedEffect
+        }
+        if (!tabState.searchExpanded) return@LaunchedEffect
+        kotlinx.coroutines.delay(400)
+        tabState.filter.update(query = normalized)
+    }
+
+    // 筛选条件变化：回到微博页签、清空当前分页，按新条件重拉。
+    val filterRevision = tabState.filter.revision
+    LaunchedEffect(filterRevision) {
+        if (filterRevision == 0) return@LaunchedEffect
+        if (tabState.loading) {
+            // 等正在进行的请求收尾，避免它把清空后的列表又写回旧数据。
+            while (tabState.loading) kotlinx.coroutines.delay(50)
+        }
+        if (selectedTab != ProfileContentTab.Posts) {
+            pagerState.animateScrollToPage(0)
+        }
+        runCatching { listState.scrollToItem(0) }
+        tabState.items.clear()
+        tabState.sinceId = null
+        tabState.end = false
+        tabState.error = null
+        loadStatuses(reset = true)
     }
 
     /** 加载个人主页专用「相册」或「视频」接口分页，避免逐页扫普通微博流。 */
@@ -1038,13 +1502,14 @@ fun ProfileContent(
         }
         if (tabState.loadedUid != null && tabState.loadedUid != target) {
             tabState.headerCollapsePx = 0f
+            tabState.headerTailOffsetPx = 0f
         }
         tabState.resolvedUid = target
         if (tabState.loadedUid == target && tabState.user != null) {
             return@LaunchedEffect
         }
         // 优先命中内存缓存：刚看过该博主的微博/相册/视频再进来时直接复用已加载分页，减少重复请求。
-        val cached = SharedProfileStatusesCache.get(profileCacheKey(target))
+        val cached = if (tabState.filter.active) null else SharedProfileStatusesCache.get(profileCacheKey(target))
         if (cached != null && cached.items.isNotEmpty()) {
             val deleted = App.repo.deletedStatusIds
             val liveItems = if (deleted.isEmpty()) {
@@ -1149,20 +1614,85 @@ fun ProfileContent(
         }
     }
 
-    val maxCollapsePx = (baseHeaderHeightPx - topInsetPx).coerceAtLeast(0f)
-    LaunchedEffect(maxCollapsePx) {
-        if (tabState.headerCollapsePx > maxCollapsePx) {
-            tabState.headerCollapsePx = maxCollapsePx
+    // 吸顶阶段停在第二行位置，继续上滑时同步把资料头剩余一截彻底推出屏幕顶部（bottom <= 0）。
+    val dockCollapsePx = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+    val tailCollapsePx = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+    LaunchedEffect(dockCollapsePx, tailCollapsePx) {
+        if (tabState.headerCollapsePx > dockCollapsePx) {
+            tabState.headerCollapsePx = dockCollapsePx
+        }
+        if (tabState.headerTailOffsetPx > tailCollapsePx) {
+            tabState.headerTailOffsetPx = tailCollapsePx
         }
     }
 
-    val headerCollapseConnection = remember(tabState, maxCollapsePx) {
+    LaunchedEffect(activeListState, tabState, tabBandTopPx, effectiveDockedTopPx) {
+        var prevScrollPx: Float? = null
+        snapshotFlow { activeListState.topBarScrollPx() }.collect { scrollPx ->
+            val prev = prevScrollPx
+            prevScrollPx = scrollPx
+            if (prev == null || scrollPx == prev) return@collect
+            val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+            val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+            if (tabState.headerCollapsePx >= dock - 1f && tailMax > 0f) {
+                if (scrollPx > prev) {
+                    tabState.headerTailOffsetPx = maxOf(tabState.headerTailOffsetPx, scrollPx).coerceIn(0f, tailMax)
+                } else if (activeListState.isScrollInProgress) {
+                    tabState.headerTailOffsetPx = minOf(tabState.headerTailOffsetPx, scrollPx).coerceIn(0f, tailMax)
+                }
+            }
+        }
+    }
+
+    RegisterScrollToTopHeaderReset {
+        headerAutoRetractJob?.cancel()
+        topBounceJob?.cancel()
+        tabState.topBouncePx = 0f
+        val startTail = tabState.headerTailOffsetPx
+        val startCollapse = tabState.headerCollapsePx
+        val total = startTail + startCollapse
+        if (total <= 0f) return@RegisterScrollToTopHeaderReset
+        Animatable(total).animateTo(
+            targetValue = 0f,
+            animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        ) {
+            val remaining = value
+            if (remaining <= startCollapse) {
+                tabState.headerTailOffsetPx = 0f
+                tabState.headerCollapsePx = remaining
+            } else {
+                tabState.headerTailOffsetPx = remaining - startCollapse
+                tabState.headerCollapsePx = startCollapse
+            }
+        }
+    }
+
+    val headerCollapseConnection = remember(tabState, tabBandTopPx, effectiveDockedTopPx, maxTopBouncePx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) headerAutoRetractJob?.cancel()
+                if (tabState.topBouncePx > 0.5f && available.y < 0f) {
+                    topBounceJob?.cancel()
+                    val bounceConsume = minOf(-available.y, tabState.topBouncePx)
+                    tabState.topBouncePx -= bounceConsume
+                    val restY = available.y + bounceConsume
+                    if (restY >= 0f || pullState.dragOffset > 0.5f) {
+                        return Offset(0f, -bounceConsume)
+                    }
+                    val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+                    val (nextCollapse, collapseConsumedY) = ProfileHeaderCollapseMath.collapseDelta(
+                        currentCollapsePx = tabState.headerCollapsePx,
+                        maxCollapsePx = dock,
+                        deltaY = restY,
+                    )
+                    tabState.headerCollapsePx = nextCollapse
+                    return Offset(0f, -bounceConsume + collapseConsumedY)
+                }
                 if (available.y >= 0f || pullState.dragOffset > 0.5f) return Offset.Zero
+                val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
                 val (nextCollapse, consumedY) = ProfileHeaderCollapseMath.collapseDelta(
                     currentCollapsePx = tabState.headerCollapsePx,
-                    maxCollapsePx = maxCollapsePx,
+                    maxCollapsePx = dock,
                     deltaY = available.y,
                 )
                 tabState.headerCollapsePx = nextCollapse
@@ -1174,28 +1704,127 @@ fun ProfileContent(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
+                if (source == NestedScrollSource.UserInput) headerAutoRetractJob?.cancel()
                 if (available.y <= 0f) return Offset.Zero
-                val (nextCollapse, consumedY) = ProfileHeaderCollapseMath.expandDelta(
+                val (nextCollapse, nextTail, consumedY) = ProfileHeaderCollapseMath.expandTwoStage(
                     currentCollapsePx = tabState.headerCollapsePx,
+                    currentTailOffsetPx = tabState.headerTailOffsetPx,
                     deltaY = available.y,
                 )
                 tabState.headerCollapsePx = nextCollapse
+                tabState.headerTailOffsetPx = nextTail
                 return Offset(0f, consumedY)
             }
 
-            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                if (available.y <= 120f || tabState.headerCollapsePx <= 0f) return Velocity.Zero
-                val startCollapse = tabState.headerCollapsePx
-                val anim = Animatable(startCollapse)
-                anim.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 180, easing = LinearOutSlowInEasing),
-                ) {
-                    tabState.headerCollapsePx = value
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (tabState.topBouncePx > 0.5f && available.y < -50f) {
+                    topBounceJob?.cancel()
+                    topBounceJob = scope.launch {
+                        Animatable(tabState.topBouncePx).animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 500f),
+                        ) { tabState.topBouncePx = value }
+                        tabState.topBouncePx = 0f
+                    }
                 }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (available.y <= 0f) {
+                    if (tabState.topBouncePx > 0.5f && topBounceJob?.isActive != true) {
+                        topBounceJob = scope.launch {
+                            Animatable(tabState.topBouncePx).animateTo(
+                                targetValue = 0f,
+                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+                            ) { tabState.topBouncePx = value }
+                            tabState.topBouncePx = 0f
+                        }
+                    }
+                    return Velocity.Zero
+                }
+                val hasHeaderToExpand = tabState.headerCollapsePx > 0f || tabState.headerTailOffsetPx > 0f
+                if (hasHeaderToExpand && available.y > 120f) {
+                    topBounceJob?.cancel()
+                    tabState.topBouncePx = 0f
+                    val startTail = tabState.headerTailOffsetPx
+                    val startCollapse = tabState.headerCollapsePx
+                    val total = startTail + startCollapse
+                    Animatable(total).animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 180, easing = LinearOutSlowInEasing),
+                    ) {
+                        val remaining = value
+                        if (remaining <= startCollapse) {
+                            tabState.headerTailOffsetPx = 0f
+                            tabState.headerCollapsePx = remaining
+                        } else {
+                            tabState.headerTailOffsetPx = remaining - startCollapse
+                            tabState.headerCollapsePx = startCollapse
+                        }
+                    }
+                } else if (!hasHeaderToExpand &&
+                    pullState.refreshState == FullPageRefreshState.Idle &&
+                    pullState.dragOffset <= 0.5f &&
+                    available.y > 300f
+                ) {
+                    topBounceJob?.cancel()
+                    topBounceJob = scope.launch {
+                        val peak = (available.y * 0.018f).coerceIn(0f, maxTopBouncePx)
+                        val anim = Animatable(tabState.topBouncePx)
+                        anim.animateTo(peak, tween(durationMillis = 110, easing = LinearOutSlowInEasing)) {
+                            tabState.topBouncePx = value
+                        }
+                        anim.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 320f)) {
+                            tabState.topBouncePx = value
+                        }
+                        tabState.topBouncePx = 0f
+                    }
+                } else if (tabState.topBouncePx > 0.5f && topBounceJob?.isActive != true) {
+                    topBounceJob = scope.launch {
+                        Animatable(tabState.topBouncePx).animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+                        ) { tabState.topBouncePx = value }
+                        tabState.topBouncePx = 0f
+                    }
+                }
+                // 吞掉触顶剩余向下 fling，禁止列表独立走 overScrollVertical 向下撕裂与悬浮胶囊的同步位置。
                 return Velocity(0f, available.y)
             }
         }
+    }
+
+    val headerNestedDispatcher = remember { NestedScrollDispatcher() }
+    val currentActiveListState by rememberUpdatedState(activeListState)
+    val headerDecay = rememberSplineBasedDecay<Float>()
+    val headerDraggableState = rememberDraggableState { delta ->
+        headerAutoRetractJob?.cancel()
+        headerFlingJob?.cancel()
+        val preConsumed = headerNestedDispatcher.dispatchPreScroll(
+            available = Offset(0f, delta),
+            source = NestedScrollSource.UserInput,
+        )
+        val afterPre = delta - preConsumed.y
+        val listConsumed = if (abs(afterPre) > 0.5f) {
+            -currentActiveListState.dispatchRawDelta(-afterPre)
+        } else {
+            0f
+        }
+        if (listConsumed > 0f) {
+            val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+            val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+            val curScroll = currentActiveListState.topBarScrollPx()
+            if (tabState.headerCollapsePx >= dock - 1f && curScroll < tabState.headerTailOffsetPx) {
+                tabState.headerTailOffsetPx = curScroll.coerceIn(0f, tailMax)
+            }
+        }
+        val consumed = preConsumed.y + listConsumed
+        headerNestedDispatcher.dispatchPostScroll(
+            consumed = Offset(0f, consumed),
+            available = Offset(0f, delta - consumed),
+            source = NestedScrollSource.UserInput,
+        )
     }
 
     FullPagePullToRefresh(
@@ -1222,37 +1851,161 @@ fun ProfileContent(
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
-        Column(
+        val listTopPadding = with(density) {
+            effectiveDockedBottomPx.toDp()
+        } + 4.dp
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                // 先反向抵消 FullPagePullToRefresh 的下移，再套 overScrollVertical() 的 clipToBounds()，
-                // 避免下拉时把封面顶部裁掉只剩固定高度的窄条。
+                // 先反向抵消 FullPagePullToRefresh 的下移，触底弹性改为各分页 LazyColumn 自身承接。
                 .offset { IntOffset(0, -pullState.dragOffset.roundToInt()) }
-                .nestedScroll(headerCollapseConnection)
-                .overScrollVertical(),
+                .nestedScroll(headerCollapseConnection),
         ) {
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .offset {
+                        val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+                        IntOffset(
+                            0,
+                            (dock - tabState.headerCollapsePx + pullState.dragOffset + tabState.topBouncePx).roundToInt(),
+                        )
+                    }
+                    .drawWithContent {
+                        val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+                        val dockFrac = ProfileHeaderCollapseMath.dockFraction(
+                            headerCollapsePx = tabState.headerCollapsePx,
+                            dockCollapsePx = dock,
+                            rampPx = dockRampPx,
+                        )
+                        val clipTop = ((1f - dockFrac) * effectiveDockedBottomPx)
+                            .coerceAtLeast(0f)
+                        if (clipTop > 0.5f) {
+                            clipRect(top = clipTop) { this@drawWithContent.drawContent() }
+                        } else {
+                            drawContent()
+                        }
+                    },
+            ) { page ->
+                val pageTab = tabs[page]
+                val pageListState = when (page) {
+                    0 -> listState
+                    1 -> albumListState
+                    else -> videoListState
+                }
+                BindScrollToTop(pageListState, enabled = pagerState.settledPage == page)
+                ProfileContentPagerPage(
+                    nav = nav,
+                    tab = pageTab,
+                    tabState = tabState,
+                    listState = pageListState,
+                    topPadding = listTopPadding,
+                    extraBottom = extraBottom,
+                    onRefreshStatuses = {
+                        scope.launch {
+                            if (tabState.user == null) {
+                                tabState.resolvedUid?.let {
+                                    tabState.user = runCatching { App.repo.profile(it, force = true) }.getOrNull()
+                                }
+                            }
+                            loadStatuses(true, force = true, showRefresh = true)
+                        }
+                    },
+                    onLoadMoreStatuses = {
+                        scope.launch {
+                            tabState.error = null
+                            loadStatuses(false)
+                        }
+                    },
+                    onRetryMediaWall = { targetTab ->
+                        scope.launch { loadMediaWall(targetTab, reset = true, force = true) }
+                    },
+                    onLoadMoreMediaWall = { targetTab ->
+                        scope.launch {
+                            mediaWallStateFor(targetTab).error = null
+                            loadMediaWall(targetTab, reset = false)
+                        }
+                    },
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clipToBounds()
+                    .offset {
+                        IntOffset(0, -(tabState.headerCollapsePx + tabState.headerTailOffsetPx).roundToInt())
+                    }
                     .layout { measurable, constraints ->
                         val placeable = measurable.measure(constraints.copy(minHeight = 0))
-                        val dragPx = pullState.dragOffset.roundToInt()
-                        // 仅在扣除实时下拉拉伸量后的基准高度真正变化时才回写，避免拖拽过程每帧多余重组。
+                        val dragPx = (pullState.dragOffset + tabState.topBouncePx).roundToInt()
+                        // 仅在扣除实时下拉与回弹拉伸量后的基准高度真正变化时才回写，避免拖拽过程每帧多余重组。
                         val measuredBase = (placeable.height - dragPx).coerceAtLeast(0)
-                        if (measuredBase != baseHeaderHeightPx) {
-                            baseHeaderHeightPx = measuredBase
+                        if (measuredBase != tabState.baseHeaderHeightPx) {
+                            tabState.baseHeaderHeightPx = measuredBase
                         }
-                        val minVisible = (topInsetPx + dragPx).roundToInt().coerceAtLeast(0)
-                        val collapsed = tabState.headerCollapsePx.roundToInt()
-                        val visibleHeight = (placeable.height - collapsed).coerceIn(minVisible, placeable.height)
-                        val placeY = -(placeable.height - visibleHeight)
-                        layout(placeable.width, visibleHeight) {
-                            placeable.placeRelative(0, placeY)
+                        layout(placeable.width, placeable.height) {
+                            placeable.placeRelative(0, 0)
                         }
-                    },
+                    }
+                    .nestedScroll(NoOpNestedScrollConnection, headerNestedDispatcher)
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = headerDraggableState,
+                        onDragStopped = { velocity ->
+                            headerFlingJob?.cancel()
+                            headerFlingJob = scope.launch {
+                                val available = Velocity(0f, velocity)
+                                val preVel = headerNestedDispatcher.dispatchPreFling(available)
+                                var remVel = available - preVel
+                                var consumedVel = preVel
+                                if (abs(remVel.y) > 50f && pullState.refreshState == FullPageRefreshState.Idle) {
+                                    var prev = 0f
+                                    var lastVel = remVel.y
+                                    AnimationState(initialValue = 0f, initialVelocity = remVel.y).animateDecay(headerDecay) {
+                                        val step = value - prev
+                                        prev = value
+                                        lastVel = this.velocity
+                                        if (abs(step) > 0.01f) {
+                                            val pre = headerNestedDispatcher.dispatchPreScroll(
+                                                available = Offset(0f, step),
+                                                source = NestedScrollSource.SideEffect,
+                                            )
+                                            val afterPre = step - pre.y
+                                            val listConsumed = if (abs(afterPre) > 0.5f) {
+                                                -currentActiveListState.dispatchRawDelta(-afterPre)
+                                            } else {
+                                                0f
+                                            }
+                                            if (listConsumed > 0f) {
+                                                val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+                                                val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+                                                val curScroll = currentActiveListState.topBarScrollPx()
+                                                if (tabState.headerCollapsePx >= dock - 1f && curScroll < tabState.headerTailOffsetPx) {
+                                                    tabState.headerTailOffsetPx = curScroll.coerceIn(0f, tailMax)
+                                                }
+                                            }
+                                            val stepConsumed = pre.y + listConsumed
+                                            val post = headerNestedDispatcher.dispatchPostScroll(
+                                                consumed = Offset(0f, stepConsumed),
+                                                available = Offset(0f, step - stepConsumed),
+                                                source = NestedScrollSource.SideEffect,
+                                            )
+                                            if (abs(stepConsumed + post.y) < 0.1f) {
+                                                cancelAnimation()
+                                            }
+                                        }
+                                    }
+                                    consumedVel = Velocity(0f, velocity - lastVel)
+                                    remVel = Velocity(0f, lastVel)
+                                }
+                                headerNestedDispatcher.dispatchPostFling(consumedVel, remVel)
+                            }
+                        },
+                    ),
             ) {
-                Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().background(pageContainerColor())) {
                     val currentUser = tabState.user
                     val tag = FollowTags[currentUser?.id ?: uid]
                     val targetId = currentUser?.id ?: tabState.resolvedUid
@@ -1263,6 +2016,7 @@ fun ProfileContent(
                         tag = tag,
                         topInset = topInset,
                         pullState = pullState,
+                        extraStretchPx = { tabState.topBouncePx },
                         editableProfile = isSelf,
                         onActiveCover = onActiveCover,
                         onCover = { pics, i -> nav.push(Route.Images(pics, i)) },
@@ -1375,76 +2129,6 @@ fun ProfileContent(
                     }
                 }
             }
-
-            // 胶囊标签栏吸顶保留在头部下缘，点击或左右滑下方列表同步联动切换。
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(pageContainerColor())
-                    .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 6.dp),
-            ) {
-                TabRowWithContour(
-                    tabs = tabs.map { it.label },
-                    selectedTabIndex = pagerState.currentPage.coerceIn(0, tabs.lastIndex),
-                    onTabSelected = { idx -> scope.launch { pagerState.animateScrollToPage(idx) } },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("profile_content_tabs"),
-                    height = TabRowDefaults.TabRowWithContourTinyHeight,
-                    cornerRadius = TabRowDefaults.TabRowWithContourTinyCornerRadius,
-                    contourPadding = TabRowDefaults.TabRowWithContourTinyPadding,
-                    segmentPadding = 6.dp,
-                    backdrop = null,
-                )
-            }
-
-            HorizontalPager(
-                state = pagerState,
-                beyondViewportPageCount = 1,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) { page ->
-                val pageTab = tabs[page]
-                val pageListState = when (page) {
-                    0 -> listState
-                    1 -> albumListState
-                    else -> videoListState
-                }
-                BindScrollToTop(pageListState, enabled = pagerState.settledPage == page)
-                ProfileContentPagerPage(
-                    nav = nav,
-                    tab = pageTab,
-                    tabState = tabState,
-                    listState = pageListState,
-                    extraBottom = extraBottom,
-                    onRefreshStatuses = {
-                        scope.launch {
-                            if (tabState.user == null) {
-                                tabState.resolvedUid?.let {
-                                    tabState.user = runCatching { App.repo.profile(it, force = true) }.getOrNull()
-                                }
-                            }
-                            loadStatuses(true, force = true, showRefresh = true)
-                        }
-                    },
-                    onLoadMoreStatuses = {
-                        scope.launch {
-                            tabState.error = null
-                            loadStatuses(false)
-                        }
-                    },
-                    onRetryMediaWall = { targetTab ->
-                        scope.launch { loadMediaWall(targetTab, reset = true, force = true) }
-                    },
-                    onLoadMoreMediaWall = { targetTab ->
-                        scope.launch {
-                            mediaWallStateFor(targetTab).error = null
-                            loadMediaWall(targetTab, reset = false)
-                        }
-                    },
-                )
-            }
         }
     }
 }
@@ -1455,6 +2139,7 @@ private fun ProfileContentPagerPage(
     tab: ProfileContentTab,
     tabState: ProfileTabState,
     listState: LazyListState,
+    topPadding: Dp,
     extraBottom: Dp,
     onRefreshStatuses: () -> Unit,
     onLoadMoreStatuses: () -> Unit,
@@ -1466,9 +2151,10 @@ private fun ProfileContentPagerPage(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .scrollEndHaptic(),
+            .scrollEndHaptic()
+            .overScrollVertical(),
         contentPadding = PaddingValues(
-            top = if (tab == ProfileContentTab.Posts) 2.dp else 4.dp,
+            top = topPadding,
             bottom = 16.dp + navBottomPadding() + extraBottom,
         ),
         verticalArrangement = Arrangement.spacedBy(if (tab == ProfileContentTab.Posts) 8.dp else 3.dp),
@@ -1479,6 +2165,9 @@ private fun ProfileContentPagerPage(
                     when {
                         tabState.loading || tabState.refreshing -> LoadingState()
                         tabState.error != null -> ErrorState(tabState.error!!, onRetry = onRefreshStatuses)
+                        // 时间筛选只能扫到已翻过的分页，扫不到时要说清是「这个范围没找到」，
+                        // 而不是让用户以为这个号没有微博。
+                        tabState.filter.active -> EmptyState("已加载的微博里没有符合筛选条件的内容")
                         else -> EmptyState("还没有微博")
                     }
                 }
@@ -2047,6 +2736,7 @@ private fun ProfileHeader(
     tag: FollowTag? = null,
     /** 顶栏（含状态栏）的高度：封面顶到屏幕最上沿，多出这一截藏在顶栏玻璃下面。 */
     topInset: Dp = 0.dp,
+    extraStretchPx: () -> Float = { 0f },
     editableProfile: Boolean = false,
     onActiveCover: (String?) -> Unit = {},
     onCover: (List<Pic>, Int) -> Unit = { _, _ -> },
@@ -2076,7 +2766,7 @@ private fun ProfileHeader(
                 // 封面是居中裁切，拉长就是把上下被裁掉的部分逐渐露出来。高度在布局阶段读，不逐帧重组。
                 .layout { measurable, constraints ->
                     val height = (topInset + ProfileAvatarRing * 1.5f).roundToPx() +
-                        pullState.dragOffset.roundToInt()
+                        (pullState.dragOffset + extraStretchPx()).roundToInt()
                     val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                 },

@@ -5,8 +5,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import com.cobo.app.platform.PickedMediaRegistry
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.PlatformUri
@@ -36,6 +42,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -86,6 +93,7 @@ import coil3.compose.AsyncImage
 import com.cobo.app.App
 import com.cobo.app.data.ComposerTrigger
 import com.cobo.app.data.FallbackWeiboEmojiSections
+import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.TopicSuggestion
 import com.cobo.app.data.User
 import com.cobo.app.data.WeiboEmoji
@@ -93,11 +101,13 @@ import com.cobo.app.data.WeiboEmojiBitmaps
 import com.cobo.app.data.WeiboVisibility
 import com.cobo.app.data.applyComposerReplacement
 import com.cobo.app.data.detectComposerTrigger
+import com.cobo.app.data.findComposerMentionRanges
 import com.cobo.app.ui.CoboIcons
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.ChipTabData
 import io.github.suqi8.coui.kmp.basic.ChipTabGroup
 import io.github.suqi8.coui.kmp.basic.GradientStrokeStyle
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.InnerShadowStyle
 import androidx.compose.ui.layout.onSizeChanged
@@ -109,6 +119,9 @@ import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Community
 import io.github.suqi8.coui.kmp.icon.extended.Contacts
+import io.github.suqi8.coui.kmp.icon.extended.ContactsCircle
+import io.github.suqi8.coui.kmp.icon.extended.Favorites
+import io.github.suqi8.coui.kmp.icon.extended.Folder
 import io.github.suqi8.coui.kmp.icon.extended.Image
 import io.github.suqi8.coui.kmp.icon.extended.Lock
 import io.github.suqi8.coui.kmp.icon.extended.Ok
@@ -187,7 +200,7 @@ fun ComposerBottomSheet(
     val input = rememberComposerInputState(initialText)
     var images by remember { mutableStateOf<List<PlatformUri>>(emptyList()) }
     var emojiPanel by remember { mutableStateOf(false) }
-    var visibility by remember { mutableStateOf(WeiboVisibility.Public) }
+    var visibility by remember { mutableStateOf<WeiboVisibility>(WeiboVisibility.Public) }
     var visibilityDialog by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
 
@@ -417,20 +430,19 @@ fun ComposerBottomSheet(
         )
     }
 
-    if (visibilityDialog) {
-        VisibilityPickerDialog(
-            selected = visibility,
-            onPick = {
-                visibility = it
-                visibilityDialog = false
-                if (!emojiPanel) input.focus()
-            },
-            onDismiss = {
-                visibilityDialog = false
-                if (!emojiPanel) input.focus()
-            },
-        )
-    }
+    VisibilityPickerDialog(
+        show = visibilityDialog,
+        selected = visibility,
+        onPick = {
+            visibility = it
+            visibilityDialog = false
+            if (!emojiPanel) input.focus()
+        },
+        onDismiss = {
+            visibilityDialog = false
+            if (!emojiPanel) input.focus()
+        },
+    )
 }
 
 @Composable
@@ -581,6 +593,15 @@ private fun SuggestHintRow(message: String) {
     )
 }
 
+private fun visibilityIcon(visibility: WeiboVisibility): ImageVector = when (visibility) {
+    WeiboVisibility.Public -> COUIIcons.Community
+    WeiboVisibility.Fans -> COUIIcons.Contacts
+    WeiboVisibility.Circle -> COUIIcons.ContactsCircle
+    WeiboVisibility.CloseFriends -> COUIIcons.Favorites
+    is WeiboVisibility.Group -> COUIIcons.Folder
+    WeiboVisibility.Self -> COUIIcons.Lock
+}
+
 @Composable
 fun VisibilityPill(
     visibility: WeiboVisibility,
@@ -589,11 +610,7 @@ fun VisibilityPill(
     val capsuleShape = rememberComposerCapsuleShape()
     val scheme = COUITheme.colorScheme
     val active = visibility != WeiboVisibility.Public
-    val icon = when (visibility) {
-        WeiboVisibility.Public -> COUIIcons.Community
-        WeiboVisibility.Circle -> COUIIcons.Contacts
-        WeiboVisibility.Self -> COUIIcons.Lock
-    }
+    val icon = visibilityIcon(visibility)
     Row(
         modifier = Modifier
             .clip(capsuleShape)
@@ -615,12 +632,15 @@ fun VisibilityPill(
             fontWeight = FontWeight.Medium,
             color = if (active) scheme.onSecondaryContainer else scheme.onSurfaceSecondary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 120.dp),
         )
     }
 }
 
 @Composable
 fun VisibilityPickerDialog(
+    show: Boolean,
     selected: WeiboVisibility,
     onPick: (WeiboVisibility) -> Unit,
     onDismiss: () -> Unit,
@@ -628,52 +648,151 @@ fun VisibilityPickerDialog(
     val scheme = COUITheme.colorScheme
     val squircleEnabled = isSquircleEnabled()
     val rowShape = remember(squircleEnabled) { SquircleShape(14.dp, squircleEnabled = squircleEnabled) }
-    OverlayDialog(show = true, title = "谁可以看", onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+    val isGuest = App.repo.guest
+    var groups by remember { mutableStateOf<List<FollowGroup>>(emptyList()) }
+    var groupsLoading by remember { mutableStateOf(!isGuest) }
+    var groupsError by remember { mutableStateOf(false) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(show, isGuest, reloadNonce) {
+        if (!show || isGuest) {
+            if (isGuest) {
+                groups = emptyList()
+                groupsLoading = false
+                groupsError = false
+            }
+            return@LaunchedEffect
+        }
+        groupsLoading = true
+        groupsError = false
+        try {
+            groups = App.repo.followGroups(force = reloadNonce > 0)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            groupsError = true
+        } finally {
+            groupsLoading = false
+        }
+    }
+
+    OverlayDialog(show = show, title = "谁可以看", onDismissRequest = onDismiss) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        ) {
             WeiboVisibility.entries.forEach { option ->
-                val icon = when (option) {
-                    WeiboVisibility.Public -> COUIIcons.Community
-                    WeiboVisibility.Circle -> COUIIcons.Contacts
-                    WeiboVisibility.Self -> COUIIcons.Lock
-                }
-                val isSelected = option == selected
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(rowShape)
-                        .clickable { onPick(option) }
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                        tint = if (isSelected) scheme.primary else scheme.onSurface,
+                VisibilityOptionRow(
+                    icon = visibilityIcon(option),
+                    label = option.label,
+                    summary = option.summary,
+                    selected = option == selected,
+                    rowShape = rowShape,
+                    onClick = { onPick(option) },
+                )
+            }
+            if (!isGuest) {
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    color = scheme.dividerLine,
+                )
+                Text(
+                    text = "指定分组可见",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+                when {
+                    groupsLoading -> Text(
+                        text = "正在加载关注分组…",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = option.label,
-                            style = COUITheme.textStyles.body1,
-                            color = scheme.onSurface,
-                        )
-                        Text(
-                            text = option.summary,
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                        )
-                    }
-                    if (isSelected) {
-                        Icon(
-                            imageVector = COUIIcons.Ok,
-                            contentDescription = "已选择",
-                            modifier = Modifier.size(20.dp),
-                            tint = scheme.primary,
+                    groupsError -> Text(
+                        text = "关注分组加载失败，轻点重试",
+                        fontSize = 12.sp,
+                        color = scheme.primary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(rowShape)
+                            .clickable { reloadNonce++ }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    groups.isEmpty() -> Text(
+                        text = "暂无自建关注分组",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    else -> groups.forEach { group ->
+                        val option = WeiboVisibility.Group(listId = group.gid, groupName = group.title)
+                        val isSelected = selected is WeiboVisibility.Group && selected.listId == group.gid
+                        VisibilityOptionRow(
+                            icon = COUIIcons.Folder,
+                            label = group.title,
+                            summary = option.summary,
+                            selected = isSelected,
+                            rowShape = rowShape,
+                            onClick = { onPick(option) },
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VisibilityOptionRow(
+    icon: ImageVector,
+    label: String,
+    summary: String,
+    selected: Boolean,
+    rowShape: Shape,
+    onClick: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = if (selected) scheme.primary else scheme.onSurface,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = COUITheme.textStyles.body1,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = summary,
+                fontSize = 12.sp,
+                color = scheme.onSurfaceSecondary,
+            )
+        }
+        if (selected) {
+            Icon(
+                imageVector = COUIIcons.Ok,
+                contentDescription = "已选择",
+                modifier = Modifier.size(20.dp),
+                tint = scheme.primary,
+            )
         }
     }
 }
@@ -792,6 +911,24 @@ internal expect fun PlatformComposerEditText(
     textStyle: TextStyle = COUITheme.textStyles.body1,
     onFocused: (() -> Unit)? = null,
 )
+
+internal data class MentionHighlightVisualTransformation(
+    private val highlightColor: Color,
+    private val cursor: Int,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val ranges = findComposerMentionRanges(text.text, cursor)
+        if (ranges.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val styled = buildAnnotatedString {
+            append(text)
+            val style = SpanStyle(color = highlightColor)
+            ranges.forEach { range ->
+                addStyle(style, range.first, range.last + 1)
+            }
+        }
+        return TransformedText(styled, OffsetMapping.Identity)
+    }
+}
 
 @Composable
 private fun ComposerEditText(

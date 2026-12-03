@@ -152,8 +152,14 @@ import com.cobo.app.screen.MessagesScreen
 import com.cobo.app.screen.MessagesTabState
 import com.cobo.app.screen.NotificationsScreen
 import com.cobo.app.screen.ProfileContent
+import com.cobo.app.screen.ProfileContentFilterAction
+import com.cobo.app.screen.ProfileDateRangeSheet
+import com.cobo.app.screen.ProfileFilterState
+import com.cobo.app.screen.ProfileFloatingTabBar
 import com.cobo.app.screen.ProfileHubContent
 import com.cobo.app.screen.ProfileTabState
+import com.cobo.app.screen.ProfileTopAppBarSearchBar
+import com.cobo.app.screen.ProfileTwoRowBarUnderlay
 import com.cobo.app.screen.SearchDiscoverState
 import com.cobo.app.screen.SearchFilterMenu
 import com.cobo.app.screen.SearchResultsState
@@ -192,6 +198,7 @@ import io.github.suqi8.coui.kmp.basic.ListPopupColumn
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.LocalPlatformBottomBarMaterialEnabled
+import io.github.suqi8.coui.kmp.basic.LocalScrollToTopController
 import io.github.suqi8.coui.kmp.basic.NavigationPopupMenuDefaults
 import io.github.suqi8.coui.kmp.basic.PopupPositionProvider
 import io.github.suqi8.coui.kmp.basic.popupBottomBarrier
@@ -203,8 +210,10 @@ import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
+import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.rememberSearchResultsTransitionState
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
@@ -504,7 +513,9 @@ fun MainShell(nav: NavState) {
     // The feed header is two rows: the title row folds away as the list scrolls, the segment row
     // stays pinned under the status bar.
     val feedTopBarHeight = if (feedHasTabs) {
-        pinnedHeight(FeedTitleRowHeight, TopAppBarDefaults.SmallTopAppBarCenterHeight)
+        pinnedHeight(
+            TwoRowTopAppBarDefaults.segmentBarHeight(firstRowHeight = FeedTitleRowHeight),
+        )
     } else {
         topBarHeight
     }
@@ -518,11 +529,26 @@ fun MainShell(nav: NavState) {
     var editProfileOpen by remember { mutableStateOf(false) }
     val profileListState = rememberLazyListState()
     var profileActiveCover by remember { mutableStateOf<String?>(null) }
-    val profileScrolledPast by remember(profileTabState, profileListState, barDensity) {
-        derivedStateOf {
+    val meStatusBarPx = WindowInsets.statusBars.getTop(LocalDensity.current).toFloat()
+    val meTabDockedTopPx = meStatusBarPx + with(barDensity) {
+        (FeedTitleRowHeight + TwoRowTopAppBarDefaults.SecondRowGap).toPx()
+    }
+    val meTabDockedBottomPx = meTabDockedTopPx + with(barDensity) {
+        (TabRowDefaults.TabRowWithContourHeight + TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
+    }
+    val meWeight = animateFloatAsState(
+        targetValue = if (tab == 2) 1f else 0f,
+        animationSpec = tween(MainTabFadeMillis),
+        label = "mainBarMeWeight",
+    )
+    val profileScrollAlpha = remember(profileTabState, profileListState, barDensity) {
+        {
             val scrolled = profileTabState.effectiveScrollOffsetPx(profileListState)
-            AppBarBlurOverlayDefaults.scrollAlpha(scrolled, barDensity) >= 0.45f
+            AppBarBlurOverlayDefaults.scrollAlpha(scrolled, barDensity)
         }
+    }
+    val profileScrolledPast by remember(profileScrollAlpha) {
+        derivedStateOf { profileScrollAlpha() >= 0.45f }
     }
     val isTopRoute = rememberIsTopRoute(nav)
     val profileCoverContrast = rememberCoverContrast(
@@ -1046,6 +1072,8 @@ fun MainShell(nav: NavState) {
                                     uid = null,
                                     modifier = Modifier.fillMaxSize(),
                                     topInset = topBarHeight,
+                                    tabDockedTopPx = meTabDockedTopPx,
+                                    tabDockedBottomPx = meTabDockedBottomPx,
                                     extraBottom = FloatingBarContentGap,
                                     listState = profileListState,
                                     state = profileTabState,
@@ -1081,8 +1109,10 @@ fun MainShell(nav: NavState) {
                     onFilterMenuExpandedChange = { feedFilterMenuExpanded = it },
                     timelineScrollHolder = timelineScrollHolder,
                     messagesState = messagesState,
-                    profileListState = profileListState,
                     profileTabState = profileTabState,
+                    meWeight = meWeight,
+                    meTabDockedTopPx = meTabDockedTopPx,
+                    profileScrollAlpha = profileScrollAlpha,
                     searchExpanded = feedSearchExpanded,
                     panelCovering = feedPanelCovering,
                     bounds = topBarBounds,
@@ -1102,6 +1132,21 @@ fun MainShell(nav: NavState) {
                         .drawWithContent { if (!hideMainBehindSearch) drawContent() },
                 )
             }
+        }
+
+        // 「我」页外置分段标签栏：直接挂在根 Box（layerBackdrop 之外），未吸顶前跟随封面下沿且保持整颗胶囊可点。
+        if ((tab == 2 || meWeight.value > 0.001f) && !guest && App.settings.profileShowStatuses && profileTabState.usingTabbedLayout) {
+            ProfileFloatingTabBar(
+                tabState = profileTabState,
+                tabDockedTopPx = meTabDockedTopPx,
+                backdrop = if (blur) backdrop else null,
+                row1Alpha = { (meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f) },
+                interactive = tab == 2 && !feedPanelCovering && !bottomBarMenuOpen,
+                modifier = Modifier
+                    .drawWithContent { if (!hideMainBehindSearch) drawContent() }
+                    .graphicsLayer { alpha = meWeight.value }
+                    .then(if (tab != 2 || feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
+            )
         }
 
         // Layer 3: 悬浮底部导航栏（在面板之下，展开时被面板盖住）。
@@ -1321,9 +1366,18 @@ fun MainShell(nav: NavState) {
         }
 
         // Layer 5: 标题行与展开后的 TopAppBarSearchBar（在最顶层，确保搜索胶囊和“取消”按钮不被面板遮挡）。
+        val meRow1Backdrop = rememberAppBarVeiledBackdrop(
+            scrollFraction = profileScrollAlpha,
+            containerColor = pageContainerColor(),
+            backdrop = if (blur) backdrop else null,
+        )
         CompositionLocalProvider(
             LocalBackdrop provides if (blur) {
-                if (tab == 0 && panelMounted) searchBackdrop else backdrop
+                when {
+                    tab == 0 && panelMounted -> searchBackdrop
+                    tab == 2 -> meRow1Backdrop ?: backdrop
+                    else -> backdrop
+                }
             } else {
                 null
             },
@@ -1336,6 +1390,18 @@ fun MainShell(nav: NavState) {
                     nav = nav,
                     guest = guest,
                     meTitleColor = meTitleColor,
+                    showProfileFilter = !guest && App.settings.profileShowStatuses && profileTabState.usingTabbedLayout,
+                    profileFilter = profileTabState.filter,
+                    onOpenProfileFilter = { profileTabState.filterSheetOpen = true },
+                    profileSearchQuery = profileTabState.searchInput,
+                    onProfileSearchQueryChange = { next ->
+                        profileTabState.searchInput = next
+                        if (next.isBlank()) profileTabState.filter.update(query = "")
+                    },
+                    profileSearchExpanded = profileTabState.searchExpanded,
+                    onProfileSearchOpen = { profileTabState.openSearch() },
+                    onProfileSearchCancel = { profileTabState.cancelSearch() },
+                    onProfileSearchSubmit = { profileTabState.commitSearch(it) },
                     collapsed = collapsed,
                     titleHeightPx = barTitleHeightPx,
                     searchQuery = feedSearchQuery,
@@ -1399,7 +1465,11 @@ fun MainShell(nav: NavState) {
             scope.launch { discoverState.ensureHotLoaded() }
         }
     }
-    key(feedSearchExpanded, inHomeSearchResults) { CoboPredictiveBackHandler(nav) }
+    val inMeSearch = nav.stack.size == 1 && tab == 2 && profileTabState.searchExpanded
+    if (inMeSearch) {
+        PlatformBackHandler { profileTabState.cancelSearch() }
+    }
+    key(feedSearchExpanded, inHomeSearchResults, inMeSearch) { CoboPredictiveBackHandler(nav) }
 
     if (editProfileOpen) {
         ProfileEditDialog(
@@ -1408,6 +1478,12 @@ fun MainShell(nav: NavState) {
             onDismiss = { editProfileOpen = false },
         )
     }
+
+    ProfileDateRangeSheet(
+        show = profileTabState.filterSheetOpen,
+        filter = profileTabState.filter,
+        onDismissRequest = { profileTabState.filterSheetOpen = false },
+    )
 }
 
 /**
@@ -1451,8 +1527,10 @@ private fun MainBarUnderlay(
     onFilterMenuExpandedChange: (Boolean) -> Unit,
     timelineScrollHolder: TimelineScrollHolder,
     messagesState: MessagesTabState,
-    profileListState: LazyListState,
     profileTabState: ProfileTabState,
+    meWeight: State<Float>,
+    meTabDockedTopPx: Float,
+    profileScrollAlpha: () -> Float,
     searchExpanded: Boolean,
     panelCovering: Boolean,
     bounds: TopBarBounds,
@@ -1463,13 +1541,9 @@ private fun MainBarUnderlay(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTopPx = with(density) { statusBarTop.toPx() }
     val pageBarHeight = statusBarTop + FeedTitleRowHeight
     val feedHasTabs = feedTabs.size > 1
-    val feedBarHeight = if (feedHasTabs) {
-        pageBarHeight + TopAppBarDefaults.SmallTopAppBarCenterHeight
-    } else {
-        pageBarHeight
-    }
     val feedWeight = animateFloatAsState(
         targetValue = if (tab == 0) 1f else 0f,
         animationSpec = tween(MainTabFadeMillis),
@@ -1480,27 +1554,28 @@ private fun MainBarUnderlay(
         animationSpec = tween(MainTabFadeMillis),
         label = "mainBarMessagesWeight",
     )
-    val meWeight = animateFloatAsState(
-        targetValue = if (tab == 2) 1f else 0f,
-        animationSpec = tween(MainTabFadeMillis),
-        label = "mainBarMeWeight",
-    )
     val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, density, feedHasTabs, isWaterfall) {
         {
-            val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
-            if (isWaterfall) {
-                val gridState = timelineScrollHolder.gridStateFor(slotKey)
-                if (feedHasTabs) {
-                    twoRowStaggeredGridScrollAlpha(gridState, density, contentGap = 16.dp)
-                } else {
-                    staggeredGridScrollAlpha(gridState, density)
+            if (feedHasTabs) {
+                twoRowPagerScrollAlpha(
+                    pagerState = feedPager,
+                    pageCount = feedSlotKeys.size,
+                    density = density,
+                    contentGap = 16.dp,
+                ) { idx ->
+                    val slotKey = feedSlotKeys.getOrElse(idx) { idx.toString() }
+                    if (isWaterfall) {
+                        timelineScrollHolder.gridStateFor(slotKey).topBarScrollPx()
+                    } else {
+                        timelineScrollHolder.listStateFor(slotKey).topBarScrollPx()
+                    }
                 }
             } else {
-                val listState = timelineScrollHolder.listStateFor(slotKey)
-                if (feedHasTabs) {
-                    twoRowListScrollAlpha(listState, density, contentGap = 16.dp)
+                val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
+                if (isWaterfall) {
+                    staggeredGridScrollAlpha(timelineScrollHolder.gridStateFor(slotKey), density)
                 } else {
-                    listScrollAlpha(listState, density)
+                    listScrollAlpha(timelineScrollHolder.listStateFor(slotKey), density)
                 }
             }
         }
@@ -1515,33 +1590,21 @@ private fun MainBarUnderlay(
             }
         }
     }
-    val profileScrollAlpha = remember(profileTabState, profileListState, density) {
-        {
-            val scrolled = profileTabState.effectiveScrollOffsetPx(profileListState)
-            AppBarBlurOverlayDefaults.scrollAlpha(scrolled, density)
-        }
-    }
     val materialShift = { (collapsed() * titleHeightPx * feedWeight.value).roundToInt() }
-    // AppBarSurface 隐藏时仅上移分段标签行高度，使底边停在状态栏下沿，
-    // 借由 COUI AppBarBlurOverlay 自带 24dp 渐隐过渡作为状态栏模糊蒙版。
+    // AppBarSurface / TwoRowTopAppBar 隐藏时上移第二行占位，使底边停在状态栏下沿，
+    // 借由 COUI AppBarBlurOverlay 自带渐隐过渡作为状态栏模糊蒙版。
     val barSurfaceHideDistancePx = with(density) {
-        if (feedHasTabs) TopAppBarDefaults.SmallTopAppBarCenterHeight.toPx() else 0f
-    }
-    val feedTabsHideDistancePx = with(density) {
         if (feedHasTabs) {
-            (statusBarTop + TopAppBarDefaults.SmallTopAppBarCenterHeight).toPx()
+            (TwoRowTopAppBarDefaults.SecondRowGap +
+                TabRowDefaults.TabRowWithContourHeight +
+                TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
         } else {
-            statusBarTop.toPx()
+            0f
         }
     }
     val barSurfaceHideShift = {
         (hideProgress.value.coerceIn(0f, 1f) * barSurfaceHideDistancePx * feedWeight.value).roundToInt()
     }
-    val materialHeight = animateDpAsState(
-        targetValue = if (tab == 0) feedBarHeight else pageBarHeight,
-        animationSpec = tween(MainTabFadeMillis),
-        label = "mainBarMaterialHeight",
-    )
     LaunchedEffect(hideProgress) {
         snapshotFlow { hideProgress.value > 0.5f }
             .distinctUntilChanged()
@@ -1558,71 +1621,103 @@ private fun MainBarUnderlay(
         derivedStateOf { hideProgress.value >= FloatingBarNonInteractiveThreshold }
     }
 
+    val singleRowFeed = !feedHasTabs && (tab == 0 || feedWeight.value > 0.001f)
+    val singleRowMessages = !messagesAsNotifications && (tab == 1 || messagesWeight.value > 0.001f)
+    val singleRowMe = !profileTabState.usingTabbedLayout && (tab == 2 || meWeight.value > 0.001f)
+    val reportSingleRow = (!feedHasTabs && tab == 0) ||
+        (!messagesAsNotifications && tab == 1) ||
+        (!profileTabState.usingTabbedLayout && tab == 2)
+
     Box(modifier) {
-        AppBarSurface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(0, -(materialShift() + barSurfaceHideShift())) }
-                .reportTopBarBottom(bounds),
-            containerColor = pageContainerColor(),
-            scrollFraction = {
-                (feedWeight.value * feedScrollAlpha() +
-                    messagesWeight.value * messagesScrollAlpha() +
-                    meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f)
-            },
-        ) {
-            Box(
-                Modifier
+        if (singleRowFeed || singleRowMessages || singleRowMe) {
+            AppBarSurface(
+                modifier = Modifier
                     .fillMaxWidth()
-                    .layout { measurable, constraints ->
-                        val height = materialHeight.value.roundToPx()
-                        val placeable = measurable.measure(
-                            Constraints.fixed(constraints.maxWidth, height)
-                        )
-                        layout(placeable.width, height) { placeable.place(0, 0) }
-                    }
-            )
-        }
-        AnimatedVisibility(
-            visible = tab == 0 && feedHasTabs && !searchExpanded,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(150)),
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = statusBarTop)
-                    .then(if (panelCovering || feedTabsHidden) Modifier.clearAndSetSemantics {} else Modifier),
+                    .offset { IntOffset(0, if (!feedHasTabs && (tab == 0 || feedWeight.value > 0.001f)) -materialShift() else 0) }
+                    .then(if (reportSingleRow) Modifier.reportTopBarBottom(bounds) else Modifier),
+                containerColor = pageContainerColor(),
+                scrollFraction = {
+                    ((if (!feedHasTabs) feedWeight.value * feedScrollAlpha() else 0f) +
+                        messagesWeight.value * messagesScrollAlpha() +
+                        (if (!profileTabState.usingTabbedLayout) meWeight.value * profileScrollAlpha() else 0f)).coerceIn(0f, 1f)
+                },
             ) {
-                Spacer(Modifier.height(FeedTitleRowHeight))
-                Box(
-                    Modifier
+                Box(Modifier.fillMaxWidth().height(pageBarHeight))
+            }
+        }
+        if (feedHasTabs && (tab == 0 || feedWeight.value > 0.001f)) {
+            CompositionLocalProvider(
+                LocalEdgeToEdge provides true,
+                LocalScrollToTopController provides null,
+            ) {
+                TwoRowTopAppBar(
+                    modifier = Modifier
                         .fillMaxWidth()
-                        .height(TopAppBarDefaults.SmallTopAppBarCenterHeight)
-                        .graphicsLayer {
-                            val hp = hideProgress.value.coerceIn(0f, 1f)
-                            translationY = -collapsed() * titleHeightPx - hp * feedTabsHideDistancePx
-                            alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
-                        },
+                        .offset { IntOffset(0, -(materialShift() + barSurfaceHideShift())) }
+                        .then(if (tab == 0) Modifier.reportTopBarBottom(bounds) else Modifier),
+                    firstRowHeight = FeedTitleRowHeight,
+                    secondRowHeight = TabRowDefaults.TabRowWithContourHeight,
+                    containerColor = pageContainerColor(),
+                    backdrop = LocalBackdrop.current,
+                    scrollFraction = { (feedWeight.value * feedScrollAlpha()).coerceIn(0f, 1f) },
+                    platformRenderer = false,
+                    secondRow = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(TabRowDefaults.TabRowWithContourHeight),
+                        ) {
+                            AnimatedVisibility(
+                                visible = tab == 0 && !searchExpanded,
+                                enter = fadeIn(tween(200)),
+                                exit = fadeOut(tween(150)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            val hp = hideProgress.value.coerceIn(0f, 1f)
+                                            translationY = -hp * statusBarTopPx
+                                            alpha = (feedWeight.value * (1f - hp * 1.25f)).coerceIn(0f, 1f)
+                                        }
+                                        .then(if (panelCovering || feedTabsHidden) Modifier.clearAndSetSemantics {} else Modifier),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    FeedTabs(
+                                        pager = feedPager,
+                                        feedTabs = feedTabs,
+                                        filterMenu = !guest,
+                                        centerTab = centerTab,
+                                        centerOptions = centerOptions,
+                                        filterMenuExpanded = filterMenuExpanded,
+                                        onFilterMenuDismiss = { onFilterMenuExpandedChange(false) },
+                                        onCenterSelected = {
+                                            onFilterMenuExpandedChange(false)
+                                            onCenterSelected(it)
+                                        },
+                                        onSelect = { page -> if (!feedTabsHidden) scope.launch { feedPager.animateScrollToPage(page) } },
+                                        onFilterClick = { if (!feedTabsHidden) onFilterMenuExpandedChange(true) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+                    },
                 ) {
-                    FeedTabs(
-                        pager = feedPager,
-                        feedTabs = feedTabs,
-                        filterMenu = !guest,
-                        centerTab = centerTab,
-                        centerOptions = centerOptions,
-                        filterMenuExpanded = filterMenuExpanded,
-                        onFilterMenuDismiss = { onFilterMenuExpandedChange(false) },
-                        onCenterSelected = {
-                            onFilterMenuExpandedChange(false)
-                            onCenterSelected(it)
-                        },
-                        onSelect = { page -> if (!feedTabsHidden) scope.launch { feedPager.animateScrollToPage(page) } },
-                        onFilterClick = { if (!feedTabsHidden) onFilterMenuExpandedChange(true) },
-                        modifier = Modifier.align(Alignment.Center),
-                    )
+                    Spacer(Modifier.fillMaxWidth().height(FeedTitleRowHeight))
                 }
             }
+        }
+        if ((tab == 2 || meWeight.value > 0.001f) && profileTabState.usingTabbedLayout) {
+            ProfileTwoRowBarUnderlay(
+                tabState = profileTabState,
+                firstRowHeight = FeedTitleRowHeight,
+                tabDockedTopPx = meTabDockedTopPx,
+                backdrop = LocalBackdrop.current,
+                row1Alpha = { (meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f) },
+                topBarBounds = if (tab == 2) bounds else null,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }
@@ -1825,6 +1920,15 @@ private fun MainTitleRow(
     nav: NavState,
     guest: Boolean,
     meTitleColor: Color,
+    showProfileFilter: Boolean,
+    profileFilter: ProfileFilterState,
+    onOpenProfileFilter: () -> Unit,
+    profileSearchQuery: String,
+    onProfileSearchQueryChange: (String) -> Unit,
+    profileSearchExpanded: Boolean,
+    onProfileSearchOpen: () -> Unit,
+    onProfileSearchCancel: () -> Unit,
+    onProfileSearchSubmit: (String) -> Unit,
     collapsed: () -> Float,
     titleHeightPx: Float,
     searchQuery: String,
@@ -1887,83 +1991,124 @@ private fun MainTitleRow(
                 )
             }
 
-            else -> PageTitleBar(
-                title = "我",
-                titleColor = meTitleColor,
-                actions = {
-                    if (guest) {
+            else -> if (guest) {
+                PageTitleBar(
+                    title = "我",
+                    titleColor = meTitleColor,
+                    actions = {
                         HighlightedIconButton(
                             onClick = { nav.push(Route.Settings) },
                             modifier = Modifier.couiTopAppBarActionItem().testTag("top_settings"),
                         ) {
                             Icon(COUIIcons.Settings, "设置", Modifier.size(24.dp))
                         }
-                    } else {
-                        var meMenuExpanded by remember { mutableStateOf(false) }
-                        val menuScheme = COUITheme.colorScheme
-                        Box {
-                            HighlightedIconButton(
-                                onClick = { meMenuExpanded = true },
-                                modifier = Modifier.couiTopAppBarActionItem().testTag("top_me_menu"),
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier.semantics { contentDescription = "更多" },
+                    },
+                )
+            } else {
+                var meMenuExpanded by remember { mutableStateOf(false) }
+                val menuScheme = COUITheme.colorScheme
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
+                ) {
+                    ProfileTopAppBarSearchBar(
+                        query = profileSearchQuery,
+                        onQueryChange = onProfileSearchQueryChange,
+                        expanded = showProfileFilter && profileSearchExpanded,
+                        onExpandedChange = { isExpanded ->
+                            if (isExpanded) onProfileSearchOpen() else onProfileSearchCancel()
+                        },
+                        onSearch = onProfileSearchSubmit,
+                        onCancel = onProfileSearchCancel,
+                        showSearchButton = showProfileFilter,
+                        modifier = Modifier.testTag("me_profile_search_bar"),
+                        titleContent = {
+                            Box(Modifier.fillMaxHeight()) {
+                                Text(
+                                    text = "我",
+                                    color = meTitleColor,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(bottom = 6.dp),
+                                )
+                            }
+                        },
+                        extraActions = {
+                            if (showProfileFilter) {
+                                ProfileContentFilterAction(
+                                    filter = profileFilter,
+                                    onOpenDateFilter = onOpenProfileFilter,
+                                )
+                            }
+                            Box {
+                                HighlightedIconButton(
+                                    onClick = { meMenuExpanded = true },
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("top_me_menu"),
                                 ) {
-                                    repeat(3) {
-                                        Box(
-                                            Modifier
-                                                .size(3.5.dp)
-                                                .clip(CircleShape)
-                                                .background(LocalContentColor.current),
-                                        )
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.semantics { contentDescription = "更多" },
+                                    ) {
+                                        repeat(3) {
+                                            Box(
+                                                Modifier
+                                                    .size(3.5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(LocalContentColor.current),
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            OverlayCascadingListPopup(
-                                show = meMenuExpanded,
-                                entries = listOf(
-                                    DropdownEntry(
-                                        items = listOf(
-                                            DropdownItem(
-                                                text = "设置",
-                                                icon = { iconModifier ->
-                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = COUIIcons.Settings,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = menuScheme.onSurfaceContainer,
-                                                        )
-                                                    }
-                                                },
-                                                onClick = { nav.push(Route.Settings) },
-                                            ),
-                                            DropdownItem(
-                                                text = "编辑资料",
-                                                icon = { iconModifier ->
-                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = COUIIcons.Edit,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = menuScheme.onSurfaceContainer,
-                                                        )
-                                                    }
-                                                },
-                                                onClick = onEditProfile,
+                                OverlayCascadingListPopup(
+                                    show = meMenuExpanded,
+                                    entries = listOf(
+                                        DropdownEntry(
+                                            items = listOf(
+                                                DropdownItem(
+                                                    text = "设置",
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = COUIIcons.Settings,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp),
+                                                                tint = menuScheme.onSurfaceContainer,
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = { nav.push(Route.Settings) },
+                                                ),
+                                                DropdownItem(
+                                                    text = "编辑资料",
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = COUIIcons.Edit,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp),
+                                                                tint = menuScheme.onSurfaceContainer,
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = onEditProfile,
+                                                ),
                                             ),
                                         ),
                                     ),
-                                ),
-                                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                onDismissRequest = { meMenuExpanded = false },
-                            )
-                        }
-                    }
-                },
-            )
+                                    popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                    onDismissRequest = { meMenuExpanded = false },
+                                )
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -2238,15 +2383,6 @@ private fun FeedTabs(
     val glass = backdrop != null && isBlurEnabled()
     val labels = feedTabs.map { it.label }
 
-    // 三格同宽，按「4 个字 + 箭头」预留：分组名是 2/3/4 个字时胶囊和格子都不动。
-    // 用 sp 折算，系统字体放大时格子跟着变宽；先落到 px 再折算回去，容器宽度与库内
-    // 「最小宽度 × 格数 + 两侧内边距」严格相等，不会因为取整差 1px 被判定溢出而退回纯色行。
-    val density = LocalDensity.current
-    val segmentWidthPx = with(density) { ((4 * 14).sp.toDp() + 2.dp + 10.dp + 22.dp).roundToPx() }
-    val contourPadPx = with(density) { TabRowDefaults.TabRowWithContourPadding.roundToPx() }
-    val segmentWidth = with(density) { segmentWidthPx.toDp() }
-    val containerWidth = with(density) { (segmentWidthPx * feedTabs.size + contourPadPx * 2).toDp() }
-
     // 点一下先把指示器挪过去、再让列表跟上；等 pager 停稳就把临时值交还给 pager。
     // 不跟 pager 的中间页走，长距离切换时指示器不会一格一格地过。
     var pendingPage by remember { mutableStateOf<Int?>(null) }
@@ -2266,7 +2402,9 @@ private fun FeedTabs(
         onTabClick = { index ->
             if (filterMenu && feedTabs.getOrNull(index)?.isCenter == true) onFilterClick()
         },
-        modifier = modifier.width(containerWidth),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = TopAppBarDefaults.TitlePadding),
         colors = if (glass) {
             TabRowDefaults.tabRowColors(
                 contentColor = scheme.onSurface,
@@ -2278,8 +2416,11 @@ private fun FeedTabs(
                 selectedContentColor = scheme.onSurface,
             )
         },
-        minWidth = segmentWidth,
-        maxWidth = segmentWidth,
+        height = TabRowDefaults.TabRowWithContourHeight,
+        cornerRadius = TabRowDefaults.TabRowWithContourCornerRadius,
+        contourPadding = TabRowDefaults.TabRowWithContourPadding,
+        minWidth = TabRowDefaults.TabRowWithContourMinWidth,
+        maxWidth = Dp.Infinity,
         segmentPadding = 8.dp,
         backdrop = backdrop,
         commitOnRelease = true,
@@ -2307,7 +2448,7 @@ private fun FeedTabs(
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis,
                         // 箭头固定占一格，文字让出这一段：长分组名不会把箭头挤出格子。
-                        modifier = Modifier.widthIn(max = segmentWidth - 12.dp - if (menu) 12.dp else 0.dp),
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (menu) {
                         Spacer(Modifier.width(2.dp))

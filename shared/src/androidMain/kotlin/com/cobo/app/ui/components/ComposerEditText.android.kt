@@ -8,6 +8,7 @@ import android.text.InputFilter
 import android.text.Spanned
 import android.text.TextWatcher
 import android.text.style.DynamicDrawableSpan
+import android.text.style.ForegroundColorSpan
 import android.text.style.ImageSpan
 import android.util.TypedValue
 import android.view.Gravity
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.cobo.app.App
 import com.cobo.app.data.WeiboEmojiBitmaps
+import com.cobo.app.data.findComposerMentionRanges
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import java.util.WeakHashMap
 
@@ -51,6 +53,7 @@ internal actual fun PlatformComposerEditText(
 ) {
     val textColor = COUITheme.colorScheme.onSurface.toArgb()
     val hintColor = COUITheme.colorScheme.onSurfaceSecondary.toArgb()
+    val mentionColor = COUITheme.colorScheme.primary.toArgb()
     val fontSizeSp = textStyle.fontSize.let { if (it.type == TextUnitType.Sp) it.value else 16f }
     val emojiSizePx = with(LocalDensity.current) { (fontSizeSp * 1.2f).sp.toPx() }.toInt().coerceAtLeast(16)
     val currentOnFocused by rememberUpdatedState(onFocused)
@@ -94,9 +97,10 @@ internal actual fun PlatformComposerEditText(
                 setPadding(0, verticalPadding, 0, verticalPadding)
                 isFocusableInTouchMode = true
                 includeFontPadding = false
+                lastMentionColor = mentionColor
                 setText(state.text)
                 setSelection(state.text.length)
-                reRenderEmoji(emojiSizePx)
+                reRenderSpans(emojiSizePx, mentionColor)
                 onCursorMoved = { pos -> state.cursor = pos }
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -104,8 +108,10 @@ internal actual fun PlatformComposerEditText(
                     override fun afterTextChanged(s: Editable?) {
                         if (s == null) return
                         state.text = s.toString()
-                        state.cursor = selectionStart.coerceIn(0, s.length)
+                        val cursor = selectionStart.coerceIn(0, s.length)
+                        state.cursor = cursor
                         renderEmojiSpans(s, emojiSizePx)
+                        renderMentionSpans(s, lastMentionColor, cursor)
                     }
                 })
                 setOnFocusChangeListener { _, focused ->
@@ -122,11 +128,15 @@ internal actual fun PlatformComposerEditText(
         update = { view ->
             view.setTextColor(textColor)
             view.setHintTextColor(hintColor)
+            val colorChanged = view.lastMentionColor != mentionColor
+            view.lastMentionColor = mentionColor
             if (view.text.toString() != state.text) {
                 val caret = state.cursor.coerceIn(0, state.text.length)
                 view.setText(state.text)
                 view.setSelection(caret.coerceAtMost(view.text.length))
-                view.reRenderEmoji(emojiSizePx)
+                view.reRenderSpans(emojiSizePx, mentionColor)
+            } else if (colorChanged) {
+                view.reRenderMentions(mentionColor)
             }
             editTextRegistry[state] = view
         },
@@ -160,6 +170,33 @@ internal fun EditText.renderEmojiSpans(editable: Editable?, sizePx: Int) {
     }
 }
 
+private class MentionColorSpan(color: Int) : ForegroundColorSpan(color)
+
+internal fun renderMentionSpans(editable: Editable?, mentionColor: Int, cursor: Int) {
+    if (editable == null || mentionColor == 0) return
+    runCatching {
+        val ranges = findComposerMentionRanges(editable.toString(), cursor)
+        val existing = editable.getSpans(0, editable.length, MentionColorSpan::class.java)
+        val unchanged = existing.size == ranges.size && existing.indices.all { idx ->
+            val span = existing[idx]
+            val range = ranges[idx]
+            span.foregroundColor == mentionColor &&
+                editable.getSpanStart(span) == range.first &&
+                editable.getSpanEnd(span) == range.last + 1
+        }
+        if (unchanged) return
+        existing.forEach(editable::removeSpan)
+        for (range in ranges) {
+            editable.setSpan(
+                MentionColorSpan(mentionColor),
+                range.first,
+                range.last + 1,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+    }
+}
+
 private fun emojiRangeAt(text: CharSequence, offset: Int): IntRange? {
     for (match in androidEmojiPattern.findAll(text)) {
         if (WeiboEmojiBitmaps.getCached(match.value) == null && !WeiboEmojiBitmaps.hasUrl(match.value)) continue
@@ -170,14 +207,27 @@ private fun emojiRangeAt(text: CharSequence, offset: Int): IntRange? {
 
 internal class EmojiSpanEditText(context: Context) : EditText(context) {
     var onCursorMoved: ((Int) -> Unit)? = null
+    var lastMentionColor: Int = 0
 
     fun reRenderEmoji(sizePx: Int) {
         renderEmojiSpans(text, sizePx)
     }
 
+    fun reRenderMentions(mentionColor: Int) {
+        renderMentionSpans(text, mentionColor, selectionStart.coerceAtLeast(0))
+    }
+
+    fun reRenderSpans(sizePx: Int, mentionColor: Int) {
+        renderEmojiSpans(text, sizePx)
+        renderMentionSpans(text, mentionColor, selectionStart.coerceAtLeast(0))
+    }
+
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
-        if (selStart >= 0) onCursorMoved?.invoke(selStart)
+        if (selStart >= 0) {
+            onCursorMoved?.invoke(selStart)
+            renderMentionSpans(text, lastMentionColor, selStart)
+        }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
