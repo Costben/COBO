@@ -275,8 +275,13 @@ class FloatingVideoController {
         activeSession = null
     }
 
-    fun requestSystemPip(aspectRatio: Float): Boolean =
-        requestSystemPipCallback?.invoke(clampPipAspectRatio(aspectRatio)) == true
+    fun requestSystemPip(aspectRatio: Float): Boolean {
+        val clamped = clampPipAspectRatio(aspectRatio)
+        // Android 由宿主 MainActivity 注册全局回调；无宿主回调（如 iOS）时直接委托给当前活跃播放器。
+        val hostHandler = requestSystemPipCallback
+        if (hostHandler != null && hostHandler(clamped)) return true
+        return activePipSession()?.player?.startSystemPictureInPicture() == true
+    }
 }
 
 val LocalFloatingVideoController = staticCompositionLocalOf { FloatingVideoController() }
@@ -302,21 +307,16 @@ fun FloatingVideoOverlay(
         )
     }
     androidx.compose.runtime.DisposableEffect(player, controller) {
-        val pipCallback: (Float) -> Boolean = { player.startSystemPictureInPicture() }
-        if (controller.requestSystemPipCallback == null) {
-            controller.requestSystemPipCallback = pipCallback
-        }
         player.setSystemPipStateListener { active ->
             controller.systemPipActive = active
         }
         onDispose {
-            if (controller.requestSystemPipCallback === pipCallback) {
-                controller.requestSystemPipCallback = null
-            }
             if (!player.isSystemPipActive) {
                 controller.systemPipActive = false
             }
-            player.setSystemPipStateListener(null)
+            if (controller.activeSession?.player !== player && controller.fullscreenSession?.player !== player) {
+                player.setSystemPipStateListener(null)
+            }
         }
     }
     LaunchedEffect(player.isPlaying, player.isBuffering, player.isEnded, player.videoWidth, player.videoHeight) {

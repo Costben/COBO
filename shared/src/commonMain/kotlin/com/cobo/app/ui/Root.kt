@@ -296,11 +296,12 @@ fun CoboRoot(
         ExpandOriginVisibility(nav.stack, isPaneEntry = { nav.isPaneEntry(it) })
     }
 
-    val autoPipSession = floatingVideoController.activeSession
+    val autoPipSession = floatingVideoController.activePipSession()
     val autoPipEnabled = shouldAutoEnterSystemPip(
         settingEnabled = App.settings.videoAutoFloatOnBack,
         hasActiveVideo = autoPipSession != null,
         isPlaying = autoPipSession?.isPlaying == true,
+        isLive = autoPipSession?.request?.isLive == true,
     )
     val autoPipRatio = autoPipSession?.aspectRatio ?: (16f / 9f)
     LaunchedEffect(autoPipEnabled, autoPipRatio) {
