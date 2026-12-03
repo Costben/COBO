@@ -150,6 +150,12 @@ actual fun epochYear(epochMillis: Long): Int =
 actual fun epochDayOfYear(epochMillis: Long): Int =
     Calendar.getInstance().apply { timeInMillis = epochMillis }.get(Calendar.DAY_OF_YEAR)
 
+actual fun epochMillisOfDate(year: Int, month: Int, day: Int): Long =
+    Calendar.getInstance().apply {
+        clear()
+        set(year, month - 1, day, 0, 0, 0)
+    }.timeInMillis
+
 actual fun urlEncode(value: String): String =
     URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 

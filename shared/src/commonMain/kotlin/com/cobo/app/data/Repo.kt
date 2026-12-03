@@ -5195,7 +5195,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return updated
     }
 
-    suspend fun userStatuses(uid: String, sinceId: String? = null, force: Boolean = false): FeedPage =
+    suspend fun userStatuses(
+        uid: String,
+        sinceId: String? = null,
+        force: Boolean = false,
+        feature: Int? = null,
+    ): FeedPage =
         resolveUserStatusesWithFallback(
             uid = uid,
             sinceId = sinceId,
@@ -5206,6 +5211,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 params["containerid"] = "107603$uid"
                 params["count"] = "20"
                 params["isGetLongText"] = "1"
+                if (feature != null) params["feature"] = feature.toString()
                 if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
                 val root = containerGet("profile/statuses", params)
                 enrichContainerLongTextCardsRoot(root)
@@ -5213,17 +5219,22 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
             },
             fetchMobile = {
-                container("107603$uid", sinceId, force = force, allowClientChannel = false)
+                val extra = if (feature != null) mapOf("feature" to feature.toString()) else emptyMap()
+                container("107603$uid", sinceId, extra = extra, force = force, allowClientChannel = false)
             },
             fetchDesktop = {
-                desktopUserStatusesWithVisitorFallback(uid, sinceId)
+                desktopUserStatusesWithVisitorFallback(uid, sinceId, feature)
             },
         )
 
-    private suspend fun desktopUserStatusesWithVisitorFallback(uid: String, cursor: String?): FeedPage? {
+    private suspend fun desktopUserStatusesWithVisitorFallback(
+        uid: String,
+        cursor: String?,
+        feature: Int? = null,
+    ): FeedPage? {
         val primary = desktopCookieOrNull()
         if (!primary.isNullOrBlank()) {
-            val authed = runCatching { desktopUserStatuses(uid, cursor, primary) }
+            val authed = runCatching { desktopUserStatuses(uid, cursor, primary, feature) }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             if (authed != null) return authed
@@ -5232,7 +5243,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
         if (!visitor.isNullOrBlank() && visitor != primary) {
-            val guestPage = runCatching { desktopUserStatuses(uid, cursor, visitor) }
+            val guestPage = runCatching { desktopUserStatuses(uid, cursor, visitor, feature) }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             if (guestPage != null && guestPage.items.isNotEmpty()) return guestPage
@@ -5244,6 +5255,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         uid: String,
         cursor: String?,
         desk: String? = desktopCookieOrNull(),
+        feature: Int? = null,
     ): FeedPage? {
         if (desk.isNullOrBlank()) return null
         var page = 1
@@ -5257,7 +5269,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val params = LinkedHashMap<String, String?>()
         params["uid"] = uid
         params["page"] = page.toString()
-        params["feature"] = "0"
+        params["feature"] = (feature ?: 0).toString()
         if (since.isNotBlank()) params["since_id"] = since
         val root = Api.getDesktop(
             Api.url("https://weibo.com/ajax/statuses/mymblog", params),

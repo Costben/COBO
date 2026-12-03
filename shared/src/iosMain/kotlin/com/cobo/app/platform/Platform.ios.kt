@@ -55,6 +55,7 @@ import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSCharacterSet
 import platform.Foundation.NSData
 import platform.Foundation.NSDate
+import platform.Foundation.NSDateComponents
 import platform.Foundation.NSDateFormatter
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSFileModificationDate
@@ -169,6 +170,21 @@ actual fun epochDayOfYear(epochMillis: Long): Int {
         inUnit = NSCalendarUnitYear,
         forDate = date,
     ).toInt()
+}
+
+actual fun epochMillisOfDate(year: Int, month: Int, day: Int): Long {
+    val calendar = NSCalendar.currentCalendar
+    val components = NSDateComponents().apply {
+        this.year = year.toLong()
+        this.month = month.toLong()
+        this.day = day.toLong()
+        hour = 0
+        minute = 0
+        second = 0
+    }
+    val date = calendar.dateFromComponents(components)
+        ?: NSDate.dateWithTimeIntervalSince1970(0.0)
+    return (date.timeIntervalSince1970 * 1000.0).toLong()
 }
 
 private val urlQueryValueAllowed: NSCharacterSet by lazy {

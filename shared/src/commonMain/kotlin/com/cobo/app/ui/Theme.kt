@@ -17,6 +17,7 @@ import com.cobo.app.App
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.formatHex6
 import com.cobo.app.platform.hsvToArgb
+import io.github.suqi8.coui.kmp.blur.LocalBlurEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.ColorSchemeMode
 import io.github.suqi8.coui.kmp.theme.Colors
@@ -156,7 +157,10 @@ fun CoboTheme(content: @Composable () -> Unit) {
     val density = remember(base, scale) { Density(base.density, base.fontScale * scale) }
 
     COUITheme(controller = controller) {
-        CompositionLocalProvider(LocalDensity provides density) {
+        CompositionLocalProvider(
+            LocalDensity provides density,
+            LocalBlurEnabled provides blurEffectsEnabled(),
+        ) {
             content()
         }
     }

@@ -1,5 +1,6 @@
 package com.cobo.app.screen
 
+import com.cobo.app.ui.zeroDipCrossfadeBottomAlpha
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -47,5 +48,73 @@ class ProfileHeaderCollapseTest {
         )
         assertEquals(0f, eZero, 0.001f)
         assertEquals(0f, dZero, 0.001f)
+    }
+
+    @Test
+    fun expandTwoStageRestoresTailBeforeHeaderCollapse() {
+        val (c1, t1, d1) = ProfileHeaderCollapseMath.expandTwoStage(
+            currentCollapsePx = 220f,
+            currentTailOffsetPx = 90f,
+            deltaY = 50f,
+        )
+        assertEquals(220f, c1, 0.001f)
+        assertEquals(40f, t1, 0.001f)
+        assertEquals(50f, d1, 0.001f)
+
+        val (c2, t2, d2) = ProfileHeaderCollapseMath.expandTwoStage(
+            currentCollapsePx = 220f,
+            currentTailOffsetPx = 40f,
+            deltaY = 100f,
+        )
+        assertEquals(160f, c2, 0.001f)
+        assertEquals(0f, t2, 0.001f)
+        assertEquals(100f, d2, 0.001f)
+
+        val (c3, t3, d3) = ProfileHeaderCollapseMath.expandTwoStage(
+            currentCollapsePx = 60f,
+            currentTailOffsetPx = 40f,
+            deltaY = 180f,
+        )
+        assertEquals(0f, c3, 0.001f)
+        assertEquals(0f, t3, 0.001f)
+        assertEquals(100f, d3, 0.001f)
+
+        val (cNoop, tNoop, dNoop) = ProfileHeaderCollapseMath.expandTwoStage(
+            currentCollapsePx = 60f,
+            currentTailOffsetPx = 40f,
+            deltaY = -20f,
+        )
+        assertEquals(60f, cNoop, 0.001f)
+        assertEquals(40f, tNoop, 0.001f)
+        assertEquals(0f, dNoop, 0.001f)
+    }
+
+    @Test
+    fun dockFractionRampsLinearlyAndHandlesBoundaryValues() {
+        assertEquals(1f, ProfileHeaderCollapseMath.dockFraction(0f, 0f, 56f), 0.001f)
+        assertEquals(0f, ProfileHeaderCollapseMath.dockFraction(199f, 200f, 0f), 0.001f)
+        assertEquals(1f, ProfileHeaderCollapseMath.dockFraction(200f, 200f, 0f), 0.001f)
+        assertEquals(0f, ProfileHeaderCollapseMath.dockFraction(100f, 200f, 50f), 0.001f)
+        assertEquals(0f, ProfileHeaderCollapseMath.dockFraction(150f, 200f, 50f), 0.001f)
+        assertEquals(0.25f, ProfileHeaderCollapseMath.dockFraction(162.5f, 200f, 50f), 0.001f)
+        assertEquals(0.5f, ProfileHeaderCollapseMath.dockFraction(175f, 200f, 50f), 0.001f)
+        assertEquals(1f, ProfileHeaderCollapseMath.dockFraction(200f, 200f, 50f), 0.001f)
+        assertEquals(1f, ProfileHeaderCollapseMath.dockFraction(260f, 200f, 50f), 0.001f)
+    }
+
+    @Test
+    fun zeroDipCrossfadeMaintainsCompositeTargetAlphaWithoutDip() {
+        val targets = listOf(0f, 0.4f, 0.75f, 1f)
+        val tops = listOf(0f, 0.25f, 0.5f, 0.99f, 1f)
+        for (target in targets) {
+            for (top in tops) {
+                val bottom = zeroDipCrossfadeBottomAlpha(targetAlpha = target, topLayerAlpha = top)
+                val effectiveTop = top.coerceIn(0f, target)
+                val composite = effectiveTop + (1f - effectiveTop) * bottom
+                assertEquals("target=$target top=$top", target, composite, 0.002f)
+            }
+        }
+        assertEquals(0f, zeroDipCrossfadeBottomAlpha(targetAlpha = 1f, topLayerAlpha = 1f), 0.001f)
+        assertEquals(0f, zeroDipCrossfadeBottomAlpha(targetAlpha = 0.3f, topLayerAlpha = 0.8f), 0.001f)
     }
 }

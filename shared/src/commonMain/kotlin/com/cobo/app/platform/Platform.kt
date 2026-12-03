@@ -15,6 +15,7 @@ expect fun formatEpochMillis(epochMillis: Long, pattern: String): String
 expect fun parseWeiboDateMillis(raw: String): Long?
 expect fun epochYear(epochMillis: Long): Int
 expect fun epochDayOfYear(epochMillis: Long): Int
+expect fun epochMillisOfDate(year: Int, month: Int, day: Int): Long
 
 expect fun urlEncode(value: String): String
 expect fun urlDecode(value: String): String
