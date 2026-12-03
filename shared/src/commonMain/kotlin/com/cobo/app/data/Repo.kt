@@ -969,6 +969,17 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         else -> false
     }
 
+    /**
+     * appkey 授权不足。微博按 appkey 等级放行容器通道的写接口，收紧后返回
+     * `40314 / 10005`（`permission denied! Need a high level appkey!`）。
+     * 这类错误换 appkey 无解，只能改走网页通道。
+     */
+    private fun isAppkeyRejection(e: Throwable): Boolean {
+        val errno = (e as? ApiException)?.errno
+        if (errno == "40314" || errno == "10005") return true
+        return e.message?.contains("high level appkey", ignoreCase = true) == true
+    }
+
     private suspend fun <T> withContainerAuth(
         block: suspend (uid: String, gsid: String, aid: String) -> T,
     ): T {
@@ -3457,51 +3468,108 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return added
     }
 
+    /**
+     * 关注 / 取消关注。
+     *
+     * 容器通道的 `friendships/create`、`friendships/destroy` 要求 Share appkey 拿到该接口授权，
+     * 微博收紧后只会返回 `40314 permission denied! Need a high level appkey!`。这种情况改走网页通道：
+     * 先试 H5 的 `m.weibo.cn/api/friendships/create`（带 `st`），再退桌面 AJAX
+     * `weibo.com/ajax/friendships/create`（写操作必须 form-encoded，`create` 用 `friend_uid`、
+     * `destory` 用 `uid`，拼写按上游实际实现保留）。
+     */
     suspend fun follow(uid: String, follow: Boolean): Boolean {
         if (uid.isBlank()) throw ApiException("用户不存在")
         if (!followInFlight.add(uid)) return false
         try {
+            var lastFailure: Throwable? = null
             if (isClientChannel()) {
-                containerPost(
-                    if (follow) "friendships/create" else "friendships/destroy",
-                    form = mapOf("uid" to uid),
-                )
-                withContext(Dispatchers.Main.immediate) {
-                    recordFollowState(uid, follow)
+                try {
+                    containerPost(
+                        if (follow) "friendships/create" else "friendships/destroy",
+                        form = mapOf("uid" to uid),
+                    )
+                    applyFollow(uid, follow)
+                    return true
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    if (!isAppkeyRejection(t)) throw t
+                    lastFailure = t
                 }
+            }
+            try {
+                followViaMobileWeb(uid, follow)
+                applyFollow(uid, follow)
                 return true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                lastFailure = t
             }
-            val cookie = loginCookie()
-            val url = if (follow) {
-                "https://m.weibo.cn/api/friendships/create"
-            } else {
-                // The mobile web app really uses this spelling for unfollow.
-                "https://m.weibo.cn/api/friendships/destory"
+            try {
+                followViaDesktop(uid, follow)
+                applyFollow(uid, follow)
+                return true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                lastFailure = t
             }
-            var st = st()
-            var root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
-            if (!root.has("data") && root.optInt("ok", 0) != 1 &&
-                root.str("msg").contains("st", ignoreCase = true)
-            ) {
-                st = config(force = true).st
-                root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
-            }
-            val ok = root.has("data") || root.optInt("ok", 0) == 1
-            if (!ok) throw ApiException(root.str("msg", "操作失败"))
-            App.cache.invalidate(
-                Api.url(
-                    "https://m.weibo.cn/api/container/getIndex",
-                    mapOf("type" to "uid", "value" to uid),
-                ),
-                cookie,
-            )
-            withContext(Dispatchers.Main.immediate) {
-                recordFollowState(uid, follow)
-            }
-            return true
+            throw lastFailure?.takeIf { it is ApiException && !isAppkeyRejection(it) }
+                ?: ApiException("关注失败，请稍后重试")
         } finally {
             followInFlight.remove(uid)
         }
+    }
+
+    /** 跟随关注状态变化刷新个人主页缓存，并落一次本地覆盖值。 */
+    private suspend fun applyFollow(uid: String, follow: Boolean) {
+        App.cache.invalidate(
+            Api.url(
+                "https://m.weibo.cn/api/container/getIndex",
+                mapOf("type" to "uid", "value" to uid),
+            ),
+            loginCookie(),
+        )
+        withContext(Dispatchers.Main.immediate) {
+            recordFollowState(uid, follow)
+        }
+    }
+
+    private suspend fun followViaMobileWeb(uid: String, follow: Boolean) {
+        val cookie = loginCookie()
+        val url = if (follow) {
+            "https://m.weibo.cn/api/friendships/create"
+        } else {
+            // The mobile web app really uses this spelling for unfollow.
+            "https://m.weibo.cn/api/friendships/destory"
+        }
+        var st = st()
+        var root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
+        if (!root.has("data") && root.optInt("ok", 0) != 1 &&
+            root.str("msg").contains("st", ignoreCase = true)
+        ) {
+            st = config(force = true).st
+            root = Api.post(url, mapOf("uid" to uid, "st" to st), cookie, st)
+        }
+        val ok = root.has("data") || root.optInt("ok", 0) == 1
+        if (!ok) {
+            throw ApiException(
+                root.str("msg", "操作失败"),
+                root.str("errno").ifBlank { null },
+            )
+        }
+    }
+
+    /**
+     * 桌面端关注：网页版对这两个接口的参数名不对称——关注传 `friend_uid`，
+     * 取消关注传 `uid`，而且取消关注的路径上游拼成了 `destory`。
+     */
+    private suspend fun followViaDesktop(uid: String, follow: Boolean) {
+        if (!hasDesktopCookie()) throw ApiException(LOGIN_REQUIRED)
+        val path = if (follow) "/ajax/friendships/create" else "/ajax/friendships/destory"
+        val form = if (follow) mapOf("friend_uid" to uid) else mapOf("uid" to uid)
+        checkDesktopOk(desktopPost(path, form = form), "操作失败")
     }
 
     suspend fun comment(
