@@ -3,6 +3,8 @@ package com.cobo.app.ui.components
 import com.cobo.app.platform.decodeHtmlEntities
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,14 +21,19 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -45,8 +52,12 @@ import com.cobo.app.data.WeiboIntroFoldMaxNewlines
 import com.cobo.app.data.WeiboIntroFoldWidth
 import com.cobo.app.data.foldWeiboText
 import com.cobo.app.data.stripHtml
+import com.cobo.app.platform.copyToClipboard
+import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.LocalLinkHandler
+import com.cobo.app.ui.resolveWeiboLink
+import kotlinx.coroutines.withTimeoutOrNull
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -349,6 +360,7 @@ private fun linkPrefixInlineContent(
  * 微博富文本：链接可点、超话与视频带图标、`<img>` 表情内联成图片。
  *
  * 表情按 1.0em 内联，不会撑高行盒；同一段 html 的解析结果会记住，列表滚动不会反复重建。
+ * 长按链接文字会直接复制链接地址；点击链接仍按原来的路由打开。
  */
 @Composable
 fun WeiboText(
@@ -365,10 +377,18 @@ fun WeiboText(
     onExpand: (() -> Unit)? = null,
 ) {
     val linkHandler = LocalLinkHandler.current
+    // 长按复制后，链接自身的点按检测仍可能在抬手时触发一次，用短时窗口吞掉那一下。
+    val linkCopyGuard = remember { LinkCopyTapGuard() }
+    val currentLinkHandler = rememberUpdatedState(linkHandler)
+    val guardedLinkHandler = remember(linkCopyGuard) {
+        { url: String ->
+            if (!linkCopyGuard.shouldIgnore(url)) currentLinkHandler.value(url)
+        }
+    }
     // 表情表加载完后，正文里的 [表情] 要重新拆一遍，否则会一直停在方括号文字上。
     val emojiVersion = WeiboEmojiBitmaps.version
-    val (text, inline) = remember(html, linkHandler, linkColor, emojiVersion) {
-        buildWeiboAnnotated(html, onLink = linkHandler, linkColor = linkColor)
+    val (text, inline) = remember(html, guardedLinkHandler, linkColor, emojiVersion) {
+        buildWeiboAnnotated(html, onLink = guardedLinkHandler, linkColor = linkColor)
     }
     val expandAction by rememberUpdatedState(onExpand)
     val display = if (expandLabel != null && onExpand != null) {
@@ -392,10 +412,54 @@ fun WeiboText(
     } else {
         text
     }
+    val layoutHolder = remember { WeiboTextLayoutHolder() }
+    val haptic = LocalHapticFeedback.current
+    val longPressCopyModifier = Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val layout = layoutHolder.value ?: return@awaitEachGesture
+            // 只有从链接文字上按下去才接管长按，正文其它区域仍然交给文本选择。
+            val link = layout.linkUrlAt(down.position) ?: return@awaitEachGesture
+            var lastChange = down
+            val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                var early = false
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null || !change.pressed) {
+                        early = true
+                        break
+                    }
+                    lastChange = change
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        early = true
+                        break
+                    }
+                }
+                early
+            } ?: false
+            if (movedOrLifted) return@awaitEachGesture
+
+            val rawUrl = link.url
+            val copyUrl = resolveWeiboLink(rawUrl) ?: rawUrl
+            if (copyUrl.isBlank()) return@awaitEachGesture
+            lastChange.consume()
+            linkCopyGuard.suppress(rawUrl)
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            copyToClipboard(copyUrl, "url")
+            App.toast("链接已复制")
+            // 吞掉本次手势剩余的事件，避免长按复制后同时进入文本选择或再触发链接点击。
+            while (true) {
+                val event = awaitPointerEvent()
+                event.changes.forEach { it.consume() }
+                if (event.changes.none { it.pressed }) break
+            }
+        }
+    }
     val body: @Composable () -> Unit = {
         Text(
             text = display,
-            modifier = modifier,
+            modifier = modifier.then(longPressCopyModifier),
             color = color,
             fontSize = fontSize,
             fontWeight = FontWeight.Normal,
@@ -403,9 +467,54 @@ fun WeiboText(
             maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
             inlineContent = inline,
+            onTextLayout = { layoutHolder.value = it },
         )
     }
     if (selectable) SelectionContainer { body() } else body()
+}
+
+private class WeiboTextLayoutHolder {
+    var value: TextLayoutResult? = null
+}
+
+/** 长按复制链接后，链接自身的点击检测可能还会在抬手时触发，这里用 700ms 窗口吞掉同一条链接的那次点击。 */
+private class LinkCopyTapGuard {
+    private var rawUrl: String? = null
+    private var suppressedAt: Long = 0L
+
+    fun suppress(url: String) {
+        rawUrl = url
+        suppressedAt = currentTimeMillis()
+    }
+
+    fun shouldIgnore(url: String): Boolean {
+        if (rawUrl != url) return false
+        rawUrl = null
+        return currentTimeMillis() - suppressedAt <= LinkCopyTapGuardWindowMs
+    }
+}
+
+private const val LinkCopyTapGuardWindowMs = 700L
+
+/** 找到指定字符位置上的链接；位置落在链接范围外时返回 null。 */
+internal fun linkUrlAtIndex(annotated: AnnotatedString, index: Int): LinkAnnotation.Url? {
+    if (annotated.isEmpty()) return null
+    val safe = index.coerceIn(0, annotated.length - 1)
+    return annotated.getLinkAnnotations(safe, safe + 1).firstOrNull()?.item as? LinkAnnotation.Url
+}
+
+/** 找到指定坐标下覆盖的链接；左右各探一个字符，避免落在链接边界时漏判。 */
+private fun TextLayoutResult.linkUrlAt(position: Offset): LinkAnnotation.Url? {
+    val annotated = layoutInput.text
+    val lastIndex = annotated.length - 1
+    if (lastIndex < 0) return null
+    val offset = getOffsetForPosition(position).coerceIn(0, lastIndex)
+    val candidates = buildList(3) {
+        add(offset)
+        if (offset > 0) add(offset - 1)
+        if (offset < lastIndex) add(offset + 1)
+    }
+    return candidates.firstNotNullOfOrNull { linkUrlAtIndex(annotated, it) }
 }
 
 /**
