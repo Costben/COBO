@@ -153,6 +153,24 @@ class FloatingVideoControllerTest {
     }
 
     @Test
+    fun requestSystemPipInvokesHostCallbackWithClampedRatio() {
+        val controller = FloatingVideoController()
+        assertFalse(controller.requestSystemPip(16f / 9f))
+
+        var receivedRatio = 0f
+        controller.requestSystemPipCallback = { ratio ->
+            receivedRatio = ratio
+            true
+        }
+
+        assertTrue(controller.requestSystemPip(5.0f))
+        assertEquals(MaxPipAspectRatio, receivedRatio, 1e-4f)
+
+        assertTrue(controller.requestSystemPip(0.1f))
+        assertEquals(MinPipAspectRatio, receivedRatio, 1e-4f)
+    }
+
+    @Test
     fun systemPipHostFailureDoesNotFallThroughToPlayerRequest() {
         var hostCalls = 0
         var fallbackCalls = 0

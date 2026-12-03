@@ -182,6 +182,7 @@ import com.cobo.app.ui.VideoCenterGestureAction
 import com.cobo.app.ui.VideoCenterGestureDirection
 import com.cobo.app.ui.VideoCenterGestureSnapshot
 import com.cobo.app.ui.VideoVerticalZone
+import com.cobo.app.ui.clampPipAspectRatio
 import com.cobo.app.ui.classifyVideoVerticalZone
 import com.cobo.app.ui.components.AvatarCropDialog
 import com.cobo.app.ui.components.CoboRefreshSpinner
@@ -2557,20 +2558,59 @@ fun VideoScreen(
                 )
             }
 
-            DisposableEffect(player, floatingController) {
-                val pipCallback: (Float) -> Boolean = { player.startSystemPictureInPicture() }
-                floatingController.requestSystemPipCallback = pipCallback
+            fun currentVideoAspectRatio(): Float =
+                if (player.videoWidth > 0 && player.videoHeight > 0) {
+                    player.videoWidth.toFloat() / player.videoHeight.toFloat()
+                } else {
+                    16f / 9f
+                }
+
+            val fullscreenSession = remember(player, currentStream.url, currentStream.title, liveMode, cover) {
+                FloatingVideoSession(
+                    request = FloatingVideoRequest(
+                        rawUrl = url,
+                        streamUrl = currentStream.url,
+                        fallbackStreamUrl = currentStream.fallbackUrl,
+                        referer = currentStream.referer,
+                        title = currentStream.title.ifBlank { title },
+                        isLive = liveMode,
+                        fid = fid,
+                        statusId = statusId,
+                        playbackSpeed = speed,
+                        cover = cover,
+                    ),
+                    player = player,
+                    initialAspectRatio = currentVideoAspectRatio(),
+                )
+            }
+
+            LaunchedEffect(
+                fullscreenSession,
+                player.isPlaying,
+                player.isBuffering,
+                player.videoWidth,
+                player.videoHeight,
+            ) {
+                fullscreenSession.isPlaying = player.isPlaying
+                fullscreenSession.isBuffering = player.isBuffering
+                fullscreenSession.aspectRatio = clampPipAspectRatio(currentVideoAspectRatio())
+            }
+
+            DisposableEffect(player, fullscreenSession, floatingController) {
+                floatingController.fullscreenSession = fullscreenSession
                 player.setSystemPipStateListener { active ->
                     floatingController.systemPipActive = active
                 }
                 onDispose {
-                    if (floatingController.requestSystemPipCallback === pipCallback) {
-                        floatingController.requestSystemPipCallback = null
+                    if (floatingController.fullscreenSession === fullscreenSession) {
+                        floatingController.fullscreenSession = null
                     }
                     if (!handedOffToFloating && !player.isSystemPipActive) {
                         floatingController.systemPipActive = false
                     }
-                    player.setSystemPipStateListener(null)
+                    if (!handedOffToFloating) {
+                        player.setSystemPipStateListener(null)
+                    }
                 }
             }
 
@@ -2677,12 +2717,7 @@ fun VideoScreen(
                 }
             }
 
-            fun videoAspectRatio(): Float =
-                if (player.videoWidth > 0 && player.videoHeight > 0) {
-                    player.videoWidth.toFloat() / player.videoHeight.toFloat()
-                } else {
-                    16f / 9f
-                }
+            fun videoAspectRatio(): Float = currentVideoAspectRatio()
 
             fun enterFloatingAndClose() {
                 if (handedOffToFloating) return
@@ -2705,6 +2740,9 @@ fun VideoScreen(
                         initialAspectRatio = videoAspectRatio(),
                     ),
                 )
+                if (floatingController.fullscreenSession === fullscreenSession) {
+                    floatingController.fullscreenSession = null
+                }
                 nav.pop()
             }
 

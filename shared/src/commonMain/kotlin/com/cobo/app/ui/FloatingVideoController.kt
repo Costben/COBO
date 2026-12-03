@@ -315,21 +315,16 @@ fun FloatingVideoOverlay(
         )
     }
     androidx.compose.runtime.DisposableEffect(player, controller) {
-        val pipCallback: (Float) -> Boolean = { player.startSystemPictureInPicture() }
-        if (controller.requestSystemPipCallback == null) {
-            controller.requestSystemPipCallback = pipCallback
-        }
         player.setSystemPipStateListener { active ->
             controller.systemPipActive = active
         }
         onDispose {
-            if (controller.requestSystemPipCallback === pipCallback) {
-                controller.requestSystemPipCallback = null
-            }
             if (!player.isSystemPipActive) {
                 controller.systemPipActive = false
             }
-            player.setSystemPipStateListener(null)
+            if (controller.activeSession?.player !== player && controller.fullscreenSession?.player !== player) {
+                player.setSystemPipStateListener(null)
+            }
         }
     }
     LaunchedEffect(player.isPlaying, player.isBuffering, player.isEnded, player.videoWidth, player.videoHeight) {
