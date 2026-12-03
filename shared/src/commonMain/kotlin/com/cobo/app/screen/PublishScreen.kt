@@ -192,7 +192,15 @@ fun PublishScreen(
                         .associate { it.key to true } + liveEnabled
                 }
                 if (!userEditedVisibility) {
-                    visibility = fresh.visibility.toWeiboVisibility()
+                    val mapped = fresh.visibility.toWeiboVisibility()
+                    visibility = if (mapped is WeiboVisibility.Group && mapped.groupName.isBlank()) {
+                        val groupTitle = runCatching {
+                            App.repo.followGroups().firstOrNull { it.gid == mapped.listId }?.title
+                        }.getOrNull().orEmpty()
+                        if (groupTitle.isNotBlank()) mapped.copy(groupName = groupTitle) else mapped
+                    } else {
+                        mapped
+                    }
                 }
             } else if (editingStatus == null) {
                 error = "未获取到微博详情"
@@ -333,13 +341,19 @@ fun PublishScreen(
                                                 text = field.text.trim(),
                                                 mediaEntries = entries,
                                                 visible = visibility.code,
+                                                listId = visibility.listId,
                                             )
                                             App.toast("已保存修改")
                                             nav.pop()
                                         } else {
                                             val ids = mediaItems.mapNotNull { uploadedByKey[it.key] }
                                             progress = "正在发布…"
-                                            App.repo.publish(field.text.trim(), ids, visibility.code)
+                                            App.repo.publish(
+                                                text = field.text.trim(),
+                                                picIds = ids,
+                                                visible = visibility.code,
+                                                listId = visibility.listId,
+                                            )
                                             App.toast("发布成功")
                                             App.notifyPublished()
                                             nav.pop()

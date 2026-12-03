@@ -1617,7 +1617,14 @@ fun DetailScreen(
                     onSubmit = { text, images, visibility ->
                         try {
                             val picIds = images.map { App.repo.uploadImage(it) }
-                            App.repo.repost(id, effectiveMid(), text, visibility.code, picIds)
+                            App.repo.repost(
+                                id = id,
+                                mid = effectiveMid(),
+                                text = text,
+                                visible = visibility.code,
+                                picIds = picIds,
+                                listId = visibility.listId,
+                            )
                             App.toast("转发成功")
                             if (activeTab == DetailSectionTab.Reposts) {
                                 loadReposts(true, force = true)

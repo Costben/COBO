@@ -67,6 +67,35 @@ class ComposerModelsTest {
             )
         val parsed = parseHotspotTopics(root)
         assertEquals(listOf("原神", "星穹铁道"), parsed.map { it.title })
-        assertEquals(listOf(0, 6, 1), WeiboVisibility.entries.map { it.code })
+        assertEquals(listOf(0, 10, 6, 2, 1), WeiboVisibility.entries.map { it.code })
+    }
+
+    @Test
+    fun mapsStatusVisibilityToWeiboVisibilityAndBuildsListIdParts() {
+        assertEquals(WeiboVisibility.Public, StatusVisibility(0, "公开").toWeiboVisibility())
+        assertEquals(WeiboVisibility.Fans, StatusVisibility(10, "仅粉丝可见").toWeiboVisibility())
+        assertEquals(WeiboVisibility.Circle, StatusVisibility(6, "仅好友可见").toWeiboVisibility())
+        assertEquals(WeiboVisibility.CloseFriends, StatusVisibility(2, "密友可见").toWeiboVisibility())
+        assertEquals(WeiboVisibility.Self, StatusVisibility(1, "仅自己可见").toWeiboVisibility())
+        assertEquals(
+            WeiboVisibility.Group(listId = "42", groupName = ""),
+            StatusVisibility(3, "指定分组可见", listId = "42").toWeiboVisibility(),
+        )
+        assertEquals(
+            WeiboVisibility.Public,
+            StatusVisibility(3, "指定分组可见", listId = "").toWeiboVisibility(),
+        )
+
+        val groupParts = ContainerApi.buildPublishParts("hi", visible = 3, listId = "42")
+        assertEquals("3", groupParts["visible"])
+        assertEquals("42", groupParts["list_id"])
+
+        val publicParts = ContainerApi.buildPublishParts("hi", visible = 0, listId = "42")
+        assertEquals("0", publicParts["visible"])
+        assertNull(publicParts["list_id"])
+
+        val repostParts = ContainerApi.buildRepostParts("99", "fwd", visible = 3, listId = "77")
+        assertEquals("3", repostParts["visible"])
+        assertEquals("77", repostParts["list_id"])
     }
 }

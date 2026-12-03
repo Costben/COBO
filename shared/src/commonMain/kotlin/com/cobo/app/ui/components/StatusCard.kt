@@ -142,6 +142,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Contacts
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Forward
 import io.github.suqi8.coui.kmp.icon.extended.Edit
+import io.github.suqi8.coui.kmp.icon.extended.Folder
 import io.github.suqi8.coui.kmp.icon.extended.Lock
 import io.github.suqi8.coui.kmp.icon.extended.More
 import io.github.suqi8.coui.kmp.icon.extended.Play
@@ -666,6 +667,7 @@ private fun StatusVisibilityIcon(
     val (icon, tint) = when (visibility.type) {
         0 -> COUIIcons.Community to scheme.onSurfaceSecondary
         6, 2 -> COUIIcons.Contacts to if (dark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+        3 -> COUIIcons.Folder to if (dark) Color(0xFF4ADE80) else Color(0xFF16A34A)
         1 -> COUIIcons.Lock to if (dark) Color(0xFFFBBF24) else Color(0xFFD97706)
         10 -> COUIIcons.Community to scheme.primary
         else -> COUIIcons.Lock to scheme.primary

@@ -59,6 +59,12 @@ class StatusVisibilityTest {
         val titleOnly = parseStatusVisibility(JSONObject("""{"title":{"text":"仅好友可见"}}"""))
         assertEquals(StatusVisibility(type = 6, label = "仅好友可见"), titleOnly)
 
+        val fansTitleOnly = parseStatusVisibility(JSONObject("""{"title":{"text":"仅粉丝可见"}}"""))
+        assertEquals(StatusVisibility(type = 10, label = "仅粉丝可见"), fansTitleOnly)
+
+        val closeTitleOnly = parseStatusVisibility(JSONObject("""{"title":{"text":"密友可见"}}"""))
+        assertEquals(StatusVisibility(type = 2, label = "密友可见"), closeTitleOnly)
+
         val noVisibility = parseStatusVisibility(JSONObject("""{"title":{"text":"置顶"}}"""))
         assertNull(noVisibility)
     }

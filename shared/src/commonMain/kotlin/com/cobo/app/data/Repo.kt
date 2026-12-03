@@ -3697,13 +3697,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         text: String,
         visible: Int = 0,
         picIds: List<String> = emptyList(),
+        listId: String? = null,
     ): Boolean {
         val ok = if (isClientChannel()) {
             if (picIds.isNotEmpty()) {
                 val mediaList = picIds.map { fid ->
                     uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
                 }
-                val parts = ContainerApi.buildRepostParts(id, text, visible, mediaList)
+                val parts = ContainerApi.buildRepostParts(id, text, visible, mediaList, listId)
                 containerPostMultipart(
                     "statuses/repost",
                     parts = parts,
@@ -3714,14 +3715,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     ),
                 )
             } else {
-                containerPost(
-                    "statuses/repost",
-                    form = mapOf(
-                        "id" to id,
-                        "status" to text,
-                        "visible" to visible.toString(),
-                    ),
+                val form = linkedMapOf(
+                    "id" to id,
+                    "status" to text,
+                    "visible" to visible.toString(),
                 )
+                if (visible == 3 && !listId.isNullOrBlank()) {
+                    form["list_id"] = listId
+                }
+                containerPost("statuses/repost", form = form)
             }
             true
         } else {
@@ -3730,6 +3732,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             form["mid"] = mid.ifBlank { id }
             form["content"] = if (picIds.isNotEmpty() && text.isBlank()) "转发微博" else text
             if (visible != 0) form["visible"] = visible.toString()
+            if (visible == 3 && !listId.isNullOrBlank()) form["list_id"] = listId
             if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
             postOk("https://m.weibo.cn/api/statuses/repost", form)
         }
@@ -3750,6 +3753,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         text: String,
         mediaEntries: List<EditableStatusMedia>,
         visible: Int = 0,
+        listId: String? = null,
     ): Status {
         if (!isClientChannel()) {
             throw ApiException("网页登录暂不支持编辑微博，请使用客户端登录后重试")
@@ -3783,6 +3787,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 text = text,
                 visible = visible,
                 media = mediaList,
+                listId = listId,
             )
             containerPostMultipart("statuses/modify_repost", parts = parts)
         } else {
@@ -3791,6 +3796,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 text = text,
                 visible = visible,
                 media = mediaList,
+                listId = listId,
             )
             containerPostMultipart("statuses/modify_weibo", parts = parts)
         }
@@ -3811,7 +3817,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 editCount = status.editCount + 1,
                 visibility = when (visible) {
                     1 -> StatusVisibility(type = 1, label = "私密")
+                    2 -> StatusVisibility(type = 2, label = "密友可见")
+                    3 -> StatusVisibility(type = 3, label = "指定分组可见", listId = listId.orEmpty())
                     6 -> StatusVisibility(type = 6, label = "好友圈")
+                    10 -> StatusVisibility(type = 10, label = "仅粉丝可见")
                     else -> null
                 },
             )
@@ -3825,18 +3834,24 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return updated
     }
 
-    suspend fun publish(text: String, picIds: List<String>, visible: Int = 0): Boolean {
+    suspend fun publish(
+        text: String,
+        picIds: List<String>,
+        visible: Int = 0,
+        listId: String? = null,
+    ): Boolean {
         val ok = if (isClientChannel()) {
             val mediaList = picIds.map { fid ->
                 uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
             }
-            val parts = ContainerApi.buildPublishParts(text, visible, mediaList)
+            val parts = ContainerApi.buildPublishParts(text, visible, mediaList, listId)
             containerPostMultipart("statuses/send", parts = parts)
             true
         } else {
             val form = LinkedHashMap<String, String>()
             form["content"] = text
             form["visible"] = visible.toString()
+            if (visible == 3 && !listId.isNullOrBlank()) form["list_id"] = listId
             if (picIds.isNotEmpty()) form["pic_ids"] = picIds.joinToString(",")
             postOk("https://m.weibo.cn/api/statuses/update", form)
         }

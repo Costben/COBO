@@ -2,19 +2,77 @@ package com.cobo.app.data
 
 import com.cobo.app.json.JSONObject
 
-enum class WeiboVisibility(
-    val code: Int,
-    val label: String,
-    val summary: String,
-) {
-    Public(0, "公开", "所有人可见"),
-    Circle(6, "好友圈", "仅互关好友可见"),
-    Self(1, "私密", "仅自己可见"),
+sealed interface WeiboVisibility {
+    val code: Int
+    val label: String
+    val summary: String
+    val listId: String? get() = null
+
+    data object Public : WeiboVisibility {
+        override val code: Int = 0
+        override val label: String = "公开"
+        override val summary: String = "所有人可见"
+    }
+
+    data object Fans : WeiboVisibility {
+        override val code: Int = 10
+        override val label: String = "仅粉丝"
+        override val summary: String = "仅关注你的粉丝可见"
+    }
+
+    data object Circle : WeiboVisibility {
+        override val code: Int = 6
+        override val label: String = "好友圈"
+        override val summary: String = "仅互关好友可见"
+    }
+
+    data object CloseFriends : WeiboVisibility {
+        override val code: Int = 2
+        override val label: String = "密友"
+        override val summary: String = "仅密友可见"
+    }
+
+    data class Group(
+        override val listId: String,
+        val groupName: String = "",
+    ) : WeiboVisibility {
+        override val code: Int = 3
+        override val label: String = if (groupName.isNotBlank()) groupName else "指定分组"
+        override val summary: String = "仅该关注分组内的好友可见"
+    }
+
+    data object Self : WeiboVisibility {
+        override val code: Int = 1
+        override val label: String = "私密"
+        override val summary: String = "仅自己可见"
+    }
+
+    companion object {
+        val entries: List<WeiboVisibility> by lazy {
+            listOf(
+                Public,
+                Fans,
+                Circle,
+                CloseFriends,
+                Self,
+            )
+        }
+    }
 }
 
 fun StatusVisibility?.toWeiboVisibility(): WeiboVisibility = when (this?.type) {
     1 -> WeiboVisibility.Self
+    2 -> WeiboVisibility.CloseFriends
+    3 -> if (listId.isNotBlank()) {
+        WeiboVisibility.Group(
+            listId = listId,
+            groupName = label.takeUnless { it == "指定分组可见" }.orEmpty(),
+        )
+    } else {
+        WeiboVisibility.Public
+    }
     6 -> WeiboVisibility.Circle
+    10 -> WeiboVisibility.Fans
     else -> WeiboVisibility.Public
 }
 
