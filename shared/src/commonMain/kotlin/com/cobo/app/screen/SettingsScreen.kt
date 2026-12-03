@@ -141,6 +141,7 @@ import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.hueCycleArgb
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.openExternalUrl
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.parseHexColor
 import com.cobo.app.ui.pinnedHeight
@@ -2740,6 +2741,34 @@ private fun otherSettingsEntries(
                 summary = "从 JSON 备份恢复偏好设置并合并本地数据",
                 cardListPosition = pos,
                 onClick = { if (!state.backupBusy) state.importBackupRequestId++ },
+            )
+        },
+        SettingsEntry(
+            id = "telegram_channel",
+            title = "更新频道",
+            summary = "https://t.me/coui_unofficial_release",
+            keywords = "telegram tg 频道 更新 发布 channel release",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "更新频道",
+                modifier = Modifier.testTag("settings_telegram_channel"),
+                summary = "https://t.me/coui_unofficial_release",
+                cardListPosition = pos,
+                onClick = { openExternalUrl(context, "https://t.me/coui_unofficial_release") },
+            )
+        },
+        SettingsEntry(
+            id = "telegram_group",
+            title = "讨论群",
+            summary = "https://t.me/coui_unofficial",
+            keywords = "telegram tg 讨论 群 交流 反馈 group chat",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "讨论群",
+                modifier = Modifier.testTag("settings_telegram_group"),
+                summary = "https://t.me/coui_unofficial",
+                cardListPosition = pos,
+                onClick = { openExternalUrl(context, "https://t.me/coui_unofficial") },
             )
         },
         SettingsEntry(
