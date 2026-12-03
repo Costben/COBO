@@ -166,6 +166,16 @@ fun clampPipAspectRatio(rawRatio: Float): Float {
     return rawRatio.coerceIn(MinPipAspectRatio, MaxPipAspectRatio)
 }
 
+internal fun dispatchSystemPipRequest(
+    aspectRatio: Float,
+    hostHandler: ((Float) -> Boolean)?,
+    fallback: () -> Boolean,
+): Boolean {
+    val clamped = clampPipAspectRatio(aspectRatio)
+    if (hostHandler != null) return hostHandler(clamped)
+    return fallback()
+}
+
 internal fun shouldAutoFloatVideoOnBack(
     settingEnabled: Boolean,
     isPlaying: Boolean,
@@ -275,8 +285,11 @@ class FloatingVideoController {
         activeSession = null
     }
 
-    fun requestSystemPip(aspectRatio: Float): Boolean =
-        requestSystemPipCallback?.invoke(clampPipAspectRatio(aspectRatio)) == true
+    fun requestSystemPip(aspectRatio: Float): Boolean = dispatchSystemPipRequest(
+        aspectRatio = aspectRatio,
+        hostHandler = requestSystemPipCallback,
+        fallback = { activePipSession()?.player?.startSystemPictureInPicture() == true },
+    )
 }
 
 val LocalFloatingVideoController = staticCompositionLocalOf { FloatingVideoController() }

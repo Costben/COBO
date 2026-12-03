@@ -151,4 +151,39 @@ class FloatingVideoControllerTest {
         assertEquals(0.6f, resolveAndroidScreenBrightness(0.6f), 1e-4f)
         assertEquals(1f, resolveAndroidScreenBrightness(1.5f), 1e-4f)
     }
+
+    @Test
+    fun systemPipHostFailureDoesNotFallThroughToPlayerRequest() {
+        var hostCalls = 0
+        var fallbackCalls = 0
+
+        val result = dispatchSystemPipRequest(
+            aspectRatio = 5f,
+            hostHandler = { ratio ->
+                hostCalls++
+                assertEquals(MaxPipAspectRatio, ratio, 1e-4f)
+                false
+            },
+            fallback = {
+                fallbackCalls++
+                true
+            },
+        )
+
+        assertFalse(result)
+        assertEquals(1, hostCalls)
+        assertEquals(0, fallbackCalls)
+
+        assertTrue(
+            dispatchSystemPipRequest(
+                aspectRatio = 0.1f,
+                hostHandler = null,
+                fallback = {
+                    fallbackCalls++
+                    true
+                },
+            ),
+        )
+        assertEquals(1, fallbackCalls)
+    }
 }
