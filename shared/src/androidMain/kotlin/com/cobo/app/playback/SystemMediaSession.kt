@@ -14,6 +14,15 @@ import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.max
 
+internal fun shouldSyncSystemMedia(systemMediaEnabled: Boolean, isBoundPlayer: Boolean): Boolean =
+    systemMediaEnabled && isBoundPlayer
+
+internal fun shouldEnsurePlaybackService(hasSession: Boolean, serviceAttached: Boolean): Boolean =
+    hasSession && !serviceAttached
+
+internal fun shouldPromoteForegroundBeforeStop(startedForeground: Boolean, hasSession: Boolean): Boolean =
+    !startedForeground && !hasSession
+
 /**
  * 当前播放器与系统媒体会话之间的唯一桥接点。
  *
@@ -27,7 +36,7 @@ internal object SystemMediaSession {
     private const val ARTWORK_CONNECT_TIMEOUT_MS = 8_000
     private const val ARTWORK_READ_TIMEOUT_MS = 10_000
 
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     var player: Player? = null
         private set
@@ -56,6 +65,8 @@ internal object SystemMediaSession {
             return if (raw > 0L) raw else 0L
         }
     val playbackState: Int get() = player?.playbackState ?: Player.STATE_IDLE
+
+    fun isBoundPlayer(target: Player): Boolean = player === target
 
     fun bindPlayer(newPlayer: Player) {
         player = newPlayer
@@ -94,7 +105,7 @@ internal object SystemMediaSession {
     }
 
     fun ensureService() {
-        if (service != null) return
+        if (!shouldEnsurePlaybackService(hasSession = hasSession, serviceAttached = service != null)) return
         val context = AndroidPlatformHolder.appContext ?: return
         runCatching {
             ContextCompat.startForegroundService(
