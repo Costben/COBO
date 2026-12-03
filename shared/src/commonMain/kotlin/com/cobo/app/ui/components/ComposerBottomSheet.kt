@@ -5,8 +5,14 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import com.cobo.app.platform.PickedMediaRegistry
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.PlatformUri
@@ -95,6 +101,7 @@ import com.cobo.app.data.WeiboEmojiBitmaps
 import com.cobo.app.data.WeiboVisibility
 import com.cobo.app.data.applyComposerReplacement
 import com.cobo.app.data.detectComposerTrigger
+import com.cobo.app.data.findComposerMentionRanges
 import com.cobo.app.ui.CoboIcons
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.ChipTabData
@@ -423,20 +430,19 @@ fun ComposerBottomSheet(
         )
     }
 
-    if (visibilityDialog) {
-        VisibilityPickerDialog(
-            selected = visibility,
-            onPick = {
-                visibility = it
-                visibilityDialog = false
-                if (!emojiPanel) input.focus()
-            },
-            onDismiss = {
-                visibilityDialog = false
-                if (!emojiPanel) input.focus()
-            },
-        )
-    }
+    VisibilityPickerDialog(
+        show = visibilityDialog,
+        selected = visibility,
+        onPick = {
+            visibility = it
+            visibilityDialog = false
+            if (!emojiPanel) input.focus()
+        },
+        onDismiss = {
+            visibilityDialog = false
+            if (!emojiPanel) input.focus()
+        },
+    )
 }
 
 @Composable
@@ -634,6 +640,7 @@ fun VisibilityPill(
 
 @Composable
 fun VisibilityPickerDialog(
+    show: Boolean,
     selected: WeiboVisibility,
     onPick: (WeiboVisibility) -> Unit,
     onDismiss: () -> Unit,
@@ -647,11 +654,13 @@ fun VisibilityPickerDialog(
     var groupsError by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(isGuest, reloadNonce) {
-        if (isGuest) {
-            groups = emptyList()
-            groupsLoading = false
-            groupsError = false
+    LaunchedEffect(show, isGuest, reloadNonce) {
+        if (!show || isGuest) {
+            if (isGuest) {
+                groups = emptyList()
+                groupsLoading = false
+                groupsError = false
+            }
             return@LaunchedEffect
         }
         groupsLoading = true
@@ -667,7 +676,7 @@ fun VisibilityPickerDialog(
         }
     }
 
-    OverlayDialog(show = true, title = "谁可以看", onDismissRequest = onDismiss) {
+    OverlayDialog(show = show, title = "谁可以看", onDismissRequest = onDismiss) {
         Column(
             Modifier
                 .fillMaxWidth()
@@ -902,6 +911,24 @@ internal expect fun PlatformComposerEditText(
     textStyle: TextStyle = COUITheme.textStyles.body1,
     onFocused: (() -> Unit)? = null,
 )
+
+internal data class MentionHighlightVisualTransformation(
+    private val highlightColor: Color,
+    private val cursor: Int,
+) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val ranges = findComposerMentionRanges(text.text, cursor)
+        if (ranges.isEmpty()) return TransformedText(text, OffsetMapping.Identity)
+        val styled = buildAnnotatedString {
+            append(text)
+            val style = SpanStyle(color = highlightColor)
+            ranges.forEach { range ->
+                addStyle(style, range.first, range.last + 1)
+            }
+        }
+        return TransformedText(styled, OffsetMapping.Identity)
+    }
+}
 
 @Composable
 private fun ComposerEditText(

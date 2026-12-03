@@ -150,6 +150,27 @@ fun detectComposerTrigger(text: String, cursor: Int): ComposerTrigger? {
     return null
 }
 
+private val ComposerMentionRegex = Regex("""@[\p{L}\p{N}_\-\u4e00-\u9fa5·]{1,30}""")
+
+fun findComposerMentionRanges(
+    text: String,
+    cursor: Int? = null,
+): List<IntRange> {
+    if (text.isEmpty()) return emptyList()
+    val activeMention = if (cursor != null) {
+        detectComposerTrigger(text, cursor) as? ComposerTrigger.Mention
+    } else {
+        null
+    }
+    val activeRange = activeMention?.let { it.replaceStart until it.replaceEnd }
+    return ComposerMentionRegex.findAll(text)
+        .map { it.range }
+        .filter { range ->
+            activeRange == null || range.last < activeRange.first || range.first > activeRange.last
+        }
+        .toList()
+}
+
 fun applyComposerReplacement(
     text: String,
     trigger: ComposerTrigger,

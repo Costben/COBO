@@ -98,4 +98,18 @@ class ComposerModelsTest {
         assertEquals("3", repostParts["visible"])
         assertEquals("77", repostParts["list_id"])
     }
+
+    @Test
+    fun findsCompletedMentionRangesWhileSkippingActiveTrigger() {
+        // Active typing at cursor -> not highlighted until picked or followed by delimiter.
+        assertEquals(emptyList<IntRange>(), findComposerMentionRanges("hi @小王", cursor = 6))
+
+        // After picking from @ list (adds trailing space) -> highlighted.
+        val picked = "hi @小王 "
+        assertEquals(listOf(3..5), findComposerMentionRanges(picked, cursor = picked.length))
+
+        // Reposting a comment with //@author：body and multiple mentions.
+        val repostText = "//@小红：看看 @小明 怎么样"
+        assertEquals(listOf(2..4, 9..11), findComposerMentionRanges(repostText, cursor = repostText.length))
+    }
 }

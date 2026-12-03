@@ -65,6 +65,7 @@ import com.cobo.app.ui.components.ActionIcon
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ComposerSuggestPanel
 import com.cobo.app.ui.components.LoadingState
+import com.cobo.app.ui.components.MentionHighlightVisualTransformation
 import com.cobo.app.ui.components.VisibilityPickerDialog
 import com.cobo.app.ui.components.VisibilityPill
 import com.cobo.app.ui.components.WeiboEmojiPanel
@@ -394,6 +395,7 @@ fun PublishScreen(
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
             }
+            val mentionHighlightColor = COUITheme.colorScheme.primary
             TextField(
                 value = field,
                 onValueChange = {
@@ -405,6 +407,9 @@ fun PublishScreen(
                 backgroundMode = TextFieldMode.Line,
                 minLines = 7,
                 maxLines = 14,
+                visualTransformation = remember(mentionHighlightColor, field.selection.end) {
+                    MentionHighlightVisualTransformation(mentionHighlightColor, field.selection.end)
+                },
             )
             if (activeTrigger != null) {
                 Spacer(Modifier.height(8.dp))
@@ -550,17 +555,16 @@ fun PublishScreen(
         )
     }
 
-    if (visibilityDialog) {
-        VisibilityPickerDialog(
-            selected = visibility,
-            onPick = {
-                userEditedVisibility = true
-                visibility = it
-                visibilityDialog = false
-            },
-            onDismiss = { visibilityDialog = false },
-        )
-    }
+    VisibilityPickerDialog(
+        show = visibilityDialog,
+        selected = visibility,
+        onPick = {
+            userEditedVisibility = true
+            visibility = it
+            visibilityDialog = false
+        },
+        onDismiss = { visibilityDialog = false },
+    )
 }
 
 @Composable
