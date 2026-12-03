@@ -13,12 +13,13 @@ class ProfileFilterTest {
 
     private fun status(
         createdAt: String = "Mon Dec 01 12:00:00 +0800 2025",
+        textHtml: String = "",
         video: VideoInfo? = null,
         retweeted: Status? = null,
     ) = Status(
         id = "s1",
         mid = "s1",
-        textHtml = "",
+        textHtml = textHtml,
         createdAt = createdAt,
         source = "",
         user = null,
@@ -187,5 +188,54 @@ class ProfileFilterTest {
 
         state.clear()
         assertFalse(state.active)
+        assertEquals("", state.query)
+    }
+
+    @Test
+    fun queryFilterMatchesOwnAndRetweetedTextAndCombinesWithOtherFilters() {
+        val ownMatch = status(
+            createdAt = "Wed May 15 08:00:00 +0800 2024",
+            textHtml = "今天喝了<a href=\"#\">#手冲咖啡#</a>很开心",
+            video = VideoInfo("咖啡Vlog", "c", "u"),
+        )
+        val repostMatch = status(
+            createdAt = "Wed May 15 08:00:00 +0800 2024",
+            textHtml = "转发微博",
+            retweeted = status(textHtml = "分享一篇Coffee教程"),
+        )
+        val nonMatch = status(
+            createdAt = "Wed May 15 08:00:00 +0800 2024",
+            textHtml = "今天天气真好",
+        )
+
+        val filter = ProfileFilterState().also { it.update(query = "  coffee  ") }
+        assertTrue(filter.active)
+        assertEquals("coffee", filter.query)
+        assertEquals(1, filter.revision)
+        // Trimming same query should not bump revision.
+        filter.update(query = "coffee")
+        assertEquals(1, filter.revision)
+
+        assertFalse(filter.matches(ownMatch))
+        assertTrue(filter.matches(repostMatch))
+        assertFalse(filter.matches(nonMatch))
+
+        filter.update(query = "咖啡")
+        assertTrue(filter.matches(ownMatch))
+        assertFalse(filter.matches(repostMatch))
+
+        // Combines with content filter.
+        filter.update(content = ProfileContentFilter.Video, query = "咖啡")
+        assertTrue(filter.matches(ownMatch))
+        filter.update(content = ProfileContentFilter.Image, query = "咖啡")
+        assertFalse(filter.matches(ownMatch))
+
+        // clearSheetFilters preserves query; clear resets query too.
+        filter.clearSheetFilters()
+        assertEquals("咖啡", filter.query)
+        assertTrue(filter.active)
+        filter.clear()
+        assertEquals("", filter.query)
+        assertFalse(filter.active)
     }
 }

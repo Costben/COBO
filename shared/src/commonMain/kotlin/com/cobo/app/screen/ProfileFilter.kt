@@ -1,15 +1,19 @@
 package com.cobo.app.screen
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
@@ -22,7 +26,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cobo.app.data.Status
@@ -41,11 +59,13 @@ import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
+import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
+import io.github.suqi8.coui.kmp.blur.Backdrop
+import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.core.ExperimentalCOUIApi
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Filter
-import io.github.suqi8.coui.kmp.icon.extended.Years
 import io.github.suqi8.coui.kmp.overlay.OverlayBottomSheet
 import io.github.suqi8.coui.kmp.overlay.OverlayCascadingListPopup
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -134,11 +154,16 @@ class ProfileFilterState {
         private set
     var date by mutableStateOf(ProfileDateFilter())
         private set
+    var query by mutableStateOf("")
+        private set
     var revision by mutableIntStateOf(0)
         private set
 
     val active: Boolean
-        get() = publish != ProfilePublishFilter.All || content != ProfileContentFilter.All || date.active
+        get() = publish != ProfilePublishFilter.All ||
+            content != ProfileContentFilter.All ||
+            date.active ||
+            query.isNotEmpty()
 
     /** 仅弹窗里的内容类型 / 时间条件是否生效（发布类型已收进「微博 ⌄」分段下拉）。 */
     val sheetFilterActive: Boolean
@@ -152,16 +177,24 @@ class ProfileFilterState {
         publish: ProfilePublishFilter = this.publish,
         content: ProfileContentFilter = this.content,
         date: ProfileDateFilter = this.date,
+        query: String = this.query,
     ) {
         val normalizedDate = date.normalized()
-        if (this.publish == publish && this.content == content && this.date == normalizedDate) return
+        val normalizedQuery = query.trim()
+        if (
+            this.publish == publish &&
+            this.content == content &&
+            this.date == normalizedDate &&
+            this.query == normalizedQuery
+        ) return
         this.publish = publish
         this.content = content
         this.date = normalizedDate
+        this.query = normalizedQuery
         revision++
     }
 
-    fun clear() = update(ProfilePublishFilter.All, ProfileContentFilter.All, ProfileDateFilter())
+    fun clear() = update(ProfilePublishFilter.All, ProfileContentFilter.All, ProfileDateFilter(), "")
 
     /** 仅清除弹窗条件（内容类型与时间），保留「微博 ⌄」下拉选择的发布类型。 */
     fun clearSheetFilters() = update(content = ProfileContentFilter.All, date = ProfileDateFilter())
@@ -174,6 +207,7 @@ internal fun ProfileFilterState.matches(status: Status): Boolean {
         val millis = parseWeiboTimeMillis(status.createdAt)
         if (!date.contains(millis)) return false
     }
+    if (query.isNotEmpty() && !matchesQuery(status, query)) return false
     return true
 }
 
@@ -190,15 +224,26 @@ private fun matchesPublish(status: Status, publish: ProfilePublishFilter): Boole
     ProfilePublishFilter.Likes -> true
 }
 
-/** 主页右上角「微博类型筛选」下拉菜单（全部 / 视频 / 图片），复用顶栏「更多」下拉菜单样式。 */
+private fun matchesQuery(status: Status, query: String): Boolean {
+    val keyword = query.trim()
+    if (keyword.isEmpty()) return true
+    if (status.plainText.contains(keyword, ignoreCase = true)) return true
+    if (status.video?.title?.contains(keyword, ignoreCase = true) == true) return true
+    val quoted = status.retweeted ?: return false
+    if (quoted.plainText.contains(keyword, ignoreCase = true)) return true
+    return quoted.video?.title?.contains(keyword, ignoreCase = true) == true
+}
+
+/** 主页右上角「微博筛选」下拉菜单（全部 / 视频 / 图片 + 底部「按时间过滤」），复用顶栏「更多」下拉菜单样式。 */
 @OptIn(ExperimentalCOUIApi::class)
 @Composable
 fun ProfileContentFilterAction(
     filter: ProfileFilterState,
+    onOpenDateFilter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    val active = filter.content != ProfileContentFilter.All
+    val active = filter.sheetFilterActive
     Box(modifier) {
         HighlightedIconButton(
             onClick = { expanded = true },
@@ -208,7 +253,7 @@ fun ProfileContentFilterAction(
         ) {
             Icon(
                 imageVector = COUIIcons.Filter,
-                contentDescription = "微博类型筛选",
+                contentDescription = "微博筛选",
                 tint = if (active) COUITheme.colorScheme.primary else LocalContentColor.current,
             )
         }
@@ -227,6 +272,19 @@ fun ProfileContentFilterAction(
                         )
                     },
                 ),
+                DropdownEntry(
+                    items = listOf(
+                        DropdownItem(
+                            text = "按时间过滤",
+                            summary = filter.date.describe(),
+                            selected = filter.date.active,
+                            onClick = {
+                                expanded = false
+                                onOpenDateFilter()
+                            },
+                        ),
+                    ),
+                ),
             ),
             popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
             onDismissRequest = { expanded = false },
@@ -234,24 +292,95 @@ fun ProfileContentFilterAction(
     }
 }
 
-/** 主页右上角「按时间筛选」日历按钮。 */
+/** 个人主页与「我」页共用的可展开微博关键词搜索顶栏。 */
 @Composable
-fun ProfileDateFilterAction(
-    active: Boolean,
-    onClick: () -> Unit,
+fun ProfileTopAppBarSearchBar(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onSearch: (String) -> Unit,
+    onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    showSearchButton: Boolean = true,
+    backdrop: Backdrop? = LocalBackdrop.current,
+    titleContent: @Composable () -> Unit,
+    extraActions: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    HighlightedIconButton(
-        onClick = onClick,
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    TopAppBarSearchBar(
+        query = query,
+        onQueryChange = onQueryChange,
+        expanded = expanded,
+        onExpandedChange = onExpandedChange,
         modifier = modifier
-            .couiTopAppBarActionItem()
-            .testTag("profile_date_filter"),
+            .fillMaxWidth()
+            .onPreviewKeyEvent { event ->
+                val enter = event.key == Key.Enter ||
+                    event.key == Key.NumPadEnter ||
+                    event.key == Key.Search
+                if (expanded && event.type == KeyEventType.KeyDown && enter) {
+                    keyboard?.hide()
+                    focusManager.clearFocus()
+                    onSearch(query)
+                    true
+                } else {
+                    false
+                }
+            },
+        placeholder = "搜索微博关键词",
+        cancelText = "取消",
+        onSearch = onSearch,
+        onCancel = onCancel,
+        showSearchButton = showSearchButton,
+        searchButtonContentDescription = "搜索微博",
+        backdrop = backdrop,
+        gradientColor = Color.Transparent,
+        titleContent = titleContent,
+        extraActions = extraActions,
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                ProfileSearchClearButton(onClick = { onQueryChange("") })
+            }
+        },
+    )
+}
+
+@Composable
+private fun ProfileSearchClearButton(onClick: () -> Unit) {
+    val clearTint = COUITheme.colorScheme.onSurface.copy(alpha = 0.28f)
+    Canvas(
+        modifier = Modifier
+            .size(36.dp)
+            .semantics { contentDescription = "清除" }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
     ) {
-        Icon(
-            imageVector = COUIIcons.Years,
-            contentDescription = "按时间筛选",
-            tint = if (active) COUITheme.colorScheme.primary else LocalContentColor.current,
-        )
+        val unit = size.width / 36f
+        drawCircle(clearTint, radius = 9f * unit)
+        val path = Path().apply {
+            moveTo(18f, 16.868f)
+            lineTo(15.031f, 13.898f)
+            lineTo(13.899f, 15.03f)
+            lineTo(16.869f, 18f)
+            lineTo(13.898f, 20.97f)
+            lineTo(15.03f, 22.101f)
+            lineTo(18f, 19.131f)
+            lineTo(20.97f, 22.101f)
+            lineTo(22.102f, 20.969f)
+            lineTo(19.132f, 18f)
+            lineTo(22.101f, 15.03f)
+            lineTo(20.969f, 13.899f)
+            close()
+        }
+        withTransform({ scale(unit, unit, Offset.Zero) }) {
+            drawPath(path, Color.White)
+        }
     }
 }
 

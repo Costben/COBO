@@ -6,6 +6,7 @@ import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.setStatusBarDarkIcons
 import com.cobo.app.platform.urlEncode
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.FastOutLinearInEasing
@@ -235,7 +236,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
-import io.github.suqi8.coui.kmp.basic.TwoRowTitleBarRow
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.MaterialShadowEdgeDefaults
 import io.github.suqi8.coui.kmp.basic.materialShadowEdge
@@ -370,6 +370,12 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         manageStatusBar = isTopRoute,
     )
     val titleColor = if (coverContrast.useWhiteContent) Color.White else COUITheme.colorScheme.onSurface
+    val animatedTitleColor by animateColorAsState(
+        targetValue = titleColor,
+        animationSpec = tween(durationMillis = 50),
+        label = "profileTitleColor",
+    )
+    PlatformBackHandler(enabled = tabState.searchExpanded) { tabState.cancelSearch() }
     Box(Modifier.fillMaxSize().background(pageContainerColor())) {
         // 内容铺到顶栏底下，滚动后顶栏的渐变玻璃才渐入；未滑动时完全透明不模糊封面。
         CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
@@ -428,28 +434,63 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
-                        .scrollToTopOnTap(),
+                        .then(if (!tabState.searchExpanded) Modifier.scrollToTopOnTap() else Modifier),
                 ) {
-                    TwoRowTitleBarRow(
-                        title = "主页",
-                        height = firstRowHeight,
-                        titleColor = titleColor,
-                        navigationIcon = { BackIconButton { nav.pop() } },
-                        actions = {
-                            ProfileContentFilterAction(filter = tabState.filter)
-                            ProfileDateFilterAction(
-                                active = tabState.filter.date.active,
-                                onClick = { tabState.filterSheetOpen = true },
-                            )
-                            ProfileMoreAction(
-                                tag = tag,
-                                uid = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() },
-                                user = profileUser,
-                                nav = nav,
-                                onSelect = { picked -> FollowTags.set(key, picked) },
-                            )
-                        },
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(firstRowHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ProfileTopAppBarSearchBar(
+                            query = tabState.searchInput,
+                            onQueryChange = { next ->
+                                tabState.searchInput = next
+                                if (next.isBlank()) tabState.filter.update(query = "")
+                            },
+                            expanded = tabState.searchExpanded,
+                            onExpandedChange = { isExpanded ->
+                                if (isExpanded) tabState.openSearch() else tabState.cancelSearch()
+                            },
+                            onSearch = { tabState.commitSearch(it) },
+                            onCancel = { tabState.cancelSearch() },
+                            modifier = Modifier.testTag("profile_search_bar"),
+                            titleContent = {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    BackIconButton { nav.pop() }
+                                    Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
+                                    Text(
+                                        text = "主页",
+                                        fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
+                                        fontWeight = FontWeight(550),
+                                        color = animatedTitleColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = false,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = TopAppBarDefaults.ActionIconGap),
+                                    )
+                                }
+                            },
+                            extraActions = {
+                                ProfileContentFilterAction(
+                                    filter = tabState.filter,
+                                    onOpenDateFilter = { tabState.filterSheetOpen = true },
+                                )
+                                ProfileMoreAction(
+                                    tag = tag,
+                                    uid = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() },
+                                    user = profileUser,
+                                    nav = nav,
+                                    onSelect = { picked -> FollowTags.set(key, picked) },
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -907,6 +948,23 @@ class ProfileTabState {
     val videoWall = ProfileMediaWallState()
     val filter = ProfileFilterState()
     var filterSheetOpen by mutableStateOf(false)
+    var searchExpanded by mutableStateOf(false)
+    var searchInput by mutableStateOf("")
+
+    fun openSearch() {
+        searchExpanded = true
+    }
+
+    fun commitSearch(raw: String = searchInput) {
+        searchInput = raw
+        filter.update(query = raw)
+    }
+
+    fun cancelSearch() {
+        searchInput = ""
+        searchExpanded = false
+        filter.update(query = "")
+    }
 
     var selectedTabIndex by mutableIntStateOf(0)
     var targetTabIndex by mutableIntStateOf(0)
@@ -1336,6 +1394,19 @@ fun ProfileContent(
             tabState.loading = false
             tabState.refreshing = false
         }
+    }
+
+    // 搜索框输入防抖：输入停顿后自动按关键词筛选；清空或显式提交则立即生效。
+    LaunchedEffect(tabState.searchInput, tabState.searchExpanded) {
+        val normalized = tabState.searchInput.trim()
+        if (normalized == tabState.filter.query) return@LaunchedEffect
+        if (normalized.isEmpty()) {
+            tabState.filter.update(query = "")
+            return@LaunchedEffect
+        }
+        if (!tabState.searchExpanded) return@LaunchedEffect
+        kotlinx.coroutines.delay(400)
+        tabState.filter.update(query = normalized)
     }
 
     // 筛选条件变化：回到微博页签、清空当前分页，按新条件重拉。

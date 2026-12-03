@@ -153,12 +153,12 @@ import com.cobo.app.screen.MessagesTabState
 import com.cobo.app.screen.NotificationsScreen
 import com.cobo.app.screen.ProfileContent
 import com.cobo.app.screen.ProfileContentFilterAction
-import com.cobo.app.screen.ProfileDateFilterAction
 import com.cobo.app.screen.ProfileDateRangeSheet
 import com.cobo.app.screen.ProfileFilterState
 import com.cobo.app.screen.ProfileFloatingTabBar
 import com.cobo.app.screen.ProfileHubContent
 import com.cobo.app.screen.ProfileTabState
+import com.cobo.app.screen.ProfileTopAppBarSearchBar
 import com.cobo.app.screen.ProfileTwoRowBarUnderlay
 import com.cobo.app.screen.SearchDiscoverState
 import com.cobo.app.screen.SearchFilterMenu
@@ -1393,6 +1393,15 @@ fun MainShell(nav: NavState) {
                     showProfileFilter = !guest && App.settings.profileShowStatuses && profileTabState.usingTabbedLayout,
                     profileFilter = profileTabState.filter,
                     onOpenProfileFilter = { profileTabState.filterSheetOpen = true },
+                    profileSearchQuery = profileTabState.searchInput,
+                    onProfileSearchQueryChange = { next ->
+                        profileTabState.searchInput = next
+                        if (next.isBlank()) profileTabState.filter.update(query = "")
+                    },
+                    profileSearchExpanded = profileTabState.searchExpanded,
+                    onProfileSearchOpen = { profileTabState.openSearch() },
+                    onProfileSearchCancel = { profileTabState.cancelSearch() },
+                    onProfileSearchSubmit = { profileTabState.commitSearch(it) },
                     collapsed = collapsed,
                     titleHeightPx = barTitleHeightPx,
                     searchQuery = feedSearchQuery,
@@ -1456,7 +1465,11 @@ fun MainShell(nav: NavState) {
             scope.launch { discoverState.ensureHotLoaded() }
         }
     }
-    key(feedSearchExpanded, inHomeSearchResults) { CoboPredictiveBackHandler(nav) }
+    val inMeSearch = nav.stack.size == 1 && tab == 2 && profileTabState.searchExpanded
+    if (inMeSearch) {
+        PlatformBackHandler { profileTabState.cancelSearch() }
+    }
+    key(feedSearchExpanded, inHomeSearchResults, inMeSearch) { CoboPredictiveBackHandler(nav) }
 
     if (editProfileOpen) {
         ProfileEditDialog(
@@ -1910,6 +1923,12 @@ private fun MainTitleRow(
     showProfileFilter: Boolean,
     profileFilter: ProfileFilterState,
     onOpenProfileFilter: () -> Unit,
+    profileSearchQuery: String,
+    onProfileSearchQueryChange: (String) -> Unit,
+    profileSearchExpanded: Boolean,
+    onProfileSearchOpen: () -> Unit,
+    onProfileSearchCancel: () -> Unit,
+    onProfileSearchSubmit: (String) -> Unit,
     collapsed: () -> Float,
     titleHeightPx: Float,
     searchQuery: String,
@@ -1972,90 +1991,124 @@ private fun MainTitleRow(
                 )
             }
 
-            else -> PageTitleBar(
-                title = "我",
-                titleColor = meTitleColor,
-                actions = {
-                    if (guest) {
+            else -> if (guest) {
+                PageTitleBar(
+                    title = "我",
+                    titleColor = meTitleColor,
+                    actions = {
                         HighlightedIconButton(
                             onClick = { nav.push(Route.Settings) },
                             modifier = Modifier.couiTopAppBarActionItem().testTag("top_settings"),
                         ) {
                             Icon(COUIIcons.Settings, "设置", Modifier.size(24.dp))
                         }
-                    } else {
-                        var meMenuExpanded by remember { mutableStateOf(false) }
-                        val menuScheme = COUITheme.colorScheme
-                        if (showProfileFilter) {
-                            ProfileContentFilterAction(filter = profileFilter)
-                            ProfileDateFilterAction(
-                                active = profileFilter.date.active,
-                                onClick = onOpenProfileFilter,
-                            )
-                        }
-                        Box {
-                            HighlightedIconButton(
-                                onClick = { meMenuExpanded = true },
-                                modifier = Modifier.couiTopAppBarActionItem().testTag("top_me_menu"),
-                            ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                                    modifier = Modifier.semantics { contentDescription = "更多" },
+                    },
+                )
+            } else {
+                var meMenuExpanded by remember { mutableStateOf(false) }
+                val menuScheme = COUITheme.colorScheme
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
+                ) {
+                    ProfileTopAppBarSearchBar(
+                        query = profileSearchQuery,
+                        onQueryChange = onProfileSearchQueryChange,
+                        expanded = showProfileFilter && profileSearchExpanded,
+                        onExpandedChange = { isExpanded ->
+                            if (isExpanded) onProfileSearchOpen() else onProfileSearchCancel()
+                        },
+                        onSearch = onProfileSearchSubmit,
+                        onCancel = onProfileSearchCancel,
+                        showSearchButton = showProfileFilter,
+                        modifier = Modifier.testTag("me_profile_search_bar"),
+                        titleContent = {
+                            Box(Modifier.fillMaxHeight()) {
+                                Text(
+                                    text = "我",
+                                    color = meTitleColor,
+                                    fontSize = 24.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(bottom = 6.dp),
+                                )
+                            }
+                        },
+                        extraActions = {
+                            if (showProfileFilter) {
+                                ProfileContentFilterAction(
+                                    filter = profileFilter,
+                                    onOpenDateFilter = onOpenProfileFilter,
+                                )
+                            }
+                            Box {
+                                HighlightedIconButton(
+                                    onClick = { meMenuExpanded = true },
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("top_me_menu"),
                                 ) {
-                                    repeat(3) {
-                                        Box(
-                                            Modifier
-                                                .size(3.5.dp)
-                                                .clip(CircleShape)
-                                                .background(LocalContentColor.current),
-                                        )
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                                        modifier = Modifier.semantics { contentDescription = "更多" },
+                                    ) {
+                                        repeat(3) {
+                                            Box(
+                                                Modifier
+                                                    .size(3.5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(LocalContentColor.current),
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            OverlayCascadingListPopup(
-                                show = meMenuExpanded,
-                                entries = listOf(
-                                    DropdownEntry(
-                                        items = listOf(
-                                            DropdownItem(
-                                                text = "设置",
-                                                icon = { iconModifier ->
-                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = COUIIcons.Settings,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = menuScheme.onSurfaceContainer,
-                                                        )
-                                                    }
-                                                },
-                                                onClick = { nav.push(Route.Settings) },
-                                            ),
-                                            DropdownItem(
-                                                text = "编辑资料",
-                                                icon = { iconModifier ->
-                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = COUIIcons.Edit,
-                                                            contentDescription = null,
-                                                            modifier = Modifier.size(18.dp),
-                                                            tint = menuScheme.onSurfaceContainer,
-                                                        )
-                                                    }
-                                                },
-                                                onClick = onEditProfile,
+                                OverlayCascadingListPopup(
+                                    show = meMenuExpanded,
+                                    entries = listOf(
+                                        DropdownEntry(
+                                            items = listOf(
+                                                DropdownItem(
+                                                    text = "设置",
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = COUIIcons.Settings,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp),
+                                                                tint = menuScheme.onSurfaceContainer,
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = { nav.push(Route.Settings) },
+                                                ),
+                                                DropdownItem(
+                                                    text = "编辑资料",
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = COUIIcons.Edit,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp),
+                                                                tint = menuScheme.onSurfaceContainer,
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = onEditProfile,
+                                                ),
                                             ),
                                         ),
                                     ),
-                                ),
-                                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                onDismissRequest = { meMenuExpanded = false },
-                            )
-                        }
-                    }
-                },
-            )
+                                    popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                    onDismissRequest = { meMenuExpanded = false },
+                                )
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 }
