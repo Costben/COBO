@@ -598,12 +598,12 @@ fun ImageViewerScreen(
     val transitionExiting = transition?.exiting?.invoke() == true
     SideEffect {
         val host = frame.host
-        val live = if (host != null && !frame.zoomed) {
+        val live = if (host != null) {
             origins.boundsOf(current, host, density)?.also { frame.thumbs[current] = it }
         } else {
             null
         }
-        val thumb = live ?: current.takeIf { !frame.zoomed }?.let { frame.thumbs[it] }
+        val thumb = live ?: frame.thumbs[current]
         val aspect = frame.aspects[current] ?: thumb?.aspect
         val w = frame.dismiss.boxSize.width.toFloat()
         val h = frame.dismiss.boxSize.height.toFloat()
@@ -1389,6 +1389,12 @@ private fun ZoomableImage(
         if (isCurrent) snapshotFlow { scale > 1f + ZoomEpsilon }.collect { frame.zoomed = it }
     }
 
+    LaunchedEffect(dismissingNow) {
+        if (dismissingNow) {
+            glide.value?.cancel()
+        }
+    }
+
     LaunchedEffect(loaded, skipNextFade) {
         if (!loaded) return@LaunchedEffect
         if (skipNextFade || reveal >= 1f) {
@@ -1426,20 +1432,22 @@ private fun ZoomableImage(
                                     settle()
                                 } else {
                                     val host = frame.host
-                                    val liveThumb = if (host != null && !frame.zoomed) {
+                                    // 放大态也要保留缩略图落点，否则退场时只能原地淡出而无法缩回原图。
+                                    val liveThumb = if (host != null) {
                                         origins.boundsOf(url, host, density.density)?.also { frame.thumbs[url] = it }
                                     } else {
                                         null
                                     }
-                                    val thumb = liveThumb ?: url.takeIf { !frame.zoomed }?.let { frame.thumbs[it] }
+                                    val thumb = liveThumb ?: frame.thumbs[url]
                                     val rest = shown()
                                     val restPos = if (box != IntSize.Zero && effectiveAspect != null) restPosition() else Offset.Zero
                                     val baseOffset = if (isCurrent && !placed && effectiveAspect != null) restPos else offset
                                     val isExiting = transition?.exiting?.invoke() == true
+                                    val zoomedNow = abs(scale - 1f) > ZoomEpsilon
                                     val needsScroll = isExiting &&
                                         box != IntSize.Zero &&
                                         rest.height > box.height + 0.5f &&
-                                        (baseOffset - restPos).getDistance() > LongImageScrollEpsilon
+                                        (zoomedNow || (baseOffset - restPos).getDistance() > LongImageScrollEpsilon)
                                     openFrame(
                                         progress = p,
                                         thumb = thumb,
@@ -1470,43 +1478,45 @@ private fun ZoomableImage(
                     .graphicsLayer {
                         val d = frame.dismiss
                         val isLong = rest.height > box.height + 0.5f
-                        val displayOffset = when {
+                        val exitTransform = when {
                             isCurrent && d.exiting && d.exitHasThumb -> {
                                 val startOff = d.exitStartImageOffset
                                 val targetOff = d.exitTargetImageOffset
                                 val needsScroll = isLong &&
                                     (startOff - targetOff).getDistance() > LongImageScrollEpsilon
                                 val tScroll = longImageScrollFactor(d.exitProgress.value, needsScroll)
-                                Offset(
-                                    lerp(startOff.x, targetOff.x, tScroll),
-                                    lerp(startOff.y, targetOff.y, tScroll),
+                                ZoomExitTransform(
+                                    scale = scale,
+                                    offset = Offset(
+                                        lerp(startOff.x, targetOff.x, tScroll),
+                                        lerp(startOff.y, targetOff.y, tScroll),
+                                    ),
                                 )
                             }
                             isCurrent && !d.active && !d.exiting && progress() < 1f && transition?.exiting?.invoke() == true -> {
                                 val host = frame.host
-                                val hasTargetThumb = !frame.zoomed && (
-                                    (host != null && origins.boundsOf(url, host, density.density) != null) ||
-                                        frame.thumbs[url] != null
-                                    )
-                                val needsScroll = box != IntSize.Zero &&
+                                val hasTargetThumb = (host != null && origins.boundsOf(url, host, density.density) != null) ||
+                                    frame.thumbs[url] != null
+                                val zoomedNow = abs(scale - 1f) > ZoomEpsilon
+                                val needsLongScroll = box != IntSize.Zero &&
                                     isLong &&
-                                    (baseOffset - restPos).getDistance() > LongImageScrollEpsilon
-                                if (hasTargetThumb && needsScroll) {
-                                    val tScroll = longImageScrollFactor(1f - progress(), needsScroll = true)
-                                    Offset(
-                                        lerp(baseOffset.x, restPos.x, tScroll),
-                                        lerp(baseOffset.y, restPos.y, tScroll),
-                                    )
-                                } else {
-                                    baseOffset
-                                }
+                                    (zoomedNow || (baseOffset - restPos).getDistance() > LongImageScrollEpsilon)
+                                resolveZoomExitTransform(
+                                    progress = progress(),
+                                    scale = scale,
+                                    baseOffset = baseOffset,
+                                    restPos = restPos,
+                                    isLong = isLong,
+                                    hasTargetThumb = hasTargetThumb,
+                                    needsLongScroll = needsLongScroll,
+                                )
                             }
-                            else -> baseOffset
+                            else -> ZoomExitTransform(scale, baseOffset)
                         }
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = displayOffset.x
-                        translationY = displayOffset.y
+                        scaleX = exitTransform.scale
+                        scaleY = exitTransform.scale
+                        translationX = exitTransform.offset.x
+                        translationY = exitTransform.offset.y
                     },
             ) {
                 val resting = if (rest.height > box.height + 0.5f) {
@@ -1642,20 +1652,23 @@ private fun ZoomableImage(
             Modifier
                 .fillMaxSize()
                 .pointerInput(live, videoUrl) {
+                    val isExitingNow = {
+                        frame.dismiss.active || frame.dismiss.exiting || transition?.exiting?.invoke() == true
+                    }
                     if (live.isBlank()) {
                         detectTapGestures(
                             onTap = {
-                                if (!frame.dismiss.active && !frame.dismiss.exiting) {
+                                if (!isExitingNow()) {
                                     currentOnTap()
                                 }
                             },
                             onDoubleTap = { pos ->
-                                if (!frame.dismiss.active && !frame.dismiss.exiting && videoUrl.isBlank()) {
+                                if (!isExitingNow() && videoUrl.isBlank()) {
                                     toggleZoom(pos)
                                 }
                             },
                             onLongPress = {
-                                if (!frame.dismiss.active && !frame.dismiss.exiting) {
+                                if (!isExitingNow()) {
                                     currentOnLongPress()
                                 }
                             },
@@ -1663,17 +1676,17 @@ private fun ZoomableImage(
                     } else {
                         detectLivePress(
                             onTap = {
-                                if (!frame.dismiss.active && !frame.dismiss.exiting) {
+                                if (!isExitingNow()) {
                                     currentOnTap()
                                 }
                             },
                             onDoubleTap = { pos ->
-                                if (!frame.dismiss.active && !frame.dismiss.exiting) {
+                                if (!isExitingNow()) {
                                     toggleZoom(pos)
                                 }
                             },
                             onPlay = {
-                                if (!frame.dismiss.active && !frame.dismiss.exiting) {
+                                if (!isExitingNow()) {
                                     playback.onLongPressStart()
                                 }
                             },
@@ -1704,7 +1717,7 @@ private fun ZoomableImage(
                         },
                     ) { focus, pan, direction, zoom, pointers ->
                         if (mode == GestureMode.UNDECIDED) {
-                            if (frame.dismiss.exiting) {
+                            if (frame.dismiss.exiting || transition?.exiting?.invoke() == true) {
                                 mode = GestureMode.PAGER
                                 return@detectZoomAndPan false
                             }
@@ -1929,6 +1942,48 @@ private suspend fun PointerInputScope.detectZoomAndPan(
         } while (!canceled && event.changes.fastAny { it.pressed })
         onRelease(tracker.calculateVelocity(), taken)
     }
+}
+
+internal data class ZoomExitTransform(
+    val scale: Float,
+    val offset: Offset,
+)
+
+/**
+ * 退场时让放大态的缩放与偏移随路由进度回落到静止态，避免放大画面直接缩窗时错位或原地淡出。
+ * 长图先按 [longImageScrollFactor] 归位至顶部并恢复 1×，再由外层窗口缩回缩略图；普通图随进度同步回落。
+ */
+internal fun resolveZoomExitTransform(
+    progress: Float,
+    scale: Float,
+    baseOffset: Offset,
+    restPos: Offset,
+    isLong: Boolean,
+    hasTargetThumb: Boolean,
+    needsLongScroll: Boolean,
+): ZoomExitTransform {
+    val p = progress.coerceIn(0f, 1f)
+    if (p >= 1f) return ZoomExitTransform(scale, baseOffset)
+    val zoomedNow = abs(scale - 1f) > ZoomEpsilon
+    if (isLong) {
+        if (!hasTargetThumb || !needsLongScroll) {
+            return ZoomExitTransform(scale, baseOffset)
+        }
+        val tScroll = longImageScrollFactor(1f - p, needsScroll = true)
+        val displayScale = if (zoomedNow) lerp(scale, 1f, tScroll) else scale
+        val displayOffset = Offset(
+            lerp(baseOffset.x, restPos.x, tScroll),
+            lerp(baseOffset.y, restPos.y, tScroll),
+        )
+        return ZoomExitTransform(displayScale, displayOffset)
+    }
+    if (!zoomedNow) return ZoomExitTransform(scale, baseOffset)
+    val displayScale = lerp(1f, scale, p)
+    val displayOffset = Offset(
+        lerp(restPos.x, baseOffset.x, p),
+        lerp(restPos.y, baseOffset.y, p),
+    )
+    return ZoomExitTransform(displayScale, displayOffset)
 }
 
 internal fun longImageScrollFactor(exitProgress: Float, needsScroll: Boolean): Float {

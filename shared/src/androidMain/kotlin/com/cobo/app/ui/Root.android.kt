@@ -84,12 +84,16 @@ actual fun CoboPredictiveBackHandler(nav: NavState) {
         try {
             events.collect { event ->
                 val value = (1f - event.progress).coerceIn(0f, 1f)
-                if (value < 0.98f) moved = true
-                lastProgress = value
-                entry.progress.snapTo(value)
-                if (entry.expand) entry.fade.snapTo(value)
-                if (dragTracker != null) {
-                    entry.offset.snapTo(dragTracker.record(event.touchX, event.touchY, event.frameTimeMillis))
+                // 看图页预测返回结束时系统常补发 progress = 1 的终止事件，忽略 <= 0.02f 的终值，
+                // 避免进度被直接打到 0 而跳过缩回原缩略图的收尾动画。
+                if (!entry.growsFromImage || value > 0.02f) {
+                    if (value < 0.98f) moved = true
+                    lastProgress = value
+                    entry.progress.snapTo(value)
+                    if (entry.expand) entry.fade.snapTo(value)
+                    if (dragTracker != null) {
+                        entry.offset.snapTo(dragTracker.record(event.touchX, event.touchY, event.frameTimeMillis))
+                    }
                 }
             }
             val commitVelocity = dragTracker?.velocityPxPerSec(maxFlingSpeedPx) ?: Offset.Zero
