@@ -53,4 +53,27 @@ object ProfileHeaderCollapseMath {
         dockCollapsePx = dockCollapsePx,
         rampPx = rampPx,
     )
+
+    /**
+     * 切回此前已经滚动过的页签（`tabScrollPx > 1f`）时，计算资料头需要自动收起到的目标
+     * `(headerCollapsePx, headerTailOffsetPx)`：把已展开的资料头和悬浮分段胶囊平滑顶回吸顶位，
+     * 同时保留该页签原本的阅读位置，不再把列表强行归零。
+     *
+     * 若目标页签本来就在顶部（`tabScrollPx <= 1f`）或资料头已处于不低于目标的折叠态，返回 `null`。
+     */
+    fun retractTargetForScrolledTab(
+        currentCollapsePx: Float,
+        currentTailOffsetPx: Float,
+        dockCollapsePx: Float,
+        tailCollapsePx: Float,
+        tabScrollPx: Float,
+    ): Pair<Float, Float>? {
+        if (tabScrollPx <= 1f) return null
+        val targetCollapse = dockCollapsePx.coerceAtLeast(0f)
+        val targetTail = tabScrollPx.coerceIn(0f, tailCollapsePx.coerceAtLeast(0f))
+        if (currentCollapsePx >= targetCollapse - 1f && currentTailOffsetPx >= targetTail - 1f) {
+            return null
+        }
+        return maxOf(currentCollapsePx, targetCollapse) to maxOf(currentTailOffsetPx, targetTail)
+    }
 }

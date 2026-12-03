@@ -152,7 +152,10 @@ import com.cobo.app.screen.MessagesScreen
 import com.cobo.app.screen.MessagesTabState
 import com.cobo.app.screen.NotificationsScreen
 import com.cobo.app.screen.ProfileContent
-import com.cobo.app.screen.ProfileFilterSheet
+import com.cobo.app.screen.ProfileContentFilterAction
+import com.cobo.app.screen.ProfileDateFilterAction
+import com.cobo.app.screen.ProfileDateRangeSheet
+import com.cobo.app.screen.ProfileFilterState
 import com.cobo.app.screen.ProfileFloatingTabBar
 import com.cobo.app.screen.ProfileHubContent
 import com.cobo.app.screen.ProfileTabState
@@ -220,7 +223,6 @@ import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.basic.ExpandableIndicator
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Edit
-import io.github.suqi8.coui.kmp.icon.extended.Filter
 import io.github.suqi8.coui.kmp.icon.extended.GridView
 import io.github.suqi8.coui.kmp.icon.extended.Messages
 import io.github.suqi8.coui.kmp.icon.extended.More
@@ -1389,6 +1391,7 @@ fun MainShell(nav: NavState) {
                     guest = guest,
                     meTitleColor = meTitleColor,
                     showProfileFilter = !guest && App.settings.profileShowStatuses && profileTabState.usingTabbedLayout,
+                    profileFilter = profileTabState.filter,
                     onOpenProfileFilter = { profileTabState.filterSheetOpen = true },
                     collapsed = collapsed,
                     titleHeightPx = barTitleHeightPx,
@@ -1463,7 +1466,7 @@ fun MainShell(nav: NavState) {
         )
     }
 
-    ProfileFilterSheet(
+    ProfileDateRangeSheet(
         show = profileTabState.filterSheetOpen,
         filter = profileTabState.filter,
         onDismissRequest = { profileTabState.filterSheetOpen = false },
@@ -1905,6 +1908,7 @@ private fun MainTitleRow(
     guest: Boolean,
     meTitleColor: Color,
     showProfileFilter: Boolean,
+    profileFilter: ProfileFilterState,
     onOpenProfileFilter: () -> Unit,
     collapsed: () -> Float,
     titleHeightPx: Float,
@@ -1983,12 +1987,11 @@ private fun MainTitleRow(
                         var meMenuExpanded by remember { mutableStateOf(false) }
                         val menuScheme = COUITheme.colorScheme
                         if (showProfileFilter) {
-                            HighlightedIconButton(
+                            ProfileContentFilterAction(filter = profileFilter)
+                            ProfileDateFilterAction(
+                                active = profileFilter.date.active,
                                 onClick = onOpenProfileFilter,
-                                modifier = Modifier.couiTopAppBarActionItem().testTag("profile_filter"),
-                            ) {
-                                Icon(COUIIcons.Filter, contentDescription = "筛选")
-                            }
+                            )
                         }
                         Box {
                             HighlightedIconButton(

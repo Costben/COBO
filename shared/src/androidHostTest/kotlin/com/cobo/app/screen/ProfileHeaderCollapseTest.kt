@@ -117,4 +117,68 @@ class ProfileHeaderCollapseTest {
         assertEquals(0f, zeroDipCrossfadeBottomAlpha(targetAlpha = 1f, topLayerAlpha = 1f), 0.001f)
         assertEquals(0f, zeroDipCrossfadeBottomAlpha(targetAlpha = 0.3f, topLayerAlpha = 0.8f), 0.001f)
     }
+
+    @Test
+    fun retractTargetReturnsNullWhenTabAtTopOrAlreadyCollapsed() {
+        assertEquals(
+            null,
+            ProfileHeaderCollapseMath.retractTargetForScrolledTab(
+                currentCollapsePx = 0f,
+                currentTailOffsetPx = 0f,
+                dockCollapsePx = 300f,
+                tailCollapsePx = 180f,
+                tabScrollPx = 1f,
+            ),
+        )
+        assertEquals(
+            null,
+            ProfileHeaderCollapseMath.retractTargetForScrolledTab(
+                currentCollapsePx = 300f,
+                currentTailOffsetPx = 120f,
+                dockCollapsePx = 300f,
+                tailCollapsePx = 180f,
+                tabScrollPx = 120f,
+            ),
+        )
+        assertEquals(
+            null,
+            ProfileHeaderCollapseMath.retractTargetForScrolledTab(
+                currentCollapsePx = 299.5f,
+                currentTailOffsetPx = 180f,
+                dockCollapsePx = 300f,
+                tailCollapsePx = 180f,
+                tabScrollPx = 500f,
+            ),
+        )
+    }
+
+    @Test
+    fun retractTargetCollapsesExpandedHeaderAndClampsTailToTabScroll() {
+        val partial = ProfileHeaderCollapseMath.retractTargetForScrolledTab(
+            currentCollapsePx = 0f,
+            currentTailOffsetPx = 0f,
+            dockCollapsePx = 300f,
+            tailCollapsePx = 180f,
+            tabScrollPx = 60f,
+        )
+        assertEquals(300f to 60f, partial)
+
+        val deep = ProfileHeaderCollapseMath.retractTargetForScrolledTab(
+            currentCollapsePx = 0f,
+            currentTailOffsetPx = 0f,
+            dockCollapsePx = 300f,
+            tailCollapsePx = 180f,
+            tabScrollPx = 600f,
+        )
+        assertEquals(300f to 180f, deep)
+
+        val tailOnly = ProfileHeaderCollapseMath.retractTargetForScrolledTab(
+            currentCollapsePx = 300f,
+            currentTailOffsetPx = 20f,
+            dockCollapsePx = 300f,
+            tailCollapsePx = 180f,
+            tabScrollPx = 150f,
+        )
+        assertEquals(300f to 150f, tailOnly)
+    }
 }
