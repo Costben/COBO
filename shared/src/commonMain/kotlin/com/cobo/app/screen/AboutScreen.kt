@@ -10,23 +10,32 @@ import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.isDarkTheme
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
@@ -49,16 +58,20 @@ import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
+import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
-import io.github.suqi8.coui.kmp.preference.AppInfoPreference
+import io.github.suqi8.coui.kmp.preference.AppInfoPreferenceDefaults
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.squircle.SquircleShape
+import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class UpstreamRef(
@@ -178,11 +191,28 @@ fun AboutScreen(nav: NavState) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item(key = "app-header") {
-                    AppInfoPreference(
+                    var versionTaps by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(versionTaps) {
+                        if (versionTaps in 1..4) {
+                            delay(1500)
+                            versionTaps = 0
+                        }
+                    }
+                    AboutAppHeader(
                         appName = "Cobo",
                         appVersion = versionText,
-                        modifier = Modifier.testTag("about_header"),
                         icon = appIcon,
+                        onVersionTap = {
+                            if (App.fullBackupUnlocked) {
+                                App.unlockFullBackup()
+                            } else {
+                                versionTaps += 1
+                                if (versionTaps >= 5) {
+                                    versionTaps = 0
+                                    App.unlockFullBackup()
+                                }
+                            }
+                        },
                         onVersionLongClick = {
                             copyToClipboard("Cobo $versionText", "Cobo")
                             App.toast("已复制版本信息")
@@ -286,6 +316,64 @@ fun AboutScreen(nav: NavState) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AboutAppHeader(
+    appName: String,
+    appVersion: String,
+    icon: Painter?,
+    onVersionTap: () -> Unit,
+    onVersionLongClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = AppInfoPreferenceDefaults.MarginBottom)
+            .testTag("about_header"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (icon != null) {
+            Icon(
+                painter = icon,
+                contentDescription = appName,
+                modifier = Modifier
+                    .padding(top = AppInfoPreferenceDefaults.IconMarginTop)
+                    .size(AppInfoPreferenceDefaults.IconSize)
+                    .clip(
+                        SquircleShape(
+                            cornerRadius = AppInfoPreferenceDefaults.IconCornerRadius,
+                            squircleEnabled = isSquircleEnabled(),
+                        ),
+                    ),
+                tint = Color.Unspecified,
+            )
+        }
+        Text(
+            text = appName,
+            modifier = Modifier.padding(top = AppInfoPreferenceDefaults.NameMarginTop),
+            style = COUITheme.textStyles.headline1.copy(
+                fontSize = AppInfoPreferenceDefaults.AppNameTextSize,
+            ),
+            color = COUITheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Text(
+            text = appVersion,
+            modifier = Modifier
+                .padding(top = AppInfoPreferenceDefaults.VersionMarginTop)
+                .testTag("about_version")
+                .combinedClickable(
+                    onClick = onVersionTap,
+                    onLongClick = onVersionLongClick,
+                ),
+            style = COUITheme.textStyles.footnote1.copy(
+                fontSize = AppInfoPreferenceDefaults.AppVersionTextSize,
+            ),
+            color = COUITheme.colorScheme.onBackgroundVariant,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

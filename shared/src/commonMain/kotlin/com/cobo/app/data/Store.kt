@@ -654,6 +654,94 @@ class Store(
         map.put(uid, entry)
         write("unread-state.json", map)
     }
+
+    internal fun snapshotSession(): JSONObject? = readObject("session.json", secret = true)
+
+    internal fun restoreSession(value: JSONObject?) {
+        if (value == null) file("session.json").delete() else write("session.json", value, secret = true)
+    }
+
+    internal fun snapshotAccounts(): JSONArray = readArray("accounts.json", secret = true)
+
+    internal fun restoreAccounts(value: JSONArray) {
+        write("accounts.json", value, secret = true)
+    }
+
+    internal fun snapshotVisitor(): JSONObject? = readObject("visitor.json", secret = true)
+
+    internal fun restoreVisitor(value: JSONObject?) {
+        if (value == null) file("visitor.json").delete() else write("visitor.json", value, secret = true)
+    }
+
+    internal fun snapshotValidator(): JSONObject? = readObject("validator.json", secret = true)
+
+    internal fun restoreValidator(value: JSONObject?) {
+        if (value == null) file("validator.json").delete() else write("validator.json", value, secret = true)
+    }
+
+    internal fun snapshotPlainObject(name: String): JSONObject? = readObject(name)
+
+    internal fun snapshotPlainArray(name: String): JSONArray? {
+        val f = file(name)
+        if (!f.exists()) return null
+        val text = f.readTextOrNull() ?: return null
+        return runCatching { JSONArray(text) }.getOrNull()
+    }
+
+    internal fun restorePlainJson(name: String, value: Any?) {
+        val f = file(name)
+        if (value == null) f.delete() else write(name, value)
+    }
+
+    internal fun replaceDrafts(items: List<Draft>) {
+        val out = JSONArray()
+        items.take(MaxBackupDraftsLimit).forEach { d ->
+            out.put(JSONObject().put("text", d.text).put("time", d.time))
+        }
+        write("drafts.json", out)
+    }
+
+    internal fun replaceHistory(items: List<HistoryItem>) {
+        writeHistory(items)
+        HistoryImageArchiver.pruneOrphanFiles(historyImagesDir(), items)
+    }
+
+    internal fun replaceFavorites(items: List<Status>) {
+        val out = JSONArray()
+        items.take(MaxBackupFavoritesLimit).forEach { out.put(statusToSnapshot(it)) }
+        write("favorites.json", out)
+    }
+
+    internal fun replaceFollowTags(tags: Map<String, FollowTag>) {
+        val out = JSONObject()
+        tags.forEach { (uid, tag) ->
+            if (uid.isNotBlank()) out.put(uid, tag.key)
+        }
+        write("follows.json", out)
+    }
+
+    internal fun snapshotRecommendSeen(): Map<String, JSONObject> {
+        val dir = baseDir.child("recommend-seen")
+        if (!dir.exists()) return emptyMap()
+        return dir.listFiles()
+            .filter { it.name.endsWith(".json") }
+            .mapNotNull { f ->
+                runCatching { JSONObject(f.readTextOrNull().orEmpty()) }
+                    .getOrNull()
+                    ?.let { f.name to it }
+            }
+            .toMap()
+    }
+
+    internal fun restoreRecommendSeen(files: Map<String, JSONObject>) {
+        val dir = baseDir.child("recommend-seen").apply { mkdirs() }
+        dir.listFiles().forEach { it.delete() }
+        files.forEach { (name, json) ->
+            if (name.endsWith(".json") && name == name.substringAfterLast('/') && name != ".json") {
+                dir.child(name).writeTextAtomic(json.toString())
+            }
+        }
+    }
 }
 
 data class ProfileRenameRecord(

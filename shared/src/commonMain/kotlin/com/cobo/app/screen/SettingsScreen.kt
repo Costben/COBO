@@ -91,7 +91,9 @@ import com.cobo.app.data.OverNineImageDisplayMode
 import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.ImageTopBarButton
 import com.cobo.app.data.AnimationSpeed
+import com.cobo.app.data.FullBackupBundle
 import com.cobo.app.data.LocalBackupBundle
+import com.cobo.app.data.MaxFullBackupImportBytes
 import com.cobo.app.data.MeIconStyle
 import com.cobo.app.data.MessagesTabContent
 import com.cobo.app.data.ReadLater
@@ -99,14 +101,20 @@ import com.cobo.app.data.RecommendSeenRetention
 import com.cobo.app.data.SearchPanelAnimation
 import com.cobo.app.data.Updater
 import com.cobo.app.data.VideoTopBarButton
+import com.cobo.app.data.applyFullBackup
 import com.cobo.app.data.applyLocalBackup
+import com.cobo.app.data.createFullBackup
 import com.cobo.app.data.createLocalBackup
+import com.cobo.app.data.decodeFullBackupJson
 import com.cobo.app.data.decodeLocalBackupJson
 import com.cobo.app.data.defaultBackupFileName
+import com.cobo.app.data.defaultFullBackupFileName
+import com.cobo.app.data.encodeFullBackupJson
 import com.cobo.app.data.encodeLocalBackupJson
 import com.cobo.app.data.feedTabOptions
 import com.cobo.app.data.formatBackupSummary
 import com.cobo.app.data.formatContentFilterSummary
+import com.cobo.app.data.formatFullBackupSummary
 import com.cobo.app.data.summary
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -220,7 +228,7 @@ enum class SettingsSubPage(val title: String, val group: SettingsGroup) {
 @Stable
 private class SettingsUiState(context: PlatformContext) {
     val version: String = Updater.currentVersion(context)
-    val guest: Boolean = App.repo.guest
+    var guest by mutableStateOf(App.repo.guest)
 
     var darkMode by mutableIntStateOf(App.settings.darkMode)
     var accentColor by mutableIntStateOf(App.settings.accentColor)
@@ -286,10 +294,14 @@ private class SettingsUiState(context: PlatformContext) {
     var syncingLocalFavorites by mutableStateOf(false)
     var backupBusy by mutableStateOf(false)
     var pendingImportBackup by mutableStateOf<LocalBackupBundle?>(null)
+    var pendingImportFullBackup by mutableStateOf<FullBackupBundle?>(null)
     var exportBackupRequestId by mutableIntStateOf(0)
     var importBackupRequestId by mutableIntStateOf(0)
+    var exportFullBackupRequestId by mutableIntStateOf(0)
+    var importFullBackupRequestId by mutableIntStateOf(0)
 
     fun syncFromSettings() {
+        guest = App.repo.guest
         darkMode = App.settings.darkMode
         accentColor = App.settings.accentColor
         meIconStyle = App.settings.meIconStyle
@@ -692,6 +704,31 @@ private fun SettingsScaffold(
             }
         }
     }
+    val fullExportLauncher = rememberJsonExportLauncher { result ->
+        state.backupBusy = false
+        result
+            ?.onSuccess { detail -> App.toast("已导出全量备份（$detail）") }
+            ?.onFailure { err -> App.toast(err.message ?: "导出全量备份失败") }
+    }
+    val fullImportLauncher = rememberJsonImportLauncher(maxBytes = MaxFullBackupImportBytes) { result ->
+        if (result == null) {
+            state.backupBusy = false
+            return@rememberJsonImportLauncher
+        }
+        scope.launch {
+            try {
+                val raw = result.getOrThrow()
+                val bundle = withContext(ioDispatcher) { decodeFullBackupJson(raw) }
+                state.pendingImportFullBackup = bundle
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                App.toast(err.message ?: "解析全量备份文件失败")
+            } finally {
+                state.backupBusy = false
+            }
+        }
+    }
     LaunchedEffect(state.exportBackupRequestId) {
         if (state.exportBackupRequestId == 0) return@LaunchedEffect
         state.backupBusy = true
@@ -724,6 +761,40 @@ private fun SettingsScaffold(
         } catch (err: Throwable) {
             state.backupBusy = false
             App.toast(err.message ?: "打开备份文件失败")
+        }
+    }
+    LaunchedEffect(state.exportFullBackupRequestId) {
+        if (state.exportFullBackupRequestId == 0) return@LaunchedEffect
+        state.backupBusy = true
+        try {
+            val (fileName, encoded, detail) = withContext(ioDispatcher) {
+                val bundle = createFullBackup(App.settings, App.store, state.version)
+                Triple(
+                    defaultFullBackupFileName(currentTimeMillis()),
+                    encodeFullBackupJson(bundle),
+                    formatFullBackupSummary(bundle),
+                )
+            }
+            fullExportLauncher(fileName, encoded, detail)
+        } catch (c: CancellationException) {
+            state.backupBusy = false
+            throw c
+        } catch (err: Throwable) {
+            state.backupBusy = false
+            App.toast(err.message ?: "导出全量备份失败")
+        }
+    }
+    LaunchedEffect(state.importFullBackupRequestId) {
+        if (state.importFullBackupRequestId == 0) return@LaunchedEffect
+        state.backupBusy = true
+        try {
+            fullImportLauncher()
+        } catch (c: CancellationException) {
+            state.backupBusy = false
+            throw c
+        } catch (err: Throwable) {
+            state.backupBusy = false
+            App.toast(err.message ?: "打开全量备份文件失败")
         }
     }
 
@@ -2691,7 +2762,7 @@ private fun otherSettingsEntries(
     context: PlatformContext,
 ): List<SettingsEntry> {
     val aboutSummary = "v${state.version} · 上游库与开源致谢"
-    return listOf(
+    val entries = listOf(
         SettingsEntry(
             id = "clear_cache",
             title = "清理缓存",
@@ -2786,7 +2857,40 @@ private fun otherSettingsEntries(
             )
         },
     )
+    return if (App.fullBackupUnlocked) entries + hiddenFullBackupEntries(state) else entries
 }
+
+@Composable
+private fun hiddenFullBackupEntries(state: SettingsUiState): List<SettingsEntry> = listOf(
+    SettingsEntry(
+        id = "full_backup_export",
+        title = "导出本地备份",
+        summary = "导出登录凭据与全部本地数据，文件含账号 Cookie，请妥善保管",
+        keywords = "全量 全部 登录 凭据 cookie 备份 导出 full backup export",
+    ) { pos ->
+        SettingsArrowRow(
+            title = "导出本地备份",
+            modifier = Modifier.testTag("settings_full_backup_export"),
+            summary = "导出登录凭据与全部本地数据，文件含账号 Cookie，请妥善保管",
+            cardListPosition = pos,
+            onClick = { if (!state.backupBusy) state.exportFullBackupRequestId++ },
+        )
+    },
+    SettingsEntry(
+        id = "full_backup_import",
+        title = "导入本地备份",
+        summary = "从全量备份恢复登录凭据与全部本地数据，会覆盖当前内容",
+        keywords = "全量 全部 登录 凭据 cookie 恢复 导入 full backup restore import",
+    ) { pos ->
+        SettingsArrowRow(
+            title = "导入本地备份",
+            modifier = Modifier.testTag("settings_full_backup_import"),
+            summary = "从全量备份恢复登录凭据与全部本地数据，会覆盖当前内容",
+            cardListPosition = pos,
+            onClick = { if (!state.backupBusy) state.importFullBackupRequestId++ },
+        )
+    },
+)
 
 @Composable
 private fun logoutSettingsEntries(
@@ -2852,6 +2956,21 @@ private fun SettingsDialogs(
                 state.syncFromSettings()
                 state.pendingImportBackup = null
                 App.toast("已恢复本地备份")
+            },
+        )
+    }
+
+    state.pendingImportFullBackup?.let { bundle ->
+        ConfirmDialog(
+            title = "导入全量备份",
+            message = "检测到 ${formatFullBackupSummary(bundle)}。导入会覆盖当前登录凭据、账号列表、偏好设置与全部本地数据，并用备份中的账号重新登录。是否继续？",
+            confirmText = "确认导入",
+            onDismiss = { state.pendingImportFullBackup = null },
+            onConfirm = {
+                applyFullBackup(bundle, App.settings, App.store, App.repo, App.recommendSeen)
+                state.syncFromSettings()
+                state.pendingImportFullBackup = null
+                App.toast("已恢复全量备份")
             },
         )
     }

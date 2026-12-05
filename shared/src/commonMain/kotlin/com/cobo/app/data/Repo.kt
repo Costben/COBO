@@ -804,6 +804,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         App.notifySessionChanged()
     }
 
+    fun reloadSessionFromStore() {
+        resetAccountCaches(clearGroupTabs = true, clearSnapshotsAndScrolls = true)
+        session = store.session()
+        visitorCookie = store.visitorCookie()
+        App.notifySessionChanged()
+    }
+
     /**
      * 换账号 / 退出登录时把跟「这个人」绑定的短期接口缓存整批清掉。
      *

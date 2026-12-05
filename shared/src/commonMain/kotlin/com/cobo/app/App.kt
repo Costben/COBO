@@ -290,6 +290,18 @@ object App {
         toastEvents.tryEmit(text)
     }
 
+    var fullBackupUnlocked by mutableStateOf(false)
+        private set
+
+    fun unlockFullBackup() {
+        if (fullBackupUnlocked) {
+            toast("隐藏备份入口已开启")
+            return
+        }
+        fullBackupUnlocked = true
+        toast("已解锁隐藏备份入口")
+    }
+
     var pendingLikeConfirm by mutableStateOf<CompletableDeferred<Boolean>?>(null)
         private set
 

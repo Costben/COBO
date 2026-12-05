@@ -231,6 +231,11 @@ class RecommendSeenStore(
         version++
     }
 
+    internal fun invalidateCache() {
+        cache.clear()
+        version++
+    }
+
     private fun markSeenInternal(owner: String, statusIds: Collection<String>, retentionMillis: Long): Int {
         if (statusIds.isEmpty() || retentionMillis <= 0L) return 0
         val now = clock()
