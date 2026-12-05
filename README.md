@@ -12,6 +12,7 @@
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?logo=kotlin&logoColor=white)
 ![Compose](https://img.shields.io/badge/Compose%20MP-1.12-4285F4?logo=jetpackcompose&logoColor=white)
 ![COUI](https://img.shields.io/badge/UI-COUI%2017-111111)
+[![Telegram](https://img.shields.io/badge/Telegram-Group-26A5E4?logo=telegram&logoColor=white)](https://t.me/coui_unofficial)
 
 </div>
 
@@ -127,6 +128,10 @@ xcodebuild \
 | [`03-功能清单.md`](docs/03-功能清单.md) | 已实现功能与对应接口、已知边界 |
 | [`04-前端架构.md`](docs/04-前端架构.md) | COUI 主题、导航、页面清单与实测记录 |
 | [`05-端到端测试.md`](docs/05-端到端测试.md) | E2E 套件、覆盖范围与运行方式 |
+
+## 交流与反馈
+
+使用问题、功能建议与版本讨论都可以到 Telegram 讨论群：**https://t.me/coui_unofficial**
 
 ## 说明
 
