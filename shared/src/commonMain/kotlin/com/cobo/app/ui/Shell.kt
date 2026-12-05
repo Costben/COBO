@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -3111,7 +3112,6 @@ private fun RowScope.ProfileFloatingNavItem(
     modifier: Modifier = Modifier,
 ) {
     val colorScheme = COUITheme.colorScheme
-    val tint = if (selected) colorScheme.onSurface else colorScheme.labelPrimaryVariant
     var menuExpanded by remember { mutableStateOf(false) }
     LaunchedEffect(overflowMenu == null) {
         if (overflowMenu == null) menuExpanded = false
@@ -3124,76 +3124,69 @@ private fun RowScope.ProfileFloatingNavItem(
     val popupPositionProvider = remember(extraRightShiftPx) {
         profilePopupPositionProvider(extraRightShiftPx)
     }
+    val ringStrokePx = with(density) { 1.5.dp.toPx() }
+    val selectedTint = colorScheme.onSurface
+    val unselectedTint = colorScheme.labelPrimaryVariant
 
-    Box(
-        modifier = modifier
-            .height(BottomFloatingNavigationBarDefaults.ItemHeight)
-            .widthIn(max = BottomFloatingNavigationBarDefaults.ItemMaxWidth)
-            .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Tab,
-                onLongClick = if (overflowMenu == null) null else {
-                    { menuExpanded = true }
-                },
-                onClick = onClick,
-            )
-            .semantics { this.selected = selected },
-    ) {
-        Column(
-            modifier = Modifier.align(Alignment.TopCenter),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.height(BottomFloatingNavigationBarDefaults.IconTopMargin))
-            if (!avatarUrl.isNullOrBlank()) {
-                val ringModifier = if (selected) {
-                    Modifier.border(1.5.dp, colorScheme.onSurface, CircleShape)
-                } else {
-                    Modifier
+    BottomFloatingNavigationBarItem(
+        selected = selected,
+        onClick = onClick,
+        label = "我",
+        modifier = modifier,
+        onLongClick = if (overflowMenu == null) null else {
+            { menuExpanded = true }
+        },
+        popupContent = if (overflowMenu == null) null else {
+            {
+                OverlayListPopup(
+                    show = menuExpanded,
+                    popupPositionProvider = popupPositionProvider,
+                    alignment = PopupPositionProvider.Align.BottomEnd,
+                    maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                    minWidth = NavigationPopupMenuDefaults.MinWidth,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    ListPopupColumn {
+                        overflowMenu()
+                    }
                 }
-                Avatar(
-                    url = avatarUrl,
-                    size = BottomFloatingNavigationBarDefaults.IconSize,
-                    modifier = ringModifier,
-                )
-            } else {
-                Image(
-                    modifier = Modifier.size(BottomFloatingNavigationBarDefaults.IconSize),
-                    imageVector = if (selected) CoboIcons.ProfileFilled else CoboIcons.ProfileOutline,
-                    contentDescription = "我",
-                    colorFilter = ColorFilter.tint(tint),
-                )
             }
-            Spacer(Modifier.height(BottomFloatingNavigationBarDefaults.IconTitleGapVertical))
-            Text(
-                text = "我",
-                color = tint,
-                fontSize = with(density) { BottomFloatingNavigationBarDefaults.LabelFontSize.value.dp.toSp() },
-                lineHeight = with(density) { 13.6.dp.toSp() },
-                style = COUITheme.textStyles.main.copy(
-                    lineHeightStyle = LineHeightStyle(
-                        alignment = LineHeightStyle.Alignment.Proportional,
-                        trim = LineHeightStyle.Trim.None,
-                    ),
-                ),
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
+        },
+    ) { _, selectedAlpha, unselectedAlpha ->
+        if (!avatarUrl.isNullOrBlank()) {
+            Avatar(
+                url = avatarUrl,
+                size = BottomFloatingNavigationBarDefaults.IconSize,
+                modifier = Modifier.drawWithContent {
+                    drawContent()
+                    if (selectedAlpha > 0f) {
+                        val halfStroke = ringStrokePx / 2f
+                        drawCircle(
+                            color = selectedTint.copy(alpha = selectedTint.alpha * selectedAlpha),
+                            radius = size.minDimension / 2f - halfStroke,
+                            style = Stroke(width = ringStrokePx),
+                        )
+                    }
+                },
             )
-        }
-        if (overflowMenu != null) {
-            OverlayListPopup(
-                show = menuExpanded,
-                popupPositionProvider = popupPositionProvider,
-                alignment = PopupPositionProvider.Align.BottomEnd,
-                maxHeight = NavigationPopupMenuDefaults.MaxHeight,
-                minWidth = NavigationPopupMenuDefaults.MinWidth,
-                onDismissRequest = { menuExpanded = false },
-            ) {
-                ListPopupColumn {
-                    overflowMenu()
-                }
+        } else {
+            Box(Modifier.size(BottomFloatingNavigationBarDefaults.IconSize)) {
+                Image(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { alpha = unselectedAlpha },
+                    imageVector = CoboIcons.ProfileOutline,
+                    contentDescription = "我",
+                    colorFilter = ColorFilter.tint(unselectedTint),
+                )
+                Image(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer { alpha = selectedAlpha },
+                    imageVector = CoboIcons.ProfileFilled,
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(selectedTint),
+                )
             }
         }
     }
