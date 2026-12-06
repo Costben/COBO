@@ -221,7 +221,7 @@ import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.isBlurEnabled
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
-import io.github.suqi8.coui.kmp.icon.basic.ExpandableIndicator
+import io.github.suqi8.coui.kmp.icon.basic.ArrowUpDown
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.GridView
@@ -2452,12 +2452,12 @@ private fun FeedTabs(
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (menu) {
-                        Spacer(Modifier.width(2.dp))
+                        Spacer(Modifier.width(3.dp))
                         Icon(
-                            COUIIcons.Basic.ExpandableIndicator,
+                            COUIIcons.Basic.ArrowUpDown,
                             contentDescription = null,
                             tint = labelColor,
-                            modifier = Modifier.size(10.dp),
+                            modifier = Modifier.size(width = 12.dp, height = 20.5.dp),
                         )
                     }
                 }
