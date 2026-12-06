@@ -273,9 +273,12 @@ internal fun ExitSnapshotHost(
 ) {
     val exitLayer = rememberGraphicsLayer()
     val recordedRef = remember { BooleanArray(1) }
+    val recordedSizeRef = remember { IntArray(2) }
     val active = exiting && !hasNativeView
     if (!active) {
         recordedRef[0] = false
+        recordedSizeRef[0] = 0
+        recordedSizeRef[1] = 0
         exitLayer.setOffscreenCaching(false)
     }
     Box(
@@ -284,10 +287,14 @@ internal fun ExitSnapshotHost(
             .then(
                 if (active) {
                     Modifier.drawWithContent {
+                        val w = size.width.toInt()
+                        val h = size.height.toInt()
                         exitLayer.setOffscreenCaching(true)
-                        if (!recordedRef[0]) {
+                        if (!recordedRef[0] || recordedSizeRef[0] != w || recordedSizeRef[1] != h) {
                             exitLayer.record { this@drawWithContent.drawContent() }
                             recordedRef[0] = true
+                            recordedSizeRef[0] = w
+                            recordedSizeRef[1] = h
                         }
                         drawLayer(exitLayer)
                     }

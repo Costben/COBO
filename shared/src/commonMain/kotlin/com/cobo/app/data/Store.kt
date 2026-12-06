@@ -6,6 +6,7 @@ import com.cobo.app.platform.appFilesDir
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.formatEpochMillis
 import com.cobo.app.platform.randomUuid
+import kotlin.concurrent.Volatile
 import kotlin.random.Random
 import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
@@ -318,14 +319,20 @@ class Store(
         return merged.size
     }
 
+    @Volatile
+    private var historyCache: List<HistoryItem>? = null
+
     fun history(): List<HistoryItem> {
+        historyCache?.let { return it }
         val arr = readArray("history.json")
         val out = ArrayList<HistoryItem>(arr.length().coerceAtMost(MaxHistoryItems))
         for (i in 0 until arr.length()) {
             decodeHistoryItemJson(arr.optJSONObject(i))?.let(out::add)
             if (out.size >= MaxHistoryItems) break
         }
-        return out
+        val immutable = out.toList()
+        historyCache = immutable
+        return immutable
     }
 
     fun findHistory(id: String, mid: String = ""): HistoryItem? {
@@ -414,6 +421,7 @@ class Store(
     }
 
     fun clearHistory() {
+        historyCache = emptyList()
         write("history.json", JSONArray())
         HistoryImageArchiver.clearAllFiles(historyImagesDir())
     }
@@ -426,8 +434,10 @@ class Store(
     }
 
     private fun writeHistory(items: List<HistoryItem>) {
+        val trimmed = items.take(MaxHistoryItems)
+        historyCache = trimmed
         val out = JSONArray()
-        items.take(MaxHistoryItems).forEach { item ->
+        trimmed.forEach { item ->
             out.put(encodeHistoryItemJson(item, includeLocalImages = true))
         }
         write("history.json", out)

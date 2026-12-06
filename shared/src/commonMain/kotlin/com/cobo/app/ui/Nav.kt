@@ -655,6 +655,9 @@ class NavState private constructor(
             }
             // The opening page covers the list by now, so moving the row out from under the bar
             // cannot be seen, and the row is already clear when the page shrinks back into it.
+            // Yield one frame so aligning the hidden list does not collide with unfreezing and
+            // inserting newly arrived comments on the exact landing frame.
+            withFrameNanos { }
             alignCardBelowBar(entry.origin)
             // Re-record the snapshot while the opening page still covers the list: the texture is
             // then ready before the user goes back, instead of stalling the pop for tens of

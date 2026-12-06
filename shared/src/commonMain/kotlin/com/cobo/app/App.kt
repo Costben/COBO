@@ -362,6 +362,7 @@ object App {
         WeiboEmojiBitmaps.attach(this.context)
         PlatformHttp.installCoilImageLoader { host -> imageHeadersForHost(host) }
         CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+            runCatching { store.history() }
             runCatching { repo.emotions() }
         }
     }

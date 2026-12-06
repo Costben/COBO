@@ -37,8 +37,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
@@ -137,7 +139,6 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
-import io.github.suqi8.coui.kmp.squircle.addSquircleRect
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.COUIPopupUtils.Companion.COUIPopupHost
 import io.github.suqi8.coui.kmp.utils.PredictiveBackDragTracker
@@ -1105,6 +1106,12 @@ private fun RouteLayer(
     // 消除转场期间底层 Feed + 顶栏模糊 + 底部熔球玻璃与前景详情页同时逐帧重绘造成的掉帧。
     // 看图页（growsFromImage）由页面自身驱动黑幕淡出与缩回动画，绝不可冻结成静态黑屏快照。
     val feedAutoPlay = LocalFeedVideoAutoPlay.current
+    val freezeSelf = !entry.growsFromImage && ((entry.expand && entry.animating) || entry.exiting || entry.previewing)
+    val freezeBelow = belowTop && !inPane && top != null && top.belowFrozen
+    val freezeSnapshot = freezeSelf || freezeBelow
+    val hasActiveNativeSurface = entry.hasNativeInteropView ||
+        entry.growsFromImage ||
+        (entry.route is Route.Main && feedAutoPlay?.activeKey != null)
     // 仅在当前路由为已稳定停靠的栈顶页（无进退场动画、无侧滑预览）时才允许信息流视频自动播放。
     val noFullscreenAbove = !inPane || firstFullscreenIndex >= nav.stack.size
     val feedVideoRouteActive = (isTop || (inPane && !isRightPaneEntry && noFullscreenAbove)) &&
@@ -1123,10 +1130,20 @@ private fun RouteLayer(
         Box(layer) {
             if (entry.expand) {
                 ExpandLayer(entry, screenCorner, progress, { entry.fade.value }, { entry.offset.value }) {
-                    RouteContent(entry.route, routeNav)
+                    ExitSnapshotHost(
+                        exiting = freezeSnapshot,
+                        hasNativeView = hasActiveNativeSurface,
+                    ) {
+                        RouteContent(entry.route, routeNav)
+                    }
                 }
             } else {
-                RouteContent(entry.route, routeNav)
+                ExitSnapshotHost(
+                    exiting = freezeSnapshot,
+                    hasNativeView = hasActiveNativeSurface,
+                ) {
+                    RouteContent(entry.route, routeNav)
+                }
             }
         }
     }
@@ -1248,6 +1265,7 @@ private fun ExpandLayer(
         // 不能塞进上面那个被整体缩放成卡片尺寸的图层——快照要按 screenWidth/cardWidth 预放大
         // 才能抵消图层缩放，而放大后的高度一旦超过图层高度就会被录制裁掉，
         // 于是比屏幕高的卡片返回时只剩上半截、图片整块丢失。
+        val snapshotClipPath = remember { Path() }
         Box(
             Modifier
                 .fillMaxSize()
@@ -1263,6 +1281,7 @@ private fun ExpandLayer(
                         dragOffset = offset(),
                         cornerRadius = origin.cornerRadius,
                         screenCorner = screenCorner,
+                        clipPathBuffer = snapshotClipPath,
                     )
                 },
         )
@@ -1277,6 +1296,7 @@ private fun DrawScope.drawCardSnapshot(
     dragOffset: Offset,
     cornerRadius: Dp,
     screenCorner: Dp,
+    clipPathBuffer: Path,
 ) {
     if (alpha <= 0.001f) {
         if (layer.alpha != 1f) layer.alpha = 1f
@@ -1298,8 +1318,18 @@ private fun DrawScope.drawCardSnapshot(
     val scale = minOf(width / layerSize.width, height / layerSize.height)
     val drawnWidth = layerSize.width * scale
     val drawnHeight = layerSize.height * scale
+    clipPathBuffer.rewind()
+    clipPathBuffer.addRoundRect(
+        RoundRect(
+            left = 0f,
+            top = 0f,
+            right = width,
+            bottom = height,
+            cornerRadius = CornerRadius(radius, radius),
+        ),
+    )
     withTransform({ translate(left, top) }) {
-        clipPath(Path().apply { addSquircleRect(width, height, radius) }) {
+        clipPath(clipPathBuffer) {
             withTransform({
                 translate((width - drawnWidth) / 2f, (height - drawnHeight) / 2f)
             }) {
@@ -1386,13 +1416,16 @@ internal data class ExpandShape(
         // 否则返回动画的落位矩形会被裁成半截。
         val width = if (widthPx.isNaN()) size.width else widthPx.coerceAtLeast(0f)
         val height = heightPx.coerceAtLeast(0f)
-        val path = Path()
-        path.addSquircleRect(
-            width = width,
-            height = height,
-            cornerRadius = radiusPx.coerceAtLeast(0f),
+        val r = radiusPx.coerceAtLeast(0f)
+        return Outline.Rounded(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = width,
+                bottom = height,
+                cornerRadius = CornerRadius(r, r),
+            ),
         )
-        return Outline.Generic(path)
     }
 }
 
