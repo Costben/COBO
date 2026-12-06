@@ -2112,13 +2112,35 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     suspend fun searchSuperTopics(query: String): List<TopicItem> {
         if (!hasSession()) throw ApiException("超话需要登录后查看", "-100")
         return try {
-            searchIndex("100103type=1&q=$query", 1, true, ::parseSuperTopicSearch)
+            val fromComprehensive = searchIndex("100103type=1&q=$query", 1, true, ::parseSuperTopicSearch)
                 .map { topic ->
                     if (topic.title == "超话") {
                         val id = topic.containerId ?: throw ApiException("超话身份缺失")
                         topic.copy(title = superTopic(id).info.title)
                     } else topic
                 }
+            val fromTab = if (fromComprehensive.isEmpty()) {
+                searchSuperTopicCards(query, 1, force = true).filter { it.containerId != null }
+            } else {
+                runCatching {
+                    searchSuperTopicCards(query, 1, force = true).filter { it.containerId != null }
+                }.getOrDefault(emptyList())
+            }
+            val merged = LinkedHashMap<String, TopicItem>()
+            for (item in fromComprehensive) {
+                val id = item.containerId ?: continue
+                merged[id] = item
+            }
+            for (item in fromTab) {
+                val id = item.containerId ?: continue
+                val existing = merged[id]
+                if (existing == null) {
+                    merged[id] = item
+                } else if (existing.pic.isBlank() && item.pic.isNotBlank()) {
+                    merged[id] = existing.copy(pic = item.pic)
+                }
+            }
+            merged.values.toList()
         } catch (e: ApiHttpException) {
             if (e.code == 432) throw ApiException("超话需要登录后查看", "432")
             throw ApiException("超话搜索失败（HTTP ${e.code}）")
@@ -2225,7 +2247,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (!isAuthRejection(e)) throw e
                 null
             }
-            if (root != null) return parse(JSONObject().put("data", root))
+            if (root != null) return parse(JSONObject().put("ok", 1).put("data", root))
         }
         val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie(), force)
         val items = parse(root)

@@ -514,6 +514,9 @@ private fun collectSuperTopicSearchCards(cards: JSONArray?, topics: MutableMap<S
             .ifBlank { stripHtml(card.opt("title") as? String).trim('#', ' ', '\u00a0') }
             .ifBlank { stripHtml(card.opt("item_title") as? String).trim('#', ' ', '\u00a0') }
         if (containerId != null && title.isNotBlank()) {
+            val pic = normalizeWeiboMediaUrl(card.opt("pic") as? String ?: "")
+                .takeUnless { isGenericCardIcon(it) }
+                .orEmpty()
             topics.putIfAbsent(
                 containerId,
                 TopicItem(
@@ -523,6 +526,7 @@ private fun collectSuperTopicSearchCards(cards: JSONArray?, topics: MutableMap<S
                     desc2 = card.opt("desc2") as? String ?: "",
                     scheme = scheme,
                     containerId = containerId,
+                    pic = pic,
                 ),
             )
         }
