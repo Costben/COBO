@@ -56,6 +56,7 @@ import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
 import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
 import io.github.suqi8.coui.kmp.basic.SearchFilterResultsContainer
 import io.github.suqi8.coui.kmp.basic.SearchResultGroupCard
 import io.github.suqi8.coui.kmp.basic.SearchResultGroupCardDefaults
@@ -63,6 +64,10 @@ import io.github.suqi8.coui.kmp.basic.SearchTextMatcher
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
+import io.github.suqi8.coui.kmp.blur.LayerBackdrop
+import io.github.suqi8.coui.kmp.blur.LocalBackdrop
+import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.OverlayDropdownPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
@@ -455,6 +460,11 @@ internal fun SettingsSearchTopBar(
     modifier: Modifier = Modifier,
     overscroll: TopBarOverscrollTracker? = null,
     onSearchCancel: (() -> Unit)? = null,
+    placeholder: String = "搜索设置、拼音或首字母",
+    searchButtonContentDescription: String = "搜索设置",
+    showSearchButton: Boolean = true,
+    searchBarTestTag: String = "settings_search_bar",
+    extraActions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val pageColor = pageContainerColor()
     PinnedBarDensity {
@@ -462,17 +472,30 @@ internal fun SettingsSearchTopBar(
         val barRowHeight = TopAppBarDefaults.SmallTopAppBarCenterHeight
         val pageBarHeight = statusBarTop + barRowHeight
         val scrollFraction = rememberListScrollFraction(listState, overscroll)
-        com.cobo.app.ui.SearchBarBackdropHost(
-            modifier = modifier.fillMaxWidth(),
-            containerColor = pageColor,
-            scrollFraction = scrollFraction,
-        ) { searchBarBackdrop ->
-            AppBarSurface(
-                modifier = Modifier.fillMaxWidth(),
-                containerColor = pageColor,
-                scrollFraction = scrollFraction,
-            ) {
-                Box(Modifier.fillMaxWidth().height(pageBarHeight))
+        val blur = com.cobo.app.ui.blurEffectsEnabled()
+        val upstream = LocalBackdrop.current
+        val upstreamLayer = upstream as? LayerBackdrop
+        val barLayer = if (blur && upstream != null) {
+            if (upstreamLayer != null) rememberLayerBackdrop(upstream = upstreamLayer) else rememberLayerBackdrop()
+        } else {
+            null
+        }
+        val searchBarBackdrop = if (blur && upstream != null && barLayer != null) {
+            rememberLayeredBackdrop(parent = upstream, overlay = barLayer)
+        } else if (blur) {
+            upstream
+        } else {
+            null
+        }
+        Box(modifier.fillMaxWidth()) {
+            ProvideAppBarMaterialRecorder(barLayer) {
+                AppBarSurface(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = scrollFraction,
+                ) {
+                    Box(Modifier.fillMaxWidth().height(pageBarHeight))
+                }
             }
             Box(
                 modifier = Modifier
@@ -491,17 +514,19 @@ internal fun SettingsSearchTopBar(
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("settings_search_bar"),
-                    placeholder = "搜索设置、拼音或首字母",
+                        .testTag(searchBarTestTag),
+                    placeholder = placeholder,
                     cancelText = "取消",
                     onSearch = { /* 输入即实时过滤，无需额外提交动作 */ },
                     onCancel = onSearchCancel ?: {
                         onQueryChange("")
                         onExpandedChange(false)
                     },
-                    searchButtonContentDescription = "搜索设置",
+                    showSearchButton = showSearchButton,
+                    searchButtonContentDescription = searchButtonContentDescription,
                     backdrop = searchBarBackdrop,
                     gradientColor = Color.Transparent,
+                    extraActions = extraActions,
                     titleContent = {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

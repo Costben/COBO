@@ -52,15 +52,16 @@ import com.cobo.app.ui.Route
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.WeiboRichText
+import com.cobo.app.ui.components.coboCardSwipeRevealStyle
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
-import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.Icon
-import io.github.suqi8.coui.kmp.basic.NotificationSwipeBox
+import io.github.suqi8.coui.kmp.basic.SwipeRevealAction
+import io.github.suqi8.coui.kmp.basic.SwipeRevealBox
 import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
-import io.github.suqi8.coui.kmp.basic.rememberNotificationSwipeState
+import io.github.suqi8.coui.kmp.basic.rememberSwipeRevealState
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.core.ExperimentalCOUIApi
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -102,8 +103,9 @@ internal fun ReadLaterTabContent(
     var openId by remember { mutableStateOf<String?>(null) }
     val shown = filterReadLaterEntries(allEntries, filter, query)
 
-    // 收藏页外层正处于 layerBackdrop 录制期间；此处必须隔离 LocalBackdrop 并关闭 NotificationSwipeBox 模糊，
+    // 收藏页外层正处于 layerBackdrop 录制期间；此处仍隔离 LocalBackdrop，
     // 防止 SwipeRevealBox / MetaBallSurfaceWithRim 对录制中的 GraphicsLayer 发生递归自采样闪退。
+    val swipeStyle = coboCardSwipeRevealStyle()
     CompositionLocalProvider(LocalBackdrop provides null) {
         LazyColumn(
             state = listState,
@@ -150,7 +152,7 @@ internal fun ReadLaterTabContent(
                 }
                 else -> {
                     itemsIndexed(shown, key = { _, e -> e.status.id }) { index, entry ->
-                        val swipe = rememberNotificationSwipeState()
+                        val swipe = rememberSwipeRevealState()
                         val scope = rememberCoroutineScope()
                         LaunchedEffect(swipe.isRevealed) {
                             if (swipe.isRevealed) openId = entry.status.id
@@ -158,14 +160,16 @@ internal fun ReadLaterTabContent(
                         LaunchedEffect(openId) {
                             if (openId != entry.status.id && swipe.isRevealed) swipe.close()
                         }
-                        NotificationSwipeBox(
-                            onSettings = null,
-                            onDismiss = {
-                                ReadLater.remove(entry.status.id)
-                                App.toast("已移出稍后再看")
-                            },
-                            settingsIcon = null,
-                            dismissIcon = null,
+                        SwipeRevealBox(
+                            actions = listOf(
+                                SwipeRevealAction(
+                                    description = "移出稍后再看",
+                                    onClick = {
+                                        ReadLater.remove(entry.status.id)
+                                        App.toast("已移出稍后再看")
+                                    },
+                                ),
+                            ),
                             modifier = Modifier
                                 .animateItem(
                                     fadeInSpec = null,
@@ -174,11 +178,8 @@ internal fun ReadLaterTabContent(
                                 )
                                 .testTag("read_later_row_$index"),
                             state = swipe,
-                            minHeight = 0.dp,
-                            containerColor = CardDefaults.defaultColors().color,
+                            style = swipeStyle,
                             dismissOnFullSwipe = true,
-                            dismissDescription = "移出稍后再看",
-                            enableBlur = false,
                         ) {
                             ReadLaterRowBody(
                                 entry = entry,

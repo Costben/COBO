@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -99,6 +100,7 @@ import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.SearchHistoryDeleteIcon
 import io.github.suqi8.coui.kmp.basic.SearchHistoryExpandIcon
 import io.github.suqi8.coui.kmp.basic.SearchHistoryViewDefaults
+import io.github.suqi8.coui.kmp.basic.SearchTextMatcher
 import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
@@ -221,6 +223,17 @@ fun Modifier.dismissHistoryEditingOnTap(state: SearchDiscoverState): Modifier =
         )
     }
 
+internal fun filterSearchHistoryItems(
+    history: List<String>,
+    terms: List<String>,
+): List<String> {
+    if (terms.isEmpty()) return history
+    return history.mapNotNull { keyword ->
+        val score = SearchTextMatcher.scoreItem(title = keyword, terms = terms)
+        if (score > 0) keyword to score else null
+    }.sortedByDescending { it.second }.map { it.first }
+}
+
 fun LazyListScope.searchDiscoverItems(
     state: SearchDiscoverState,
     suggesting: Boolean,
@@ -229,8 +242,35 @@ fun LazyListScope.searchDiscoverItems(
     onRetryHot: () -> Unit,
     onSelectUser: (User) -> Unit = { onSelectKeyword(it.name) },
     filterRules: ContentFilterRules = ContentFilters.rules,
+    query: String = "",
 ) {
     if (suggesting) {
+        val terms = SearchTextMatcher.parseTerms(query)
+        val matchedHistory = filterSearchHistoryItems(history, terms)
+        if (matchedHistory.isNotEmpty()) {
+            item(key = "search_history_filtered_panel") {
+                CoboSearchHistoryPanel(
+                    items = matchedHistory,
+                    editingItem = state.editingHistoryItem,
+                    onItemClick = { keyword -> onSelectKeyword(keyword) },
+                    onStartEditing = { keyword -> state.editingHistoryItem = keyword },
+                    onCancelEditing = { state.clearEditing() },
+                    onRemoveItem = { keyword ->
+                        if (state.editingHistoryItem == keyword) state.clearEditing()
+                        App.settings.removeSearchHistory(keyword)
+                    },
+                    onDeleteAllClick = {
+                        state.clearEditing()
+                        App.settings.clearSearchHistory()
+                    },
+                    title = "搜索历史",
+                    deleteIconDescription = "清空搜索历史",
+                    expandable = false,
+                    maxRowFolded = SearchHistoryViewDefaults.MaxRowUnfolded,
+                    highlightTerms = terms,
+                )
+            }
+        }
         itemsIndexed(
             state.suggestions,
             key = { index, entry ->
@@ -487,6 +527,7 @@ fun CoboSearchHistoryPanel(
     expandable: Boolean = true,
     maxRowFolded: Int = SearchHistoryViewDefaults.MaxRowFolded,
     maxRowUnfolded: Int = SearchHistoryViewDefaults.MaxRowUnfolded,
+    highlightTerms: List<String> = emptyList(),
 ) {
     val scope = rememberCoroutineScope()
     val viewAlpha = remember { Animatable(1f) }
@@ -569,6 +610,7 @@ fun CoboSearchHistoryPanel(
                         item = item,
                         isEditing = editingItem == item,
                         anyEditing = anyEditing,
+                        highlightTerms = highlightTerms,
                         onClick = { onItemClick(item) },
                         onStartEditing = { onStartEditing(item) },
                         onCancelEditing = onCancelEditing,
@@ -608,6 +650,7 @@ private fun SearchHistoryChip(
     item: String,
     isEditing: Boolean,
     anyEditing: Boolean,
+    highlightTerms: List<String>,
     onClick: () -> Unit,
     onStartEditing: () -> Unit,
     onCancelEditing: () -> Unit,
@@ -738,8 +781,16 @@ private fun SearchHistoryChip(
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val highlightColor = COUITheme.colorScheme.primary
+                    val displayText = remember(item, highlightTerms, highlightColor) {
+                        if (highlightTerms.isEmpty()) {
+                            AnnotatedString(item)
+                        } else {
+                            SearchTextMatcher.highlightText(item, highlightTerms, highlightColor)
+                        }
+                    }
                     Text(
-                        text = item,
+                        text = displayText,
                         color = contentColor,
                         style = ChipDefaults.textStyle(),
                         maxLines = 1,

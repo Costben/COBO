@@ -77,8 +77,11 @@ import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.SearchBarActionButton
 import io.github.suqi8.coui.kmp.basic.SmallTitle
+import io.github.suqi8.coui.kmp.basic.SwipeRevealDefaults
+import io.github.suqi8.coui.kmp.basic.SwipeRevealStyle
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
+import io.github.suqi8.coui.kmp.core.ExperimentalCOUIApi
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Back
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
@@ -133,6 +136,15 @@ fun CoboFeedCardSurface(
         )
     }
 }
+
+/** C1: 卡片绒球侧滑样式，采用大号方圆按钮并与微博普通卡片圆角保持一致。 */
+@OptIn(ExperimentalCOUIApi::class)
+@Composable
+fun coboCardSwipeRevealStyle(): SwipeRevealStyle = SwipeRevealDefaults.largeActionStyle(
+    cornerRadius = CardDefaults.GroupCornerRadius,
+    cornerWeight = CardDefaults.GroupWeight,
+    containerColor = CardDefaults.defaultColors().color,
+)
 
 private val SinaAvatarHostRegex = Regex("""^(tvax|tva|wx)\d+\.sinaimg\.cn$""", RegexOption.IGNORE_CASE)
 

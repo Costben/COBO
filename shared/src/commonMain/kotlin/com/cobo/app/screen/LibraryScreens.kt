@@ -4,7 +4,6 @@ import com.cobo.app.platform.formatEpochMillis
 import com.cobo.app.platform.ioDispatcher
 
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,7 +29,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -39,16 +36,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -59,43 +53,44 @@ import com.cobo.app.data.HistoryItem
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.resolveHistoryStatus
 import com.cobo.app.ui.NavState
-import com.cobo.app.ui.blurEffectsEnabled
-import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
-import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
-import com.cobo.app.ui.components.TopBarTextButton
 import com.cobo.app.ui.components.WeiboRichText
+import com.cobo.app.ui.components.coboCardSwipeRevealStyle
 import com.cobo.app.ui.components.fmtCount
 import com.cobo.app.ui.components.navBottomPadding
+import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
-import io.github.suqi8.coui.kmp.basic.InputField
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
-import io.github.suqi8.coui.kmp.basic.NotificationSwipeBox
-import io.github.suqi8.coui.kmp.basic.PinnedScrollBehavior
 import io.github.suqi8.coui.kmp.basic.Scaffold
+import io.github.suqi8.coui.kmp.basic.SearchTextMatcher
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.SwipeRevealAction
+import io.github.suqi8.coui.kmp.basic.SwipeRevealBox
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
-import io.github.suqi8.coui.kmp.basic.rememberNotificationSwipeState
+import io.github.suqi8.coui.kmp.basic.rememberSwipeRevealState
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
-import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.core.ExperimentalCOUIApi
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Delete
-import io.github.suqi8.coui.kmp.icon.extended.Filter
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
@@ -186,19 +181,12 @@ fun HistoryScreen(nav: NavState) {
     var openId by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     BindScrollToTop(listState)
-    // 筛选：点漏斗展开搜索框，输入即过滤；再点一次收起，同时清掉关键词和过滤结果。
-    var filterOpen by remember { mutableStateOf(false) }
+    // 点击右上角搜索图标在顶栏内横向展开搜索框，输入即过滤；取消或清空时恢复默认态。
+    var searchExpanded by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var filterRowPx by remember { mutableIntStateOf(0) }
-    val filterRowHeight = with(LocalDensity.current) { filterRowPx.toDp() }
-    val filterInset by animateDpAsState(
-        targetValue = if (filterOpen) filterRowHeight else 0.dp,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
-        label = "historyFilterInset",
-    )
-    val shown = remember(history, query) {
-        val key = query.trim()
-        if (key.isEmpty()) history else history.filter { it.matches(key) }
+    val searchTerms = remember(query) { SearchTextMatcher.parseTerms(query) }
+    val shown = remember(history, searchTerms) {
+        filterHistoryItems(history, searchTerms)
     }
 
     // 从详情页回来时不重排：看过的记录只把浏览时间写回文件，顺序要等离开本页再进来才生效；
@@ -214,148 +202,128 @@ fun HistoryScreen(nav: NavState) {
     }
 
     val pageColor = pageContainerColor()
+    val blurEffects = blurEffectsEnabled()
     // 顶栏玻璃要有东西可采样：把列表录进 backdrop，顶栏浮在上面做渐变模糊。
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
-    // 顶栏玻璃按滚动量渐显：停在这页顶上看不到玻璃带，往下滑 30dp 后才是完整的 24dp 距离。
-    // 顶部那条“左滑记录可删除”提示正好落在带内，常显会被糊掉。
-    val scrollBehavior = PinnedScrollBehavior()
+    val overscroll = rememberTopBarOverscrollTracker(listState)
+    val swipeStyle = coboCardSwipeRevealStyle()
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
-        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffectsEnabled(), backdrop).background(pageColor)) {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().scrollEndHaptic().nestedScroll(scrollBehavior.nestedScrollConnection),
-                state = listState,
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    top = topBarHeight + filterInset + 8.dp,
-                    end = 12.dp,
-                    bottom = 12.dp + navBottomPadding(),
-                ),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when {
-                    history.isEmpty() -> item { EmptyState("还没有浏览记录") }
-                    shown.isEmpty() -> item { EmptyState("没有匹配的记录") }
-                    else -> item {
-                        Text(
-                            "左滑记录可删除",
-                            fontSize = 12.sp,
-                            color = COUITheme.colorScheme.onSurfaceSecondary,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageColor),
+        ) {
+            CompositionLocalProvider(LocalBackdrop provides null) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .topBarOverscroll(overscroll)
+                        .scrollEndHaptic(),
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        top = glassBarContentTop(topBarHeight, 8.dp),
+                        end = 12.dp,
+                        bottom = 12.dp + navBottomPadding(),
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when {
+                        history.isEmpty() -> item { EmptyState("还没有浏览记录") }
+                        shown.isEmpty() -> item { EmptyState("没有匹配的记录") }
+                        else -> item {
+                            Text(
+                                "左滑记录可删除",
+                                fontSize = 12.sp,
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
                     }
-                }
-                itemsIndexed(shown, key = { _, item -> item.id }) { index, item: HistoryItem ->
-                    val swipe = rememberNotificationSwipeState()
-                    val scope = rememberCoroutineScope()
-                    LaunchedEffect(swipe.isRevealed) {
-                        if (swipe.isRevealed) openId = item.id
-                    }
-                    LaunchedEffect(openId) {
-                        if (openId != item.id && swipe.isRevealed) swipe.close()
-                    }
-                    NotificationSwipeBox(
-                        onSettings = null,
-                        onDismiss = {
-                            App.store.removeHistory(item.id)
-                            history = history.filterNot { it.id == item.id }
-                        },
-                        settingsIcon = null,
-                        dismissIcon = null,
-                        // 删掉的一行已经滑走淡出，不再要淡出动画；下面的条目按 animateItem 补位。
-                        modifier = Modifier
-                            .animateItem(fadeInSpec = null, placementSpec = HistoryPlacementSpec, fadeOutSpec = null)
-                            .testTag("history_row_$index"),
-                        state = swipe,
-                        minHeight = 0.dp,
-                        containerColor = CardDefaults.defaultColors().color,
-                        dismissOnFullSwipe = true,
-                        dismissDescription = "删除这条记录",
-                    ) {
-                        HistoryRowBody(
-                            item = item,
-                            modifier = Modifier.clickable {
-                                if (swipe.isRevealed) {
-                                    scope.launch { swipe.close() }
-                                } else {
-                                    nav.push(Route.Detail(item.id, item.mid, fromHistory = true))
-                                }
-                            },
-                        )
+                    itemsIndexed(shown, key = { _, item -> item.id }) { index, item: HistoryItem ->
+                        val swipe = rememberSwipeRevealState()
+                        val scope = rememberCoroutineScope()
+                        LaunchedEffect(swipe.isRevealed) {
+                            if (swipe.isRevealed) openId = item.id
+                        }
+                        LaunchedEffect(openId) {
+                            if (openId != item.id && swipe.isRevealed) swipe.close()
+                        }
+                        SwipeRevealBox(
+                            actions = listOf(
+                                SwipeRevealAction(
+                                    description = "删除这条记录",
+                                    onClick = {
+                                        App.store.removeHistory(item.id)
+                                        history = history.filterNot { it.id == item.id }
+                                    },
+                                ),
+                            ),
+                            // 删掉的一行已经滑走淡出，不再要淡出动画；下面的条目按 animateItem 补位。
+                            modifier = Modifier
+                                .animateItem(fadeInSpec = null, placementSpec = HistoryPlacementSpec, fadeOutSpec = null)
+                                .testTag("history_row_$index"),
+                            state = swipe,
+                            style = swipeStyle,
+                            dismissOnFullSwipe = true,
+                        ) {
+                            HistoryRowBody(
+                                item = item,
+                                highlightTerms = searchTerms,
+                                modifier = Modifier.clickable {
+                                    if (swipe.isRevealed) {
+                                        scope.launch { swipe.close() }
+                                    } else {
+                                        nav.push(Route.Detail(item.id, item.mid, fromHistory = true))
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
         }
 
         CompositionLocalProvider(
-            LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null,
+            LocalBackdrop provides if (blurEffects) backdrop else null,
             // 内容铺到状态栏下面，顶栏玻璃才有东西可采样（COUI 17 规范要求 edgeToEdge）。
             LocalEdgeToEdge provides true,
         ) {
-            PinnedBarDensity {
-            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                SmallTopAppBar(
-                    title = "浏览历史",
-                    color = pageColor,
-                    showDivider = false,
-                    gradientGlass = blurEffectsEnabled(),
-                    scrollBehavior = scrollBehavior,
-                    navigationIcon = { BackIconButton { nav.pop() } },
-                    actions = {
-                        if (history.isNotEmpty()) {
-                            HighlightedIconButton(
-                                onClick = {
-                                    filterOpen = !filterOpen
-                                    if (!filterOpen) query = ""
-                                },
-                                modifier = Modifier.couiTopAppBarActionItem().testTag("history_filter"),
-                            ) {
-                                Icon(COUIIcons.Filter, "筛选", Modifier.size(24.dp))
-                            }
-                            TopBarTextButton("清空", onClick = { confirm = true })
-                        }
-                    },
-                )
-                // 搜索框从返回键的左沿铺到「清空」的右沿，也就是顶栏两端的 16dp 内边距之间。
-                // 外层高度跟着动画走，内层用 unbounded 量到自然高度，列表顶部留白也读同一个值，
-                // 这样下拉和列表让位是同一条曲线。
-                // 这里不能铺底色：顶栏的渐变玻璃画在自己下方一条 extra band 上，铺一层实心底正好把它
-                // 从顶栏下沿切断。留空之后搜索框就浮在那条渐变上，和 COUI 的搜索框一样是半透明的。
-                if (filterOpen || filterInset > 0.dp) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(filterInset)
-                            .clipToBounds(),
-                    ) {
-                        Column(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true)) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .onSizeChanged { filterRowPx = it.height }
-                                    .padding(
-                                        start = TopAppBarDefaults.NavigationIconPadding,
-                                        end = TopAppBarDefaults.ActionIconPadding,
-                                        top = 6.dp,
-                                        bottom = 6.dp,
-                                    ),
-                            ) {
-                                InputField(
-                                    query = query,
-                                    onQueryChange = { query = it },
-                                    onSearch = {},
-                                    expanded = filterOpen,
-                                    onExpandedChange = {},
-                                    modifier = Modifier.fillMaxWidth().testTag("history_filter_input"),
-                                    label = "搜索浏览历史",
-                                )
-                            }
+            SettingsSearchTopBar(
+                title = "浏览历史",
+                query = query,
+                expanded = searchExpanded,
+                onQueryChange = { query = it },
+                onExpandedChange = { searchExpanded = it },
+                onBack = nav::pop,
+                listState = listState,
+                modifier = Modifier.align(Alignment.TopCenter),
+                overscroll = overscroll,
+                placeholder = "搜索浏览历史",
+                searchButtonContentDescription = "搜索浏览历史",
+                showSearchButton = history.isNotEmpty(),
+                searchBarTestTag = "history_filter_input",
+                extraActions = if (history.isNotEmpty()) {
+                    {
+                        HighlightedIconButton(
+                            onClick = { confirm = true },
+                            modifier = Modifier.couiTopAppBarActionItem().testTag("history_clear"),
+                        ) {
+                            Icon(
+                                imageVector = COUIIcons.Delete,
+                                contentDescription = "清空",
+                                modifier = Modifier.size(22.dp),
+                                tint = COUITheme.colorScheme.error,
+                            )
                         }
                     }
-                }
-            }
-            }
+                } else {
+                    null
+                },
+            )
         }
     }
 
@@ -369,7 +337,7 @@ fun HistoryScreen(nav: NavState) {
                 App.store.clearHistory()
                 history = emptyList()
                 // 清空之后没有东西可筛，搜索框一并收回去。
-                filterOpen = false
+                searchExpanded = false
                 query = ""
                 confirm = false
             },
@@ -377,22 +345,44 @@ fun HistoryScreen(nav: NavState) {
     }
 }
 
-/** 筛选匹配作者名、本地备注与正文纯文本（优先匹配离线保存的完整正文）。 */
-private fun HistoryItem.matches(key: String): Boolean {
-    if (user.contains(key, ignoreCase = true) || text.contains(key, ignoreCase = true)) return true
-    val snap = snapshot ?: return false
-    if (snap.plainText.contains(key, ignoreCase = true)) return true
-    val author = snap.user
-    if (author != null) {
-        if (author.name.contains(key, ignoreCase = true)) return true
-        if (UserRemarks[author.id]?.contains(key, ignoreCase = true) == true) return true
-    }
-    return false
+/** 筛选匹配作者名、本地备注与正文纯文本，支持设置同款拼音、首字母及多词匹配。 */
+private fun filterHistoryItems(
+    items: List<HistoryItem>,
+    terms: List<String>,
+): List<HistoryItem> {
+    if (terms.isEmpty()) return items
+    return items.mapNotNull { item ->
+        val score = item.matchScore(terms)
+        if (score > 0) item to score else null
+    }.sortedByDescending { it.second }.map { it.first }
+}
+
+private fun HistoryItem.matchScore(terms: List<String>): Int {
+    val snap = snapshot
+    val author = snap?.user
+    val authorName = author?.name?.takeIf { it.isNotBlank() } ?: user
+    val displayAuthor = UserRemarks.displayName(author?.id, authorName).ifBlank { user }
+    val bodyPlain = snap?.plainText?.takeIf { it.isNotBlank() } ?: text
+    val remark = author?.id?.let { UserRemarks[it] }.orEmpty()
+    val extraKeywords = listOf(user, author?.name.orEmpty(), remark)
+        .filter { it.isNotBlank() && it != displayAuthor }
+        .distinct()
+        .joinToString(" ")
+    return SearchTextMatcher.scoreItem(
+        title = displayAuthor,
+        terms = terms,
+        summary = bodyPlain,
+        keywords = extraKeywords,
+    )
 }
 
 /** 一条历史记录的正文与已保存的配图缩略图。 */
 @Composable
-private fun HistoryRowBody(item: HistoryItem, modifier: Modifier = Modifier) {
+private fun HistoryRowBody(
+    item: HistoryItem,
+    modifier: Modifier = Modifier,
+    highlightTerms: List<String> = emptyList(),
+) {
     val scheme = COUITheme.colorScheme
     val resolvedSnapshot = remember(item) {
         resolveHistoryStatus(item, App.store.historyImagesDir(), maxLocalResolveCount = 4)
@@ -404,6 +394,20 @@ private fun HistoryRowBody(item: HistoryItem, modifier: Modifier = Modifier) {
     val displayHtml = resolvedSnapshot?.textHtml?.takeIf { it.isNotBlank() } ?: item.html
     val displayPlain = resolvedSnapshot?.plainText?.takeIf { it.isNotBlank() } ?: item.text
     val pics = resolvedSnapshot?.pics.orEmpty()
+    val authorHighlighted = remember(displayAuthor, highlightTerms, scheme.primary) {
+        if (highlightTerms.isEmpty()) {
+            AnnotatedString(displayAuthor)
+        } else {
+            SearchTextMatcher.highlightText(displayAuthor, highlightTerms, scheme.primary)
+        }
+    }
+    val bodyHighlightRanges = remember(displayPlain, highlightTerms) {
+        if (highlightTerms.isEmpty() || displayPlain.isBlank()) {
+            emptyList()
+        } else {
+            SearchTextMatcher.findHighlightRanges(displayPlain, highlightTerms)
+        }
+    }
 
     Column(modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
         Row(
@@ -419,7 +423,7 @@ private fun HistoryRowBody(item: HistoryItem, modifier: Modifier = Modifier) {
                     Spacer(Modifier.width(7.dp))
                 }
                 Text(
-                    text = displayAuthor,
+                    text = authorHighlighted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = scheme.onSurfaceSecondary,
@@ -450,7 +454,7 @@ private fun HistoryRowBody(item: HistoryItem, modifier: Modifier = Modifier) {
             )
         }
         Spacer(Modifier.height(6.dp))
-        if (displayHtml.isNotBlank()) {
+        if (displayHtml.isNotBlank() && bodyHighlightRanges.isEmpty()) {
             WeiboRichText(
                 html = displayHtml,
                 fontSize = 14.sp,
@@ -459,10 +463,14 @@ private fun HistoryRowBody(item: HistoryItem, modifier: Modifier = Modifier) {
                 selectable = false,
             )
         } else {
-            // 旧记录没存 HTML，只能按当初裁剪下来的纯文本兜底。
+            val shownPlain = displayPlain.ifBlank { "（无正文）" }
+            val bodyText = remember(shownPlain, bodyHighlightRanges, scheme.primary) {
+                SearchTextMatcher.highlightRanges(shownPlain, bodyHighlightRanges, scheme.primary)
+            }
             Text(
-                displayPlain.ifBlank { "（无正文）" },
+                text = bodyText,
                 fontSize = 14.sp,
+                lineHeight = 19.sp,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -531,6 +539,7 @@ fun AccountsScreen(nav: NavState) {
     var openUid by remember { mutableStateOf<String?>(null) }
     var renewing by remember { mutableStateOf(false) }
     val screenScope = rememberCoroutineScope()
+    val swipeStyle = coboCardSwipeRevealStyle()
 
     Scaffold(
         containerColor = pageContainerColor(),
@@ -609,7 +618,7 @@ fun AccountsScreen(nav: NavState) {
             itemsIndexed(accounts, key = { _, account -> account.uid }) { index, account ->
                 val current = isCurrentAccount(account, currentUid, currentCookie, App.repo.guest)
                 val name = account.name.ifBlank { "微博账号" }
-                val swipe = rememberNotificationSwipeState()
+                val swipe = rememberSwipeRevealState()
                 val scope = rememberCoroutineScope()
                 LaunchedEffect(swipe.isRevealed) {
                     if (swipe.isRevealed) openUid = account.uid
@@ -617,23 +626,27 @@ fun AccountsScreen(nav: NavState) {
                 LaunchedEffect(openUid) {
                     if (openUid != account.uid && swipe.isRevealed) swipe.close()
                 }
-                NotificationSwipeBox(
-                    onSettings = {
-                        openUid = null
-                        nav.push(Route.SmsLogin(addAccount = true, relogin = name))
-                    },
-                    onDismiss = { pendingDelete = account },
-                    settingsIcon = COUIIcons.Refresh,
-                    dismissIcon = null,
+                SwipeRevealBox(
+                    actions = listOf(
+                        SwipeRevealAction(
+                            icon = COUIIcons.Refresh,
+                            description = "重新登录",
+                            onClick = {
+                                openUid = null
+                                nav.push(Route.SmsLogin(addAccount = true, relogin = name))
+                            },
+                        ),
+                        SwipeRevealAction(
+                            description = "删除账号",
+                            onClick = { pendingDelete = account },
+                        ),
+                    ),
                     modifier = Modifier
                         .animateItem(fadeInSpec = null, placementSpec = HistoryPlacementSpec, fadeOutSpec = null)
                         .testTag("account_row_$index"),
                     state = swipe,
-                    minHeight = 0.dp,
-                    containerColor = CardDefaults.defaultColors().color,
+                    style = swipeStyle,
                     dismissOnFullSwipe = true,
-                    settingsDescription = "重新登录",
-                    dismissDescription = "删除账号",
                 ) {
                     Row(
                         modifier = Modifier
