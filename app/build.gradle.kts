@@ -22,6 +22,18 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val ciKeystore = providers.environmentVariable("ANDROID_SIGNING_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
+    if (ciKeystore != null) {
+        signingConfigs {
+            create("ci") {
+                storeFile = file(ciKeystore)
+                storePassword = providers.environmentVariable("ANDROID_SIGNING_STORE_PASSWORD").orNull ?: "android"
+                keyAlias = providers.environmentVariable("ANDROID_SIGNING_KEY_ALIAS").orNull ?: "androiddebugkey"
+                keyPassword = providers.environmentVariable("ANDROID_SIGNING_KEY_PASSWORD").orNull ?: "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -30,7 +42,11 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (ciKeystore != null) {
+                signingConfigs.getByName("ci")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
