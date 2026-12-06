@@ -99,6 +99,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Image
 import io.github.suqi8.coui.kmp.icon.extended.Location
 import io.github.suqi8.coui.kmp.icon.extended.Notes
 import io.github.suqi8.coui.kmp.icon.extended.Play
+import io.github.suqi8.coui.kmp.icon.extended.Sort
 import io.github.suqi8.coui.kmp.overlay.OverlayCascadingListPopup
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
@@ -612,21 +613,22 @@ fun openTopicDestination(
     onSearchKeyword(topic.title)
 }
 
+private fun SearchTab.icon(): androidx.compose.ui.graphics.vector.ImageVector = when (this) {
+    SearchTab.Weibo -> COUIIcons.Notes
+    SearchTab.Users -> COUIIcons.Contacts
+    SearchTab.Topics -> CoboIcons.Topic
+    SearchTab.Pictures -> COUIIcons.Image
+    SearchTab.Videos -> COUIIcons.Play
+    SearchTab.Following -> COUIIcons.Community
+    SearchTab.SuperTopics -> CoboIcons.SuperTopic
+    SearchTab.Places -> COUIIcons.Location
+}
+
 /** 搜索结果的分类胶囊：分类名 + 图标，交给顶栏的筛选行画。 */
 @Composable
 fun rememberSearchFilterTabs(): List<ChipTabData> = remember {
     SearchTab.entries.map { tabItem ->
-        val icon = when (tabItem) {
-            SearchTab.Weibo -> COUIIcons.Notes
-            SearchTab.Users -> COUIIcons.Contacts
-            SearchTab.Topics -> CoboIcons.Topic
-            SearchTab.Pictures -> COUIIcons.Image
-            SearchTab.Videos -> COUIIcons.Play
-            SearchTab.Following -> COUIIcons.Community
-            SearchTab.SuperTopics -> CoboIcons.SuperTopic
-            SearchTab.Places -> COUIIcons.Location
-        }
-        ChipTabData(label = tabItem.label, icon = icon)
+        ChipTabData(label = tabItem.label, icon = tabItem.icon())
     }
 }
 
@@ -645,14 +647,19 @@ fun SearchFilterMenu(
     modifier: Modifier = Modifier,
 ) {
     val hapticFeedback = LocalHapticFeedback.current
+    val iconTint = COUITheme.colorScheme.onSurfaceContainer
+    val selectedTint = COUITheme.colorScheme.primary
     val dropdownPositionProvider = remember(horizontalPadding) {
         ListPopupDefaults.dropdownPositionProvider(horizontalMargin = horizontalPadding)
     }
-    val menuEntries = remember(state.tab, state.sort, hapticFeedback) {
+    val menuEntries = remember(state.tab, state.sort, hapticFeedback, iconTint, selectedTint) {
         val categoryItems = SearchTab.entries.map { tabItem ->
+            val selected = state.tab == tabItem
+            val tint = if (selected) selectedTint else iconTint
             DropdownItem(
                 text = tabItem.label,
-                selected = state.tab == tabItem,
+                selected = selected,
+                icon = filterMenuItemIcon(tabItem.icon(), tint),
                 onClick = {
                     hapticFeedback.performHapticFeedback(HapticFeedbackType.Confirm)
                     state.selectTab(tabItem)
@@ -672,6 +679,7 @@ fun SearchFilterMenu(
         val sortEntry = DropdownItem(
             text = "排序方式",
             enabled = state.tab == SearchTab.Weibo,
+            icon = filterMenuItemIcon(COUIIcons.Sort, iconTint),
             children = sortChildren,
         )
         listOf(

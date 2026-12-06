@@ -239,14 +239,15 @@ import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.MaterialShadowEdgeDefaults
+import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
 import io.github.suqi8.coui.kmp.basic.materialShadowEdge
-import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.scrollToTopOnTap
 import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -400,31 +401,30 @@ fun ProfileScreen(nav: NavState, uid: String?) {
 
         // 双行连续玻璃顶栏材质（单行 -> 双行零下凹渐进过渡），位于 layerBackdrop 之外，
         // 第二行置空 Spacer 且关闭顶栏默认滚动回顶手势，确保未吸顶时下层封面/关注按钮完全可点。
-        ProfileTwoRowBarUnderlay(
-            tabState = tabState,
-            firstRowHeight = firstRowHeight,
-            tabDockedTopPx = tabDockedTopPx,
-            backdrop = if (blur) backdrop else null,
-            row1Alpha = scrollAlpha,
-            topBarBounds = topBarBounds,
-            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-        )
+        val topBarLayer = rememberLayerBackdrop(upstream = backdrop)
+        val topBarBackdrop = rememberLayeredBackdrop(parent = backdrop, overlay = topBarLayer)
+        ProvideAppBarMaterialRecorder(if (blur) topBarLayer else null) {
+            ProfileTwoRowBarUnderlay(
+                tabState = tabState,
+                firstRowHeight = firstRowHeight,
+                tabDockedTopPx = tabDockedTopPx,
+                backdrop = if (blur) backdrop else null,
+                row1Alpha = scrollAlpha,
+                topBarBounds = topBarBounds,
+                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+            )
+        }
 
         // 吸顶分段标签栏直接挂在全屏根 Box，避免未吸顶时被顶栏自身高度裁切而无法点击。
         ProfileFloatingTabBar(
             tabState = tabState,
             tabDockedTopPx = tabDockedTopPx,
-            backdrop = if (blur) backdrop else null,
+            backdrop = if (blur) topBarBackdrop else null,
             row1Alpha = scrollAlpha,
         )
 
-        val row1Backdrop = rememberAppBarVeiledBackdrop(
-            scrollFraction = scrollAlpha,
-            containerColor = pageContainerColor(),
-            backdrop = if (blur) backdrop else null,
-        )
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur) (row1Backdrop ?: backdrop) else null,
+            LocalBackdrop provides if (blur) topBarBackdrop else null,
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
@@ -683,6 +683,7 @@ private fun ProfileMoreAction(
                             items = listOf(
                                 DropdownItem(
                                     text = "举报",
+                                    alert = true,
                                     onClick = {
                                         nav.push(Route.Web(reportUrl(uid), "举报"))
                                     },

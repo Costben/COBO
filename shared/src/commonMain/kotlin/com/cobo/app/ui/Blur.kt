@@ -291,6 +291,7 @@ fun AppBarSurface(
     modifier: Modifier = Modifier,
     containerColor: Color = pageContainerColor(),
     scrollFraction: () -> Float = { 1f },
+    platformRenderer: Boolean = false,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     if (blurEffectsEnabled()) {
@@ -298,7 +299,7 @@ fun AppBarSurface(
             modifier = modifier,
             containerColor = containerColor,
             scrollFraction = scrollFraction,
-            platformRenderer = true,
+            platformRenderer = platformRenderer,
             content = content,
         )
         return

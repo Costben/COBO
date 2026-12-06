@@ -434,7 +434,7 @@ fun FavoritesScreen(
                                                                     imageVector = COUIIcons.Hide,
                                                                     contentDescription = null,
                                                                     modifier = Modifier.size(18.dp),
-                                                                    tint = menuScheme.onSurfaceContainer,
+                                                                    tint = if (hideExpired) menuScheme.primary else menuScheme.onSurfaceContainer,
                                                                 )
                                                             }
                                                         },
@@ -449,7 +449,7 @@ fun FavoritesScreen(
                                                                     imageVector = COUIIcons.GridView,
                                                                     contentDescription = null,
                                                                     modifier = Modifier.size(18.dp),
-                                                                    tint = menuScheme.onSurfaceContainer,
+                                                                    tint = if (albumMode) menuScheme.primary else menuScheme.onSurfaceContainer,
                                                                 )
                                                             }
                                                         },
@@ -465,7 +465,7 @@ fun FavoritesScreen(
                                                                     imageVector = COUIIcons.Search,
                                                                     contentDescription = null,
                                                                     modifier = Modifier.size(18.dp),
-                                                                    tint = menuScheme.onSurfaceContainer,
+                                                                    tint = if (filterOpen) menuScheme.primary else menuScheme.onSurfaceContainer,
                                                                 )
                                                             }
                                                         },

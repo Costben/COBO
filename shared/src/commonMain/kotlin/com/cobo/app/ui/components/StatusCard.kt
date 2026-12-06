@@ -125,6 +125,7 @@ import io.github.suqi8.coui.kmp.basic.ButtonSize
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.Checkbox
+import io.github.suqi8.coui.kmp.basic.DropdownDefaults
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
@@ -782,6 +783,11 @@ private fun StatusMoreButton(
                 if (onToggleFavorite != null) {
                     val favIcon = if (favorited) CoboIcons.StarFill else CoboIcons.Star
                     val favTint = if (favorited) scheme.primary else scheme.onSurfaceContainer
+                    val favColors = if (favorited) {
+                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+                    } else {
+                        DropdownDefaults.dropdownColors()
+                    }
                     DropdownImpl(
                         item = DropdownItem(
                             text = if (favorited) "取消本地收藏" else "收藏到本地",
@@ -794,6 +800,7 @@ private fun StatusMoreButton(
                         optionSize = optionSize,
                         isSelected = false,
                         index = idx++,
+                        dropdownColors = favColors,
                         groupKey = "status_more_$statusId",
                         onSelectedIndexChange = {
                             dismiss?.invoke()
@@ -805,6 +812,11 @@ private fun StatusMoreButton(
                 if (onToggleCloudFavorite != null) {
                     val cloudIcon = if (cloudFavorited) CoboIcons.CloudFill else CoboIcons.Cloud
                     val cloudTint = if (cloudFavorited) scheme.primary else scheme.onSurfaceContainer
+                    val cloudColors = if (cloudFavorited) {
+                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+                    } else {
+                        DropdownDefaults.dropdownColors()
+                    }
                     DropdownImpl(
                         item = DropdownItem(
                             text = if (cloudFavorited) "取消微博账号收藏" else "收藏到微博账号",
@@ -817,6 +829,7 @@ private fun StatusMoreButton(
                         optionSize = optionSize,
                         isSelected = false,
                         index = idx++,
+                        dropdownColors = cloudColors,
                         groupKey = "status_more_$statusId",
                         onSelectedIndexChange = {
                             dismiss?.invoke()
@@ -828,6 +841,11 @@ private fun StatusMoreButton(
                 if (onToggleReadLater != null) {
                     val markIcon = if (inReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
                     val markTint = if (inReadLater) scheme.primary else scheme.onSurfaceContainer
+                    val markColors = if (inReadLater) {
+                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+                    } else {
+                        DropdownDefaults.dropdownColors()
+                    }
                     DropdownImpl(
                         item = DropdownItem(
                             text = if (inReadLater) "移出稍后再看" else "稍后再看",
@@ -840,6 +858,7 @@ private fun StatusMoreButton(
                         optionSize = optionSize,
                         isSelected = false,
                         index = idx++,
+                        dropdownColors = markColors,
                         groupKey = "status_more_$statusId",
                         onSelectedIndexChange = {
                             dismiss?.invoke()
@@ -851,6 +870,11 @@ private fun StatusMoreButton(
                 if (onToggleFollow != null) {
                     val followIcon = if (following) CoboIcons.Unfollow else CoboIcons.Follow
                     val followTint = if (following) scheme.primary else scheme.onSurfaceContainer
+                    val followColors = if (following) {
+                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+                    } else {
+                        DropdownDefaults.dropdownColors()
+                    }
                     DropdownImpl(
                         item = DropdownItem(
                             text = followLabel,
@@ -863,6 +887,7 @@ private fun StatusMoreButton(
                         optionSize = optionSize,
                         isSelected = false,
                         index = idx++,
+                        dropdownColors = followColors,
                         groupKey = "status_more_$statusId",
                         onSelectedIndexChange = {
                             dismiss?.invoke()
@@ -896,9 +921,10 @@ private fun StatusMoreButton(
                     DropdownImpl(
                         item = DropdownItem(
                             text = "举报微博",
+                            alert = true,
                             icon = { iconModifier ->
                                 Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(COUIIcons.Report, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                                    Icon(COUIIcons.Report, null, Modifier.size(18.dp), tint = scheme.error)
                                 }
                             },
                         ),

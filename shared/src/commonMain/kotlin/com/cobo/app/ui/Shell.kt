@@ -212,17 +212,18 @@ import io.github.suqi8.coui.kmp.basic.SearchResultsTransitionState
 import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
-import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.rememberSearchResultsTransitionState
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.isBlurEnabled
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.basic.ArrowUpDown
 import io.github.suqi8.coui.kmp.icon.extended.Add
@@ -1186,6 +1187,44 @@ fun MainShell(nav: NavState) {
             }
         }
 
+        val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, barDensity, feedHasTabs, feedUsesTwoRowBar, isWaterfall) {
+            {
+                if (feedHasTabs) {
+                    twoRowPagerScrollAlpha(
+                        pagerState = feedPager,
+                        pageCount = feedSlotKeys.size,
+                        density = barDensity,
+                        contentGap = if (feedUsesTwoRowBar) 16.dp else 0.dp,
+                    ) { idx ->
+                        val slotKey = feedSlotKeys.getOrElse(idx) { idx.toString() }
+                        if (isWaterfall) {
+                            timelineScrollHolder.gridStateFor(slotKey).topBarScrollPx()
+                        } else {
+                            timelineScrollHolder.listStateFor(slotKey).topBarScrollPx()
+                        }
+                    }
+                } else {
+                    val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
+                    if (isWaterfall) {
+                        staggeredGridScrollAlpha(timelineScrollHolder.gridStateFor(slotKey), barDensity)
+                    } else {
+                        listScrollAlpha(timelineScrollHolder.listStateFor(slotKey), barDensity)
+                    }
+                }
+            }
+        }
+
+        val feedTopBarLayer = rememberLayerBackdrop(upstream = backdrop)
+        val feedTopBarBackdrop = rememberLayeredBackdrop(
+            parent = backdrop,
+            overlay = feedTopBarLayer,
+        )
+        val meTopBarLayer = rememberLayerBackdrop(upstream = backdrop)
+        val meTopBarBackdrop = rememberLayeredBackdrop(
+            parent = backdrop,
+            overlay = meTopBarLayer,
+        )
+
         // Layer 2: 顶栏模糊材质层 + 首页分段标签行（在搜索面板之下，展开时会被面板盖住）。
         CompositionLocalProvider(
             LocalBackdrop provides if (blur) backdrop else null,
@@ -1197,10 +1236,8 @@ fun MainShell(nav: NavState) {
                     messagesAsNotifications = messagesAsNotifications,
                     feedPager = feedPager,
                     feedTabs = feedTabs,
-                    feedSlotKeys = feedSlotKeys,
                     minimalTopBar = minimalTopBar,
                     showCenterArrow = showCenterArrow,
-                    isWaterfall = isWaterfall,
                     guest = guest,
                     centerTab = centerTab,
                     centerOptions = centerOptions,
@@ -1209,7 +1246,9 @@ fun MainShell(nav: NavState) {
                     hideProgress = mainBarHideProgress,
                     filterMenuExpanded = feedFilterMenuExpanded,
                     onFilterMenuExpandedChange = { feedFilterMenuExpanded = it },
-                    timelineScrollHolder = timelineScrollHolder,
+                    feedScrollAlpha = feedScrollAlpha,
+                    feedTopBarLayer = if (blur && !hideMainBehindSearch) feedTopBarLayer else null,
+                    meTopBarLayer = if (blur && !hideMainBehindSearch) meTopBarLayer else null,
                     messagesState = messagesState,
                     profileTabState = profileTabState,
                     meWeight = meWeight,
@@ -1233,7 +1272,7 @@ fun MainShell(nav: NavState) {
             ProfileFloatingTabBar(
                 tabState = profileTabState,
                 tabDockedTopPx = meTabDockedTopPx,
-                backdrop = if (blur) backdrop else null,
+                backdrop = if (blur) meTopBarBackdrop else null,
                 row1Alpha = { (meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f) },
                 interactive = tab == 2 && !feedPanelCovering && !bottomBarMenuOpen,
                 modifier = Modifier
@@ -1428,16 +1467,12 @@ fun MainShell(nav: NavState) {
         }
 
         // Layer 5: 标题行与展开后的 TopAppBarSearchBar（在最顶层，确保搜索胶囊和“取消”按钮不被面板遮挡）。
-        val meRow1Backdrop = rememberAppBarVeiledBackdrop(
-            scrollFraction = profileScrollAlpha,
-            containerColor = pageContainerColor(),
-            backdrop = if (blur) backdrop else null,
-        )
         CompositionLocalProvider(
             LocalBackdrop provides if (blur) {
                 when {
                     tab == 0 && panelMounted -> searchBackdrop
-                    tab == 2 -> meRow1Backdrop ?: backdrop
+                    tab == 0 -> feedTopBarBackdrop
+                    tab == 2 -> meTopBarBackdrop
                     else -> backdrop
                 }
             } else {
@@ -1619,10 +1654,8 @@ private fun MainBarUnderlay(
     messagesAsNotifications: Boolean,
     feedPager: PagerState,
     feedTabs: List<FeedTabSpec>,
-    feedSlotKeys: List<String>,
     minimalTopBar: Boolean,
     showCenterArrow: Boolean,
-    isWaterfall: Boolean,
     guest: Boolean,
     centerTab: FeedTabSelection,
     centerOptions: List<FeedTabSelection>,
@@ -1631,7 +1664,9 @@ private fun MainBarUnderlay(
     hideProgress: State<Float>,
     filterMenuExpanded: Boolean,
     onFilterMenuExpandedChange: (Boolean) -> Unit,
-    timelineScrollHolder: TimelineScrollHolder,
+    feedScrollAlpha: () -> Float,
+    feedTopBarLayer: LayerBackdrop?,
+    meTopBarLayer: LayerBackdrop?,
     messagesState: MessagesTabState,
     profileTabState: ProfileTabState,
     meWeight: State<Float>,
@@ -1661,32 +1696,6 @@ private fun MainBarUnderlay(
         animationSpec = tween(MainTabFadeMillis),
         label = "mainBarMessagesWeight",
     )
-    val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, density, feedHasTabs, feedUsesTwoRowBar, isWaterfall) {
-        {
-            if (feedHasTabs) {
-                twoRowPagerScrollAlpha(
-                    pagerState = feedPager,
-                    pageCount = feedSlotKeys.size,
-                    density = density,
-                    contentGap = if (feedUsesTwoRowBar) 16.dp else 0.dp,
-                ) { idx ->
-                    val slotKey = feedSlotKeys.getOrElse(idx) { idx.toString() }
-                    if (isWaterfall) {
-                        timelineScrollHolder.gridStateFor(slotKey).topBarScrollPx()
-                    } else {
-                        timelineScrollHolder.listStateFor(slotKey).topBarScrollPx()
-                    }
-                }
-            } else {
-                val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
-                if (isWaterfall) {
-                    staggeredGridScrollAlpha(timelineScrollHolder.gridStateFor(slotKey), density)
-                } else {
-                    listScrollAlpha(timelineScrollHolder.listStateFor(slotKey), density)
-                }
-            }
-        }
-    }
     val messagesScrollAlpha = remember(messagesState, guest, density) {
         {
             if (guest) 0f else {
@@ -1737,26 +1746,35 @@ private fun MainBarUnderlay(
 
     Box(modifier) {
         if (singleRowFeed || singleRowMessages || singleRowMe) {
-            AppBarSurface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .offset {
-                        val shift = if (!feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)) {
-                            materialShift() + if (minimalTopBar) barSurfaceHideShift() else 0
-                        } else {
-                            0
+            val singleRowRecorder = when {
+                singleRowFeed && tab == 0 -> feedTopBarLayer
+                singleRowMe && tab == 2 -> meTopBarLayer
+                singleRowFeed -> feedTopBarLayer
+                singleRowMe -> meTopBarLayer
+                else -> null
+            }
+            ProvideAppBarMaterialRecorder(singleRowRecorder) {
+                AppBarSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .offset {
+                            val shift = if (!feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)) {
+                                materialShift() + if (minimalTopBar) barSurfaceHideShift() else 0
+                            } else {
+                                0
+                            }
+                            IntOffset(0, -shift)
                         }
-                        IntOffset(0, -shift)
-                    }
-                    .then(if (reportSingleRow) Modifier.reportTopBarBottom(bounds) else Modifier),
-                containerColor = pageContainerColor(),
-                scrollFraction = {
-                    ((if (!feedUsesTwoRowBar) feedWeight.value * feedScrollAlpha() else 0f) +
-                        messagesWeight.value * messagesScrollAlpha() +
-                        (if (!profileTabState.usingTabbedLayout) meWeight.value * profileScrollAlpha() else 0f)).coerceIn(0f, 1f)
-                },
-            ) {
-                Box(Modifier.fillMaxWidth().height(pageBarHeight))
+                        .then(if (reportSingleRow) Modifier.reportTopBarBottom(bounds) else Modifier),
+                    containerColor = pageContainerColor(),
+                    scrollFraction = {
+                        ((if (!feedUsesTwoRowBar) feedWeight.value * feedScrollAlpha() else 0f) +
+                            messagesWeight.value * messagesScrollAlpha() +
+                            (if (!profileTabState.usingTabbedLayout) meWeight.value * profileScrollAlpha() else 0f)).coerceIn(0f, 1f)
+                    },
+                ) {
+                    Box(Modifier.fillMaxWidth().height(pageBarHeight))
+                }
             }
         }
         if (feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)) {
@@ -1764,7 +1782,8 @@ private fun MainBarUnderlay(
                 LocalEdgeToEdge provides true,
                 LocalScrollToTopController provides null,
             ) {
-                TwoRowTopAppBar(
+                ProvideAppBarMaterialRecorder(feedTopBarLayer) {
+                    TwoRowTopAppBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .offset { IntOffset(0, -(materialShift() + barSurfaceHideShift())) }
@@ -1818,18 +1837,21 @@ private fun MainBarUnderlay(
                 ) {
                     Spacer(Modifier.fillMaxWidth().height(FeedTitleRowHeight))
                 }
+                }
             }
         }
         if ((tab == 2 || meWeight.value > 0.001f) && profileTabState.usingTabbedLayout) {
-            ProfileTwoRowBarUnderlay(
-                tabState = profileTabState,
-                firstRowHeight = FeedTitleRowHeight,
-                tabDockedTopPx = meTabDockedTopPx,
-                backdrop = LocalBackdrop.current,
-                row1Alpha = { (meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f) },
-                topBarBounds = if (tab == 2) bounds else null,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            ProvideAppBarMaterialRecorder(meTopBarLayer) {
+                ProfileTwoRowBarUnderlay(
+                    tabState = profileTabState,
+                    firstRowHeight = FeedTitleRowHeight,
+                    tabDockedTopPx = meTabDockedTopPx,
+                    backdrop = LocalBackdrop.current,
+                    row1Alpha = { (meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f) },
+                    topBarBounds = if (tab == 2) bounds else null,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 }
@@ -2004,6 +2026,7 @@ private fun HomeSearchOverlay(
                                 onRetryHot = onRetryHot,
                                 onSelectUser = { user -> nav.push(Route.Profile(user.id)) },
                                 filterRules = filterRules,
+                                query = searchQuery,
                             )
                         } else if (resultsVisible) {
                             searchResultsItems(
@@ -3206,6 +3229,7 @@ private fun FloatingBottomBar(
                 endAccessoryVisible = accessorySpec.showEndAccessory,
                 startAccessory = {
                     val iconTint = COUITheme.colorScheme.onSurfaceContainer
+                    val selectedIconTint = COUITheme.colorScheme.primary
                     when (renderedLeftMode) {
                         BottomLeftBallMode.Hidden -> Unit
                         BottomLeftBallMode.SettingsSearch -> {
@@ -3260,16 +3284,17 @@ private fun FloatingBottomBar(
                                         DropdownEntry(
                                             items = notificationTabs.map { notifTab ->
                                                 val unreadCount = unreadState.countFor(notifTab)
+                                                val isNotifSelected = messagesAsNotifications && notifTab == currentNotificationTab
                                                 DropdownItem(
                                                     text = notifTab.label,
-                                                    selected = messagesAsNotifications && notifTab == currentNotificationTab,
+                                                    selected = isNotifSelected,
                                                     icon = { iconModifier ->
                                                         Box(iconModifier, contentAlignment = Alignment.Center) {
                                                             Icon(
                                                                 imageVector = notificationTabIcon(notifTab),
                                                                 contentDescription = null,
                                                                 modifier = Modifier.size(20.dp),
-                                                                tint = iconTint,
+                                                                tint = if (isNotifSelected) selectedIconTint else iconTint,
                                                             )
                                                         }
                                                     },
@@ -3335,16 +3360,17 @@ private fun FloatingBottomBar(
                                                         }
                                                     },
                                                     children = BottomLeftAction.entries.map { option ->
+                                                        val isActionSelected = option == bottomLeftAction
                                                         DropdownItem(
                                                             text = option.label,
-                                                            selected = option == bottomLeftAction,
+                                                            selected = isActionSelected,
                                                             icon = { iconModifier ->
                                                                 Box(iconModifier, contentAlignment = Alignment.Center) {
                                                                     Icon(
                                                                         imageVector = bottomLeftActionIcon(option),
                                                                         contentDescription = null,
                                                                         modifier = Modifier.size(20.dp),
-                                                                        tint = iconTint,
+                                                                        tint = if (isActionSelected) selectedIconTint else iconTint,
                                                                     )
                                                                 }
                                                             },

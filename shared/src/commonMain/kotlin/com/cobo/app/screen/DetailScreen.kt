@@ -195,6 +195,7 @@ import io.github.suqi8.coui.kmp.basic.BottomFloatingToolbarDefaults
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
+import io.github.suqi8.coui.kmp.basic.DropdownDefaults
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
@@ -1479,6 +1480,11 @@ fun DetailScreen(
                             ListPopupColumn {
                                 val localIcon = if (currentLocalFavorited) CoboIcons.StarFill else CoboIcons.Star
                                 val localTint = if (currentLocalFavorited) menuScheme.primary else menuScheme.onSurfaceContainer
+                                val localColors = if (currentLocalFavorited) {
+                                    DropdownDefaults.dropdownColors(contentColor = menuScheme.primary)
+                                } else {
+                                    DropdownDefaults.dropdownColors()
+                                }
                                 DropdownImpl(
                                     item = DropdownItem(
                                         text = if (currentLocalFavorited) "取消本地收藏" else "收藏到本地",
@@ -1491,6 +1497,7 @@ fun DetailScreen(
                                     optionSize = optionSize,
                                     isSelected = false,
                                     index = idx++,
+                                    dropdownColors = localColors,
                                     groupKey = "detail_favorite_${s.id}",
                                     onSelectedIndexChange = {
                                         dismiss?.invoke()
@@ -1503,6 +1510,11 @@ fun DetailScreen(
                                 if (showCloudFav) {
                                     val cloudIcon = if (currentCloudFavorited) CoboIcons.CloudFill else CoboIcons.Cloud
                                     val cloudTint = if (currentCloudFavorited) menuScheme.primary else menuScheme.onSurfaceContainer
+                                    val cloudColors = if (currentCloudFavorited) {
+                                        DropdownDefaults.dropdownColors(contentColor = menuScheme.primary)
+                                    } else {
+                                        DropdownDefaults.dropdownColors()
+                                    }
                                     DropdownImpl(
                                         item = DropdownItem(
                                             text = if (currentCloudFavorited) "取消微博账号收藏" else "收藏到微博账号",
@@ -1515,6 +1527,7 @@ fun DetailScreen(
                                         optionSize = optionSize,
                                         isSelected = false,
                                         index = idx++,
+                                        dropdownColors = cloudColors,
                                         groupKey = "detail_favorite_${s.id}",
                                         onSelectedIndexChange = {
                                             dismiss?.invoke()
@@ -1534,6 +1547,11 @@ fun DetailScreen(
                                 }
                                 val readLaterIcon = if (currentInReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
                                 val readLaterTint = if (currentInReadLater) menuScheme.primary else menuScheme.onSurfaceContainer
+                                val readLaterColors = if (currentInReadLater) {
+                                    DropdownDefaults.dropdownColors(contentColor = menuScheme.primary)
+                                } else {
+                                    DropdownDefaults.dropdownColors()
+                                }
                                 DropdownImpl(
                                     item = DropdownItem(
                                         text = if (currentInReadLater) "移出稍后再看" else "稍后再看",
@@ -1546,6 +1564,7 @@ fun DetailScreen(
                                     optionSize = optionSize,
                                     isSelected = false,
                                     index = idx,
+                                    dropdownColors = readLaterColors,
                                     groupKey = "detail_favorite_${s.id}",
                                     onSelectedIndexChange = {
                                         dismiss?.invoke()
@@ -1973,6 +1992,7 @@ private data class CommentMenuEntry(
     val label: String,
     val icon: ImageVector,
     val enabled: Boolean,
+    val isAlert: Boolean = false,
     val action: () -> Unit,
 )
 
@@ -2032,10 +2052,10 @@ internal fun CommentMoreButton(
             val canMuteAuthor = author != null && author.id.isNotBlank() && author.id != App.repo.session?.uid
             val entries = remember(comment.id, readOnly, author?.id, canMuteAuthor) {
                 buildList {
-                    add(CommentMenuEntry("复制", COUIIcons.Copy, true, ::copyText))
-                    add(CommentMenuEntry("转发", COUIIcons.Forward, !readOnly, onRepost))
-                    add(CommentMenuEntry("投诉", COUIIcons.Report, true, onReport))
-                    add(CommentMenuEntry("回复", COUIIcons.Reply, !readOnly, onReply))
+                    add(CommentMenuEntry("复制", COUIIcons.Copy, true, action = ::copyText))
+                    add(CommentMenuEntry("转发", COUIIcons.Forward, !readOnly, action = onRepost))
+                    add(CommentMenuEntry("投诉", COUIIcons.Report, true, isAlert = true, action = onReport))
+                    add(CommentMenuEntry("回复", COUIIcons.Reply, !readOnly, action = onReply))
                     if (canMuteAuthor && author != null) {
                         add(
                             CommentMenuEntry("静音该用户", CoboIcons.Block, true) {
@@ -2058,13 +2078,14 @@ internal fun CommentMoreButton(
                             item = DropdownItem(
                                 text = entry.label,
                                 enabled = entry.enabled,
+                                alert = entry.isAlert,
                                 icon = { iconModifier ->
                                     Box(iconModifier, contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = entry.icon,
                                             contentDescription = null,
                                             modifier = Modifier.size(18.dp),
-                                            tint = scheme.onSurfaceContainer,
+                                            tint = if (entry.isAlert) scheme.error else scheme.onSurfaceContainer,
                                         )
                                     }
                                 },
