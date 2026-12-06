@@ -29,3 +29,10 @@ client/app/src/main/jniLibs/
 
 # 图标调研产物（候选 SVG / 生成脚本 / 预览页，不随仓库分发）
 icon-lab/
+
+# 本地签名密钥
+*.jks
+*.keystore
+*.p12
+keystore.properties
+*signing.properties

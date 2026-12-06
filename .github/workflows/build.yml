@@ -52,6 +52,24 @@ jobs:
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
 
+      - name: Configure Android signing keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "ANDROID_DEBUG_KEYSTORE_BASE64 secret not set; falling back to runner debug keystore"
+            exit 0
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          if [ -n "${ANDROID_USER_HOME:-}" ] && [ "$ANDROID_USER_HOME" != "$HOME/.android" ]; then
+            mkdir -p "$ANDROID_USER_HOME"
+            cp "$HOME/.android/debug.keystore" "$ANDROID_USER_HOME/debug.keystore"
+            chmod 600 "$ANDROID_USER_HOME/debug.keystore"
+          fi
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
+
       - name: Build & stage local COUI 17 (Android)
         working-directory: coui
         run: |
@@ -94,6 +112,26 @@ jobs:
           test -n "$APK_FILE"
           cp "$APK_FILE" dist/Cobo-android-release.apk
           ls -lh dist/Cobo-android-release.apk
+
+      - name: Verify Android release signing certificate
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "Skipping signature pin check without ANDROID_DEBUG_KEYSTORE_BASE64 secret"
+            exit 0
+          fi
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          test -n "$APKSIGNER"
+          EXPECTED_SHA256="0d900642127ec2be801a652a745833137594fe289cc69ac11fd4294c0e023c82"
+          CERT_INFO=$("$APKSIGNER" verify --print-certs COBO/dist/Cobo-android-release.apk)
+          echo "$CERT_INFO"
+          ACTUAL_SHA256=$(printf '%s\n' "$CERT_INFO" | awk -F': ' '/certificate SHA-256 digest/{gsub(/[[:space:]]/, "", $2); print tolower($2); exit}')
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "Signing certificate mismatch: expected $EXPECTED_SHA256, got ${ACTUAL_SHA256:-<empty>}"
+            exit 1
+          fi
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v7
@@ -139,6 +177,24 @@ jobs:
           if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           fi
+
+      - name: Configure Android signing keystore
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "ANDROID_DEBUG_KEYSTORE_BASE64 secret not set; falling back to runner debug keystore"
+            exit 0
+          fi
+          mkdir -p "$HOME/.android"
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
+          chmod 600 "$HOME/.android/debug.keystore"
+          if [ -n "${ANDROID_USER_HOME:-}" ] && [ "$ANDROID_USER_HOME" != "$HOME/.android" ]; then
+            mkdir -p "$ANDROID_USER_HOME"
+            cp "$HOME/.android/debug.keystore" "$ANDROID_USER_HOME/debug.keystore"
+            chmod 600 "$ANDROID_USER_HOME/debug.keystore"
+          fi
+          keytool -list -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey >/dev/null
 
       - name: Build & stage local COUI 17 (iOS arm64)
         working-directory: coui
