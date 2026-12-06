@@ -56,34 +56,56 @@ internal expect object PlatformUpdater {
 }
 
 object Updater {
-    private const val ReleasesUrl = "https://api.github.com/repos/Costben/COBO/releases?per_page=20"
+    private const val ReleasesUrl = "https://api.github.com/repos/Costben/COBO/releases?per_page=100"
+    private const val LatestStableReleaseUrl = "https://api.github.com/repos/Costben/COBO/releases/latest"
     private const val CachePrefs = "updater"
-    private const val CacheBodyKey = "releases_body"
-    private const val CacheEtagKey = "releases_etag"
+    private const val CacheBodyKey = "releases_body_v2"
+    private const val CacheEtagKey = "releases_etag_v2"
+    private const val StableCacheBodyKey = "latest_stable_body"
+    private const val StableCacheEtagKey = "latest_stable_etag"
 
     fun currentVersion(@Suppress("UNUSED_PARAMETER") context: PlatformContext = PlatformContext()): String =
         currentAppVersionName()
 
     suspend fun latest(current: String, includePrerelease: Boolean = true): UpdateInfo? =
-        withContext(ioDispatcher) {
-            parseLatest(fetchReleases().body, current, includePrerelease)
-        }
+        releasesResult(includePrerelease).items
+            .maxWithOrNull { a, b -> compareVersion(a.version, b.version) }
+            ?.takeIf { compareVersion(it.version, current) > 0 }
 
     suspend fun releases(includePrerelease: Boolean = true): List<UpdateInfo> =
         releasesResult(includePrerelease).items
 
     suspend fun releasesResult(includePrerelease: Boolean = true): ReleasesResult =
         withContext(ioDispatcher) {
-            val fetched = fetchReleases()
-            ReleasesResult(parseReleases(fetched.body, includePrerelease), fetched.stale)
+            val fetched = fetchCachedJson(ReleasesUrl, CacheBodyKey, CacheEtagKey)
+                ?: return@withContext ReleasesResult(emptyList(), stale = false)
+            val items = parseReleases(fetched.body, includePrerelease)
+            if (!includePrerelease && items.isEmpty()) {
+                val stable = fetchCachedJson(
+                    LatestStableReleaseUrl,
+                    StableCacheBodyKey,
+                    StableCacheEtagKey,
+                    allowNotFound = true,
+                )
+                val parsed = stable?.let { parseRelease(it.body, includePrerelease = false) }
+                if (parsed != null) {
+                    return@withContext ReleasesResult(listOf(parsed), fetched.stale || stable.stale)
+                }
+            }
+            ReleasesResult(items, fetched.stale)
         }
 
     private class Fetched(val body: String, val stale: Boolean)
 
-    private suspend fun fetchReleases(): Fetched {
+    private suspend fun fetchCachedJson(
+        url: String,
+        bodyKey: String,
+        etagKey: String,
+        allowNotFound: Boolean = false,
+    ): Fetched? {
         val sp = PlatformPrefs(CachePrefs)
-        val cachedBody = sp.getString(CacheBodyKey, null)?.takeIf { it.isNotBlank() }
-        val cachedEtag = sp.getString(CacheEtagKey, null)
+        val cachedBody = sp.getString(bodyKey, null)?.takeIf { it.isNotBlank() }
+        val cachedEtag = sp.getString(etagKey, null)
         val headers = linkedMapOf(
             "Accept" to "application/vnd.github+json",
             "User-Agent" to PlatformUpdater.userAgent,
@@ -92,7 +114,7 @@ object Updater {
             headers["If-None-Match"] = cachedEtag
         }
         val resp = try {
-            PlatformHttp.get(ReleasesUrl, headers = headers)
+            PlatformHttp.get(url, headers = headers)
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -102,10 +124,13 @@ object Updater {
         if (resp.code == 304 && cachedBody != null) {
             return Fetched(cachedBody, stale = false)
         }
+        if (allowNotFound && resp.code == 404) {
+            return null
+        }
         if (resp.isSuccessful && resp.bodyText.isNotBlank()) {
             sp.edit().apply {
-                putString(CacheBodyKey, resp.bodyText)
-                resp.header("ETag")?.let { putString(CacheEtagKey, it) }
+                putString(bodyKey, resp.bodyText)
+                resp.header("ETag")?.let { putString(etagKey, it) }
             }.apply()
             return Fetched(resp.bodyText, stale = false)
         }
@@ -131,59 +156,77 @@ object Updater {
 
     fun parseReleases(body: String, includePrerelease: Boolean = true): List<UpdateInfo> {
         val text = body.trim()
-        if (!text.startsWith("[")) {
-            val message = runCatching { JSONObject(text).optString("message") }.getOrNull().orEmpty()
-            throw ApiException(message.ifBlank { "检查更新失败：接口返回异常" })
-        }
+        if (!text.startsWith("[")) throwApiError(text)
         val array = JSONArray(text)
         val out = ArrayList<UpdateInfo>(array.length())
         val preferIpa = PlatformUpdater.preferIpaAsset
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
-            if (obj.optBoolean("draft", false)) continue
-            val tag = obj.optString("tag_name").trim()
-            val version = tag.removePrefix("v").removePrefix("V")
-            if (version.isBlank()) continue
-            val prerelease = obj.optBoolean("prerelease", false) || version.contains('-')
-            if (!includePrerelease && prerelease) continue
-            val pageUrl = obj.optString("html_url").trim()
-            val notes = obj.optString("body").trim()
-            val publishedAt = obj.optString("published_at").trim()
-            val assets = obj.optJSONArray("assets")
-            var primaryUrl: String? = null
-            var fallbackUrl: String? = null
-            if (assets != null) {
-                for (j in 0 until assets.length()) {
-                    val asset = assets.optJSONObject(j) ?: continue
-                    val name = asset.optString("name").lowercase()
-                    val dl = asset.optString("browser_download_url").trim()
-                    if (dl.isBlank()) continue
-                    if (preferIpa) {
-                        if (name.endsWith(".ipa")) {
-                            primaryUrl = dl
-                            break
-                        }
-                        if (fallbackUrl == null && name.endsWith(".apk")) fallbackUrl = dl
-                    } else {
-                        if (name.endsWith(".apk")) {
-                            primaryUrl = dl
-                            break
-                        }
+            parseReleaseObject(obj, includePrerelease, preferIpa)?.let(out::add)
+        }
+        return out
+    }
+
+    internal fun parseRelease(body: String, includePrerelease: Boolean = false): UpdateInfo? {
+        val text = body.trim()
+        if (!text.startsWith("{")) throwApiError(text)
+        val obj = JSONObject(text)
+        if (!obj.has("tag_name") && obj.has("message")) {
+            throwApiError(text)
+        }
+        return parseReleaseObject(obj, includePrerelease, PlatformUpdater.preferIpaAsset)
+    }
+
+    private fun throwApiError(text: String): Nothing {
+        val message = runCatching { JSONObject(text).optString("message") }.getOrNull().orEmpty()
+        throw ApiException(message.ifBlank { "检查更新失败：接口返回异常" })
+    }
+
+    private fun parseReleaseObject(
+        obj: JSONObject,
+        includePrerelease: Boolean,
+        preferIpa: Boolean,
+    ): UpdateInfo? {
+        if (obj.optBoolean("draft", false)) return null
+        val tag = obj.optString("tag_name").trim()
+        val version = tag.removePrefix("v").removePrefix("V")
+        if (version.isBlank()) return null
+        val prerelease = obj.optBoolean("prerelease", false) || version.contains('-')
+        if (!includePrerelease && prerelease) return null
+        val pageUrl = obj.optString("html_url").trim()
+        val notes = obj.optString("body").trim()
+        val publishedAt = obj.optString("published_at").trim()
+        val assets = obj.optJSONArray("assets")
+        var primaryUrl: String? = null
+        var fallbackUrl: String? = null
+        if (assets != null) {
+            for (j in 0 until assets.length()) {
+                val asset = assets.optJSONObject(j) ?: continue
+                val name = asset.optString("name").lowercase()
+                val dl = asset.optString("browser_download_url").trim()
+                if (dl.isBlank()) continue
+                if (preferIpa) {
+                    if (name.endsWith(".ipa")) {
+                        primaryUrl = dl
+                        break
+                    }
+                    if (fallbackUrl == null && name.endsWith(".apk")) fallbackUrl = dl
+                } else {
+                    if (name.endsWith(".apk")) {
+                        primaryUrl = dl
+                        break
                     }
                 }
             }
-            out.add(
-                UpdateInfo(
-                    version = version,
-                    notes = notes,
-                    apkUrl = primaryUrl ?: fallbackUrl,
-                    pageUrl = pageUrl,
-                    prerelease = prerelease,
-                    publishedAt = publishedAt,
-                ),
-            )
         }
-        return out
+        return UpdateInfo(
+            version = version,
+            notes = notes,
+            apkUrl = primaryUrl ?: fallbackUrl,
+            pageUrl = pageUrl,
+            prerelease = prerelease,
+            publishedAt = publishedAt,
+        )
     }
 
     fun parseLatest(body: String, current: String, includePrerelease: Boolean = true): UpdateInfo? {

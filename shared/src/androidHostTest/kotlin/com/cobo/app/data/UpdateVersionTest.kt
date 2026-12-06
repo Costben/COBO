@@ -117,4 +117,31 @@ class UpdateVersionTest {
         // 关掉预发布时整份列表都应该空掉，而不是只留最后一版。
         assertTrue(Updater.parseReleases(body, includePrerelease = false).isEmpty())
     }
+
+    /** C1: Android 与 iOS 共用正式版兜底接口 `/releases/latest` 的单对象解析。 */
+    @Test
+    fun parseSingleLatestReleaseObject() {
+        val stableBody = """
+            {
+              "tag_name": "v1.2.0",
+              "prerelease": false,
+              "html_url": "https://github.com/Costben/COBO/releases/tag/v1.2.0",
+              "assets": [
+                {
+                  "name": "Cobo-1.2.0.apk",
+                  "browser_download_url": "https://github.com/Costben/COBO/releases/download/v1.2.0/Cobo-1.2.0.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = Updater.parseRelease(stableBody, includePrerelease = false)
+        assertEquals("1.2.0", parsed?.version)
+        assertEquals(
+            "https://github.com/Costben/COBO/releases/download/v1.2.0/Cobo-1.2.0.apk",
+            parsed?.apkUrl,
+        )
+
+        val preBody = """{"tag_name":"v1.2.1-pre","prerelease":true,"html_url":"x","assets":[]}"""
+        assertNull(Updater.parseRelease(preBody, includePrerelease = false))
+    }
 }
