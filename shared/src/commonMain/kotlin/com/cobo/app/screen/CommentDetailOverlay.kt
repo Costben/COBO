@@ -2,6 +2,8 @@ package com.cobo.app.screen
 
 import com.cobo.app.platform.PlatformBackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -42,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -76,6 +80,8 @@ import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.WeiboText
 import com.cobo.app.ui.components.fmtCount
 import com.cobo.app.ui.components.navBottomPadding
+import com.cobo.app.ui.components.rememberCoboShimmerColors
+import com.cobo.app.ui.components.rememberCoboShimmerProgress
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.components.CoboRefreshSpinner
 import com.cobo.app.ui.pageContainerColor
@@ -357,6 +363,24 @@ private fun CommentDetailSheetContent(
     val backdrop = rememberLayerBackdrop()
     val overlayBackdrop = rememberLayerBackdrop()
     val nestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    val showSubSkeleton = rawReplies.isEmpty() && (loading || (!end && error == null))
+    val subRevealAlpha = remember(initialRoot.id) { Animatable(if (showSubSkeleton) 0f else 1f) }
+    val subCrossfading by remember(subRevealAlpha) {
+        derivedStateOf { subRevealAlpha.value < 0.999f }
+    }
+    val keepSubShimmer = showSubSkeleton || subCrossfading
+    val subShimmerProgress = if (keepSubShimmer) rememberCoboShimmerProgress() else null
+    val subShimmerColors = if (keepSubShimmer) rememberCoboShimmerColors() else null
+    LaunchedEffect(initialRoot.id, showSubSkeleton) {
+        if (showSubSkeleton) {
+            if (subRevealAlpha.value != 0f) subRevealAlpha.snapTo(0f)
+        } else if (subRevealAlpha.value < 1f) {
+            subRevealAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 240, easing = LinearOutSlowInEasing),
+            )
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -548,13 +572,50 @@ private fun CommentDetailSheetContent(
                     }
 
                     when {
+                        showSubSkeleton && subShimmerProgress != null && subShimmerColors != null -> {
+                            itemsIndexed(
+                                SubReplySkeletonSpecs,
+                                key = { index, _ -> "sub_skeleton_$index" },
+                            ) { index, spec ->
+                                Column(Modifier.testTag("sub_reply_skeleton_$index")) {
+                                    CommentSkeletonItem(
+                                        spec = spec,
+                                        keepFrame = keepFrame,
+                                        shimmerProgress = subShimmerProgress,
+                                        shimmerColors = subShimmerColors,
+                                    )
+                                    if (!keepFrame) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(start = FlatCommentInset + 46.dp, end = FlatCommentInset),
+                                            color = scheme.dividerLine.copy(alpha = 0.45f),
+                                            thickness = 0.5.dp,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         sortedReplies.isEmpty() && loading -> {
                             item(key = "sub_loading") { LoadingState() }
                         }
                         sortedReplies.isEmpty() && error != null -> {
                             item(key = "sub_error") {
-                                ErrorState(error ?: "加载失败") {
-                                    scope.launch { fetchNextPage(force = true) }
+                                Box(Modifier.fillMaxWidth()) {
+                                    if (subCrossfading && subShimmerProgress != null && subShimmerColors != null) {
+                                        CommentSkeletonFadeOutStack(
+                                            specs = SubReplySkeletonSpecs,
+                                            keepFrame = keepFrame,
+                                            shimmerProgress = subShimmerProgress,
+                                            shimmerColors = subShimmerColors,
+                                            itemSpacing = if (keepFrame) 8.dp else 0.dp,
+                                            alphaProvider = { 1f - subRevealAlpha.value },
+                                            showBottomDividers = true,
+                                        )
+                                    }
+                                    Box(Modifier.fillMaxWidth().graphicsLayer { alpha = subRevealAlpha.value }) {
+                                        ErrorState(error ?: "加载失败") {
+                                            scope.launch { fetchNextPage(force = true) }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -588,36 +649,62 @@ private fun CommentDetailSheetContent(
                             }
                         }
                         sortedReplies.isEmpty() -> {
-                            item(key = "sub_empty") { EmptyState("暂无楼中楼回复") }
+                            item(key = "sub_empty") {
+                                Box(Modifier.fillMaxWidth()) {
+                                    if (subCrossfading && subShimmerProgress != null && subShimmerColors != null) {
+                                        CommentSkeletonFadeOutStack(
+                                            specs = SubReplySkeletonSpecs,
+                                            keepFrame = keepFrame,
+                                            shimmerProgress = subShimmerProgress,
+                                            shimmerColors = subShimmerColors,
+                                            itemSpacing = if (keepFrame) 8.dp else 0.dp,
+                                            alphaProvider = { 1f - subRevealAlpha.value },
+                                            showBottomDividers = true,
+                                        )
+                                    }
+                                    Box(Modifier.fillMaxWidth().graphicsLayer { alpha = subRevealAlpha.value }) {
+                                        EmptyState("暂无楼中楼回复")
+                                    }
+                                }
+                            }
                         }
                         else -> {
                             itemsIndexed(sortedReplies, key = { _, reply -> "sub_${reply.id}" }) { index, reply ->
                                 val itemBlock: @Composable () -> Unit = {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(
-                                                if (readOnly) Modifier
-                                                else Modifier.clickable { replyTarget = reply }
-                                            )
-                                            .padding(
-                                                horizontal = if (keepFrame) 14.dp else FlatCommentInset,
-                                                vertical = 12.dp,
-                                            ),
+                                    CommentRevealCrossfadeContainer(
+                                        crossfading = subCrossfading,
+                                        revealAlpha = { subRevealAlpha.value },
+                                        skeletonSpec = SubReplySkeletonSpecs.getOrNull(index),
+                                        keepFrame = keepFrame,
+                                        shimmerProgress = subShimmerProgress,
+                                        shimmerColors = subShimmerColors,
                                     ) {
-                                        ReplyRow(
-                                            reply = reply,
-                                            onLike = { toggleSubLike(reply) },
-                                            onReply = { replyTarget = reply },
-                                            enabled = !readOnly,
-                                            keepFrame = keepFrame,
-                                            showActions = true,
-                                            compact = false,
-                                            onImage = onImage,
-                                            onRepost = onRepost,
-                                            onReport = onReport,
-                                            onUser = onUser,
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .then(
+                                                    if (readOnly) Modifier
+                                                    else Modifier.clickable { replyTarget = reply }
+                                                )
+                                                .padding(
+                                                    horizontal = if (keepFrame) 14.dp else FlatCommentInset,
+                                                    vertical = 12.dp,
+                                                ),
+                                        ) {
+                                            ReplyRow(
+                                                reply = reply,
+                                                onLike = { toggleSubLike(reply) },
+                                                onReply = { replyTarget = reply },
+                                                enabled = !readOnly,
+                                                keepFrame = keepFrame,
+                                                showActions = true,
+                                                compact = false,
+                                                onImage = onImage,
+                                                onRepost = onRepost,
+                                                onReport = onReport,
+                                                onUser = onUser,
+                                            )
+                                        }
                                     }
                                 }
                                 if (keepFrame) {
@@ -635,6 +722,23 @@ private fun CommentDetailSheetContent(
                                             thickness = 0.5.dp,
                                         )
                                     }
+                                }
+                            }
+                            if (subCrossfading &&
+                                subShimmerProgress != null &&
+                                subShimmerColors != null &&
+                                sortedReplies.size < SubReplySkeletonSpecs.size
+                            ) {
+                                item(key = "sub_skeleton_tail_fade") {
+                                    CommentSkeletonFadeOutStack(
+                                        specs = SubReplySkeletonSpecs.drop(sortedReplies.size),
+                                        keepFrame = keepFrame,
+                                        shimmerProgress = subShimmerProgress,
+                                        shimmerColors = subShimmerColors,
+                                        itemSpacing = if (keepFrame) 8.dp else 0.dp,
+                                        alphaProvider = { 1f - subRevealAlpha.value },
+                                        showBottomDividers = true,
+                                    )
                                 }
                             }
                             if (loading) {

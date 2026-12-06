@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,8 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
@@ -69,6 +72,7 @@ import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.cobo.app.data.Membership
 import com.cobo.app.data.VerifiedKind
+import com.cobo.app.ui.isDarkTheme
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshTexts
@@ -507,6 +511,48 @@ fun LoadingState(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
         CoboRefreshSpinner()
     }
+}
+
+@Composable
+fun rememberCoboShimmerProgress(): State<Float> {
+    val transition = rememberInfiniteTransition(label = "cobo_skeleton_shimmer")
+    return transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "cobo_skeleton_shimmer_progress",
+    )
+}
+
+@Composable
+fun rememberCoboShimmerColors(): Pair<Color, Color> {
+    val scheme = COUITheme.colorScheme
+    val dark = isDarkTheme()
+    return remember(scheme.onSurface, dark) {
+        val base = scheme.onSurface.copy(alpha = if (dark) 0.08f else 0.065f)
+        val highlight = scheme.onSurface.copy(alpha = if (dark) 0.165f else 0.025f)
+        base to highlight
+    }
+}
+
+fun Modifier.shimmerPlaceholder(
+    shape: Shape,
+    progress: State<Float>,
+    colors: Pair<Color, Color>,
+): Modifier = clip(shape).drawBehind {
+    val bandWidth = 140.dp.toPx()
+    val travel = 480.dp.toPx()
+    val startX = -bandWidth + progress.value * travel
+    drawRect(
+        brush = Brush.linearGradient(
+            colors = listOf(colors.first, colors.second, colors.first),
+            start = Offset(startX, 0f),
+            end = Offset(startX + bandWidth, 54.dp.toPx()),
+        ),
+    )
 }
 
 @Composable

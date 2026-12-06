@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -61,6 +62,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -76,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -187,6 +190,9 @@ import com.cobo.app.ui.components.MemberBadge
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.WeiboText
 import com.cobo.app.ui.components.fmtCount
+import com.cobo.app.ui.components.rememberCoboShimmerColors
+import com.cobo.app.ui.components.rememberCoboShimmerProgress
+import com.cobo.app.ui.components.shimmerPlaceholder
 import com.cobo.app.ui.isLongImageAspect
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
@@ -200,6 +206,7 @@ import io.github.suqi8.coui.kmp.basic.DropdownImpl
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.ListPopupColumn
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
@@ -235,6 +242,7 @@ import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.utils.PressFeedbackType
@@ -609,9 +617,19 @@ fun DetailScreen(
         if (isDeletedArchive && seeded != null) {
             return@LaunchedEffect
         }
-        // 非历史回看且列表已带入正文时先落盘一次，防止刚点进就立刻返回丢失快照。
+        // 非历史回看且列表已带入正文时，等进场动画落位后再落盘（提前返回也在 finally 补写），
+        // 避免进场动画期间写盘与清理图片抢占资源；若详情接口已先落盘则跳过重复写入。
+        var mergedPersisted = false
         if (!fromHistory && seeded != null) {
-            scope.launch { persistViewedStatus(seeded) }
+            scope.launch {
+                try {
+                    awaitEnterTransitionSettled()
+                } finally {
+                    if (!mergedPersisted) {
+                        withContext(NonCancellable) { persistViewedStatus(seeded) }
+                    }
+                }
+            }
         }
         // 有列表带来的那条时，评论不必等正文回来再发：id/mid 路由里就有，两件事并行，
         // 但等进场展开落位后再写回 UI 状态，防止展开动画中途被评论重组打断。
@@ -629,6 +647,7 @@ fun DetailScreen(
                 status = merged
                 isDeletedArchive = false
                 offlineHistoryFallback = false
+                mergedPersisted = true
                 persistViewedStatus(merged)
             } else if (status == null) {
                 detailError = "正文加载失败"
@@ -837,6 +856,26 @@ fun DetailScreen(
     val visibleComments = filterComments(unmutedComments, commentFilter, postAuthorUid, includeReplies = true)
     val visibleReposts = reposts.filterNot {
         shouldFilterStatus(it, filterRules, FilterSurface.Feed, selfUid)
+    }
+    val showCommentSkeleton = !isDeletedArchive &&
+        comments.isEmpty() &&
+        (loadingComments || switchingSort || (status != null && !commentsEnd && commentError == null))
+    val commentRevealAlpha = remember(id) { Animatable(if (showCommentSkeleton) 0f else 1f) }
+    val commentCrossfading by remember(commentRevealAlpha) {
+        derivedStateOf { commentRevealAlpha.value < 0.999f }
+    }
+    val keepCommentShimmer = showCommentSkeleton || commentCrossfading
+    val commentShimmerProgress = if (keepCommentShimmer) rememberCoboShimmerProgress() else null
+    val commentShimmerColors = if (keepCommentShimmer) rememberCoboShimmerColors() else null
+    LaunchedEffect(id, showCommentSkeleton) {
+        if (showCommentSkeleton) {
+            if (commentRevealAlpha.value != 0f) commentRevealAlpha.snapTo(0f)
+        } else if (commentRevealAlpha.value < 1f) {
+            commentRevealAlpha.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 240, easing = LinearOutSlowInEasing),
+            )
+        }
     }
 
     fun LazyListScope.detailPostItems(targetListState: LazyListState) {
@@ -1071,110 +1110,159 @@ fun DetailScreen(
         }
 
         if (displayedTab == DetailSectionTab.Comments) {
-            val commentItemModifier = if (sortContentAlpha.value < 0.999f || sectionTabAlpha.value < 0.999f) {
-                Modifier.graphicsLayer { alpha = sortContentAlpha.value * sectionTabAlpha.value }
+            if (showCommentSkeleton && commentShimmerProgress != null && commentShimmerColors != null) {
+                val skeletonModifier = Modifier.graphicsLayer { alpha = sectionTabAlpha.value }
+                itemsIndexed(
+                    DetailCommentSkeletonSpecs,
+                    key = { index, _ -> "comment_skeleton_$index" },
+                    contentType = { _, _ -> "comment_skeleton" },
+                ) { index, spec ->
+                    CommentSkeletonItem(
+                        spec = spec,
+                        keepFrame = keepCardFrame,
+                        shimmerProgress = commentShimmerProgress,
+                        shimmerColors = commentShimmerColors,
+                        modifier = skeletonModifier.testTag("comment_skeleton_$index"),
+                    )
+                }
             } else {
-                Modifier
-            }
-            itemsIndexed(
-                visibleComments,
-                key = { index, comment -> "${comment.id}#$index" },
-                contentType = { _, _ -> "comment" },
-            ) { index, comment ->
-                CommentCard(
-                    comment = comment,
-                    statusId = id,
-                    mid = effectiveMid(),
-                    modifier = commentItemModifier,
-                    likeTag = Modifier.testTag("comment_like_$index"),
-                    replyTag = Modifier.testTag("comment_reply_$index"),
-                    readOnly = readOnly,
-                    keepFrame = keepCardFrame,
-                    onOpenDetail = { activeCommentDetail = comment },
-                    onImage = { pics, index -> nav.push(Route.Images(pics, index)) },
-                    onRepost = { repostComment = it },
-                    onReport = { nav.push(Route.Web(commentReportUrl(effectiveMid(), it.id), "投诉")) },
-                    onUser = { nav.push(Route.Profile(it.id)) },
-                ) {
-                    val at = comments.indexOfFirst { it.id == comment.id }
-                    if (at < 0) return@CommentCard
-                    val current = comments[at]
-                    if (App.repo.isCommentLikeInFlight(current.id)) return@CommentCard
-                    scope.launch {
-                        // 先问再改：确认框弹着的这段时间列表可能刷新过，回来重新找一遍位置。
-                        if (!App.confirmLike(current.liked)) return@launch
-                        if (App.repo.isCommentLikeInFlight(current.id)) return@launch
-                        val now = comments.indexOfFirst { it.id == current.id }
-                        if (now < 0) return@launch
-                        comments[now] = current.copy(
-                            liked = !current.liked,
-                            likes = (current.likes + if (current.liked) -1 else 1).coerceAtLeast(0),
-                        )
-                        // Comment likes have their own endpoints; api/attitudes/* is statuses only.
-                        runCatching { App.repo.likeComment(current.id, current.liked) }
-                            .onFailure {
-                                val back = comments.indexOfFirst { it.id == current.id }
-                                if (back >= 0) comments[back] = current
-                                App.toast(it.message ?: "操作失败")
-                            }
+                val commentItemModifier = Modifier.graphicsLayer {
+                    alpha = sortContentAlpha.value * sectionTabAlpha.value
+                }
+                itemsIndexed(
+                    visibleComments,
+                    key = { index, comment -> "${comment.id}#$index" },
+                    contentType = { _, _ -> "comment" },
+                ) { index, comment ->
+                    CommentCard(
+                        comment = comment,
+                        statusId = id,
+                        mid = effectiveMid(),
+                        modifier = commentItemModifier,
+                        likeTag = Modifier.testTag("comment_like_$index"),
+                        replyTag = Modifier.testTag("comment_reply_$index"),
+                        readOnly = readOnly,
+                        keepFrame = keepCardFrame,
+                        crossfading = commentCrossfading,
+                        revealAlpha = { commentRevealAlpha.value },
+                        skeletonSpec = DetailCommentSkeletonSpecs.getOrNull(index),
+                        shimmerProgress = commentShimmerProgress,
+                        shimmerColors = commentShimmerColors,
+                        onOpenDetail = { activeCommentDetail = comment },
+                        onImage = { pics, index -> nav.push(Route.Images(pics, index)) },
+                        onRepost = { repostComment = it },
+                        onReport = { nav.push(Route.Web(commentReportUrl(effectiveMid(), it.id), "投诉")) },
+                        onUser = { nav.push(Route.Profile(it.id)) },
+                    ) {
+                        val at = comments.indexOfFirst { it.id == comment.id }
+                        if (at < 0) return@CommentCard
+                        val current = comments[at]
+                        if (App.repo.isCommentLikeInFlight(current.id)) return@CommentCard
+                        scope.launch {
+                            // 先问再改：确认框弹着的这段时间列表可能刷新过，回来重新找一遍位置。
+                            if (!App.confirmLike(current.liked)) return@launch
+                            if (App.repo.isCommentLikeInFlight(current.id)) return@launch
+                            val now = comments.indexOfFirst { it.id == current.id }
+                            if (now < 0) return@launch
+                            comments[now] = current.copy(
+                                liked = !current.liked,
+                                likes = (current.likes + if (current.liked) -1 else 1).coerceAtLeast(0),
+                            )
+                            // Comment likes have their own endpoints; api/attitudes/* is statuses only.
+                            runCatching { App.repo.likeComment(current.id, current.liked) }
+                                .onFailure {
+                                    val back = comments.indexOfFirst { it.id == current.id }
+                                    if (back >= 0) comments[back] = current
+                                    App.toast(it.message ?: "操作失败")
+                                }
+                        }
                     }
                 }
             }
 
             item(key = "section_footer") {
+                val trailingSkeletonSpecs = if (!showCommentSkeleton &&
+                    commentCrossfading &&
+                    commentShimmerProgress != null &&
+                    commentShimmerColors != null &&
+                    visibleComments.size < DetailCommentSkeletonSpecs.size
+                ) {
+                    DetailCommentSkeletonSpecs.drop(visibleComments.size)
+                } else {
+                    emptyList()
+                }
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .graphicsLayer { alpha = sortContentAlpha.value * sectionTabAlpha.value },
                 ) {
-                    when {
-                        // An order switch keeps the old rows visible and reports progress in the
-                        // header, so it must not also drop a spinner under the list.
-                        switchingSort -> Unit
-                        loadingComments -> LoadingState()
-                        commentError != null -> ErrorState(commentError!!) {
-                            scope.launch { loadComments(true, force = true) }
-                        }
-                        commentFilter.isActive && unmutedComments.isNotEmpty() && visibleComments.isEmpty() -> Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = commentFilterEmptyMessage(commentFilter),
-                                fontSize = 13.sp,
-                                color = scheme.onSurfaceSecondary,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                if (!commentsEnd) {
+                    if (trailingSkeletonSpecs.isNotEmpty() && commentShimmerProgress != null && commentShimmerColors != null) {
+                        CommentSkeletonFadeOutStack(
+                            specs = trailingSkeletonSpecs,
+                            keepFrame = keepCardFrame,
+                            shimmerProgress = commentShimmerProgress,
+                            shimmerColors = commentShimmerColors,
+                            itemSpacing = 8.dp,
+                            alphaProvider = { 1f - commentRevealAlpha.value },
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                alpha = if (showCommentSkeleton) 1f else commentRevealAlpha.value
+                            },
+                    ) {
+                        when {
+                            // An order switch keeps the old rows visible and reports progress in the
+                            // header, so it must not also drop a spinner under the list.
+                            showCommentSkeleton -> Unit
+                            switchingSort -> Unit
+                            loadingComments -> LoadingState()
+                            commentError != null -> ErrorState(commentError!!) {
+                                scope.launch { loadComments(true, force = true) }
+                            }
+                            commentFilter.isActive && unmutedComments.isNotEmpty() && visibleComments.isEmpty() -> Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = commentFilterEmptyMessage(commentFilter),
+                                    fontSize = 13.sp,
+                                    color = scheme.onSurfaceSecondary,
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (!commentsEnd) {
+                                        TextButton(
+                                            text = "加载更多",
+                                            onClick = { scope.launch { loadComments(false, force = false) } },
+                                        )
+                                    }
                                     TextButton(
-                                        text = "加载更多",
-                                        onClick = { scope.launch { loadComments(false, force = false) } },
+                                        text = "显示全部评论",
+                                        onClick = {
+                                            preserveSectionPositionBeforeSwitch()
+                                            commentFilter = CommentFilterState()
+                                        },
                                     )
                                 }
-                                TextButton(
-                                    text = "显示全部评论",
-                                    onClick = {
-                                        preserveSectionPositionBeforeSwitch()
-                                        commentFilter = CommentFilterState()
-                                    },
-                                )
                             }
+                            commentsEnd -> Text(
+                                if (comments.isNotEmpty() && unmutedComments.isEmpty()) "当前评论已被屏蔽规则隐藏" else "没有更多评论",
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceSecondary,
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            )
+                            comments.isNotEmpty() && unmutedComments.isEmpty() -> Text(
+                                "当前评论已被屏蔽规则隐藏",
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceSecondary,
+                                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            )
                         }
-                        commentsEnd -> Text(
-                            if (comments.isNotEmpty() && unmutedComments.isEmpty()) "当前评论已被屏蔽规则隐藏" else "没有更多评论",
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        )
-                        comments.isNotEmpty() && unmutedComments.isEmpty() -> Text(
-                            "当前评论已被屏蔽规则隐藏",
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        )
                     }
                 }
             }
@@ -1234,10 +1322,10 @@ fun DetailScreen(
 
         if (includeTailFiller) {
             val usableViewportPx = (lazyViewportHeightPx - fillerTopPadPx).coerceAtLeast(0)
-            val activeItemCount = if (displayedTab == DetailSectionTab.Comments) {
-                visibleComments.size
-            } else {
-                visibleReposts.size
+            val activeItemCount = when {
+                displayedTab != DetailSectionTab.Comments -> visibleReposts.size
+                showCommentSkeleton -> DetailCommentSkeletonSpecs.size
+                else -> visibleComments.size
             }
             val fillerPx = computeDetailSectionFillerHeightPx(
                 usableViewportPx = usableViewportPx,
@@ -2108,7 +2196,8 @@ internal fun CommentMoreButton(
 }
 
 @Composable
-private fun CommentCard(    comment: Comment,
+private fun CommentCard(
+    comment: Comment,
     statusId: String,
     mid: String,
     modifier: Modifier = Modifier,
@@ -2117,6 +2206,11 @@ private fun CommentCard(    comment: Comment,
     readOnly: Boolean = false,
     /** 是否保留评论卡片外框；详情页设为去掉外框时，评论同样铺满整行。 */
     keepFrame: Boolean = true,
+    crossfading: Boolean = false,
+    revealAlpha: () -> Float = { 1f },
+    skeletonSpec: CommentSkeletonSpec? = null,
+    shimmerProgress: State<Float>? = null,
+    shimmerColors: Pair<Color, Color>? = null,
     onOpenDetail: () -> Unit = {},
     onImage: (List<Pic>, Int) -> Unit,
     onRepost: (Comment) -> Unit,
@@ -2398,12 +2492,23 @@ private fun CommentCard(    comment: Comment,
             }
         }
     }
+    val revealedBody: @Composable () -> Unit = {
+        CommentRevealCrossfadeContainer(
+            crossfading = crossfading,
+            revealAlpha = revealAlpha,
+            skeletonSpec = skeletonSpec,
+            keepFrame = keepFrame,
+            shimmerProgress = shimmerProgress,
+            shimmerColors = shimmerColors,
+            content = body,
+        )
+    }
     if (keepFrame) {
         CoboFeedCardSurface(
             modifier = modifier,
-        ) { body() }
+        ) { revealedBody() }
     } else {
-        Box(modifier.fillMaxWidth()) { body() }
+        Box(modifier.fillMaxWidth()) { revealedBody() }
     }
 
     replyTarget?.let { target ->
@@ -2428,6 +2533,236 @@ private fun CommentCard(    comment: Comment,
                 }
             },
         )
+    }
+}
+
+internal data class CommentSkeletonSpec(
+    val nameFraction: Float,
+    val lines: List<Float>,
+    val showReplyPreview: Boolean = false,
+)
+
+internal val DetailCommentSkeletonSpecs = listOf(
+    CommentSkeletonSpec(nameFraction = 0.28f, lines = listOf(0.92f, 0.64f), showReplyPreview = true),
+    CommentSkeletonSpec(nameFraction = 0.34f, lines = listOf(0.86f, 0.48f)),
+    CommentSkeletonSpec(nameFraction = 0.24f, lines = listOf(0.74f)),
+    CommentSkeletonSpec(nameFraction = 0.38f, lines = listOf(0.94f, 0.88f, 0.42f)),
+    CommentSkeletonSpec(nameFraction = 0.30f, lines = listOf(0.80f, 0.54f)),
+)
+
+internal val SubReplySkeletonSpecs = listOf(
+    CommentSkeletonSpec(nameFraction = 0.30f, lines = listOf(0.88f, 0.56f)),
+    CommentSkeletonSpec(nameFraction = 0.25f, lines = listOf(0.76f)),
+    CommentSkeletonSpec(nameFraction = 0.35f, lines = listOf(0.90f, 0.44f)),
+)
+
+@Composable
+internal fun CommentSkeletonBody(
+    spec: CommentSkeletonSpec,
+    keepFrame: Boolean,
+    shimmerProgress: State<Float>,
+    shimmerColors: Pair<Color, Color>,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = COUITheme.colorScheme
+    val nestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = if (keepFrame) 14.dp else FlatCommentInset,
+                vertical = 12.dp,
+            ),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+        )
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(spec.nameFraction)
+                        .height(13.dp)
+                        .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                spec.lines.forEach { lineFraction ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(lineFraction)
+                            .height(12.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                    )
+                }
+            }
+            if (spec.showReplyPreview) {
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(nestedTone, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.76f)
+                            .height(10.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.52f)
+                            .height(10.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().height(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(56.dp)
+                        .height(10.dp)
+                        .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                )
+                Spacer(Modifier.weight(1f))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CommentSkeletonItem(
+    spec: CommentSkeletonSpec,
+    keepFrame: Boolean,
+    shimmerProgress: State<Float>,
+    shimmerColors: Pair<Color, Color>,
+    modifier: Modifier = Modifier,
+) {
+    if (keepFrame) {
+        CoboFeedCardSurface(modifier = modifier) {
+            CommentSkeletonBody(spec, keepFrame, shimmerProgress, shimmerColors)
+        }
+    } else {
+        Box(modifier.fillMaxWidth()) {
+            CommentSkeletonBody(spec, keepFrame, shimmerProgress, shimmerColors)
+        }
+    }
+}
+
+/**
+ * 骨架图切换真实评论时，外层卡片底色保持不透明不闪烁，仅在卡片内同步做
+ * 「骨架占位 1→0 淡出 + 真实内容 0→1 淡入」的交叉溶解。
+ */
+@Composable
+internal fun CommentRevealCrossfadeContainer(
+    crossfading: Boolean,
+    revealAlpha: () -> Float,
+    skeletonSpec: CommentSkeletonSpec?,
+    keepFrame: Boolean,
+    shimmerProgress: State<Float>?,
+    shimmerColors: Pair<Color, Color>?,
+    content: @Composable () -> Unit,
+) {
+    if (!crossfading) {
+        content()
+        return
+    }
+    Box(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .graphicsLayer { alpha = revealAlpha().coerceIn(0f, 1f) },
+        ) {
+            content()
+        }
+        if (skeletonSpec != null && shimmerProgress != null && shimmerColors != null) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clipToBounds()
+                    .graphicsLayer { alpha = (1f - revealAlpha()).coerceIn(0f, 1f) },
+                contentAlignment = Alignment.TopStart,
+            ) {
+                CommentSkeletonBody(
+                    spec = skeletonSpec,
+                    keepFrame = keepFrame,
+                    shimmerProgress = shimmerProgress,
+                    shimmerColors = shimmerColors,
+                    modifier = Modifier.wrapContentHeight(align = Alignment.Top, unbounded = true),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 评论为空（或条数少于骨架条数）时，把多余的骨架卡片原位平滑淡出（1→0），
+ * 避免骨架瞬间消失显得突兀。
+ */
+@Composable
+internal fun CommentSkeletonFadeOutStack(
+    specs: List<CommentSkeletonSpec>,
+    keepFrame: Boolean,
+    shimmerProgress: State<Float>,
+    shimmerColors: Pair<Color, Color>,
+    itemSpacing: Dp,
+    alphaProvider: () -> Float,
+    showBottomDividers: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    if (specs.isEmpty()) return
+    val scheme = COUITheme.colorScheme
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = alphaProvider().coerceIn(0f, 1f) },
+        verticalArrangement = Arrangement.spacedBy(itemSpacing),
+    ) {
+        specs.forEach { spec ->
+            Column(Modifier.fillMaxWidth()) {
+                CommentSkeletonItem(
+                    spec = spec,
+                    keepFrame = keepFrame,
+                    shimmerProgress = shimmerProgress,
+                    shimmerColors = shimmerColors,
+                )
+                if (showBottomDividers && !keepFrame) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = FlatCommentInset + 46.dp, end = FlatCommentInset),
+                        color = scheme.dividerLine.copy(alpha = 0.45f),
+                        thickness = 0.5.dp,
+                    )
+                }
+            }
+        }
     }
 }
 
