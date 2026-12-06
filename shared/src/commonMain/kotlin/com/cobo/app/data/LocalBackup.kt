@@ -45,6 +45,9 @@ data class SettingsBackup(
     val feedCenterTabKey: String? = null,
     val feedRightTabKey: String? = null,
     val collapseFollowGroups: Boolean? = null,
+    val showFeedCenterArrow: Boolean? = null,
+    val minimalTopBar: Boolean? = null,
+    val feedTopBarAvatar: Boolean? = null,
     val hotBoardKeys: List<String>? = null,
     val reverseBrowse: Boolean? = null,
     val filterSeenRecommend: Boolean? = null,
@@ -463,6 +466,9 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.feedCenterTabKey?.let { put("feedCenterTabKey", it) }
     s.feedRightTabKey?.let { put("feedRightTabKey", it) }
     s.collapseFollowGroups?.let { put("collapseFollowGroups", it) }
+    s.showFeedCenterArrow?.let { put("showFeedCenterArrow", it) }
+    s.minimalTopBar?.let { put("minimalTopBar", it) }
+    s.feedTopBarAvatar?.let { put("feedTopBarAvatar", it) }
     s.hotBoardKeys?.let { keys ->
         val arr = JSONArray()
         keys.forEach(arr::put)
@@ -581,6 +587,9 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         feedCenterTabKey = optStrOrNull("feedCenterTabKey"),
         feedRightTabKey = optStrOrNull("feedRightTabKey"),
         collapseFollowGroups = optBoolOrNull("collapseFollowGroups"),
+        showFeedCenterArrow = optBoolOrNull("showFeedCenterArrow"),
+        minimalTopBar = optBoolOrNull("minimalTopBar"),
+        feedTopBarAvatar = optBoolOrNull("feedTopBarAvatar"),
         hotBoardKeys = hotBoardKeys,
         reverseBrowse = optBoolOrNull("reverseBrowse"),
         filterSeenRecommend = optBoolOrNull("filterSeenRecommend"),

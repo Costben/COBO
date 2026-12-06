@@ -569,6 +569,18 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var collapseFollowGroups by mutableStateOf(sp.getBoolean("collapse_follow_groups", true))
         private set
 
+    /** 显示微博中间栏箭头：开启后在微博中间栏名称旁显示筛选箭头。默认开。 */
+    var showFeedCenterArrow by mutableStateOf(sp.getBoolean("show_feed_center_arrow", true))
+        private set
+
+    /** 极简顶栏（顶栏融合）：开启后取消左侧栏，仅保留中间栏与右侧栏并以紧凑胶囊融入「Cobo」与搜索之间。默认关。 */
+    var minimalTopBar by mutableStateOf(sp.getBoolean("minimal_top_bar", false))
+        private set
+
+    /** 主页顶栏显示登录头像：开启后主页顶栏左上角显示当前登录账号头像，关闭后显示「Cobo」。默认关。 */
+    var feedTopBarAvatar by mutableStateOf(sp.getBoolean("feed_top_bar_avatar", false))
+        private set
+
     /** 首页搜索面板的展开方式：上下扩展、淡入淡出、从搜索按钮展开。默认淡入淡出。 */
     var searchPanelAnimation by mutableStateOf(
         SearchPanelAnimation.fromKey(sp.getString("search_panel_animation", null))
@@ -1064,6 +1076,21 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("collapse_follow_groups", value).apply()
     }
 
+    fun applyShowFeedCenterArrow(value: Boolean) {
+        showFeedCenterArrow = value
+        sp.edit().putBoolean("show_feed_center_arrow", value).apply()
+    }
+
+    fun applyMinimalTopBar(value: Boolean) {
+        minimalTopBar = value
+        sp.edit().putBoolean("minimal_top_bar", value).apply()
+    }
+
+    fun applyFeedTopBarAvatar(value: Boolean) {
+        feedTopBarAvatar = value
+        sp.edit().putBoolean("feed_top_bar_avatar", value).apply()
+    }
+
     fun applySearchPanelAnimation(value: SearchPanelAnimation) {
         searchPanelAnimation = value
         sp.edit().putString("search_panel_animation", value.key).apply()
@@ -1250,6 +1277,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedCenterTabKey = feedCenterTab.takeIf { !it.isGroup }?.item?.key,
         feedRightTabKey = feedRightTab.takeIf { !it.isGroup }?.item?.key,
         collapseFollowGroups = collapseFollowGroups,
+        showFeedCenterArrow = showFeedCenterArrow,
+        minimalTopBar = minimalTopBar,
+        feedTopBarAvatar = feedTopBarAvatar,
         hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
         reverseBrowse = reverseBrowse,
         filterSeenRecommend = filterSeenRecommend,
@@ -1360,6 +1390,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
                 ?.let { applyFeedRightTab(FeedTabSelection(it)) }
         }
         backup.collapseFollowGroups?.let(::applyCollapseFollowGroups)
+        backup.showFeedCenterArrow?.let(::applyShowFeedCenterArrow)
+        backup.minimalTopBar?.let(::applyMinimalTopBar)
+        backup.feedTopBarAvatar?.let(::applyFeedTopBarAvatar)
         backup.hotBoardKeys?.let { keys ->
             val keySet = keys.toSet()
             applyHotBoards(HotBoard.entries.filter { it.filterType in keySet }.toSet())

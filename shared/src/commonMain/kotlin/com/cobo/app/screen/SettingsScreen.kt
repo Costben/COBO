@@ -268,6 +268,9 @@ private class SettingsUiState(context: PlatformContext) {
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
+    var showFeedCenterArrow by mutableStateOf(App.settings.showFeedCenterArrow)
+    var minimalTopBar by mutableStateOf(App.settings.minimalTopBar)
+    var feedTopBarAvatar by mutableStateOf(App.settings.feedTopBarAvatar)
     var feedCardFrame by mutableStateOf(App.settings.feedCardFrame)
     var detailCardFrame by mutableStateOf(App.settings.detailCardFrame)
     var foldLongText by mutableStateOf(App.settings.foldLongText)
@@ -340,6 +343,9 @@ private class SettingsUiState(context: PlatformContext) {
         filterSeenRecommend = App.settings.filterSeenRecommend
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
+        showFeedCenterArrow = App.settings.showFeedCenterArrow
+        minimalTopBar = App.settings.minimalTopBar
+        feedTopBarAvatar = App.settings.feedTopBarAvatar
         feedCardFrame = App.settings.feedCardFrame
         detailCardFrame = App.settings.detailCardFrame
         foldLongText = App.settings.foldLongText
@@ -1686,6 +1692,60 @@ private fun feedTabsSubEntries(
             title = "收纳关注分组",
             summary = "开启后收进中间栏二级菜单，关闭后直接全部展开",
             modifier = Modifier.testTag("settings_collapse_follow_groups"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "show_feed_center_arrow",
+        title = "显示中间栏箭头",
+        summary = "开启后在微博中间栏名称旁显示筛选箭头，关闭后仍可点击切换分类",
+        keywords = "中间栏 箭头 图标 下拉 筛选 arrow",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.showFeedCenterArrow,
+            onCheckedChange = {
+                state.showFeedCenterArrow = it
+                App.settings.applyShowFeedCenterArrow(it)
+            },
+            title = "显示中间栏箭头",
+            summary = "开启后在微博中间栏名称旁显示筛选箭头，关闭后仍可点击切换分类",
+            modifier = Modifier.testTag("settings_show_feed_center_arrow"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "minimal_top_bar",
+        title = "极简顶栏",
+        summary = "开启后将顶栏标签以紧凑胶囊融入「Cobo」与搜索之间",
+        keywords = "极简顶栏 顶栏融合 紧凑 标签栏 tiny 融合 顶栏",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.minimalTopBar,
+            onCheckedChange = {
+                state.minimalTopBar = it
+                App.settings.applyMinimalTopBar(it)
+            },
+            title = "极简顶栏",
+            summary = "开启后将顶栏标签以紧凑胶囊融入「Cobo」与搜索之间",
+            modifier = Modifier.testTag("settings_minimal_top_bar"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "feed_top_bar_avatar",
+        title = "顶栏显示登录头像",
+        summary = "开启后主页顶栏左上角显示当前登录账号头像，点击可切换或管理账号",
+        keywords = "顶栏 头像 登录 账号 cobo 徽标 个人 avatar",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.feedTopBarAvatar,
+            onCheckedChange = {
+                state.feedTopBarAvatar = it
+                App.settings.applyFeedTopBarAvatar(it)
+            },
+            title = "顶栏显示登录头像",
+            summary = "开启后主页顶栏左上角显示当前登录账号头像，点击可切换或管理账号",
+            modifier = Modifier.testTag("settings_feed_top_bar_avatar"),
             cardListPosition = pos,
         )
     },

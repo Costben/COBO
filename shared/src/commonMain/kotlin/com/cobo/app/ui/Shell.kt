@@ -112,7 +112,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,6 +126,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
 import com.cobo.app.FeedTopAction
@@ -238,7 +241,9 @@ import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -300,6 +305,27 @@ internal sealed class FeedTabSpec {
     }
 }
 
+internal fun resolveFeedTabSpecs(
+    leftTab: FeedTabSelection,
+    centerTab: FeedTabSelection,
+    rightTab: FeedTabSelection,
+    filter: FeedFilter,
+    guest: Boolean,
+): List<FeedTabSpec> = buildList {
+    // 关注分组是账号里的数据：纯本地模式读不到，这一栏退回「本地关注」。
+    fun addColumn(selection: FeedTabSelection, position: String) {
+        val effective = if (guest && selection.isGroup) FeedTabSelection(FeedTabItem.Follow) else selection
+        when (effective.item) {
+            FeedTabItem.None -> Unit
+            FeedTabItem.Follow -> add(FeedTabSpec.Follow(filter, guest, position))
+            else -> add(FeedTabSpec.Custom(effective, position, guest))
+        }
+    }
+    addColumn(leftTab, "left")
+    addColumn(centerTab, "center")
+    addColumn(rightTab, "right")
+}
+
 @Composable
 fun MainShell(nav: NavState) {
     TrackRecomposeCount("main")
@@ -322,6 +348,10 @@ fun MainShell(nav: NavState) {
     val leftTab = App.settings.feedLeftTab
     val centerTab = App.settings.feedCenterTab
     val rightTab = App.settings.feedRightTab
+    val minimalTopBar = App.settings.minimalTopBar
+    val showCenterArrow = App.settings.showFeedCenterArrow
+    val feedTopBarAvatar = App.settings.feedTopBarAvatar
+    val profileTabAvatar = App.settings.profileTabAvatar
 
     // 中间栏看哪条流由「中间栏内容」决定，菜单只是把这一项搬到页面上。原来的「筛选」只剩
     // 一份好友流，显示时统一叫「全部」；纯本地模式没有好友流，仍按「本地关注」走。
@@ -438,20 +468,13 @@ fun MainShell(nav: NavState) {
 
     // 动态构建主页 Tab 列表：左栏（若非隐藏） + 中间栏（不可隐藏） + 右栏（若非隐藏）
     val feedTabs: List<FeedTabSpec> = remember(leftTab, centerTab, rightTab, filter, guest) {
-        buildList {
-            // 关注分组是账号里的数据：纯本地模式读不到，这一栏退回「本地关注」。
-            fun addColumn(selection: FeedTabSelection, position: String) {
-                val effective = if (guest && selection.isGroup) FeedTabSelection(FeedTabItem.Follow) else selection
-                when (effective.item) {
-                    FeedTabItem.None -> Unit
-                    FeedTabItem.Follow -> add(FeedTabSpec.Follow(filter, guest, position))
-                    else -> add(FeedTabSpec.Custom(effective, position, guest))
-                }
-            }
-            addColumn(leftTab, "left")
-            addColumn(centerTab, "center")
-            addColumn(rightTab, "right")
-        }
+        resolveFeedTabSpecs(
+            leftTab = leftTab,
+            centerTab = centerTab,
+            rightTab = rightTab,
+            filter = filter,
+            guest = guest,
+        )
     }
 
     val feedStores = feedTabs.map { spec ->
@@ -476,7 +499,9 @@ fun MainShell(nav: NavState) {
     LaunchedEffect(guest) { loadFeedGroups() }
     val centerOptions = feedTabOptions(feedGroups, allowNone = false, current = centerTab)
 
-    val followIndex = feedTabs.indexOfFirst { it.isFollow }.coerceAtLeast(0)
+    val followIndex = feedTabs.indexOfFirst { it.isFollow }
+        .takeIf { it >= 0 }
+        ?: feedTabs.indexOfFirst { it.isCenter }.coerceAtLeast(0)
     val initialPage = feedTabs.indexOfFirst { it.key == App.settings.feedTabKey }.takeIf { it >= 0 }
         ?: followIndex
 
@@ -484,9 +509,13 @@ fun MainShell(nav: NavState) {
         initialPage = initialPage.coerceIn(0, (feedTabs.size - 1).coerceAtLeast(0)),
         pageCount = { feedTabs.size },
     )
-    LaunchedEffect(feedPager.currentPage, feedTabs) {
+    var activeFeedTabKey by remember {
+        mutableStateOf(feedTabs.getOrNull(feedPager.currentPage)?.key ?: App.settings.feedTabKey)
+    }
+    LaunchedEffect(feedPager.currentPage) {
         val currentTab = feedTabs.getOrNull(feedPager.currentPage)
         if (currentTab != null) {
+            activeFeedTabKey = currentTab.key
             App.settings.applyFeedTabKey(currentTab.key)
             val legacyKind = when {
                 currentTab.isFollow -> 1
@@ -497,13 +526,28 @@ fun MainShell(nav: NavState) {
         }
     }
 
-    LaunchedEffect(feedTabs.size) {
-        if (feedPager.currentPage >= feedTabs.size) {
-            feedPager.scrollToPage(followIndex)
+    LaunchedEffect(feedTabs) {
+        val targetIdx = feedTabs.indexOfFirst { it.key == activeFeedTabKey }
+            .takeIf { it >= 0 }
+            ?: followIndex.coerceIn(0, (feedTabs.size - 1).coerceAtLeast(0))
+        if (feedPager.currentPage != targetIdx) {
+            feedPager.scrollToPage(targetIdx)
+        }
+        val currentTab = feedTabs.getOrNull(targetIdx)
+        if (currentTab != null) {
+            activeFeedTabKey = currentTab.key
+            App.settings.applyFeedTabKey(currentTab.key)
+            val legacyKind = when {
+                currentTab.isFollow -> 1
+                currentTab is FeedTabSpec.Custom && currentTab.selection.item == FeedTabItem.Circle -> 0
+                else -> 2
+            }
+            App.settings.applyFeedTab(legacyKind)
         }
     }
 
     val feedHasTabs = feedTabs.size > 1
+    val feedUsesTwoRowBar = feedHasTabs && !minimalTopBar
     val feedSlotKeys = feedTabs.map { it.position }
     val barDensity = rememberBarDensity()
     val barTitleHeightPx = with(barDensity) { FeedTitleRowHeight.toPx() }
@@ -511,9 +555,8 @@ fun MainShell(nav: NavState) {
     // 栏钉在自己的密度上，页面按系统密度排版，所以这里要按像素换算回当前密度。
     // 消息 and 我 wear the feed's title row alone, so their bar is exactly one row tall.
     val topBarHeight = pinnedHeight(FeedTitleRowHeight)
-    // The feed header is two rows: the title row folds away as the list scrolls, the segment row
-    // stays pinned under the status bar.
-    val feedTopBarHeight = if (feedHasTabs) {
+    // The feed header is two rows when using the standard segmented bar; minimalTopBar fuses tabs into row 1.
+    val feedTopBarHeight = if (feedUsesTwoRowBar) {
         pinnedHeight(
             TwoRowTopAppBarDefaults.segmentBarHeight(firstRowHeight = FeedTitleRowHeight),
         )
@@ -580,12 +623,12 @@ fun MainShell(nav: NavState) {
     // 首页搜索展开期间锁定标题行不折叠，防止部分折叠或软键盘弹出时挤压/裁切搜索胶囊；收起后恢复跟踪列表滚动。
     // 通过 snapshotFlow 在副作用里监听 feedCollapse，避免列表滚动每像素触发整个 MainShell 顶层重组。
     val collapseShown = remember { Animatable(0f) }
-    LaunchedEffect(tab, feedSearchExpanded, barTitleHeightPx) {
+    LaunchedEffect(tab, feedSearchExpanded, minimalTopBar, barTitleHeightPx) {
         var wasSearchExpanded = feedSearchExpanded
         var initialized = false
         snapshotFlow {
             val raw = (feedCollapse / barTitleHeightPx).coerceIn(0f, 1f)
-            if (tab == 0 && feedSearchExpanded) 0f else raw
+            if (tab == 0 && (feedSearchExpanded || minimalTopBar)) 0f else raw
         }.collect { target ->
             val searchTransition = !initialized && (wasSearchExpanded != feedSearchExpanded || (feedSearchExpanded && collapseShown.value > 0f))
             initialized = true
@@ -952,9 +995,13 @@ fun MainShell(nav: NavState) {
         mode = App.settings.landscapeLayoutMode,
     )
     var feedFilterMenuExpanded by remember { mutableStateOf(false) }
+    var topAvatarMenuOpen by remember { mutableStateOf(false) }
     var bottomBarMenuOpen by remember { mutableStateOf(false) }
     LaunchedEffect(feedSearchExpanded, tab) {
-        if (feedSearchExpanded || tab != 0) feedFilterMenuExpanded = false
+        if (feedSearchExpanded || tab != 0) {
+            feedFilterMenuExpanded = false
+            topAvatarMenuOpen = false
+        }
     }
     val activeFeedSlotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
     val activeMainListState = when (tab) {
@@ -966,7 +1013,7 @@ fun MainShell(nav: NavState) {
     val mainBarScroll = if (tab == 0 && isWaterfall) {
         rememberFloatingBarScrollController(
             enabled = autoHideFloatingBars,
-            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen,
+            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen || topAvatarMenuOpen,
             hasScrollTarget = true,
             isNearTop = { topSafeZonePx ->
                 timelineScrollHolder.isNearTopFor(activeFeedSlotKey, waterfall = true, topSafeZonePx = topSafeZonePx)
@@ -980,13 +1027,20 @@ fun MainShell(nav: NavState) {
     } else {
         rememberFloatingBarScrollController(
             enabled = autoHideFloatingBars,
-            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen,
+            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen || topAvatarMenuOpen,
             listState = activeMainListState,
             topSafeZone = mainTopSafeZone,
         )
     }
     LaunchedEffect(tab, feedPager.currentPage) { mainBarScroll.show() }
     val mainBarHideProgress = mainBarScroll.hideProgress
+    LaunchedEffect(mainBarHideProgress) {
+        snapshotFlow { mainBarHideProgress.value > 0.5f }
+            .distinctUntilChanged()
+            .collect { shouldClose ->
+                if (shouldClose) topAvatarMenuOpen = false
+            }
+    }
     val bottomBarHidden by remember(mainBarHideProgress) {
         derivedStateOf { mainBarHideProgress.value >= FloatingBarNonInteractiveThreshold }
     }
@@ -1001,6 +1055,49 @@ fun MainShell(nav: NavState) {
         active = tab == 0 && panelMounted && !searchSettled,
         infoProvider = { "expanded=$feedSearchExpanded shown=$searchShowingResults" },
     )
+
+    val activeUid = App.repo.session?.uid.orEmpty()
+    var profileAvatarUrl by remember(activeUid, guest) {
+        mutableStateOf(
+            if (guest || activeUid.isBlank()) null
+            else App.store.accounts().firstOrNull { it.uid == activeUid }?.avatar?.takeIf { it.isNotBlank() },
+        )
+    }
+    LaunchedEffect(activeUid, guest, profileTabAvatar, feedTopBarAvatar) {
+        if (guest || (!profileTabAvatar && !feedTopBarAvatar) || activeUid.isBlank() || !profileAvatarUrl.isNullOrBlank()) {
+            return@LaunchedEffect
+        }
+        val fetched = runCatching { App.repo.profile(activeUid) }.getOrNull() ?: return@LaunchedEffect
+        val avatar = fetched.avatar.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        profileAvatarUrl = avatar
+        App.store.accounts().firstOrNull { it.uid == activeUid }?.let { existing ->
+            App.store.saveAccount(
+                existing.copy(
+                    name = fetched.name.ifBlank { existing.name },
+                    avatar = avatar,
+                ),
+            )
+        }
+    }
+    LaunchedEffect(activeUid, guest) {
+        if (guest || activeUid.isBlank()) return@LaunchedEffect
+        App.profileUpdatedEvents.collect { updated ->
+            if (updated.id == activeUid && updated.avatar.isNotBlank()) {
+                profileAvatarUrl = updated.avatar
+            }
+        }
+    }
+
+    val handleCenterSelected: (FeedTabSelection) -> Unit = { selection ->
+        feedFilterMenuExpanded = false
+        App.settings.applyFeedCenterTab(selection)
+        // 只补一次「还没拉到过 / 上次失败」的流：已经加载好的分组和它的续看位置
+        // 留给 TimelinePage，不要在切回来的时候冲掉。
+        val target = storeFor(selection)
+        if (target.error != null) scope.launch { target.refresh() }
+        val targetPage = if (leftTab.item != FeedTabItem.None) 1 else 0
+        scope.launch { feedPager.animateScrollToPage(targetPage) }
+    }
 
     Box(Modifier.fillMaxSize()) {
         // Both bars float over the page, so their live edges are reported and read by
@@ -1038,6 +1135,7 @@ fun MainShell(nav: NavState) {
                                     recommendStore = recommendStore,
                                     topInset = feedTopBarHeight,
                                     onScrollOffset = { feedCollapse = it },
+                                    syncTopFold = !minimalTopBar,
                                     slotKeys = feedSlotKeys,
                                     scrollHolder = timelineScrollHolder,
                                 )
@@ -1099,6 +1197,8 @@ fun MainShell(nav: NavState) {
                     feedPager = feedPager,
                     feedTabs = feedTabs,
                     feedSlotKeys = feedSlotKeys,
+                    minimalTopBar = minimalTopBar,
+                    showCenterArrow = showCenterArrow,
                     isWaterfall = isWaterfall,
                     guest = guest,
                     centerTab = centerTab,
@@ -1118,15 +1218,7 @@ fun MainShell(nav: NavState) {
                     panelCovering = feedPanelCovering,
                     bounds = topBarBounds,
                     onMenuOpened = loadFeedGroups,
-                    onCenterSelected = { selection ->
-                        App.settings.applyFeedCenterTab(selection)
-                        // 只补一次「还没拉到过 / 上次失败」的流：已经加载好的分组和它的续看位置
-                        // 留给 TimelinePage，不要在切回来的时候冲掉。
-                        val target = storeFor(selection)
-                        if (target.error != null) scope.launch { target.refresh() }
-                        val targetPage = if (leftTab.item != FeedTabItem.None) 1 else 0
-                        scope.launch { feedPager.animateScrollToPage(targetPage) }
-                    },
+                    onCenterSelected = handleCenterSelected,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
@@ -1152,7 +1244,6 @@ fun MainShell(nav: NavState) {
 
         // Layer 3: 悬浮底部导航栏（在面板之下，展开时被面板盖住）。
         val quickSwitchAccount = App.settings.quickSwitchAccount
-        val profileTabAvatar = App.settings.profileTabAvatar
         val bottomLeftAction = App.settings.bottomLeftAction
         val feedTabTapToTopAndReturn = App.settings.feedTabTapToTopAndReturn
         val triggerBottomLeftAction: (BottomLeftAction) -> Unit = { action ->
@@ -1172,37 +1263,6 @@ fun MainShell(nav: NavState) {
                     BottomLeftAction.Favorites -> {
                         nav.push(Route.Favorites)
                     }
-                }
-            }
-        }
-        val activeUid = App.repo.session?.uid.orEmpty()
-        var profileAvatarUrl by remember(activeUid, guest) {
-            mutableStateOf(
-                if (guest || activeUid.isBlank()) null
-                else App.store.accounts().firstOrNull { it.uid == activeUid }?.avatar?.takeIf { it.isNotBlank() },
-            )
-        }
-        LaunchedEffect(activeUid, guest, profileTabAvatar) {
-            if (guest || !profileTabAvatar || activeUid.isBlank() || !profileAvatarUrl.isNullOrBlank()) {
-                return@LaunchedEffect
-            }
-            val fetched = runCatching { App.repo.profile(activeUid) }.getOrNull() ?: return@LaunchedEffect
-            val avatar = fetched.avatar.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
-            profileAvatarUrl = avatar
-            App.store.accounts().firstOrNull { it.uid == activeUid }?.let { existing ->
-                App.store.saveAccount(
-                    existing.copy(
-                        name = fetched.name.ifBlank { existing.name },
-                        avatar = avatar,
-                    ),
-                )
-            }
-        }
-        LaunchedEffect(activeUid, guest) {
-            if (guest || activeUid.isBlank()) return@LaunchedEffect
-            App.profileUpdatedEvents.collect { updated ->
-                if (updated.id == activeUid && updated.avatar.isNotBlank()) {
-                    profileAvatarUrl = updated.avatar
                 }
             }
         }
@@ -1390,6 +1450,47 @@ fun MainShell(nav: NavState) {
                     messagesAsNotifications = messagesAsNotifications,
                     nav = nav,
                     guest = guest,
+                    minimalTopBar = minimalTopBar,
+                    showCenterArrow = showCenterArrow,
+                    showTopBarAvatar = feedTopBarAvatar && !guest,
+                    topBarAvatarUrl = profileAvatarUrl,
+                    onTopBarAvatarClick = {
+                        if (!feedPanelCovering && mainBarHideProgress.value < FloatingBarNonInteractiveThreshold) {
+                            feedFilterMenuExpanded = false
+                            topAvatarMenuOpen = true
+                        }
+                    },
+                    topAvatarMenuExpanded = topAvatarMenuOpen,
+                    onTopAvatarMenuDismiss = { topAvatarMenuOpen = false },
+                    topAvatarMenuContent = {
+                        ProfileQuickSwitchMenu(
+                            guest = guest,
+                            onSwitchAccount = { account ->
+                                App.repo.switchAccount(account)
+                                nav.reset(Route.Main)
+                            },
+                            onAddAccount = { nav.push(Route.SmsLogin(addAccount = true)) },
+                            onManageAccounts = { nav.push(Route.Accounts) },
+                        )
+                    },
+                    feedPager = feedPager,
+                    feedTabs = feedTabs,
+                    centerTab = centerTab,
+                    centerOptions = centerOptions,
+                    filterMenuExpanded = feedFilterMenuExpanded,
+                    onFilterMenuDismiss = { feedFilterMenuExpanded = false },
+                    onCenterSelected = handleCenterSelected,
+                    onFeedTabSelect = { page ->
+                        if (!feedPanelCovering && mainBarHideProgress.value < FloatingBarNonInteractiveThreshold) {
+                            scope.launch { feedPager.animateScrollToPage(page) }
+                        }
+                    },
+                    onFeedFilterClick = {
+                        if (!feedPanelCovering && mainBarHideProgress.value < FloatingBarNonInteractiveThreshold) {
+                            feedFilterMenuExpanded = true
+                        }
+                    },
+                    hideProgress = mainBarHideProgress,
                     meTitleColor = meTitleColor,
                     showProfileFilter = !guest && App.settings.profileShowStatuses && profileTabState.usingTabbedLayout,
                     profileFilter = profileTabState.filter,
@@ -1517,6 +1618,8 @@ private fun MainBarUnderlay(
     feedPager: PagerState,
     feedTabs: List<FeedTabSpec>,
     feedSlotKeys: List<String>,
+    minimalTopBar: Boolean,
+    showCenterArrow: Boolean,
     isWaterfall: Boolean,
     guest: Boolean,
     centerTab: FeedTabSelection,
@@ -1545,6 +1648,7 @@ private fun MainBarUnderlay(
     val statusBarTopPx = with(density) { statusBarTop.toPx() }
     val pageBarHeight = statusBarTop + FeedTitleRowHeight
     val feedHasTabs = feedTabs.size > 1
+    val feedUsesTwoRowBar = feedHasTabs && !minimalTopBar
     val feedWeight = animateFloatAsState(
         targetValue = if (tab == 0) 1f else 0f,
         animationSpec = tween(MainTabFadeMillis),
@@ -1555,14 +1659,14 @@ private fun MainBarUnderlay(
         animationSpec = tween(MainTabFadeMillis),
         label = "mainBarMessagesWeight",
     )
-    val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, density, feedHasTabs, isWaterfall) {
+    val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, density, feedHasTabs, feedUsesTwoRowBar, isWaterfall) {
         {
             if (feedHasTabs) {
                 twoRowPagerScrollAlpha(
                     pagerState = feedPager,
                     pageCount = feedSlotKeys.size,
                     density = density,
-                    contentGap = 16.dp,
+                    contentGap = if (feedUsesTwoRowBar) 16.dp else 0.dp,
                 ) { idx ->
                     val slotKey = feedSlotKeys.getOrElse(idx) { idx.toString() }
                     if (isWaterfall) {
@@ -1592,15 +1696,15 @@ private fun MainBarUnderlay(
         }
     }
     val materialShift = { (collapsed() * titleHeightPx * feedWeight.value).roundToInt() }
-    // AppBarSurface / TwoRowTopAppBar 隐藏时上移第二行占位，使底边停在状态栏下沿，
+    // AppBarSurface / TwoRowTopAppBar 隐藏时上移占位，使底边停在状态栏下沿，
     // 借由 COUI AppBarBlurOverlay 自带渐隐过渡作为状态栏模糊蒙版。
     val barSurfaceHideDistancePx = with(density) {
-        if (feedHasTabs) {
-            (TwoRowTopAppBarDefaults.SecondRowGap +
+        when {
+            feedUsesTwoRowBar -> (TwoRowTopAppBarDefaults.SecondRowGap +
                 TabRowDefaults.TabRowWithContourHeight +
                 TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
-        } else {
-            0f
+            minimalTopBar -> FeedTitleRowHeight.toPx()
+            else -> 0f
         }
     }
     val barSurfaceHideShift = {
@@ -1622,10 +1726,10 @@ private fun MainBarUnderlay(
         derivedStateOf { hideProgress.value >= FloatingBarNonInteractiveThreshold }
     }
 
-    val singleRowFeed = !feedHasTabs && (tab == 0 || feedWeight.value > 0.001f)
+    val singleRowFeed = !feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)
     val singleRowMessages = !messagesAsNotifications && (tab == 1 || messagesWeight.value > 0.001f)
     val singleRowMe = !profileTabState.usingTabbedLayout && (tab == 2 || meWeight.value > 0.001f)
-    val reportSingleRow = (!feedHasTabs && tab == 0) ||
+    val reportSingleRow = (!feedUsesTwoRowBar && tab == 0) ||
         (!messagesAsNotifications && tab == 1) ||
         (!profileTabState.usingTabbedLayout && tab == 2)
 
@@ -1634,11 +1738,18 @@ private fun MainBarUnderlay(
             AppBarSurface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .offset { IntOffset(0, if (!feedHasTabs && (tab == 0 || feedWeight.value > 0.001f)) -materialShift() else 0) }
+                    .offset {
+                        val shift = if (!feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)) {
+                            materialShift() + if (minimalTopBar) barSurfaceHideShift() else 0
+                        } else {
+                            0
+                        }
+                        IntOffset(0, -shift)
+                    }
                     .then(if (reportSingleRow) Modifier.reportTopBarBottom(bounds) else Modifier),
                 containerColor = pageContainerColor(),
                 scrollFraction = {
-                    ((if (!feedHasTabs) feedWeight.value * feedScrollAlpha() else 0f) +
+                    ((if (!feedUsesTwoRowBar) feedWeight.value * feedScrollAlpha() else 0f) +
                         messagesWeight.value * messagesScrollAlpha() +
                         (if (!profileTabState.usingTabbedLayout) meWeight.value * profileScrollAlpha() else 0f)).coerceIn(0f, 1f)
                 },
@@ -1646,7 +1757,7 @@ private fun MainBarUnderlay(
                 Box(Modifier.fillMaxWidth().height(pageBarHeight))
             }
         }
-        if (feedHasTabs && (tab == 0 || feedWeight.value > 0.001f)) {
+        if (feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)) {
             CompositionLocalProvider(
                 LocalEdgeToEdge provides true,
                 LocalScrollToTopController provides null,
@@ -1692,12 +1803,10 @@ private fun MainBarUnderlay(
                                         centerOptions = centerOptions,
                                         filterMenuExpanded = filterMenuExpanded,
                                         onFilterMenuDismiss = { onFilterMenuExpandedChange(false) },
-                                        onCenterSelected = {
-                                            onFilterMenuExpandedChange(false)
-                                            onCenterSelected(it)
-                                        },
+                                        onCenterSelected = onCenterSelected,
                                         onSelect = { page -> if (!feedTabsHidden) scope.launch { feedPager.animateScrollToPage(page) } },
                                         onFilterClick = { if (!feedTabsHidden) onFilterMenuExpandedChange(true) },
+                                        showCenterArrow = showCenterArrow,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                 }
@@ -1920,6 +2029,24 @@ private fun MainTitleRow(
     messagesAsNotifications: Boolean,
     nav: NavState,
     guest: Boolean,
+    minimalTopBar: Boolean,
+    showCenterArrow: Boolean,
+    showTopBarAvatar: Boolean,
+    topBarAvatarUrl: String?,
+    onTopBarAvatarClick: () -> Unit,
+    topAvatarMenuExpanded: Boolean,
+    onTopAvatarMenuDismiss: () -> Unit,
+    topAvatarMenuContent: (@Composable () -> Unit)?,
+    feedPager: PagerState,
+    feedTabs: List<FeedTabSpec>,
+    centerTab: FeedTabSelection,
+    centerOptions: List<FeedTabSelection>,
+    filterMenuExpanded: Boolean,
+    onFilterMenuDismiss: () -> Unit,
+    onCenterSelected: (FeedTabSelection) -> Unit,
+    onFeedTabSelect: (Int) -> Unit,
+    onFeedFilterClick: () -> Unit,
+    hideProgress: State<Float>,
     meTitleColor: Color,
     showProfileFilter: Boolean,
     profileFilter: ProfileFilterState,
@@ -1955,6 +2082,25 @@ private fun MainTitleRow(
     ) { page ->
         when (page) {
             0 -> FeedTitleRow(
+                minimalTopBar = minimalTopBar,
+                showCenterArrow = showCenterArrow,
+                showTopBarAvatar = showTopBarAvatar,
+                topBarAvatarUrl = topBarAvatarUrl,
+                onTopBarAvatarClick = onTopBarAvatarClick,
+                topAvatarMenuExpanded = topAvatarMenuExpanded,
+                onTopAvatarMenuDismiss = onTopAvatarMenuDismiss,
+                topAvatarMenuContent = topAvatarMenuContent,
+                feedPager = feedPager,
+                feedTabs = feedTabs,
+                guest = guest,
+                centerTab = centerTab,
+                centerOptions = centerOptions,
+                filterMenuExpanded = filterMenuExpanded,
+                onFilterMenuDismiss = onFilterMenuDismiss,
+                onCenterSelected = onCenterSelected,
+                onFeedTabSelect = onFeedTabSelect,
+                onFeedFilterClick = onFeedFilterClick,
+                hideProgress = hideProgress,
                 collapsed = collapsed,
                 titleHeightPx = titleHeightPx,
                 searchQuery = searchQuery,
@@ -2173,6 +2319,25 @@ internal val SearchChipRowGap = 15.dp
 
 @Composable
 private fun FeedTitleRow(
+    minimalTopBar: Boolean,
+    showCenterArrow: Boolean,
+    showTopBarAvatar: Boolean,
+    topBarAvatarUrl: String?,
+    onTopBarAvatarClick: () -> Unit,
+    topAvatarMenuExpanded: Boolean,
+    onTopAvatarMenuDismiss: () -> Unit,
+    topAvatarMenuContent: (@Composable () -> Unit)?,
+    feedPager: PagerState,
+    feedTabs: List<FeedTabSpec>,
+    guest: Boolean,
+    centerTab: FeedTabSelection,
+    centerOptions: List<FeedTabSelection>,
+    filterMenuExpanded: Boolean,
+    onFilterMenuDismiss: () -> Unit,
+    onCenterSelected: (FeedTabSelection) -> Unit,
+    onFeedTabSelect: (Int) -> Unit,
+    onFeedFilterClick: () -> Unit,
+    hideProgress: State<Float>,
     collapsed: () -> Float,
     titleHeightPx: Float,
     searchQuery: String,
@@ -2191,11 +2356,17 @@ private fun FeedTitleRow(
     val scheme = COUITheme.colorScheme
     val blur = blurEffectsEnabled()
     val barDensity = LocalDensity.current
-    val searchBarEnabled by remember(searchExpanded) {
-        derivedStateOf { searchExpanded || collapsed() < 0.95f }
+    val screenBackdrop = LocalBackdrop.current
+    val statusBarTopPx = with(barDensity) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
+    val feedHasTabs = feedTabs.size > 1
+    val fusedTabsVisible = minimalTopBar && feedHasTabs
+    val hideHp = if (minimalTopBar && !searchExpanded) hideProgress.value.coerceIn(0f, 1f) else 0f
+    val barAutoHidden = hideHp >= FloatingBarNonInteractiveThreshold
+    val searchBarEnabled by remember(searchExpanded, barAutoHidden) {
+        derivedStateOf { searchExpanded || (!barAutoHidden && collapsed() < 0.95f) }
     }
-    val showSearchSemantics by remember(searchExpanded) {
-        derivedStateOf { !searchExpanded && collapsed() < 0.95f }
+    val showSearchSemantics by remember(searchExpanded, barAutoHidden) {
+        derivedStateOf { !searchExpanded && !barAutoHidden && collapsed() < 0.95f }
     }
 
     val searchFilterTabs = rememberSearchFilterTabs()
@@ -2205,7 +2376,20 @@ private fun FeedTitleRow(
         onFilterSelected = { index ->
             SearchTab.entries.getOrNull(index)?.let(resultsState::selectTab)
         },
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (minimalTopBar && !searchExpanded) {
+                    Modifier.graphicsLayer {
+                        val hp = hideProgress.value.coerceIn(0f, 1f)
+                        translationY = -hp * (statusBarTopPx + titleHeightPx)
+                        alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .then(if (barAutoHidden) Modifier.clearAndSetSemantics {} else Modifier),
         firstRowHeight = FeedTitleRowHeight,
         rowGap = SearchChipRowGap,
         leadingIcon = if (filtersVisible) COUIIcons.GridView else null,
@@ -2227,7 +2411,8 @@ private fun FeedTitleRow(
         },
         filtersAlpha = filtersAlpha,
     ) {
-        Box(Modifier.fillMaxWidth().height(FeedTitleRowHeight)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().height(FeedTitleRowHeight)) {
+            val rowTotalWidth = maxWidth
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -2304,28 +2489,97 @@ private fun FeedTitleRow(
                         }
                     },
                     titleContent = {
-                        // Only the title folds away under the status bar; clipping the whole row
-                        // cuts the search button's halo and shared transition overlay off.
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .height(FeedTitleRowHeight)
-                                .clipToBounds(),
-                        ) {
-                            Text(
-                                "Cobo",
-                                color = scheme.onSurface,
-                                fontSize = 24.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
+                        val brandInteractive = !searchExpanded && !barAutoHidden && collapsed() < 0.95f
+                        if (fusedTabsVisible) {
+                            val rowTotalWidthPx = with(barDensity) { rowTotalWidth.toPx() }
+                            val sidePaddingPx = with(barDensity) { 16.dp.toPx() }
+                            val minGapPx = with(barDensity) { 6.dp.toPx() }
+                            Layout(
                                 modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(bottom = 6.dp)
-                                    .graphicsLayer {
-                                        // 外层已移动 -collapsed * titleHeightPx / 2f，这里补齐另一半以保持原轨迹。
-                                        translationY = -collapsed() * titleHeightPx / 2f
-                                    },
-                            )
+                                    .fillMaxWidth()
+                                    .height(FeedTitleRowHeight),
+                                content = {
+                                    CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                        FeedTopBarBrand(
+                                            showAvatar = showTopBarAvatar,
+                                            avatarUrl = topBarAvatarUrl,
+                                            onAvatarClick = { if (brandInteractive) onTopBarAvatarClick() },
+                                            avatarMenuExpanded = topAvatarMenuExpanded,
+                                            onAvatarMenuDismiss = onTopAvatarMenuDismiss,
+                                            avatarMenuContent = topAvatarMenuContent,
+                                        )
+                                    }
+                                    BoxWithConstraints(contentAlignment = Alignment.Center) {
+                                        CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                            FeedTabs(
+                                                pager = feedPager,
+                                                feedTabs = feedTabs,
+                                                filterMenu = !guest,
+                                                centerTab = centerTab,
+                                                centerOptions = centerOptions,
+                                                filterMenuExpanded = filterMenuExpanded,
+                                                onFilterMenuDismiss = onFilterMenuDismiss,
+                                                onCenterSelected = onCenterSelected,
+                                                onSelect = onFeedTabSelect,
+                                                onFilterClick = onFeedFilterClick,
+                                                showCenterArrow = showCenterArrow,
+                                                tiny = true,
+                                                maxAvailableWidth = maxWidth,
+                                            )
+                                        }
+                                    }
+                                },
+                            ) { measurables, constraints ->
+                                val titlePlaceable = measurables[0].measure(
+                                    constraints.copy(minWidth = 0, minHeight = 0),
+                                )
+                                val gapPx = minGapPx.roundToInt()
+                                val maxTabsWidth = (constraints.maxWidth - titlePlaceable.width - gapPx * 2)
+                                    .coerceAtLeast(0)
+                                val tabsPlaceable = measurables[1].measure(
+                                    constraints.copy(minWidth = 0, maxWidth = maxTabsWidth, minHeight = 0),
+                                )
+                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                    val titleY = (constraints.maxHeight - titlePlaceable.height) / 2
+                                    titlePlaceable.placeRelative(0, titleY)
+
+                                    val screenCenterInTitleCoords = (rowTotalWidthPx / 2f - sidePaddingPx).roundToInt()
+                                    val desiredX = screenCenterInTitleCoords - tabsPlaceable.width / 2
+                                    val minX = titlePlaceable.width + gapPx
+                                    val maxX = (constraints.maxWidth - tabsPlaceable.width - gapPx).coerceAtLeast(minX)
+                                    val tabsX = desiredX.coerceIn(minX, maxX)
+                                    val tabsY = (constraints.maxHeight - tabsPlaceable.height) / 2
+                                    tabsPlaceable.placeRelative(tabsX, tabsY)
+                                }
+                            }
+                        } else {
+                            // Only the title folds away under the status bar; clipping the whole row
+                            // cuts the search button's halo and shared transition overlay off.
+                            val centerBrandVertically = minimalTopBar || showTopBarAvatar
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(FeedTitleRowHeight)
+                                    .clipToBounds(),
+                            ) {
+                                CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                    FeedTopBarBrand(
+                                        showAvatar = showTopBarAvatar,
+                                        avatarUrl = topBarAvatarUrl,
+                                        onAvatarClick = { if (brandInteractive) onTopBarAvatarClick() },
+                                        avatarMenuExpanded = topAvatarMenuExpanded,
+                                        onAvatarMenuDismiss = onTopAvatarMenuDismiss,
+                                        avatarMenuContent = topAvatarMenuContent,
+                                        modifier = Modifier
+                                            .align(if (centerBrandVertically) Alignment.CenterStart else Alignment.BottomStart)
+                                            .then(if (centerBrandVertically) Modifier else Modifier.padding(bottom = 6.dp))
+                                            .graphicsLayer {
+                                                // 外层已移动 -collapsed * titleHeightPx / 2f，这里补齐另一半以保持原轨迹。
+                                                translationY = -collapsed() * titleHeightPx / 2f
+                                            },
+                                    )
+                                }
+                            }
                         }
                     },
                 )
@@ -2356,11 +2610,71 @@ private fun FeedTitleRow(
     }
 }
 
+@Composable
+private fun FeedTopBarBrand(
+    showAvatar: Boolean,
+    avatarUrl: String?,
+    onAvatarClick: () -> Unit,
+    avatarMenuExpanded: Boolean = false,
+    onAvatarMenuDismiss: () -> Unit = {},
+    avatarMenuContent: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = COUITheme.colorScheme
+    if (showAvatar) {
+        Box(
+            modifier = modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .border(0.8.dp, scheme.dividerLine, CircleShape)
+                .semantics {
+                    role = Role.Button
+                    contentDescription = "账号菜单"
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onAvatarClick,
+                )
+                .testTag("top_bar_avatar"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Avatar(
+                url = avatarUrl,
+                size = 36.dp,
+            )
+            if (avatarMenuContent != null) {
+                OverlayListPopup(
+                    show = avatarMenuExpanded,
+                    popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                    alignment = PopupPositionProvider.Align.Start,
+                    maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                    minWidth = NavigationPopupMenuDefaults.MinWidth,
+                    onDismissRequest = onAvatarMenuDismiss,
+                ) {
+                    ListPopupColumn {
+                        avatarMenuContent()
+                    }
+                }
+            }
+        }
+    } else {
+        Text(
+            "Cobo",
+            color = scheme.onSurface,
+            fontSize = 24.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            modifier = modifier,
+        )
+    }
+}
+
 /**
  * 首页顶栏的分段选择器。
  *
  * 外观与交互全部来自 `../coui` 的 [TabRowWithContour]（胶囊玻璃材质 + 选中胶囊落影 + 跟手高光），
- * 这里只负责三件事：把页面尺寸固定成三格等宽、把中间那格接上内置流与关注分组的二级菜单、
+ * 这里负责按栏数固定等宽（或极简顶栏下使用 Tiny 紧凑宽度）、把中间那格接上内置流与关注分组的二级菜单、
  * 把点击与左右拖动都换算成翻页。
  */
 @Composable
@@ -2375,6 +2689,9 @@ private fun FeedTabs(
     onCenterSelected: (FeedTabSelection) -> Unit,
     onSelect: (Int) -> Unit,
     onFilterClick: () -> Unit,
+    showCenterArrow: Boolean = true,
+    tiny: Boolean = false,
+    maxAvailableWidth: Dp = Dp.Unspecified,
     modifier: Modifier = Modifier,
 ) {
     val scheme = COUITheme.colorScheme
@@ -2392,6 +2709,109 @@ private fun FeedTabs(
     }
     val selectedIndex = (pendingPage ?: pager.targetPage).coerceIn(0, max(0, feedTabs.lastIndex))
 
+    val density = LocalDensity.current
+    val textMeasurer = rememberTextMeasurer()
+    val baseMeasureStyle = COUITheme.textStyles.main
+    val couiMeasureStyle = remember(baseMeasureStyle) {
+        baseMeasureStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+    val arrowSpacerDp = if (tiny && feedTabs.size >= 3) 1.5.dp else if (tiny) 2.dp else 3.dp
+    val arrowWidthDp = if (tiny && feedTabs.size >= 3) 8.5.dp else if (tiny) 11.dp else 12.dp
+    val arrowHeightDp = if (tiny && feedTabs.size >= 3) 14.dp else if (tiny) 18.dp else 20.5.dp
+
+    data class TinyLayoutConfig(
+        val fontSizeSp: Float,
+        val totalWidth: Dp,
+        val minWidth: Dp,
+        val maxWidth: Dp,
+        val segmentPadding: Dp,
+        val innerPadding: Dp,
+    )
+
+    val tinyConfig: TinyLayoutConfig? = if (tiny) {
+        val contourPadPx = with(density) { TabRowDefaults.TabRowWithContourTinyPadding.roundToPx() }
+        val maxTotalPx = if (maxAvailableWidth.isSpecified) {
+            with(density) { maxAvailableWidth.roundToPx() }
+        } else {
+            Int.MAX_VALUE
+        }
+        val minSegPx = with(density) { (if (feedTabs.size >= 3) 56.dp else 64.dp).roundToPx() }
+        val textSlackPx = with(density) { 2.5.dp.roundToPx() }
+        val arrowExtraPx = with(density) { (arrowSpacerDp + arrowWidthDp).roundToPx() }
+        // (fontSizeSp, couiSegmentPadding, tabContentInnerPaddingPerSide)
+        val candidates = if (feedTabs.size >= 3) {
+            listOf(
+                Triple(13f, 6.dp, 7.dp),
+                Triple(12.5f, 5.dp, 6.dp),
+                Triple(12f, 4.dp, 5.dp),
+                Triple(11.5f, 3.dp, 5.dp),
+                Triple(11f, 2.dp, 5.dp),
+            )
+        } else {
+            listOf(
+                Triple(13f, 8.dp, 9.dp),
+                Triple(12.5f, 6.dp, 8.dp),
+                Triple(12f, 4.dp, 6.dp),
+            )
+        }
+
+        var chosen: TinyLayoutConfig? = null
+        for ((fontSp, segPadDp, innerPadDp) in candidates) {
+            val segPadPx = with(density) { segPadDp.roundToPx() }
+            val innerPadPx = with(density) { (innerPadDp * 2).roundToPx() }
+            val style = baseMeasureStyle.copy(fontSize = fontSp.sp, fontWeight = FontWeight.Medium)
+            val contentWidths = feedTabs.map { spec ->
+                val textW = ceil(textMeasurer.measure(spec.label, style, maxLines = 1).size.width.toFloat()).toInt() + textSlackPx
+                val hasArrow = showCenterArrow && filterMenu && spec.isCenter
+                (textW + (if (hasArrow) arrowExtraPx else 0) + innerPadPx).coerceAtLeast(minSegPx)
+            }
+            val equalSegPx = contentWidths.maxOrNull() ?: minSegPx
+            val equalTotal = equalSegPx * feedTabs.size + contourPadPx * 2
+            val naturalTotal = contentWidths.sum() + contourPadPx * 2
+            val couiWidths = feedTabs.map { spec ->
+                val textW = ceil(textMeasurer.measure(spec.label, couiMeasureStyle, maxLines = 1).size.width.toFloat()).toInt()
+                (textW + segPadPx * 2 + 2).coerceAtLeast(minSegPx)
+            }
+            val couiTotal = couiWidths.sum() + contourPadPx * 2
+
+            if (equalTotal <= maxTotalPx && couiTotal <= maxTotalPx) {
+                val segDp = with(density) { equalSegPx.toDp() }
+                chosen = TinyLayoutConfig(
+                    fontSizeSp = fontSp,
+                    totalWidth = with(density) { equalTotal.toDp() },
+                    minWidth = segDp,
+                    maxWidth = segDp,
+                    segmentPadding = segPadDp,
+                    innerPadding = innerPadDp,
+                )
+                break
+            } else if (naturalTotal <= maxTotalPx && couiTotal <= maxTotalPx) {
+                val neededExtra = if (showCenterArrow && filterMenu) arrowExtraPx else 0
+                val totalWithSafety = max(naturalTotal, couiTotal + neededExtra).coerceAtMost(maxTotalPx)
+                chosen = TinyLayoutConfig(
+                    fontSizeSp = fontSp,
+                    totalWidth = with(density) { totalWithSafety.toDp() },
+                    minWidth = with(density) { minSegPx.toDp() },
+                    maxWidth = Dp.Infinity,
+                    segmentPadding = segPadDp,
+                    innerPadding = innerPadDp,
+                )
+                break
+            }
+        }
+        chosen ?: TinyLayoutConfig(
+            fontSizeSp = 11.5f,
+            totalWidth = if (maxAvailableWidth.isSpecified) maxAvailableWidth else 200.dp,
+            minWidth = with(density) { minSegPx.toDp() },
+            maxWidth = Dp.Infinity,
+            segmentPadding = 8.dp,
+            innerPadding = 6.dp,
+        )
+    } else {
+        null
+    }
+    val labelFontSize = tinyConfig?.fontSizeSp?.sp ?: 14.sp
+
     TabRowWithContour(
         tabs = labels,
         selectedTabIndex = selectedIndex,
@@ -2403,9 +2823,13 @@ private fun FeedTabs(
         onTabClick = { index ->
             if (filterMenu && feedTabs.getOrNull(index)?.isCenter == true) onFilterClick()
         },
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = TopAppBarDefaults.TitlePadding),
+        modifier = if (tinyConfig != null) {
+            modifier.width(tinyConfig.totalWidth)
+        } else {
+            modifier
+                .fillMaxWidth()
+                .padding(horizontal = TopAppBarDefaults.TitlePadding)
+        },
         colors = if (glass) {
             TabRowDefaults.tabRowColors(
                 contentColor = scheme.onSurface,
@@ -2417,12 +2841,12 @@ private fun FeedTabs(
                 selectedContentColor = scheme.onSurface,
             )
         },
-        height = TabRowDefaults.TabRowWithContourHeight,
-        cornerRadius = TabRowDefaults.TabRowWithContourCornerRadius,
-        contourPadding = TabRowDefaults.TabRowWithContourPadding,
-        minWidth = TabRowDefaults.TabRowWithContourMinWidth,
-        maxWidth = Dp.Infinity,
-        segmentPadding = 8.dp,
+        height = if (tiny) TabRowDefaults.TabRowWithContourTinyHeight else TabRowDefaults.TabRowWithContourHeight,
+        cornerRadius = if (tiny) TabRowDefaults.TabRowWithContourTinyCornerRadius else TabRowDefaults.TabRowWithContourCornerRadius,
+        contourPadding = if (tiny) TabRowDefaults.TabRowWithContourTinyPadding else TabRowDefaults.TabRowWithContourPadding,
+        minWidth = tinyConfig?.minWidth ?: TabRowDefaults.TabRowWithContourMinWidth,
+        maxWidth = tinyConfig?.maxWidth ?: Dp.Infinity,
+        segmentPadding = tinyConfig?.segmentPadding ?: 8.dp,
         backdrop = backdrop,
         commitOnRelease = true,
         dragSelectionEnabled = true,
@@ -2433,7 +2857,7 @@ private fun FeedTabs(
             // 两态同色，和系统 SegmentButton 一致：靠滑块和字重区分选中，不靠灰一档。
             val labelColor = scheme.onSurface
             Box(
-                Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = tinyConfig?.innerPadding ?: 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
@@ -2442,7 +2866,7 @@ private fun FeedTabs(
                 ) {
                     Text(
                         label,
-                        fontSize = 14.sp,
+                        fontSize = labelFontSize,
                         fontWeight = FontWeight.Medium,
                         color = labelColor,
                         maxLines = 1,
@@ -2451,13 +2875,16 @@ private fun FeedTabs(
                         // 箭头固定占一格，文字让出这一段：长分组名不会把箭头挤出格子。
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (menu) {
-                        Spacer(Modifier.width(3.dp))
+                    if (menu && showCenterArrow) {
+                        Spacer(Modifier.width(arrowSpacerDp))
                         Icon(
                             COUIIcons.Basic.ArrowUpDown,
                             contentDescription = null,
                             tint = labelColor,
-                            modifier = Modifier.size(width = 12.dp, height = 20.5.dp),
+                            modifier = Modifier.size(
+                                width = arrowWidthDp,
+                                height = arrowHeightDp,
+                            ),
                         )
                     }
                 }

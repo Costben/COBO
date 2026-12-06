@@ -3,6 +3,7 @@ package com.cobo.app.data
 import com.cobo.app.screen.FeedFilter
 import com.cobo.app.ui.FeedTabSpec
 import com.cobo.app.ui.buildCenterMenuEntries
+import com.cobo.app.ui.resolveFeedTabSpecs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -289,5 +290,36 @@ class FeedTabCustomizationTest {
             onCenterSelected = {},
         )
         assertEquals(2, entries.size)
+    }
+
+    @Test
+    fun resolveFeedTabSpecs_keepsThreeTabsIncludingLeftCenterRight() {
+        val tabs = resolveFeedTabSpecs(
+            leftTab = FeedTabSelection(FeedTabItem.Circle),
+            centerTab = FeedTabSelection(FeedTabItem.Follow),
+            rightTab = FeedTabSelection(FeedTabItem.Recommend),
+            filter = FeedFilter.All,
+            guest = false,
+        )
+        assertEquals(3, tabs.size)
+        assertEquals("left", tabs[0].position)
+        assertEquals("好友圈", tabs[0].label)
+        assertEquals("center", tabs[1].position)
+        assertTrue(tabs[1].isCenter)
+        assertEquals("right", tabs[2].position)
+        assertEquals("推荐", tabs[2].label)
+    }
+
+    @Test
+    fun resolveFeedTabSpecs_withHiddenSides_keepsOnlyVisibleTabs() {
+        val tabs = resolveFeedTabSpecs(
+            leftTab = FeedTabSelection(FeedTabItem.None),
+            centerTab = FeedTabSelection(FeedTabItem.Follow),
+            rightTab = FeedTabSelection(FeedTabItem.None),
+            filter = FeedFilter.All,
+            guest = false,
+        )
+        assertEquals(1, tabs.size)
+        assertTrue(tabs[0].isCenter)
     }
 }

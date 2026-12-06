@@ -792,6 +792,7 @@ fun TimelineScreen(
     recommendStore: FeedStore,
     topInset: Dp,
     onScrollOffset: (Float) -> Unit,
+    syncTopFold: Boolean = true,
     slotKeys: List<String> = stores.indices.map { it.toString() },
     scrollHolder: TimelineScrollHolder = remember { TimelineScrollHolder() },
 ) {
@@ -859,7 +860,7 @@ fun TimelineScreen(
     // 的位置。翻页前两边就已经在各自该在的地方，滑过去不会跳，也就用不着动画。回到顶部时
     // 两边一起回去。
     val foldPx = with(LocalDensity.current) { FeedTitleRowHeight.toPx() }
-    LaunchedEffect(pagerState, listStates, gridStates, isWaterfall, foldPx) {
+    LaunchedEffect(pagerState, listStates, gridStates, isWaterfall, foldPx, syncTopFold) {
         snapshotFlow {
             val current = pagerState.currentPage
             val hasState = if (isWaterfall) gridStates.getOrNull(current) != null else listStates.getOrNull(current) != null
@@ -870,14 +871,16 @@ fun TimelineScreen(
             }
             current to offset
         }.collect { (current, offset) ->
-            val synced = offset.coerceAtMost(foldPx).roundToInt()
-            stores.indices.forEach { index ->
-                if (index == current) return@forEach
-                // 只动还停在顶部那一段的页；已经滚到深处的那几页有自己的位置，不能碰。
-                if (firstIndexFor(index) != 0 || firstOffsetFor(index) > foldPx) {
-                    return@forEach
+            if (syncTopFold) {
+                val synced = offset.coerceAtMost(foldPx).roundToInt()
+                stores.indices.forEach { index ->
+                    if (index == current) return@forEach
+                    // 只动还停在顶部那一段的页；已经滚到深处的那几页有自己的位置，不能碰。
+                    if (firstIndexFor(index) != 0 || firstOffsetFor(index) > foldPx) {
+                        return@forEach
+                    }
+                    if (firstOffsetFor(index) != synced) requestScrollFor(index, 0, synced)
                 }
-                if (firstOffsetFor(index) != synced) requestScrollFor(index, 0, synced)
             }
             onScrollOffset(offset)
         }
