@@ -1,5 +1,7 @@
 package com.cobo.app.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,21 +11,32 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.cobo.app.App
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlay
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
@@ -150,12 +163,117 @@ private fun scrollAlphaFromPx(
     rampDistance = rampDistance,
 )
 
+/** 追踪列表触底继续上推（尤其不足一页的短列表上拉）时的越界位移，用于驱动顶栏模糊与松手回弹淡出。 */
+@Stable
+class TopBarOverscrollTracker internal constructor(
+    private val canScrollForward: () -> Boolean,
+    private val canScrollBackward: () -> Boolean,
+    private val scope: CoroutineScope,
+) {
+    private val upwardAnim = Animatable(0f)
+    private var signedUpPx = 0f
+    private var settleJob: Job? = null
+
+    val upwardPx: Float
+        get() = upwardAnim.value
+
+    val nestedScrollConnection = object : NestedScrollConnection {
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (source == NestedScrollSource.UserInput && available.y < 0f && !canScrollForward() && upwardAnim.isRunning) {
+                settleJob?.cancel()
+                signedUpPx = upwardAnim.value
+            }
+            return Offset.Zero
+        }
+
+        override fun onPostScroll(
+            consumed: Offset,
+            available: Offset,
+            source: NestedScrollSource,
+        ): Offset {
+            if (source != NestedScrollSource.UserInput || consumed.y == 0f) return Offset.Zero
+            val deltaUp = -consumed.y
+            val nextSignedUpPx = when {
+                deltaUp > 0f -> when {
+                    signedUpPx < 0f -> {
+                        val unwound = signedUpPx + deltaUp
+                        if (unwound > 0f && canScrollForward()) 0f else unwound
+                    }
+                    !canScrollForward() -> signedUpPx + deltaUp
+                    else -> signedUpPx
+                }
+                else -> when {
+                    signedUpPx > 0f -> {
+                        val unwound = signedUpPx + deltaUp
+                        if (unwound < 0f && canScrollBackward()) 0f else unwound
+                    }
+                    !canScrollBackward() -> signedUpPx + deltaUp
+                    else -> signedUpPx
+                }
+            }
+            if (nextSignedUpPx != signedUpPx) {
+                signedUpPx = nextSignedUpPx
+                settleJob?.cancel()
+                settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    upwardAnim.snapTo(signedUpPx.coerceAtLeast(0f))
+                }
+            }
+            return Offset.Zero
+        }
+
+        override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+            if (signedUpPx != 0f || upwardAnim.value > 0f) {
+                signedUpPx = 0f
+                settleJob?.cancel()
+                if (upwardAnim.value > 0f) {
+                    settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        upwardAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 360),
+                        )
+                    }
+                }
+            }
+            return Velocity.Zero
+        }
+    }
+}
+
+@Composable
+fun rememberTopBarOverscrollTracker(listState: LazyListState): TopBarOverscrollTracker {
+    val scope = rememberCoroutineScope()
+    return remember(listState, scope) {
+        TopBarOverscrollTracker(
+            canScrollForward = { listState.canScrollForward },
+            canScrollBackward = { listState.canScrollBackward },
+            scope = scope,
+        )
+    }
+}
+
+fun Modifier.topBarOverscroll(tracker: TopBarOverscrollTracker?): Modifier =
+    if (tracker != null) nestedScroll(tracker.nestedScrollConnection) else this
+
 /** [listScrollAlpha] 的 draw 阶段 producer 封装，供 [AppBarSurface] / `TwoRowTopAppBar` 等复用。 */
 @Composable
-fun rememberListScrollFraction(listState: LazyListState): () -> Float {
+fun rememberListScrollFraction(
+    listState: LazyListState,
+    overscroll: TopBarOverscrollTracker? = null,
+): () -> Float {
     val density = LocalDensity.current
-    return remember(listState, density) {
-        { listScrollAlpha(listState, density) }
+    return remember(listState, overscroll, density) {
+        {
+            val scrolled = maxOf(
+                listState.topBarScrollPx(),
+                overscroll?.upwardPx ?: 0f,
+            )
+            scrollAlphaFromPx(
+                scrolled = scrolled,
+                density = density,
+                startOffset = 0.dp,
+                rampDistance = AppBarBlurOverlayDefaults.ScrollAlphaThresholdDp.dp,
+            )
+        }
     }
 }
 

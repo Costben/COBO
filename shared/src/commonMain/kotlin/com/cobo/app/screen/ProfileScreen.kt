@@ -176,6 +176,7 @@ import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
+import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
@@ -2412,11 +2413,13 @@ fun ProfileHubContent(
                     val unread = if (!guest && App.isUnreadReady()) App.unread.state else com.cobo.app.data.UnreadState()
                     val likesBadge = unread.attitude.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
                     val commentsBadge = unread.comment.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
-                    CoboFeedCardSurface(
+                    Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
                             title = "我的微博",
@@ -2475,11 +2478,13 @@ fun ProfileHubContent(
             }
 
             item {
-                CoboFeedCardSurface(
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
+                    cornerRadius = CardDefaults.GroupCornerRadius,
                     insideMargin = PaddingValues(0.dp),
+                    weight = CardDefaults.GroupWeight,
                 ) {
                     if (guest) {
                         ArrowPreference(
@@ -2544,11 +2549,13 @@ fun ProfileHubContent(
             }
 
             item {
-                CoboFeedCardSurface(
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp),
+                    cornerRadius = CardDefaults.GroupCornerRadius,
                     insideMargin = PaddingValues(0.dp),
+                    weight = CardDefaults.GroupWeight,
                 ) {
                     val groups = SettingsGroup.entries
                     groups.forEachIndexed { index, group ->

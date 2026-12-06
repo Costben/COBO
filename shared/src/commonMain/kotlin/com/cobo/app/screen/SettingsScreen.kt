@@ -154,7 +154,11 @@ import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.parseHexColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
+import io.github.suqi8.coui.kmp.basic.Card
+import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
 import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
@@ -804,6 +808,8 @@ private fun SettingsScaffold(
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val mainListState = rememberLazyListState()
     val searchListState = rememberLazyListState()
+    val mainOverscroll = rememberTopBarOverscrollTracker(mainListState)
+    val searchOverscroll = rememberTopBarOverscrollTracker(searchListState)
 
     var searchQuery by rememberSaveable(title) { mutableStateOf("") }
     var searchExpanded by rememberSaveable(title, initialSearchExpanded) {
@@ -816,6 +822,7 @@ private fun SettingsScaffold(
     val searchTransition = rememberTopAppBarSearchState(active = inSearchResults)
 
     val activeListState = if (inSearchResults) searchListState else mainListState
+    val activeOverscroll = if (inSearchResults) searchOverscroll else mainOverscroll
     BindScrollToTop(activeListState)
 
     LaunchedEffect(trimmedQuery) {
@@ -847,6 +854,7 @@ private fun SettingsScaffold(
                     state = mainListState,
                     modifier = Modifier
                         .fillMaxSize()
+                        .topBarOverscroll(mainOverscroll)
                         .topAppBarSearchContent(searchTransition)
                         .scrollEndHaptic()
                         .overScrollVertical(),
@@ -887,6 +895,7 @@ private fun SettingsScaffold(
                 parentTitle = title,
                 listState = searchListState,
                 topBarHeight = topBarHeight,
+                overscroll = searchOverscroll,
             )
         }
 
@@ -904,6 +913,7 @@ private fun SettingsScaffold(
                 onBack = nav::pop,
                 listState = activeListState,
                 modifier = Modifier.align(Alignment.TopCenter),
+                overscroll = activeOverscroll,
                 onSearchCancel = if (popOnSearchCancel) {
                     {
                         if (nav.stack.lastOrNull { !it.exiting }?.route is Route.SettingsSearch) nav.pop()
@@ -3786,6 +3796,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     val styleSummary: (PredictiveBackBackdropStyle) -> String = { style ->
@@ -3800,7 +3811,13 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
     }
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
-        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffects, backdrop).background(pageColor)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
+        ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -3823,9 +3840,11 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    CoboFeedCardSurface(
+                    Card(
                         modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
                             checked = predictiveBack,
@@ -3846,9 +3865,11 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    CoboFeedCardSurface(
+                    Card(
                         modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
                             title = "底层过渡风格",
@@ -3865,9 +3886,11 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                     AnimatedVisibility(visible = predictiveBack) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             SectionTitle("跟手轨迹")
-                            CoboFeedCardSurface(
+                            Card(
                                 modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = CardDefaults.GroupCornerRadius,
                                 insideMargin = PaddingValues(0.dp),
+                                weight = CardDefaults.GroupWeight,
                             ) {
                                 SwitchPreference(
                                     checked = predictiveBackCardFling,
@@ -3906,7 +3929,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "预测性返回手势设置",
@@ -3953,6 +3976,7 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     val videoButtons = App.settings.videoTopBarButtons
@@ -3961,7 +3985,13 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
     var draggingAny by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
-        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffects, backdrop).background(pageColor)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
+        ) {
             LazyColumn(
                 state = listState,
                 userScrollEnabled = !draggingAny,
@@ -4003,9 +4033,11 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    CoboFeedCardSurface(
+                    Card(
                         modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
                             checked = showCounter,
@@ -4037,7 +4069,7 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "媒体顶栏",
@@ -4090,9 +4122,11 @@ private fun <T : Any> TopBarOrderEditorCard(
         }
     }
 
-    CoboFeedCardSurface(
+    Card(
         modifier = Modifier.fillMaxWidth(),
+        cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(vertical = 4.dp),
+        weight = CardDefaults.GroupWeight,
     ) {
         orderedRows.forEach { item ->
             key(item) {
@@ -4240,6 +4274,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     val savedOrder = App.settings.bottomBarOrder
@@ -4248,7 +4283,13 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
     var draggingAny by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
-        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffects, backdrop).background(pageColor)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
+        ) {
             LazyColumn(
                 state = listState,
                 userScrollEnabled = !draggingAny,
@@ -4303,9 +4344,11 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    CoboFeedCardSurface(
+                    Card(
                         modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
                             checked = App.settings.alwaysShowBottomEndBall,
@@ -4336,7 +4379,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "底栏顺序",

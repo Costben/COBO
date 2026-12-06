@@ -55,6 +55,8 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.rememberExpandOrigin
@@ -110,6 +112,7 @@ fun NearbyScreen(nav: NavState) {
     var showCityPicker by remember { mutableStateOf(false) }
     var permissionTick by remember { mutableIntStateOf(0) }
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
@@ -178,6 +181,7 @@ fun NearbyScreen(nav: NavState) {
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
                 .background(pageContainerColor())
+                .topBarOverscroll(topBarOverscroll),
         ) {
             CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {
                 LazyColumn(
@@ -263,7 +267,7 @@ fun NearbyScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "附近",

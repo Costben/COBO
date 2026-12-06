@@ -37,6 +37,8 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
@@ -79,6 +81,7 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
     var error by remember(uid, kind) { mutableStateOf<String?>(null) }
     var moreError by remember(uid, kind) { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
     val pullState = rememberFullPagePullToRefreshState()
     val backdrop = rememberLayerBackdrop()
@@ -134,7 +137,11 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
             ) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize().scrollEndHaptic().testTag("relations_list"),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .topBarOverscroll(topBarOverscroll)
+                        .scrollEndHaptic()
+                        .testTag("relations_list"),
                     contentPadding = PaddingValues(
                         top = glassBarContentTop(topBarHeight, 8.dp),
                         bottom = navBottomPadding() + 16.dp,
@@ -191,7 +198,7 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = if (kind == RelationKind.Following) "关注" else "粉丝",

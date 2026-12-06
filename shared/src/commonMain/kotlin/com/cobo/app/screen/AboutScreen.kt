@@ -54,6 +54,8 @@ import com.cobo.app.ui.openExternalUrl
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -170,6 +172,7 @@ fun AboutScreen(nav: NavState) {
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
@@ -177,7 +180,8 @@ fun AboutScreen(nav: NavState) {
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor),
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
                 state = listState,
@@ -304,7 +308,7 @@ fun AboutScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "关于",

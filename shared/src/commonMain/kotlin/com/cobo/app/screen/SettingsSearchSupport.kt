@@ -48,8 +48,10 @@ import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.isDarkTheme
+import com.cobo.app.ui.TopBarOverscrollTracker
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.topBarOverscroll
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
@@ -247,6 +249,7 @@ internal fun SettingsSearchResultsLayer(
     listState: LazyListState,
     topBarHeight: Dp,
     modifier: Modifier = Modifier,
+    overscroll: TopBarOverscrollTracker? = null,
 ) {
     val snapshot = remember(query, terms, filteredGroups) {
         SettingsSearchSnapshot(query = query, terms = terms, groups = filteredGroups)
@@ -274,6 +277,7 @@ internal fun SettingsSearchResultsLayer(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .topBarOverscroll(overscroll)
                     .scrollEndHaptic()
                     .overScrollVertical()
                     .testTag("settings_search_results_list"),
@@ -449,6 +453,7 @@ internal fun SettingsSearchTopBar(
     onBack: () -> Unit,
     listState: LazyListState,
     modifier: Modifier = Modifier,
+    overscroll: TopBarOverscrollTracker? = null,
     onSearchCancel: (() -> Unit)? = null,
 ) {
     val pageColor = pageContainerColor()
@@ -456,7 +461,7 @@ internal fun SettingsSearchTopBar(
         val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val barRowHeight = TopAppBarDefaults.SmallTopAppBarCenterHeight
         val pageBarHeight = statusBarTop + barRowHeight
-        val scrollFraction = rememberListScrollFraction(listState)
+        val scrollFraction = rememberListScrollFraction(listState, overscroll)
         com.cobo.app.ui.SearchBarBackdropHost(
             modifier = modifier.fillMaxWidth(),
             containerColor = pageColor,

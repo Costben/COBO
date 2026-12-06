@@ -59,6 +59,8 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -92,6 +94,7 @@ fun ContentFilterSettingsScreen(nav: NavState) {
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     var showAddKeyword by remember { mutableStateOf(false) }
@@ -99,7 +102,13 @@ fun ContentFilterSettingsScreen(nav: NavState) {
     var confirmClearAll by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
-        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffects, backdrop).background(pageColor)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
+        ) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic(),
@@ -311,7 +320,7 @@ fun ContentFilterSettingsScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "内容屏蔽与过滤",

@@ -85,7 +85,10 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
+import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.reportTopBarBottom
+import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
@@ -581,6 +584,7 @@ private fun SimpleStatusFeedScreen(
     enableAlbumWall: Boolean = false,
 ) {
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
     val backdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
@@ -596,7 +600,8 @@ private fun SimpleStatusFeedScreen(
                 Modifier
                     .fillMaxSize()
                     .layerBackdropIf(blur, backdrop)
-                    .background(pageContainerColor()),
+                    .background(pageContainerColor())
+                    .topBarOverscroll(topBarOverscroll),
             ) {
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     StatusFeedList(
@@ -621,11 +626,7 @@ private fun SimpleStatusFeedScreen(
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).reportTopBarBottom(topBarBounds),
                     containerColor = pageContainerColor(),
-                    scrollFraction = {
-                        val scrolled = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
-                        else listState.firstVisibleItemScrollOffset.toFloat()
-                        AppBarBlurOverlayDefaults.scrollAlpha(scrolled, density)
-                    },
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = title,

@@ -42,6 +42,8 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.Route
@@ -88,6 +90,7 @@ fun EditHistoryScreen(nav: NavState, mid: String) {
     val scheme = COUITheme.colorScheme
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     Box(Modifier.fillMaxSize().background(pageContainerColor())) {
@@ -96,6 +99,7 @@ fun EditHistoryScreen(nav: NavState, mid: String) {
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
                 .background(pageContainerColor())
+                .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
                 state = listState,
@@ -149,7 +153,7 @@ fun EditHistoryScreen(nav: NavState, mid: String) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "编辑记录",

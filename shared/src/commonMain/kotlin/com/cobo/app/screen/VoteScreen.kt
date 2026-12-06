@@ -58,6 +58,8 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ConfirmDialog
@@ -104,6 +106,7 @@ fun VoteScreen(nav: NavState, voteId: String) {
     val scheme = COUITheme.colorScheme
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     suspend fun load() {
@@ -134,6 +137,7 @@ fun VoteScreen(nav: NavState, voteId: String) {
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
                 .background(pageContainerColor())
+                .topBarOverscroll(topBarOverscroll),
         ) {
             when {
                 loading && vote == null -> LoadingState()
@@ -508,7 +512,7 @@ fun VoteScreen(nav: NavState, voteId: String) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "微博投票",

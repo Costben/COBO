@@ -40,6 +40,8 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
@@ -48,6 +50,7 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.pageContainerColor
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
@@ -95,6 +98,7 @@ fun ChangelogScreen(nav: NavState) {
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
     Box(Modifier.fillMaxSize().background(pageContainerColor())) {
@@ -102,7 +106,8 @@ fun ChangelogScreen(nav: NavState) {
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
-                .background(pageContainerColor()),
+                .background(pageContainerColor())
+                .topBarOverscroll(topBarOverscroll),
         ) {
             val list = releases
             when {
@@ -151,7 +156,7 @@ fun ChangelogScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
-                    scrollFraction = rememberListScrollFraction(listState),
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
                         title = "更新日志",
@@ -199,11 +204,16 @@ private fun ReleaseCard(release: UpdateInfo, isCurrent: Boolean) {
                 Spacer(Modifier.height(8.dp))
                 MarkdownText(release.notes)
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(10.dp))
             TextButton(
                 text = "预览更新弹窗",
                 onClick = { App.previewUpdate(release) },
-                modifier = Modifier.testTag("changelog_preview_${release.version}"),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("changelog_preview_${release.version}"),
+                colors = ButtonDefaults.textButtonColors(
+                    textColor = COUITheme.colorScheme.primary,
+                ),
             )
         }
     }
