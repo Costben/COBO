@@ -49,6 +49,7 @@ class LocalBackupTest {
             collapseFollowGroups = false,
             showFeedCenterArrow = false,
             minimalTopBar = true,
+            feedTopBarStyleKey = FeedTopBarStyle.MinimalTiny.key,
             feedTopBarAvatar = true,
             hotBoardKeys = listOf(HotBoard.Realtime.filterType, HotBoard.Life.filterType),
             reverseBrowse = true,

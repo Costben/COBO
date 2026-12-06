@@ -322,4 +322,18 @@ class FeedTabCustomizationTest {
         assertEquals(1, tabs.size)
         assertTrue(tabs[0].isCenter)
     }
+
+    /** C1: 顶栏样式支持双行（默认）、极简（迷你）与极简（标准）三种配置及旧开关迁移。 */
+    @Test
+    fun feedTopBarStyle_parsesKeysAndLegacyFlag() {
+        assertEquals(FeedTopBarStyle.Default, FeedTopBarStyle.fromKey("default"))
+        assertEquals(FeedTopBarStyle.MinimalTiny, FeedTopBarStyle.fromKey("minimal_tiny"))
+        assertEquals(FeedTopBarStyle.MinimalFull, FeedTopBarStyle.fromKey("minimal_full"))
+        assertEquals("双行（默认）", FeedTopBarStyle.Default.label)
+        assertEquals("极简（迷你）", FeedTopBarStyle.MinimalTiny.label)
+        assertEquals("极简（标准）", FeedTopBarStyle.MinimalFull.label)
+        assertEquals(FeedTopBarStyle.MinimalFull, FeedTopBarStyle.fromKey(null, legacyMinimal = true))
+        assertEquals(FeedTopBarStyle.Default, FeedTopBarStyle.fromKey(null, legacyMinimal = false))
+        assertEquals(FeedTopBarStyle.Default, FeedTopBarStyle.fromKey("unknown", legacyMinimal = false))
+    }
 }

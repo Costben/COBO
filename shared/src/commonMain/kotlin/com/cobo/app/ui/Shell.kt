@@ -349,6 +349,7 @@ fun MainShell(nav: NavState) {
     val centerTab = App.settings.feedCenterTab
     val rightTab = App.settings.feedRightTab
     val minimalTopBar = App.settings.minimalTopBar
+    val minimalTopBarTiny = App.settings.minimalTopBarTiny
     val showCenterArrow = App.settings.showFeedCenterArrow
     val feedTopBarAvatar = App.settings.feedTopBarAvatar
     val profileTabAvatar = App.settings.profileTabAvatar
@@ -1451,6 +1452,7 @@ fun MainShell(nav: NavState) {
                     nav = nav,
                     guest = guest,
                     minimalTopBar = minimalTopBar,
+                    minimalTopBarTiny = minimalTopBarTiny,
                     showCenterArrow = showCenterArrow,
                     showTopBarAvatar = feedTopBarAvatar && !guest,
                     topBarAvatarUrl = profileAvatarUrl,
@@ -2030,6 +2032,7 @@ private fun MainTitleRow(
     nav: NavState,
     guest: Boolean,
     minimalTopBar: Boolean,
+    minimalTopBarTiny: Boolean,
     showCenterArrow: Boolean,
     showTopBarAvatar: Boolean,
     topBarAvatarUrl: String?,
@@ -2083,6 +2086,7 @@ private fun MainTitleRow(
         when (page) {
             0 -> FeedTitleRow(
                 minimalTopBar = minimalTopBar,
+                minimalTopBarTiny = minimalTopBarTiny,
                 showCenterArrow = showCenterArrow,
                 showTopBarAvatar = showTopBarAvatar,
                 topBarAvatarUrl = topBarAvatarUrl,
@@ -2320,6 +2324,7 @@ internal val SearchChipRowGap = 15.dp
 @Composable
 private fun FeedTitleRow(
     minimalTopBar: Boolean,
+    minimalTopBarTiny: Boolean,
     showCenterArrow: Boolean,
     showTopBarAvatar: Boolean,
     topBarAvatarUrl: String?,
@@ -2524,7 +2529,7 @@ private fun FeedTitleRow(
                                                 onFilterClick = onFeedFilterClick,
                                                 showCenterArrow = showCenterArrow,
                                                 inline = true,
-                                                tiny = false,
+                                                tiny = minimalTopBarTiny,
                                                 maxAvailableWidth = maxWidth,
                                             )
                                         }

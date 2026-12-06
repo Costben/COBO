@@ -80,6 +80,7 @@ import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.FeedTabSelection
+import com.cobo.app.data.FeedTopBarStyle
 import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.ForegroundUnreadInterval
 import com.cobo.app.data.HotBoard
@@ -269,7 +270,7 @@ private class SettingsUiState(context: PlatformContext) {
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
     var showFeedCenterArrow by mutableStateOf(App.settings.showFeedCenterArrow)
-    var minimalTopBar by mutableStateOf(App.settings.minimalTopBar)
+    var feedTopBarStyle by mutableStateOf(App.settings.feedTopBarStyle)
     var feedTopBarAvatar by mutableStateOf(App.settings.feedTopBarAvatar)
     var feedCardFrame by mutableStateOf(App.settings.feedCardFrame)
     var detailCardFrame by mutableStateOf(App.settings.detailCardFrame)
@@ -344,7 +345,7 @@ private class SettingsUiState(context: PlatformContext) {
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
         showFeedCenterArrow = App.settings.showFeedCenterArrow
-        minimalTopBar = App.settings.minimalTopBar
+        feedTopBarStyle = App.settings.feedTopBarStyle
         feedTopBarAvatar = App.settings.feedTopBarAvatar
         feedCardFrame = App.settings.feedCardFrame
         detailCardFrame = App.settings.detailCardFrame
@@ -1714,21 +1715,23 @@ private fun feedTabsSubEntries(
         )
     },
     SettingsEntry(
-        id = "minimal_top_bar",
-        title = "极简顶栏",
-        summary = "开启后将顶栏标签以紧凑胶囊融入「Cobo」与搜索之间",
-        keywords = "极简顶栏 顶栏融合 紧凑 标签栏 tiny 融合 顶栏",
+        id = "feed_top_bar_style",
+        title = "顶栏样式",
+        summary = "选择双行顶栏，或将分段标签融入顶栏（迷你 / 标准）",
+        keywords = "顶栏样式 极简顶栏 顶栏融合 迷你 标准 双行 分段 标签栏 融合 顶栏",
     ) { pos ->
-        SettingsSwitchRow(
-            checked = state.minimalTopBar,
-            onCheckedChange = {
-                state.minimalTopBar = it
-                App.settings.applyMinimalTopBar(it)
-            },
-            title = "极简顶栏",
-            summary = "开启后将顶栏标签以紧凑胶囊融入「Cobo」与搜索之间",
-            modifier = Modifier.testTag("settings_minimal_top_bar"),
+        SettingsDropdownRow(
+            items = FeedTopBarStyle.entries.map { it.label },
+            selectedIndex = state.feedTopBarStyle.ordinal,
+            title = "顶栏样式",
+            summary = "选择双行顶栏，或将分段标签融入顶栏（迷你 / 标准）",
+            modifier = Modifier.testTag("settings_feed_top_bar_style"),
             cardListPosition = pos,
+            onSelectedIndexChange = { index ->
+                val picked = FeedTopBarStyle.entries.getOrElse(index) { FeedTopBarStyle.Default }
+                state.feedTopBarStyle = picked
+                App.settings.applyFeedTopBarStyle(picked)
+            },
         )
     },
     SettingsEntry(

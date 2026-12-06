@@ -98,6 +98,20 @@ enum class SearchPanelAnimation(val key: String, val label: String) {
     }
 }
 
+/** 主页顶栏样式：默认双行、极简（迷你）或极简（标准）。 */
+enum class FeedTopBarStyle(val key: String, val label: String) {
+    Default("default", "双行（默认）"),
+    MinimalTiny("minimal_tiny", "极简（迷你）"),
+    MinimalFull("minimal_full", "极简（标准）"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?, legacyMinimal: Boolean = false): FeedTopBarStyle =
+            entries.firstOrNull { it.key == key }
+                ?: if (legacyMinimal) MinimalFull else Default
+    }
+}
+
 enum class PredictiveBackBackdropStyle(val key: String, val label: String) {
     Coui("coui", "COUI 风格"),
     Blur("blur", "统一模糊"),
@@ -573,9 +587,20 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var showFeedCenterArrow by mutableStateOf(sp.getBoolean("show_feed_center_arrow", true))
         private set
 
-    /** 极简顶栏（顶栏融合）：开启后取消左侧栏，仅保留中间栏与右侧栏并以紧凑胶囊融入「Cobo」与搜索之间。默认关。 */
-    var minimalTopBar by mutableStateOf(sp.getBoolean("minimal_top_bar", false))
+    /** 主页顶栏样式：双行（默认）、极简（迷你）或极简（标准）。 */
+    var feedTopBarStyle by mutableStateOf(
+        FeedTopBarStyle.fromKey(
+            key = sp.getString("feed_top_bar_style", null),
+            legacyMinimal = sp.getBoolean("minimal_top_bar", false),
+        ),
+    )
         private set
+
+    val minimalTopBar: Boolean
+        get() = feedTopBarStyle != FeedTopBarStyle.Default
+
+    val minimalTopBarTiny: Boolean
+        get() = feedTopBarStyle == FeedTopBarStyle.MinimalTiny
 
     /** 主页顶栏显示登录头像：开启后主页顶栏左上角显示当前登录账号头像，关闭后显示「Cobo」。默认关。 */
     var feedTopBarAvatar by mutableStateOf(sp.getBoolean("feed_top_bar_avatar", false))
@@ -1081,9 +1106,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("show_feed_center_arrow", value).apply()
     }
 
+    fun applyFeedTopBarStyle(value: FeedTopBarStyle) {
+        feedTopBarStyle = value
+        sp.edit()
+            .putString("feed_top_bar_style", value.key)
+            .putBoolean("minimal_top_bar", value != FeedTopBarStyle.Default)
+            .apply()
+    }
+
     fun applyMinimalTopBar(value: Boolean) {
-        minimalTopBar = value
-        sp.edit().putBoolean("minimal_top_bar", value).apply()
+        applyFeedTopBarStyle(if (value) FeedTopBarStyle.MinimalFull else FeedTopBarStyle.Default)
     }
 
     fun applyFeedTopBarAvatar(value: Boolean) {
@@ -1279,6 +1311,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         collapseFollowGroups = collapseFollowGroups,
         showFeedCenterArrow = showFeedCenterArrow,
         minimalTopBar = minimalTopBar,
+        feedTopBarStyleKey = feedTopBarStyle.key,
         feedTopBarAvatar = feedTopBarAvatar,
         hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
         reverseBrowse = reverseBrowse,
@@ -1391,7 +1424,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.collapseFollowGroups?.let(::applyCollapseFollowGroups)
         backup.showFeedCenterArrow?.let(::applyShowFeedCenterArrow)
-        backup.minimalTopBar?.let(::applyMinimalTopBar)
+        when {
+            backup.feedTopBarStyleKey != null -> {
+                FeedTopBarStyle.entries
+                    .firstOrNull { it.key == backup.feedTopBarStyleKey }
+                    ?.let(::applyFeedTopBarStyle)
+            }
+            backup.minimalTopBar != null -> applyMinimalTopBar(backup.minimalTopBar)
+        }
         backup.feedTopBarAvatar?.let(::applyFeedTopBarAvatar)
         backup.hotBoardKeys?.let { keys ->
             val keySet = keys.toSet()

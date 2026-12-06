@@ -47,6 +47,7 @@ data class SettingsBackup(
     val collapseFollowGroups: Boolean? = null,
     val showFeedCenterArrow: Boolean? = null,
     val minimalTopBar: Boolean? = null,
+    val feedTopBarStyleKey: String? = null,
     val feedTopBarAvatar: Boolean? = null,
     val hotBoardKeys: List<String>? = null,
     val reverseBrowse: Boolean? = null,
@@ -468,6 +469,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.collapseFollowGroups?.let { put("collapseFollowGroups", it) }
     s.showFeedCenterArrow?.let { put("showFeedCenterArrow", it) }
     s.minimalTopBar?.let { put("minimalTopBar", it) }
+    s.feedTopBarStyleKey?.let { put("feedTopBarStyleKey", it) }
     s.feedTopBarAvatar?.let { put("feedTopBarAvatar", it) }
     s.hotBoardKeys?.let { keys ->
         val arr = JSONArray()
@@ -589,6 +591,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         collapseFollowGroups = optBoolOrNull("collapseFollowGroups"),
         showFeedCenterArrow = optBoolOrNull("showFeedCenterArrow"),
         minimalTopBar = optBoolOrNull("minimalTopBar"),
+        feedTopBarStyleKey = optStrOrNull("feedTopBarStyleKey"),
         feedTopBarAvatar = optBoolOrNull("feedTopBarAvatar"),
         hotBoardKeys = hotBoardKeys,
         reverseBrowse = optBoolOrNull("reverseBrowse"),
