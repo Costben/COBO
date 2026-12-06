@@ -2523,7 +2523,8 @@ private fun FeedTitleRow(
                                                 onSelect = onFeedTabSelect,
                                                 onFilterClick = onFeedFilterClick,
                                                 showCenterArrow = showCenterArrow,
-                                                tiny = true,
+                                                inline = true,
+                                                tiny = false,
                                                 maxAvailableWidth = maxWidth,
                                             )
                                         }
@@ -2690,6 +2691,7 @@ private fun FeedTabs(
     onSelect: (Int) -> Unit,
     onFilterClick: () -> Unit,
     showCenterArrow: Boolean = true,
+    inline: Boolean = false,
     tiny: Boolean = false,
     maxAvailableWidth: Dp = Dp.Unspecified,
     modifier: Modifier = Modifier,
@@ -2715,11 +2717,29 @@ private fun FeedTabs(
     val couiMeasureStyle = remember(baseMeasureStyle) {
         baseMeasureStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
-    val arrowSpacerDp = if (tiny && feedTabs.size >= 3) 1.5.dp else if (tiny) 2.dp else 3.dp
-    val arrowWidthDp = if (tiny && feedTabs.size >= 3) 8.5.dp else if (tiny) 11.dp else 12.dp
-    val arrowHeightDp = if (tiny && feedTabs.size >= 3) 14.dp else if (tiny) 18.dp else 20.5.dp
+    val arrowSpacerDp = if (inline && feedTabs.size >= 3) {
+        if (tiny) 1.5.dp else 2.dp
+    } else if (inline) {
+        2.dp
+    } else {
+        3.dp
+    }
+    val arrowWidthDp = if (inline && feedTabs.size >= 3) {
+        if (tiny) 8.5.dp else 10.dp
+    } else if (inline) {
+        11.dp
+    } else {
+        12.dp
+    }
+    val arrowHeightDp = if (inline && feedTabs.size >= 3) {
+        if (tiny) 14.dp else 17.dp
+    } else if (inline) {
+        18.dp
+    } else {
+        20.5.dp
+    }
 
-    data class TinyLayoutConfig(
+    data class InlineLayoutConfig(
         val fontSizeSp: Float,
         val totalWidth: Dp,
         val minWidth: Dp,
@@ -2728,8 +2748,9 @@ private fun FeedTabs(
         val innerPadding: Dp,
     )
 
-    val tinyConfig: TinyLayoutConfig? = if (tiny) {
-        val contourPadPx = with(density) { TabRowDefaults.TabRowWithContourTinyPadding.roundToPx() }
+    val inlineConfig: InlineLayoutConfig? = if (inline) {
+        val contourPad = if (tiny) TabRowDefaults.TabRowWithContourTinyPadding else TabRowDefaults.TabRowWithContourPadding
+        val contourPadPx = with(density) { contourPad.roundToPx() }
         val maxTotalPx = if (maxAvailableWidth.isSpecified) {
             with(density) { maxAvailableWidth.roundToPx() }
         } else {
@@ -2740,22 +2761,44 @@ private fun FeedTabs(
         val arrowExtraPx = with(density) { (arrowSpacerDp + arrowWidthDp).roundToPx() }
         // (fontSizeSp, couiSegmentPadding, tabContentInnerPaddingPerSide)
         val candidates = if (feedTabs.size >= 3) {
-            listOf(
-                Triple(13f, 6.dp, 7.dp),
-                Triple(12.5f, 5.dp, 6.dp),
-                Triple(12f, 4.dp, 5.dp),
-                Triple(11.5f, 3.dp, 5.dp),
-                Triple(11f, 2.dp, 5.dp),
-            )
+            if (tiny) {
+                listOf(
+                    Triple(13f, 6.dp, 7.dp),
+                    Triple(12.5f, 5.dp, 6.dp),
+                    Triple(12f, 4.dp, 5.dp),
+                    Triple(11.5f, 3.dp, 5.dp),
+                    Triple(11f, 2.dp, 5.dp),
+                )
+            } else {
+                listOf(
+                    Triple(14f, 6.dp, 7.dp),
+                    Triple(13.5f, 6.dp, 7.dp),
+                    Triple(13f, 6.dp, 7.dp),
+                    Triple(12.5f, 5.dp, 6.dp),
+                    Triple(12f, 4.dp, 5.dp),
+                    Triple(11.5f, 3.dp, 5.dp),
+                    Triple(11f, 2.dp, 5.dp),
+                )
+            }
         } else {
-            listOf(
-                Triple(13f, 8.dp, 9.dp),
-                Triple(12.5f, 6.dp, 8.dp),
-                Triple(12f, 4.dp, 6.dp),
-            )
+            if (tiny) {
+                listOf(
+                    Triple(13f, 8.dp, 9.dp),
+                    Triple(12.5f, 6.dp, 8.dp),
+                    Triple(12f, 4.dp, 6.dp),
+                )
+            } else {
+                listOf(
+                    Triple(14f, 8.dp, 9.dp),
+                    Triple(13.5f, 8.dp, 9.dp),
+                    Triple(13f, 8.dp, 9.dp),
+                    Triple(12.5f, 6.dp, 8.dp),
+                    Triple(12f, 4.dp, 6.dp),
+                )
+            }
         }
 
-        var chosen: TinyLayoutConfig? = null
+        var chosen: InlineLayoutConfig? = null
         for ((fontSp, segPadDp, innerPadDp) in candidates) {
             val segPadPx = with(density) { segPadDp.roundToPx() }
             val innerPadPx = with(density) { (innerPadDp * 2).roundToPx() }
@@ -2776,7 +2819,7 @@ private fun FeedTabs(
 
             if (equalTotal <= maxTotalPx && couiTotal <= maxTotalPx) {
                 val segDp = with(density) { equalSegPx.toDp() }
-                chosen = TinyLayoutConfig(
+                chosen = InlineLayoutConfig(
                     fontSizeSp = fontSp,
                     totalWidth = with(density) { equalTotal.toDp() },
                     minWidth = segDp,
@@ -2788,7 +2831,7 @@ private fun FeedTabs(
             } else if (naturalTotal <= maxTotalPx && couiTotal <= maxTotalPx) {
                 val neededExtra = if (showCenterArrow && filterMenu) arrowExtraPx else 0
                 val totalWithSafety = max(naturalTotal, couiTotal + neededExtra).coerceAtMost(maxTotalPx)
-                chosen = TinyLayoutConfig(
+                chosen = InlineLayoutConfig(
                     fontSizeSp = fontSp,
                     totalWidth = with(density) { totalWithSafety.toDp() },
                     minWidth = with(density) { minSegPx.toDp() },
@@ -2799,7 +2842,7 @@ private fun FeedTabs(
                 break
             }
         }
-        chosen ?: TinyLayoutConfig(
+        chosen ?: InlineLayoutConfig(
             fontSizeSp = 11.5f,
             totalWidth = if (maxAvailableWidth.isSpecified) maxAvailableWidth else 200.dp,
             minWidth = with(density) { minSegPx.toDp() },
@@ -2810,7 +2853,7 @@ private fun FeedTabs(
     } else {
         null
     }
-    val labelFontSize = tinyConfig?.fontSizeSp?.sp ?: 14.sp
+    val labelFontSize = inlineConfig?.fontSizeSp?.sp ?: 14.sp
 
     TabRowWithContour(
         tabs = labels,
@@ -2823,8 +2866,8 @@ private fun FeedTabs(
         onTabClick = { index ->
             if (filterMenu && feedTabs.getOrNull(index)?.isCenter == true) onFilterClick()
         },
-        modifier = if (tinyConfig != null) {
-            modifier.width(tinyConfig.totalWidth)
+        modifier = if (inlineConfig != null) {
+            modifier.width(inlineConfig.totalWidth)
         } else {
             modifier
                 .fillMaxWidth()
@@ -2844,9 +2887,9 @@ private fun FeedTabs(
         height = if (tiny) TabRowDefaults.TabRowWithContourTinyHeight else TabRowDefaults.TabRowWithContourHeight,
         cornerRadius = if (tiny) TabRowDefaults.TabRowWithContourTinyCornerRadius else TabRowDefaults.TabRowWithContourCornerRadius,
         contourPadding = if (tiny) TabRowDefaults.TabRowWithContourTinyPadding else TabRowDefaults.TabRowWithContourPadding,
-        minWidth = tinyConfig?.minWidth ?: TabRowDefaults.TabRowWithContourMinWidth,
-        maxWidth = tinyConfig?.maxWidth ?: Dp.Infinity,
-        segmentPadding = tinyConfig?.segmentPadding ?: 8.dp,
+        minWidth = inlineConfig?.minWidth ?: TabRowDefaults.TabRowWithContourMinWidth,
+        maxWidth = inlineConfig?.maxWidth ?: Dp.Infinity,
+        segmentPadding = inlineConfig?.segmentPadding ?: 8.dp,
         backdrop = backdrop,
         commitOnRelease = true,
         dragSelectionEnabled = true,
@@ -2857,7 +2900,7 @@ private fun FeedTabs(
             // 两态同色，和系统 SegmentButton 一致：靠滑块和字重区分选中，不靠灰一档。
             val labelColor = scheme.onSurface
             Box(
-                Modifier.fillMaxWidth().padding(horizontal = tinyConfig?.innerPadding ?: 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = inlineConfig?.innerPadding ?: 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
