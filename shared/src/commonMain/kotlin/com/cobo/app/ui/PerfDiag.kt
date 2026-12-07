@@ -36,6 +36,28 @@ internal object DualPaneScrollCoordinator {
     val isRightScrolling: Boolean get() = rightScrollingCount > 0
 }
 
+/**
+ * 双栏模式下单侧滚动时是否冻结当前分栏为静态 GPU 纹理（C1, C2）：
+ * 仅在双栏稳定展示（无进退场/侧滑动画）且对侧正在滚动、本侧静止时冻结。
+ */
+internal fun shouldFreezeDualPane(
+    inPane: Boolean,
+    isRightPaneEntry: Boolean,
+    isTop: Boolean,
+    animating: Boolean,
+    exiting: Boolean,
+    previewing: Boolean,
+    leftScrolling: Boolean,
+    rightScrolling: Boolean,
+): Boolean {
+    if (!inPane || animating || exiting || previewing) return false
+    return if (isRightPaneEntry) {
+        isTop && leftScrolling && !rightScrolling
+    } else {
+        rightScrolling && !leftScrolling
+    }
+}
+
 @Composable
 internal fun ReportPaneScrolling(
     inDetailPane: Boolean,

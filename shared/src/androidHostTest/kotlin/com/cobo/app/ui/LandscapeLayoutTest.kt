@@ -195,4 +195,110 @@ class LandscapeLayoutTest {
         assertNull(nav.paneEntry)
         assertSame(Route.Main, nav.current)
     }
+
+    // C1, C2: 双栏单边滚动时仅冻结对侧静止的顶层分栏；双侧同时滚动或处于转场态时不触发。
+    @Test
+    fun dualPaneFreezeTargetsOppositeIdlePaneOnly() {
+        // 左侧滚动 -> 冻结右侧顶层，不冻结左侧本身与右侧下层。
+        assertTrue(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = true,
+                isTop = true,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = true,
+                rightScrolling = false,
+            ),
+        )
+        assertFalse(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = true,
+                isTop = false,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = true,
+                rightScrolling = false,
+            ),
+        )
+        assertFalse(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = false,
+                isTop = true,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = true,
+                rightScrolling = false,
+            ),
+        )
+
+        // 右侧滚动 -> 冻结左侧，不冻结右侧。
+        assertTrue(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = false,
+                isTop = false,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = false,
+                rightScrolling = true,
+            ),
+        )
+        assertFalse(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = true,
+                isTop = true,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = false,
+                rightScrolling = true,
+            ),
+        )
+
+        // 两侧同时滚动、非双栏、或正在进退场/侧滑动画时均不冻结。
+        assertFalse(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = false,
+                isTop = false,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = true,
+                rightScrolling = true,
+            ),
+        )
+        assertFalse(
+            shouldFreezeDualPane(
+                inPane = false,
+                isRightPaneEntry = false,
+                isTop = true,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = false,
+                rightScrolling = true,
+            ),
+        )
+        assertFalse(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = true,
+                isTop = true,
+                animating = true,
+                exiting = false,
+                previewing = false,
+                leftScrolling = true,
+                rightScrolling = false,
+            ),
+        )
+    }
 }

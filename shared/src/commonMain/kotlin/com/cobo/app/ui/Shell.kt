@@ -1436,6 +1436,10 @@ fun MainShell(nav: NavState) {
                                 translationY = hp * (travel + bottomBarExtraClearancePx)
                                 alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
                             }
+                            .drawWithContent {
+                                // 滑出透明时跳过底栏 MetaBallSurface 模糊绘制，保留图层常驻（C1, C2）。
+                                if (mainBarHideProgress.value < 0.8f) drawContent()
+                            }
                             .then(if (!bottomBarActive) Modifier.clearAndSetSemantics {} else Modifier),
                     )
                 }
@@ -2186,7 +2190,13 @@ private fun MainTitleRow(
                         .fillMaxWidth()
                         .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
                 ) {
-                    ProfileTopAppBarSearchBar(
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(FeedTitleRowHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ProfileTopAppBarSearchBar(
                         query = profileSearchQuery,
                         onQueryChange = onProfileSearchQueryChange,
                         expanded = showProfileFilter && profileSearchExpanded,
@@ -2280,7 +2290,8 @@ private fun MainTitleRow(
                                 )
                             }
                         },
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -2335,14 +2346,14 @@ private const val RecommendPage = 2
 private val FeedTabLabels = listOf("好友圈", "关注", "推荐")
 private val FeedTabTags = listOf("feed_tab_circle", "feed_tab_follow", "feed_tab_recommend")
 
-/** Height of the feed header's title row; the list folds exactly this much away when it scrolls. */
-internal val FeedTitleRowHeight = 44.dp
+/** Height of the feed header's title row; matches [TopAppBarDefaults.CollapsedHeight] (52dp) so dual-pane top bars align on the same horizontal line (C1). */
+internal val FeedTitleRowHeight = TopAppBarDefaults.CollapsedHeight
 
 /**
  * 搜索结果态下搜索框与筛选胶囊行之间的间距：便签两行顶栏的实测视觉距离是 17dp，
- * 44dp 的标题行里搜索框下方留 2dp，再空 15dp 正好对齐。
+ * 52dp 的标题行里搜索框下方留 6dp，再空 11dp 正好对齐。
  */
-internal val SearchChipRowGap = 15.dp
+internal val SearchChipRowGap = 11.dp
 
 @Composable
 private fun FeedTitleRow(
@@ -2439,10 +2450,13 @@ private fun FeedTitleRow(
         },
         filtersAlpha = filtersAlpha,
     ) {
-        BoxWithConstraints(Modifier.fillMaxWidth().height(FeedTitleRowHeight)) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth().height(FeedTitleRowHeight),
+            contentAlignment = Alignment.Center,
+        ) {
             val rowTotalWidth = maxWidth
             Box(
-                Modifier
+                modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
                         // 按钮居中在标题行里，行高不变时折一半才是原来那条轨迹。
@@ -2450,6 +2464,7 @@ private fun FeedTitleRow(
                         translationY = -c * titleHeightPx / 2f
                         alpha = 1f - c
                     },
+                contentAlignment = Alignment.Center,
             ) {
                 TopAppBarSearchBar(
                     query = searchQuery,

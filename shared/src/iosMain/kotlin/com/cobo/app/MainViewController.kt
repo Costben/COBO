@@ -7,10 +7,10 @@ import platform.UIKit.UIViewController
 @OptIn(ExperimentalComposeUiApi::class)
 fun MainViewController(): UIViewController {
     App.ensureInitialized()
+    val syncBench = com.cobo.app.platform.platformPerfBenchMode() == "sync"
     return ComposeUIViewController(
         configure = {
-            // 避免 Compose 后台线程并行编码 Metal 与 UIKit AVPlayerLayer / WKWebView 竞态闪烁。
-            parallelRendering = false
+            if (syncBench) parallelRendering = false
         },
     ) {
         CoboAppRoot()

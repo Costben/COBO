@@ -931,6 +931,9 @@ actual fun currentAppVersionName(): String {
 
 actual fun logDebug(tag: String, message: String) {
     println("[$tag] $message")
+    if (platformPerfBenchEnabled()) {
+        platform.posix.fflush(null)
+    }
 }
 
 actual fun logWarn(tag: String, message: String, throwable: Throwable?) {

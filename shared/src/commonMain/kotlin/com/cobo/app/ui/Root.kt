@@ -1118,6 +1118,9 @@ private fun RouteLayer(
         !entry.animating && !entry.exiting && !entry.previewing
     val routeLinkHandler = if (entry.route is Route.Main) mainLinkHandler else LocalLinkHandler.current
     val routeNav = if (entry.route is Route.Main) mainPaneNav else nav
+    val stableContent = remember(entry.route, routeNav) {
+        @Composable { RouteContent(entry.route, routeNav) }
+    }
 
     CompositionLocalProvider(
         LocalRouteTransition provides transition,
@@ -1133,17 +1136,15 @@ private fun RouteLayer(
                     ExitSnapshotHost(
                         exiting = freezeSnapshot,
                         hasNativeView = hasActiveNativeSurface,
-                    ) {
-                        RouteContent(entry.route, routeNav)
-                    }
+                        content = stableContent,
+                    )
                 }
             } else {
                 ExitSnapshotHost(
                     exiting = freezeSnapshot,
                     hasNativeView = hasActiveNativeSurface,
-                ) {
-                    RouteContent(entry.route, routeNav)
-                }
+                    content = stableContent,
+                )
             }
         }
     }

@@ -79,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -357,16 +358,17 @@ fun DetailScreen(
             }
         }
     }
-    val detailScrolling = listState.isScrollInProgress || (isSplitLandscape && postListState.isScrollInProgress)
-    ReportPaneScrolling(inDetailPane = inDetailPane, active = detailScrolling)
-    BindScrollToTop(listState)
-    TrackScrollFramePerf(
-        tag = "detail:$id",
-        active = detailScrolling,
-        infoProvider = {
-            "inPane=$inDetailPane blur=${App.settings.blurEffects} c=${comments.size} r=${reposts.size} idx=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset} stackSize=${nav.stack.size} stack=[${PerfDiag.formatStack(nav)}]"
-        },
+    DetailScrollReporter(
+        id = id,
+        listState = listState,
+        postListState = postListState,
+        isSplitLandscape = isSplitLandscape,
+        inDetailPane = inDetailPane,
+        commentsCountProvider = { comments.size },
+        repostsCountProvider = { reposts.size },
+        nav = nav,
     )
+    BindScrollToTop(listState)
     var lazyViewportHeightPx by remember(id) { mutableIntStateOf(0) }
     var pinSectionMinHeight by remember(id, initialSection) {
         mutableStateOf(initialSection != DetailInitialSection.Body)
@@ -850,12 +852,20 @@ fun DetailScreen(
     val postAuthorUid = status?.user?.id
     val filterRules = ContentFilters.rules
     val selfUid = App.repo.session?.uid
-    val unmutedComments = comments.filterNot {
-        shouldFilterComment(it, filterRules, selfUid)
+    val unmutedComments by remember(comments, filterRules, selfUid) {
+        derivedStateOf {
+            comments.filterNot { shouldFilterComment(it, filterRules, selfUid) }
+        }
     }
-    val visibleComments = filterComments(unmutedComments, commentFilter, postAuthorUid, includeReplies = true)
-    val visibleReposts = reposts.filterNot {
-        shouldFilterStatus(it, filterRules, FilterSurface.Feed, selfUid)
+    val visibleComments by remember(commentFilter, postAuthorUid, filterRules, selfUid) {
+        derivedStateOf {
+            filterComments(unmutedComments, commentFilter, postAuthorUid, includeReplies = true)
+        }
+    }
+    val visibleReposts by remember(reposts, filterRules, selfUid) {
+        derivedStateOf {
+            reposts.filterNot { shouldFilterStatus(it, filterRules, FilterSurface.Feed, selfUid) }
+        }
     }
     val showCommentSkeleton = !isDeletedArchive &&
         comments.isEmpty() &&
@@ -1346,7 +1356,7 @@ fun DetailScreen(
     // 进场期间由根部 ExitSnapshotHost 冻结单帧快照，无需切换 liveBackdropEnabled，
     // 避免展开结束瞬间底部悬浮工具栏从纯色跳变到玻璃材质闪一下。
     val liveBackdropEnabled = blurEffectsEnabled()
-    Box(Modifier.fillMaxSize().background(pageContainerColor())) {
+    Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
                 .fillMaxSize()
@@ -1523,10 +1533,14 @@ fun DetailScreen(
                                 translationY = hp * (travel + toolbarExtraClearancePx)
                                 alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
                             }
+                            .drawWithContent {
+                                // 保持 MetaBallSurface 图层常驻不拆建，仅在完全滑出透明时跳过绘制（C1, C2）。
+                                if (detailHideProgress.value < 0.8f) drawContent()
+                            }
                             .padding(bottom = BottomFloatingNavigationBarDefaults.navigationBarPadding())
                             .then(if (detailBarHidden) Modifier.clearAndSetSemantics {} else Modifier),
                         barrierEnabled = !detailBarHidden,
-                        backdropEnabled = !detailBarHidden,
+                        backdropEnabled = true,
                     ) {
                     DetailFloatingToolbarItem(
                         icon = CoboIcons.Repost,
@@ -3622,4 +3636,27 @@ private fun DeletedArchiveNoticeBanner(
             )
         }
     }
+}
+
+/** 独立作用域上报详情页滚动状态，避免 isScrollInProgress 切换时触发整页重组（C1, C2）。 */
+@Composable
+private fun DetailScrollReporter(
+    id: String,
+    listState: LazyListState,
+    postListState: LazyListState,
+    isSplitLandscape: Boolean,
+    inDetailPane: Boolean,
+    commentsCountProvider: () -> Int,
+    repostsCountProvider: () -> Int,
+    nav: NavState,
+) {
+    val detailScrolling = listState.isScrollInProgress || (isSplitLandscape && postListState.isScrollInProgress)
+    ReportPaneScrolling(inDetailPane = inDetailPane, active = detailScrolling)
+    TrackScrollFramePerf(
+        tag = "detail:$id",
+        active = detailScrolling,
+        infoProvider = {
+            "inPane=$inDetailPane blur=${App.settings.blurEffects} c=${commentsCountProvider()} r=${repostsCountProvider()} idx=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset} stackSize=${nav.stack.size} stack=[${PerfDiag.formatStack(nav)}]"
+        },
+    )
 }
