@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -231,15 +232,32 @@ internal fun HotSearchRow(item: HotItem, onClick: () -> Unit) {
         Box(Modifier.width(32.dp).padding(end = 8.dp), contentAlignment = Alignment.Center) {
             HotRankMarker(item)
         }
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(item.title, modifier = Modifier.weight(1f, fill = false), color = colors.onSurface,
-                fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (item.detail.isNotBlank()) {
-                Text(formatHotDetail(item.detail), modifier = Modifier.padding(start = 4.dp).widthIn(max = 100.dp),
-                    fontSize = 12.sp, color = colors.onSurfaceSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+        Text(
+            item.title,
+            modifier = Modifier.weight(1f),
+            color = colors.onSurface,
+            fontSize = 15.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (item.detail.isNotBlank()) {
+            Text(
+                formatHotDetail(item.detail),
+                modifier = Modifier.padding(start = 8.dp).widthIn(max = 100.dp),
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                fontSize = 12.sp,
+                color = colors.onSurfaceSecondary,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
-        HotBadge(item)
+        Box(
+            Modifier.padding(start = 6.dp).defaultMinSize(minWidth = 24.dp),
+            contentAlignment = Alignment.CenterEnd,
+        ) {
+            HotBadge(item)
+        }
     }
 }
 
@@ -445,9 +463,7 @@ private fun HotBadge(item: HotItem) {
             else -> (if (dark) Color(0x1AFFFFFF) else Color(0x14000000)) to colors.onSurfaceSecondary
         }
         Box(
-            Modifier
-                .padding(start = 6.dp)
-                .clearAndSetSemantics { contentDescription = description },
+            Modifier.clearAndSetSemantics { contentDescription = description },
             contentAlignment = Alignment.Center,
         ) {
             TagView(
@@ -466,7 +482,7 @@ private fun HotBadge(item: HotItem) {
     HotArtwork(
         url = item.badgeUrl,
         description = description,
-        modifier = Modifier.padding(start = 4.dp).size(24.dp),
+        modifier = Modifier.size(24.dp),
         imageModifier = Modifier.padding(hotBadgeImageInset(item.badgeUrl)),
     ) {}
 }
