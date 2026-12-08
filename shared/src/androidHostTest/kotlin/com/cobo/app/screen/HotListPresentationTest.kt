@@ -65,6 +65,10 @@ class HotListPresentationTest {
         assertEquals("同城热搜", page.title)
         assertEquals("106003type=25&filter_type=region", page.cid)
         assertEquals("seat=1&more=1", page.extparam)
+        val webPage = requireNotNull(HotListPage.from(link.copy(scheme = link.scheme.replace("sinaweibo://pageinfo", "https://m.weibo.cn/p/index"))))
+        assertEquals(page.cid, webPage.cid)
+        assertEquals(page.extparam, webPage.extparam)
+        assertNull(HotListPage.from(HotLink("其他容器", "https://m.weibo.cn/p/index?containerid=100808abc")))
         assertNull(HotListPage.from(HotLink("规则", "https://m.s.weibo.com/vtopic/datadescription?tab=rank")))
     }
 }

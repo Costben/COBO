@@ -174,6 +174,7 @@ import com.cobo.app.screen.TimelineScreen
 import com.cobo.app.screen.TimelineScrollHolder
 import com.cobo.app.screen.dismissHistoryEditingOnTap
 import com.cobo.app.screen.rememberCoverContrast
+import com.cobo.app.screen.HotListRefreshContainer
 import com.cobo.app.screen.HotListPage
 import com.cobo.app.screen.rememberSearchDiscoverState
 import com.cobo.app.screen.rememberSearchFilterTabs
@@ -1484,7 +1485,6 @@ fun MainShell(nav: NavState) {
                 nav = nav,
                 scope = scope,
                 onSelectKeyword = submitHomeSearch,
-                onRetryHot = { scope.launch { discoverState.loadHot(force = true) } },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1926,7 +1926,6 @@ private fun HomeSearchOverlay(
     nav: NavState,
     scope: CoroutineScope,
     onSelectKeyword: (String) -> Unit,
-    onRetryHot: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val surfaceColor = pageContainerColor()
@@ -1937,8 +1936,12 @@ private fun HomeSearchOverlay(
         onPauseOrDispose {}
     }
     val page = discoverState.page
-    val listState = if (page != null && searchQuery.isBlank() && !transitionState.shownResults) page.scroll else mainListState
-    LaunchedEffect(page, page?.retry) { page?.load() }
+    val suggesting = searchQuery.isNotBlank() && !showingResults
+    // 提交后热搜还会淡出一段时间，滚动状态和刷新容器要跟着实际显示的列表切换。
+    val showingHotList = !transitionState.shownResults && !suggesting
+    val listState = if (page != null && showingHotList) page.scroll else mainListState
+    val hotList = discoverState.currentList
+    LaunchedEffect(hotList) { hotList?.load() }
     BindScrollToTop(listState)
     val horizontalPadding = searchHorizontalPadding()
     val density = LocalDensity.current
@@ -1957,8 +1960,6 @@ private fun HomeSearchOverlay(
             if (total > 0 && last >= total - 2) resultsState.load(resultsState.tab, reset = false, force = false)
         }
     }
-
-    val suggesting = searchQuery.isNotBlank() && !showingResults
 
     LaunchedEffect(showingResults) {
         if (showingResults) {
@@ -2041,53 +2042,58 @@ private fun HomeSearchOverlay(
                 ) {
                     val filterRules = com.cobo.app.data.ContentFilters.rules
                     val selfUid = App.repo.session?.uid
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                        contentPadding = PaddingValues(
-                            start = 0.dp,
-                            top = listTopPadding,
-                            end = 0.dp,
-                            bottom = 16.dp + navBottomPadding(),
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    HotListRefreshContainer(
+                        target = hotList.takeIf { searchExpanded && showingHotList },
+                        topInset = topBarHeight,
                     ) {
-                        if (!shownResults) {
-                            searchDiscoverItems(
-                                state = discoverState,
-                                suggesting = suggesting,
-                                locationGranted = locationGranted,
-                                history = history.toList(),
-                                onSelectKeyword = activeSelectKeyword,
-                                onRetryHot = onRetryHot,
-                                onOpenLink = openLink@{ link ->
-                                    if (link.scheme == com.cobo.app.data.HotLocationAction) {
-                                        nav.push(Route.Nearby)
-                                        return@openLink
-                                    }
-                                    val next = HotListPage.from(link)
-                                    if (next != null) {
-                                        keyboard?.hide()
-                                        focusManager.clearFocus()
-                                        discoverState.openPage(next)
-                                    } else {
-                                        resolveWeiboLink(link.scheme)?.let { nav.push(Route.Web(it, link.title)) }
-                                    }
-                                },
-                                onSelectUser = { user -> nav.push(Route.Profile(user.id)) },
-                                filterRules = filterRules,
-                                query = searchQuery,
-                            )
-                        } else if (resultsVisible) {
-                            searchResultsItems(
-                                state = resultsState,
-                                nav = nav,
-                                horizontalPadding = horizontalPadding,
-                                scope = scope,
-                                onSelectKeyword = activeSelectKeyword,
-                                filterRules = filterRules,
-                                selfUid = selfUid,
-                            )
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                            contentPadding = PaddingValues(
+                                start = 0.dp,
+                                top = listTopPadding,
+                                end = 0.dp,
+                                bottom = 16.dp + navBottomPadding(),
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!shownResults) {
+                                searchDiscoverItems(
+                                    state = discoverState,
+                                    suggesting = suggesting,
+                                    locationGranted = locationGranted,
+                                    history = history.toList(),
+                                    onSelectKeyword = activeSelectKeyword,
+                                    onRetryHot = { scope.launch { hotList?.refresh() } },
+                                    onOpenLink = openLink@{ link ->
+                                        if (link.scheme == com.cobo.app.data.HotLocationAction) {
+                                            nav.push(Route.Nearby)
+                                            return@openLink
+                                        }
+                                        val next = HotListPage.from(link)
+                                        if (next != null) {
+                                            keyboard?.hide()
+                                            focusManager.clearFocus()
+                                            discoverState.openPage(next)
+                                        } else {
+                                            resolveWeiboLink(link.scheme)?.let { nav.push(Route.Web(it, link.title)) }
+                                        }
+                                    },
+                                    onSelectUser = { user -> nav.push(Route.Profile(user.id)) },
+                                    filterRules = filterRules,
+                                    query = searchQuery,
+                                )
+                            } else if (resultsVisible) {
+                                searchResultsItems(
+                                    state = resultsState,
+                                    nav = nav,
+                                    horizontalPadding = horizontalPadding,
+                                    scope = scope,
+                                    onSelectKeyword = activeSelectKeyword,
+                                    filterRules = filterRules,
+                                    selfUid = selfUid,
+                                )
+                            }
                         }
                     }
                 }

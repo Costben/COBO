@@ -99,6 +99,7 @@ import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.CoboRefreshSpinner
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
+import com.cobo.app.ui.components.withMinimumRefreshDuration
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.StatusCard
@@ -426,14 +427,8 @@ class FeedStore(
         // 已经有一次刷新在跑：它的 finally 会把 refreshing 降下来，这里直接跟它收尾。
         if (refreshing) return
         refreshing = true
-        val startedAt = currentTimeMillis()
         try {
-            lock.withLock { fetch(force = true) }
-            // COUI 的刷新头只在观察到 isRefreshing 变化时才收尾。列表为空或命中缓存时取数
-            // 瞬间返回，true→false 落在同一帧里，界面根本看不到中间那一跳，头就永远停在
-            // 「刷新中」。这里给标志一个最短可见时间，保证至少有一帧读到 true。
-            val left = MinRefreshVisibleMillis - (currentTimeMillis() - startedAt)
-            if (left > 0) delay(left)
+            withMinimumRefreshDuration { lock.withLock { fetch(force = true) } }
         } finally {
             refreshing = false
         }
@@ -2072,9 +2067,6 @@ private fun FeedReadMarker(
 /** 刷新换批时旧列表淡出、新列表淡入的时长（与 BiliCO 推荐流一致）。 */
 private const val SwapFadeOutMillis = 90
 private const val SwapFadeInMillis = 150
-
-/** 刷新头最短可见时间：空列表/命中缓存时也要让界面看到一次 `refreshing = true`。 */
-private const val MinRefreshVisibleMillis = 320L
 
 /** 列表停稳多久才记位置：一路划过去只留最后一处。 */
 private const val ScrollSaveDelayMillis = 260L

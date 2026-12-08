@@ -3,6 +3,8 @@ package com.cobo.app.screen
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +19,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -47,40 +50,95 @@ import com.cobo.app.data.parseCount
 import com.cobo.app.data.shouldFilterHotItem
 import com.cobo.app.platform.parseUrlQueryParam
 import com.cobo.app.ui.components.EmptyState
+import com.cobo.app.ui.components.withMinimumRefreshDuration
+import com.cobo.app.ui.components.FullPageRefreshHoldMillis
+import com.cobo.app.ui.components.FullPageRefreshTexts
+import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.components.fmtCount
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
+import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
+import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
-class HotListPage private constructor(val cid: String, val extparam: String, val title: String) {
-    val scroll = LazyListState()
+internal class HotListContent(private val fetch: suspend (force: Boolean) -> List<HotSection>) {
     var sections by mutableStateOf<List<HotSection>?>(null)
         private set
     var error by mutableStateOf<String?>(null)
         private set
-    var retry by mutableIntStateOf(0)
+    var refreshing by mutableStateOf(false)
+        private set
+    private val lock = Mutex()
 
     suspend fun load() {
         if (sections != null) return
+        lock.withLock { if (sections == null) fetchSections(force = false) }
+    }
+
+    suspend fun refresh() {
+        if (refreshing) return
+        refreshing = true
+        try {
+            withMinimumRefreshDuration { lock.withLock { fetchSections(force = true) } }
+        } finally {
+            refreshing = false
+        }
+    }
+
+    private suspend fun fetchSections(force: Boolean) {
         error = null
         try {
-            sections = App.repo.hotSections(cid, extparam, force = retry > 0)
+            sections = fetch(force)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             error = e.message ?: "热搜加载失败"
         }
     }
+}
+
+class HotListPage private constructor(val cid: String, val extparam: String, val title: String) {
+    val scroll = LazyListState()
+    internal val content = HotListContent { force -> App.repo.hotSections(cid, extparam, force) }
 
     companion object {
         fun from(link: HotLink): HotListPage? {
-            val host = link.scheme.substringBefore('?')
-            if (host != "sinaweibo://pageinfo" && host != "sinaweibo://cardlist") return null
             val cid = parseUrlQueryParam(link.scheme, "containerid")?.takeIf { it.isNotBlank() } ?: return null
+            when (link.scheme.substringBefore('?')) {
+                "sinaweibo://pageinfo", "sinaweibo://cardlist" -> Unit
+                "https://m.weibo.cn/p/index", "http://m.weibo.cn/p/index", "//m.weibo.cn/p/index", "/p/index" ->
+                    if (!cid.startsWith("106003type=") && !cid.startsWith("106003_-_")) return null
+                else -> return null
+            }
             val title = link.title.removePrefix("查看更多").ifBlank { link.title }
             return HotListPage(cid, parseUrlQueryParam(link.scheme, "extparam").orEmpty(), title)
         }
     }
+}
+
+@Composable
+internal fun HotListRefreshContainer(target: HotListContent?, topInset: Dp, content: @Composable () -> Unit) {
+    if (target == null) {
+        content()
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val pullState = key(target) { rememberFullPagePullToRefreshState() }
+    FullPagePullToRefresh(
+        state = pullState,
+        isRefreshing = target.refreshing,
+        onRefresh = { scope.launch { target.refresh() } },
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = topInset),
+        colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+        refreshTexts = if (target.error == null) FullPageRefreshTexts else FullPageRefreshTexts.copy(complete = "刷新失败"),
+        completeHoldDurationMillis = FullPageRefreshHoldMillis,
+        content = content,
+    )
 }
 
 @Composable

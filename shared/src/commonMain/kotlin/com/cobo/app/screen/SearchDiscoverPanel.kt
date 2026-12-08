@@ -36,7 +36,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,14 +78,12 @@ import com.cobo.app.App
 import com.cobo.app.data.ContentFilterRules
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.HotBoard
-import com.cobo.app.data.HotSection
 import com.cobo.app.data.HotLink
 import com.cobo.app.data.Membership
 import com.cobo.app.data.SearchSuggestEntry
 import com.cobo.app.data.User
 import com.cobo.app.data.buildSearchSuggestEntries
 import com.cobo.app.ui.components.Avatar
-import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.MemberBadge
@@ -127,9 +124,11 @@ class SearchDiscoverState {
         get() = pickedBoard?.takeIf { it in boards } ?: boards.firstOrNull()
 
     /** 每个榜各存一份，来回切不用重拉。 */
-    private val hotBoards = mutableStateMapOf<HotBoard, List<HotSection>>()
+    private val hotBoards = HotBoard.entries.associateWith { board ->
+        HotListContent { force -> App.repo.hotSections(board, force) }
+    }
 
-    val hot: List<HotSection> get() = hotBoard?.let { hotBoards[it] }.orEmpty()
+    internal val currentList: HotListContent? get() = page?.content ?: hotBoard?.let(hotBoards::getValue)
 
     private val pages = androidx.compose.runtime.mutableStateListOf<HotListPage>()
     val page: HotListPage? get() = pages.lastOrNull()
@@ -144,55 +143,21 @@ class SearchDiscoverState {
 
     fun clearPages() = pages.clear()
 
-    var hotLoading by mutableStateOf(false)
-        private set
-    var hotError by mutableStateOf<String?>(null)
-        private set
     var suggestions by mutableStateOf<List<SearchSuggestEntry>>(emptyList())
         internal set
     var editingHistoryItem by mutableStateOf<String?>(null)
 
-    /**
-     * 正在拉的榜，以及这一轮的凭据：切榜之后先回来的旧请求不能改新榜的状态。
-     * 按榜记而不是一个全局标志——旧榜还在路上时切到新榜，新榜照样要拉。
-     */
-    private val inflightBoards = HashSet<HotBoard>()
-    private var hotToken = 0
-
     fun selectHotBoard(board: HotBoard) {
         if (board == pickedBoard) return
         pickedBoard = board
-        hotError = null
     }
 
     fun clearEditing() {
         editingHistoryItem = null
     }
 
-    suspend fun loadHot(force: Boolean = false) {
-        val board = hotBoard ?: return
-        if (!force && board in inflightBoards) return
-        val token = ++hotToken
-        inflightBoards += board
-        hotLoading = true
-        hotError = null
-        try {
-            hotBoards[board] = App.repo.hotSections(board, force)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            if (token == hotToken) hotError = t.message ?: "热搜加载失败"
-        } finally {
-            inflightBoards -= board
-            if (token == hotToken) hotLoading = false
-        }
-    }
-
     suspend fun ensureHotLoaded() {
-        val board = hotBoard ?: return
-        if (hotBoards[board] == null && board !in inflightBoards) {
-            loadHot(force = false)
-        }
+        hotBoard?.let { hotBoards.getValue(it).load() }
     }
 }
 
@@ -310,54 +275,42 @@ fun LazyListScope.searchDiscoverItems(
         item(key = "hot_subpage_header") {
             HotPageHeader(page.title, state::backToPreviousBoard)
         }
-        if (page.sections == null) {
-            item {
-                val error = page.error
-                if (error == null) LoadingState() else ErrorState(error, onRetry = { page.retry++ })
+    } else {
+        if (history.isNotEmpty()) {
+            item(key = "search_history_panel") {
+                CoboSearchHistoryPanel(
+                    items = history,
+                    editingItem = state.editingHistoryItem,
+                    onItemClick = { keyword -> onSelectKeyword(keyword) },
+                    onStartEditing = { keyword -> state.editingHistoryItem = keyword },
+                    onCancelEditing = { state.clearEditing() },
+                    onRemoveItem = { keyword ->
+                        if (state.editingHistoryItem == keyword) state.clearEditing()
+                        App.settings.removeSearchHistory(keyword)
+                    },
+                    onDeleteAllClick = {
+                        state.clearEditing()
+                        App.settings.clearSearchHistory()
+                    },
+                    title = "搜索历史",
+                    deleteIconDescription = "清空搜索历史",
+                )
             }
-        } else {
-            hotSectionItems(page.sections.orEmpty(), filterRules, locationGranted, onSelectKeyword, onOpenLink)
         }
-        return
-    }
-    if (history.isNotEmpty()) {
-        item(key = "search_history_panel") {
-            CoboSearchHistoryPanel(
-                items = history,
-                editingItem = state.editingHistoryItem,
-                onItemClick = { keyword -> onSelectKeyword(keyword) },
-                onStartEditing = { keyword -> state.editingHistoryItem = keyword },
-                onCancelEditing = { state.clearEditing() },
-                onRemoveItem = { keyword ->
-                    if (state.editingHistoryItem == keyword) state.clearEditing()
-                    App.settings.removeSearchHistory(keyword)
-                },
-                onDeleteAllClick = {
-                    state.clearEditing()
-                    App.settings.clearSearchHistory()
-                },
-                title = "搜索历史",
-                deleteIconDescription = "清空搜索历史",
-            )
+        if (state.boards.isEmpty()) return
+        item(key = "hot_search_header") {
+            HotSearchSectionHeader(state)
         }
     }
-    if (state.boards.isEmpty()) return
-    item(key = "hot_search_header") {
-        HotSearchSectionHeader(state)
-    }
-    if (state.hot.isEmpty()) {
+    val list = state.currentList ?: return
+    val sections = list.sections
+    if (sections == null || (sections.isEmpty() && list.error != null)) {
         item(key = "hot_search_state") {
-            val horizontalPadding = searchHorizontalPadding()
-            Box(Modifier.padding(horizontal = horizontalPadding)) {
-                when {
-                    state.hotLoading -> LoadingState()
-                    state.hotError != null -> ErrorState(state.hotError!!, onRetry = onRetryHot)
-                    else -> EmptyState("这个榜单暂时没有内容")
-                }
-            }
+            val error = list.error
+            if (error == null) LoadingState() else ErrorState(error, onRetry = onRetryHot)
         }
     } else {
-        hotSectionItems(state.hot, filterRules, locationGranted, onSelectKeyword, onOpenLink)
+        hotSectionItems(sections, filterRules, locationGranted, onSelectKeyword, onOpenLink)
     }
 }
 
@@ -371,9 +324,6 @@ fun LazyListScope.searchDiscoverItems(
 private fun HotSearchSectionHeader(state: SearchDiscoverState) {
     val boards = state.boards
     val current = state.hotBoard ?: return
-    // 标签栏自己在这里补一次取数：切榜时这个 item 一定在组合里（标签就在它身上），
-    // 点开搜索面板的那次加载由外面负责，两处都走 ensureHotLoaded，重复调用是空操作。
-    LaunchedEffect(current) { state.ensureHotLoaded() }
     val horizontalPadding = searchHorizontalPadding()
     // 只勾了一个榜时没有可切的东西，在原本标签栏位置改用和「搜索历史」同款的小标题。
     if (boards.size == 1) {
