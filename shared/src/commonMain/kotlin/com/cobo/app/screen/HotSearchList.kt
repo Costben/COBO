@@ -438,6 +438,7 @@ internal fun hotBadgeLabel(item: HotItem): String =
         "1_0" -> "新"
         "2_0" -> "热"
         "4_0" -> "爆"
+        "16_0" -> "沸"
         "32_0" -> "↑"
         else -> item.label
     }
