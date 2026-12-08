@@ -98,11 +98,12 @@ class ApiContractTest : DataE2eTest() {
 
     @Test
     fun hotSearch_returnsRankedItems() {
-        val hot = net { App.repo.hot(force = false) }
-        assertTrue("热搜为空", hot.isNotEmpty())
-        hot.forEachIndexed { index, item ->
-            assertTrue("热搜标题为空", item.title.isNotBlank())
-            assertEquals("热搜排名不连续", index + 1, item.rank)
+        val sections = net { App.repo.hotSections(com.cobo.app.data.HotBoard.Realtime) }
+        assertTrue("热搜为空", sections.any { it.items.isNotEmpty() })
+        for (section in sections) {
+            val ranks = section.items.filter { it.marker == com.cobo.app.data.HotMarker.Ranked }.map { it.rank }
+            assertTrue("名次应按分区递增", ranks.all { it > 0 } && ranks.zipWithNext().all { (a, b) -> a < b })
+            assertTrue(section.items.all { it.title.isNotBlank() })
         }
     }
 

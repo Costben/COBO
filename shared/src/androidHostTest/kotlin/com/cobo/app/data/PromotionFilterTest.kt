@@ -73,7 +73,7 @@ class PromotionFilterTest {
             ),
         )
 
-        val items = parseHotItems(root)
+        val items = parseHotSections(root.optJSONObject("data")?.optJSONArray("cards")).single().items
         assertEquals(listOf("普通热搜一", "普通热搜二"), items.map { it.title })
         assertEquals(listOf(1, 2), items.map { it.rank })
     }

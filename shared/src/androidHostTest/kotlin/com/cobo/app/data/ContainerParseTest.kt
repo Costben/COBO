@@ -94,7 +94,7 @@ class ContainerParseTest {
             }
             """.trimIndent(),
         )
-        val hot = parseContainerHotItems(hotRoot)
+        val hot = parseHotSections(hotRoot.optJSONArray("cards")).single().items
         assertEquals(1, hot.size)
         assertEquals("热搜第一", hot[0].title)
 
