@@ -17,8 +17,8 @@ android {
         applicationId = "com.cobo.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10160
-        versionName = "1.3.1-pre"
+        versionCode = 10161
+        versionName = "1.3.2-pre"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
