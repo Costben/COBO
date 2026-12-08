@@ -686,6 +686,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var imageTopBarShowCounter by mutableStateOf(sp.getBoolean("image_top_bar_show_counter", true))
         private set
 
+    /** 无图浏览模式：开启后信息流不加载图片与视频封面，仅在卡片底部提示媒体数量，进入详情后正常加载。默认关。 */
+    var noImageMode by mutableStateOf(sp.getBoolean("no_image_mode", false))
+        private set
+
     /** 转发图片显示压缩：开启后转发微博时自身附带的配图按九宫格单格缩略图尺寸缩小显示（不影响被转发原博配图）。默认关。 */
     var retweetImageCompact by mutableStateOf(sp.getBoolean("retweet_image_compact", false))
         private set
@@ -715,6 +719,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     /** 点过「跳过此版本」的版本号：自动检查时不再拿它打扰。 */
     var skippedUpdate by mutableStateOf(sp.getString("skipped_update", "").orEmpty())
         private set
+
+    fun applyNoImageMode(value: Boolean) {
+        noImageMode = value
+        sp.edit().putBoolean("no_image_mode", value).apply()
+    }
 
     fun applyRetweetImageCompact(value: Boolean) {
         retweetImageCompact = value
@@ -1349,6 +1358,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         profileTabAvatar = profileTabAvatar,
         profileShowStatuses = profileShowStatuses,
         imageBrowseQualityKey = imageBrowseQuality.key,
+        noImageMode = noImageMode,
         retweetImageCompact = retweetImageCompact,
         singleImageSquareCrop = singleImageSquareCrop,
         overNineImageDisplayModeKey = overNineImageDisplayMode.key,
@@ -1475,6 +1485,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.imageBrowseQualityKey?.let { key ->
             ImageBrowseQuality.entries.firstOrNull { it.key == key }?.let(::applyImageBrowseQuality)
         }
+        backup.noImageMode?.let(::applyNoImageMode)
         backup.retweetImageCompact?.let(::applyRetweetImageCompact)
         backup.singleImageSquareCrop?.let(::applySingleImageSquareCrop)
         backup.overNineImageDisplayModeKey?.let { key ->

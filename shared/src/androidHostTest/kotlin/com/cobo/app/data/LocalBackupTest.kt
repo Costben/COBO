@@ -76,6 +76,7 @@ class LocalBackupTest {
             profileTabAvatar = false,
             profileShowStatuses = true,
             imageBrowseQualityKey = ImageBrowseQuality.Original.key,
+            noImageMode = true,
             livePhotoAutoPlay = false,
             livePhotoSound = false,
             videoAutoFloatOnBack = true,

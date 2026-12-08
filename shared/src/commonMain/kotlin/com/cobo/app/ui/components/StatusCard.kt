@@ -235,6 +235,7 @@ fun StatusCard(
     val haptic = LocalHapticFeedback.current
     val linkHandler = LocalLinkHandler.current
     val statusEditor = LocalStatusEditor.current
+    val hideFeedMedia = App.settings.noImageMode && !isDetail
     val effectiveFavorited = App.repo.isFavorited(displayStatus.id)
     val inReadLater = ReadLater.contains(displayStatus.id)
     val cloudFavorited = App.repo.isCloudFavorited(displayStatus.id, displayStatus.favorited)
@@ -405,6 +406,7 @@ fun StatusCard(
             onVideo = onVideo,
             onCard = keepFrame,
             compressPicsToGridThumb = displayStatus.retweeted != null && App.settings.retweetImageCompact,
+            hideMedia = hideFeedMedia,
         )
         if (displayStatus.retweeted != null) {
             Spacer(Modifier.height(8.dp))
@@ -421,7 +423,36 @@ fun StatusCard(
                 onCard = keepFrame,
                 foldLongText = foldLongText,
                 selectable = isDetail,
+                hideMedia = hideFeedMedia,
             )
+        }
+        if (hideFeedMedia) {
+            val repoReady = App.isRepoReady()
+            val ownCachedPics = if (repoReady && displayStatus.id.isNotBlank()) {
+                App.repo.cachedFullPics(displayStatus.id)
+            } else {
+                null
+            }
+            val retweetId = displayStatus.retweeted?.id.orEmpty()
+            val retweetCachedPics = if (repoReady && retweetId.isNotBlank()) {
+                App.repo.cachedFullPics(retweetId)
+            } else {
+                null
+            }
+            val mediaSummary = resolveNoImageMediaSummary(
+                status = displayStatus,
+                ownCachedPics = ownCachedPics,
+                retweetCachedPics = retweetCachedPics,
+            )
+            val mediaSummaryLabel = formatNoImageMediaLabel(mediaSummary)
+            if (mediaSummaryLabel != null) {
+                Spacer(Modifier.height(8.dp))
+                NoImageMediaBadge(
+                    label = mediaSummaryLabel,
+                    hasImages = mediaSummary.imageCount + mediaSummary.retweetImageCount > 0,
+                    onCard = keepFrame,
+                )
+            }
         }
         val region = displayStatus.region.trim()
         if (showActions || region.isNotEmpty()) {
@@ -1164,7 +1195,16 @@ fun StatusMedia(
     onCard: Boolean = true,
     compressPicsToGridThumb: Boolean = false,
     cropSingleImageToSquare: Boolean = App.settings.singleImageSquareCrop,
+    hideMedia: Boolean = false,
 ) {
+    if (hideMedia) {
+        val bigPic = status.bigPic
+        if (bigPic != null && bigPic.url.isNotBlank() && !bigPic.isLarge) {
+            Spacer(Modifier.height(8.dp))
+            PageLinkCard(bigPic, compact = compact, onCard = onCard, hideThumb = true)
+        }
+        return
+    }
     // 直接在媒体组件中读取设置，让信息流卡片在设置切换后重新组合。
     // 不能只依赖 ImageGrid 的默认参数，否则已经组合完成的卡片可能继续使用旧模式，
     // 导致信息流和正文页的超过 9 张图片显示不一致。
@@ -1286,6 +1326,7 @@ private fun PageLinkCard(
     info: BigPicInfo,
     compact: Boolean,
     onCard: Boolean,
+    hideThumb: Boolean = false,
 ) {
     val scheme = COUITheme.colorScheme
     val linkHandler = LocalLinkHandler.current
@@ -1300,15 +1341,32 @@ private fun PageLinkCard(
             .padding(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AsyncImage(
-            model = info.url,
-            contentDescription = info.title.ifBlank { null },
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(thumbSize)
-                .clip(RoundedCornerShape(8.dp))
-                .background(scheme.surfaceContainerHigh),
-        )
+        if (hideThumb) {
+            Box(
+                modifier = Modifier
+                    .size(thumbSize)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(scheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = CoboIcons.Globe,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                    tint = scheme.onSurfaceSecondary,
+                )
+            }
+        } else {
+            AsyncImage(
+                model = info.url,
+                contentDescription = info.title.ifBlank { null },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(thumbSize)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(scheme.surfaceContainerHigh),
+            )
+        }
         if (info.title.isNotBlank() || info.subtitle.isNotBlank()) {
             Spacer(Modifier.width(10.dp))
             Column(
@@ -2120,6 +2178,7 @@ fun RetweetBlock(
     foldLongText: Boolean = true,
     parentStatusId: String = "",
     selectable: Boolean = true,
+    hideMedia: Boolean = false,
 ) {
     val scheme = COUITheme.colorScheme
     remember(status) { StatusMemory.remember(status) }
@@ -2178,6 +2237,7 @@ fun RetweetBlock(
             onImage = onImage,
             onVideo = onVideo,
             onCard = !onCard,
+            hideMedia = hideMedia,
         )
     }
 }
@@ -2636,5 +2696,126 @@ private fun nestedBlockTone(onCard: Boolean): Color {
         scheme.surfaceContainer
     } else {
         scheme.background
+    }
+}
+
+internal data class NoImageMediaSummary(
+    val imageCount: Int = 0,
+    val videoCount: Int = 0,
+    val liveCount: Int = 0,
+    val retweetImageCount: Int = 0,
+    val retweetVideoCount: Int = 0,
+    val retweetLiveCount: Int = 0,
+) {
+    val hasAny: Boolean
+        get() = imageCount > 0 || videoCount > 0 || liveCount > 0 ||
+            retweetImageCount > 0 || retweetVideoCount > 0 || retweetLiveCount > 0
+}
+
+private data class SingleStatusMediaCounts(
+    val images: Int = 0,
+    val videos: Int = 0,
+    val lives: Int = 0,
+)
+
+private fun singleStatusMediaCounts(
+    status: Status,
+    cachedFullPics: List<Pic>?,
+): SingleStatusMediaCounts {
+    val pics = if (cachedFullPics != null && cachedFullPics.size > status.pics.size) {
+        cachedFullPics
+    } else {
+        status.pics
+    }
+    val inlineImageCount = if (pics.isEmpty()) {
+        extractResolvablePhotoLinksFromHtml(status.textHtml).size
+    } else {
+        0
+    }
+    val videoPics = pics.count { it.isVideo }
+    val totalPicSlots = maxOf(pics.size, status.picNum)
+    val picImageCount = (totalPicSlots - videoPics).coerceAtLeast(0)
+    val bigPicImageCount = if (
+        pics.isEmpty() &&
+        inlineImageCount == 0 &&
+        status.bigPic?.let { it.isLarge && it.url.isNotBlank() } == true
+    ) {
+        1
+    } else {
+        0
+    }
+    val standaloneVideo = status.video?.takeIf { it.url.isNotBlank() }
+    val hasStandaloneVideo = standaloneVideo != null
+    val isLive = standaloneVideo?.isLive == true
+    return SingleStatusMediaCounts(
+        images = picImageCount + inlineImageCount + bigPicImageCount,
+        videos = videoPics + if (hasStandaloneVideo && !isLive) 1 else 0,
+        lives = if (isLive) 1 else 0,
+    )
+}
+
+internal fun resolveNoImageMediaSummary(
+    status: Status,
+    ownCachedPics: List<Pic>? = null,
+    retweetCachedPics: List<Pic>? = null,
+): NoImageMediaSummary {
+    val own = singleStatusMediaCounts(status, ownCachedPics)
+    val rt = status.retweeted?.let { singleStatusMediaCounts(it, retweetCachedPics) }
+    return NoImageMediaSummary(
+        imageCount = own.images,
+        videoCount = own.videos,
+        liveCount = own.lives,
+        retweetImageCount = rt?.images ?: 0,
+        retweetVideoCount = rt?.videos ?: 0,
+        retweetLiveCount = rt?.lives ?: 0,
+    )
+}
+
+internal fun formatNoImageMediaLabel(summary: NoImageMediaSummary): String? {
+    if (!summary.hasAny) return null
+    fun formatParts(images: Int, videos: Int, lives: Int): String = buildList {
+        if (images > 0) add("$images 张图片")
+        if (videos > 0) add("$videos 个视频")
+        if (lives > 0) add("直播")
+    }.joinToString(" · ")
+
+    val ownText = formatParts(summary.imageCount, summary.videoCount, summary.liveCount)
+    val rtText = formatParts(summary.retweetImageCount, summary.retweetVideoCount, summary.retweetLiveCount)
+    return when {
+        ownText.isNotEmpty() && rtText.isNotEmpty() -> "包含 $ownText（原博含 $rtText）"
+        ownText.isNotEmpty() -> if (ownText == "直播") "包含直播" else "包含 $ownText"
+        else -> if (rtText == "直播") "原博包含直播" else "原博包含 $rtText"
+    }
+}
+
+@Composable
+private fun NoImageMediaBadge(
+    label: String,
+    hasImages: Boolean,
+    onCard: Boolean,
+) {
+    val scheme = COUITheme.colorScheme
+    Row(
+        modifier = Modifier
+            .testTag("status_no_image_badge")
+            .clip(RoundedCornerShape(8.dp))
+            .background(nestedBlockTone(onCard))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = if (hasImages) CoboIcons.Image else CoboIcons.VideoCamera,
+            contentDescription = null,
+            modifier = Modifier.size(14.dp),
+            tint = scheme.onSurfaceSecondary,
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = scheme.onSurfaceSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

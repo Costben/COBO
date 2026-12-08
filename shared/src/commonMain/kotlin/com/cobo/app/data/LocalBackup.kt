@@ -76,6 +76,7 @@ data class SettingsBackup(
     val profileTabAvatar: Boolean? = null,
     val profileShowStatuses: Boolean? = null,
     val imageBrowseQualityKey: String? = null,
+    val noImageMode: Boolean? = null,
     val retweetImageCompact: Boolean? = null,
     val singleImageSquareCrop: Boolean? = null,
     val overNineImageDisplayModeKey: String? = null,
@@ -503,6 +504,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.profileTabAvatar?.let { put("profileTabAvatar", it) }
     s.profileShowStatuses?.let { put("profileShowStatuses", it) }
     s.imageBrowseQualityKey?.let { put("imageBrowseQualityKey", it) }
+    s.noImageMode?.let { put("noImageMode", it) }
     s.retweetImageCompact?.let { put("retweetImageCompact", it) }
     s.singleImageSquareCrop?.let { put("singleImageSquareCrop", it) }
     s.overNineImageDisplayModeKey?.let { put("overNineImageDisplayModeKey", it) }
@@ -622,6 +624,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         profileTabAvatar = optBoolOrNull("profileTabAvatar"),
         profileShowStatuses = optBoolOrNull("profileShowStatuses"),
         imageBrowseQualityKey = optStrOrNull("imageBrowseQualityKey"),
+        noImageMode = optBoolOrNull("noImageMode"),
         retweetImageCompact = optBoolOrNull("retweetImageCompact"),
         singleImageSquareCrop = optBoolOrNull("singleImageSquareCrop"),
         overNineImageDisplayModeKey = optStrOrNull("overNineImageDisplayModeKey"),

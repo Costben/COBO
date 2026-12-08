@@ -1332,6 +1332,21 @@ private fun displayMediaSubEntries(
         )
     },
     SettingsEntry(
+        id = "no_image_mode",
+        title = "无图浏览模式",
+        summary = "信息流不显示图片与视频封面，仅在卡片底部提示包含的媒体数量，点进详情后正常加载",
+        keywords = "无图 省流 浏览 模式 图片 视频 封面 媒体 no image data saver",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.noImageMode,
+            onCheckedChange = { App.settings.applyNoImageMode(it) },
+            title = "无图浏览模式",
+            summary = "信息流不显示图片与视频封面，仅在卡片底部提示包含的媒体数量，点进详情后正常加载",
+            modifier = Modifier.testTag("settings_no_image_mode"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
         id = "image_browse_quality",
         title = "浏览图片画质选择",
         summary = App.settings.imageBrowseQuality.label,
