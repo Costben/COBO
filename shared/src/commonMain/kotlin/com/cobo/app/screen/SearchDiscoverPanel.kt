@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -79,12 +78,12 @@ import com.cobo.app.App
 import com.cobo.app.data.ContentFilterRules
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.HotBoard
-import com.cobo.app.data.HotItem
+import com.cobo.app.data.HotSection
+import com.cobo.app.data.HotLink
 import com.cobo.app.data.Membership
 import com.cobo.app.data.SearchSuggestEntry
 import com.cobo.app.data.User
 import com.cobo.app.data.buildSearchSuggestEntries
-import com.cobo.app.data.shouldFilterHotItem
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
@@ -128,9 +127,22 @@ class SearchDiscoverState {
         get() = pickedBoard?.takeIf { it in boards } ?: boards.firstOrNull()
 
     /** 每个榜各存一份，来回切不用重拉。 */
-    private val hotBoards = mutableStateMapOf<HotBoard, List<HotItem>>()
+    private val hotBoards = mutableStateMapOf<HotBoard, List<HotSection>>()
 
-    val hot: List<HotItem> get() = hotBoard?.let { hotBoards[it] }.orEmpty()
+    val hot: List<HotSection> get() = hotBoard?.let { hotBoards[it] }.orEmpty()
+
+    private val pages = androidx.compose.runtime.mutableStateListOf<HotListPage>()
+    val page: HotListPage? get() = pages.lastOrNull()
+
+    fun openPage(page: HotListPage) {
+        if (this.page?.cid != page.cid || this.page?.extparam != page.extparam) pages.add(page)
+    }
+
+    fun backToPreviousBoard() {
+        if (pages.isNotEmpty()) pages.removeAt(pages.lastIndex)
+    }
+
+    fun clearPages() = pages.clear()
 
     var hotLoading by mutableStateOf(false)
         private set
@@ -165,7 +177,7 @@ class SearchDiscoverState {
         hotLoading = true
         hotError = null
         try {
-            hotBoards[board] = App.repo.hot(board, force)
+            hotBoards[board] = App.repo.hotSections(board, force)
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -237,9 +249,11 @@ internal fun filterSearchHistoryItems(
 fun LazyListScope.searchDiscoverItems(
     state: SearchDiscoverState,
     suggesting: Boolean,
+    locationGranted: Boolean,
     history: List<String>,
     onSelectKeyword: (String) -> Unit,
     onRetryHot: () -> Unit,
+    onOpenLink: (HotLink) -> Unit,
     onSelectUser: (User) -> Unit = { onSelectKeyword(it.name) },
     filterRules: ContentFilterRules = ContentFilters.rules,
     query: String = "",
@@ -293,6 +307,21 @@ fun LazyListScope.searchDiscoverItems(
         }
         return
     }
+    val page = state.page
+    if (page != null) {
+        item(key = "hot_subpage_header") {
+            HotPageHeader(page.title, state::backToPreviousBoard)
+        }
+        if (page.sections == null) {
+            item {
+                val error = page.error
+                if (error == null) LoadingState() else ErrorState(error, onRetry = { page.retry++ })
+            }
+        } else {
+            hotSectionItems(page.sections.orEmpty(), filterRules, locationGranted, onSelectKeyword, onOpenLink)
+        }
+        return
+    }
     if (history.isNotEmpty()) {
         item(key = "search_history_panel") {
             CoboSearchHistoryPanel(
@@ -330,22 +359,7 @@ fun LazyListScope.searchDiscoverItems(
             }
         }
     } else {
-        val visibleHot = state.hot.filterNot { shouldFilterHotItem(it, filterRules) }
-        if (visibleHot.isEmpty()) {
-            item(key = "hot_search_filtered_empty") {
-                val horizontalPadding = searchHorizontalPadding()
-                Box(Modifier.padding(horizontal = horizontalPadding)) {
-                    EmptyState("当前热搜均已被屏蔽规则隐藏")
-                }
-            }
-        } else {
-            items(visibleHot, key = { state.hotBoard?.name + it.rank.toString() + it.title }) { item ->
-                HotSearchRow(item) {
-                    state.clearEditing()
-                    onSelectKeyword(item.title)
-                }
-            }
-        }
+        hotSectionItems(state.hot, filterRules, locationGranted, onSelectKeyword, onOpenLink)
     }
 }
 
@@ -391,34 +405,6 @@ private fun HotSearchSectionHeader(state: SearchDiscoverState) {
         // 五个格子挤在整行里，默认 12dp 的内边距会让「全部热搜」放不下。
         segmentPadding = 4.dp,
     )
-}
-
-@Composable
-fun HotSearchRow(
-    item: HotItem,
-    horizontalPadding: androidx.compose.ui.unit.Dp = searchHorizontalPadding(),
-    onClick: () -> Unit,
-) {
-    val scheme = COUITheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            item.rank.toString(),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (item.rank <= 3) scheme.primary else scheme.onSurfaceSecondary,
-            modifier = Modifier.width(28.dp),
-        )
-        Text(item.title, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
-        if (item.label.isNotBlank()) {
-            Text(item.label, fontSize = 10.sp, color = scheme.onSurfaceSecondary)
-        }
-    }
 }
 
 @Composable

@@ -1,5 +1,7 @@
 package com.cobo.app.ui
 
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.cobo.app.platform.hasLocationPermission
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.uptimeMillis
 
@@ -172,6 +174,7 @@ import com.cobo.app.screen.TimelineScreen
 import com.cobo.app.screen.TimelineScrollHolder
 import com.cobo.app.screen.dismissHistoryEditingOnTap
 import com.cobo.app.screen.rememberCoverContrast
+import com.cobo.app.screen.HotListPage
 import com.cobo.app.screen.rememberSearchDiscoverState
 import com.cobo.app.screen.rememberSearchFilterTabs
 import com.cobo.app.screen.rememberSearchResultsState
@@ -677,6 +680,7 @@ fun MainShell(nav: NavState) {
     )
 
     val openFeedSearch: () -> Unit = {
+        discoverState.clearPages()
         discoverState.clearEditing()
         homeResultsState.clearResults()
         feedSearchQuery = ""
@@ -1476,7 +1480,7 @@ fun MainShell(nav: NavState) {
                 discoverState = discoverState,
                 resultsState = homeResultsState,
                 transitionState = searchTransition,
-                listState = searchListState,
+                mainListState = searchListState,
                 nav = nav,
                 scope = scope,
                 onSelectKeyword = submitHomeSearch,
@@ -1611,7 +1615,10 @@ fun MainShell(nav: NavState) {
 
     val inHomeSearch = nav.stack.size == 1 && tab == 0 && feedSearchExpanded
     if (inHomeSearch) {
-        PlatformBackHandler { cancelFeedSearch() }
+        PlatformBackHandler {
+            if (discoverState.page != null && feedSearchQuery.isBlank()) discoverState.backToPreviousBoard()
+            else cancelFeedSearch()
+        }
     }
     val inHomeSearchResults =
         nav.stack.size == 1 && tab == 0 && feedSearchExpanded && homeResultsState.submitted.isNotEmpty()
@@ -1915,7 +1922,7 @@ private fun HomeSearchOverlay(
     discoverState: SearchDiscoverState,
     resultsState: SearchResultsState,
     transitionState: SearchResultsTransitionState,
-    listState: LazyListState,
+    mainListState: LazyListState,
     nav: NavState,
     scope: CoroutineScope,
     onSelectKeyword: (String) -> Unit,
@@ -1923,6 +1930,15 @@ private fun HomeSearchOverlay(
     modifier: Modifier = Modifier,
 ) {
     val surfaceColor = pageContainerColor()
+    var locationGranted by remember { mutableStateOf(hasLocationPermission()) }
+    // 权限既能在同城页授予，也能在系统设置中更改；两种返回都要更新缓存榜单的显示。
+    LifecycleResumeEffect(nav.current, searchExpanded) {
+        locationGranted = hasLocationPermission()
+        onPauseOrDispose {}
+    }
+    val page = discoverState.page
+    val listState = if (page != null && searchQuery.isBlank() && !transitionState.shownResults) page.scroll else mainListState
+    LaunchedEffect(page, page?.retry) { page?.load() }
     BindScrollToTop(listState)
     val horizontalPadding = searchHorizontalPadding()
     val density = LocalDensity.current
@@ -2040,9 +2056,24 @@ private fun HomeSearchOverlay(
                             searchDiscoverItems(
                                 state = discoverState,
                                 suggesting = suggesting,
+                                locationGranted = locationGranted,
                                 history = history.toList(),
                                 onSelectKeyword = activeSelectKeyword,
                                 onRetryHot = onRetryHot,
+                                onOpenLink = openLink@{ link ->
+                                    if (link.scheme == com.cobo.app.data.HotLocationAction) {
+                                        nav.push(Route.Nearby)
+                                        return@openLink
+                                    }
+                                    val next = HotListPage.from(link)
+                                    if (next != null) {
+                                        keyboard?.hide()
+                                        focusManager.clearFocus()
+                                        discoverState.openPage(next)
+                                    } else {
+                                        resolveWeiboLink(link.scheme)?.let { nav.push(Route.Web(it, link.title)) }
+                                    }
+                                },
                                 onSelectUser = { user -> nav.push(Route.Profile(user.id)) },
                                 filterRules = filterRules,
                                 query = searchQuery,
