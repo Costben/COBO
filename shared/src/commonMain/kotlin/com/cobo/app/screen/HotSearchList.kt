@@ -209,7 +209,15 @@ internal fun LazyListScope.hotSectionItems(
             visible,
             key = { index, row -> "hot_${sectionIndex}_${index}_${row.title}" },
             contentType = { _, _ -> "hot_topic" },
-        ) { _, row -> HotSearchRow(row) { onSearch(row.title) } }
+        ) { _, row ->
+            HotSearchRow(
+                row,
+                showDetail = App.settings.showHotDetail,
+                showBadge = App.settings.showHotBadge,
+            ) {
+                onSearch(row.title)
+            }
+        }
         itemsIndexed(section.links, key = { i, _ -> "hot_more_${sectionIndex}_$i" }, contentType = { _, _ -> "hot_more" }) { _, link ->
             Box(Modifier.fillMaxWidth().clickable { onLink(link) }.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
                 Text(link.title, color = COUITheme.colorScheme.primary, fontSize = 14.sp)
@@ -222,7 +230,12 @@ internal fun LazyListScope.hotSectionItems(
 }
 
 @Composable
-internal fun HotSearchRow(item: HotItem, onClick: () -> Unit) {
+internal fun HotSearchRow(
+    item: HotItem,
+    showDetail: Boolean = true,
+    showBadge: Boolean = true,
+    onClick: () -> Unit,
+) {
     val colors = COUITheme.colorScheme
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick)
@@ -240,7 +253,7 @@ internal fun HotSearchRow(item: HotItem, onClick: () -> Unit) {
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (item.detail.isNotBlank()) {
+        if (showDetail && item.detail.isNotBlank()) {
             Text(
                 formatHotDetail(item.detail),
                 modifier = Modifier.padding(start = 8.dp).widthIn(max = 100.dp),
@@ -252,11 +265,13 @@ internal fun HotSearchRow(item: HotItem, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Box(
-            Modifier.padding(start = 6.dp).defaultMinSize(minWidth = 24.dp),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            HotBadge(item)
+        if (showBadge) {
+            Box(
+                Modifier.padding(start = 6.dp).defaultMinSize(minWidth = 24.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                HotBadge(item)
+            }
         }
     }
 }

@@ -54,6 +54,8 @@ class LocalBackupTest {
             feedTopBarAvatar = true,
             hotBoardKeys = listOf(HotBoard.Realtime.filterType, HotBoard.Life.filterType),
             foldSearchHistory = true,
+            showHotDetail = false,
+            showHotBadge = false,
             reverseBrowse = true,
             feedCardFrame = false,
             detailCardFrame = false,

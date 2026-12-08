@@ -267,6 +267,8 @@ private class SettingsUiState(context: PlatformContext) {
     var profileShowStatuses by mutableStateOf(App.settings.profileShowStatuses)
     var reverseBrowse by mutableStateOf(App.settings.reverseBrowse)
     var foldSearchHistory by mutableStateOf(App.settings.foldSearchHistory)
+    var showHotDetail by mutableStateOf(App.settings.showHotDetail)
+    var showHotBadge by mutableStateOf(App.settings.showHotBadge)
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
@@ -344,6 +346,8 @@ private class SettingsUiState(context: PlatformContext) {
         profileShowStatuses = App.settings.profileShowStatuses
         reverseBrowse = App.settings.reverseBrowse
         foldSearchHistory = App.settings.foldSearchHistory
+        showHotDetail = App.settings.showHotDetail
+        showHotBadge = App.settings.showHotBadge
         filterSeenRecommend = App.settings.filterSeenRecommend
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
@@ -1985,6 +1989,42 @@ private fun feedGeneralEntries(
                 title = "折叠搜索历史",
                 summary = "开启后搜索历史超过两行时默认收起，可点击箭头展开",
                 modifier = Modifier.testTag("settings_fold_search_history"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "show_hot_detail",
+            title = "显示热搜热度",
+            summary = "在热搜词条右侧显示多少万次等热度信息",
+            keywords = "热搜 热度 次数 数量 万次 hot detail count",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.showHotDetail,
+                onCheckedChange = {
+                    state.showHotDetail = it
+                    App.settings.applyShowHotDetail(it)
+                },
+                title = "显示热搜热度",
+                summary = "在热搜词条右侧显示多少万次等热度信息",
+                modifier = Modifier.testTag("settings_show_hot_detail"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "show_hot_badge",
+            title = "显示热搜徽标",
+            summary = "在热搜词条最右侧显示新、热、爆等状态标签",
+            keywords = "热搜 徽标 标签 角标 新 热 爆 沸 hot badge tag",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.showHotBadge,
+                onCheckedChange = {
+                    state.showHotBadge = it
+                    App.settings.applyShowHotBadge(it)
+                },
+                title = "显示热搜徽标",
+                summary = "在热搜词条最右侧显示新、热、爆等状态标签",
+                modifier = Modifier.testTag("settings_show_hot_badge"),
                 cardListPosition = pos,
             )
         },
