@@ -7,15 +7,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -26,7 +27,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -46,6 +53,7 @@ import com.cobo.app.data.HotLink
 import com.cobo.app.data.HotLocationAction
 import com.cobo.app.data.HotMarker
 import com.cobo.app.data.HotSection
+import com.cobo.app.data.hotArtworkFilename
 import com.cobo.app.data.parseCount
 import com.cobo.app.data.shouldFilterHotItem
 import com.cobo.app.platform.parseUrlQueryParam
@@ -56,6 +64,9 @@ import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.components.fmtCount
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
+import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.TagView
+import io.github.suqi8.coui.kmp.basic.TagViewDefaults
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.Text
@@ -96,7 +107,7 @@ internal class HotListContent(private val fetch: suspend (force: Boolean) -> Lis
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            error = e.message ?: "热搜加载失败"
+            error = e.message?.takeIf { it.isNotBlank() } ?: "热搜加载失败"
         }
     }
 }
@@ -232,41 +243,115 @@ internal fun HotSearchRow(item: HotItem, onClick: () -> Unit) {
     }
 }
 
+private val HotPinnedDualToneIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "HotPinnedDualTone",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        addPath(
+            pathData = addPathNodes(
+                "M4.5,4.2H19.5A1.1,1.1 0 0,1 20.6,5.3A1.1,1.1 0 0,1 19.5,6.4H4.5A1.1,1.1 0 0,1 3.4,5.3A1.1,1.1 0 0,1 4.5,4.2Z",
+            ),
+            fill = SolidColor(Color.Black),
+            fillAlpha = 0.38f,
+            pathFillType = PathFillType.NonZero,
+        )
+        addPath(
+            pathData = addPathNodes("M12,19.8V9.2M7.2,14.0L12,9.2L16.8,14.0"),
+            stroke = SolidColor(Color.Black),
+            strokeAlpha = 1f,
+            strokeLineWidth = 2.0f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        )
+    }.build()
+}
+
+private val HotRisingDualToneIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "HotRisingDualTone",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).apply {
+        addPath(
+            pathData = addPathNodes(
+                "M5.5,16.2L10.3,11.4L13.4,14.3L18.2,8.8V17.4A1.4,1.4 0 0,1 16.8,18.8H6.9A1.4,1.4 0 0,1 5.5,17.4Z",
+            ),
+            fill = SolidColor(Color.Black),
+            fillAlpha = 0.34f,
+            pathFillType = PathFillType.NonZero,
+        )
+        addPath(
+            pathData = addPathNodes("M5.5,16.0L10.3,11.2L13.4,14.1L18.4,8.6M13.8,8.6H18.4V13.2"),
+            stroke = SolidColor(Color.Black),
+            strokeAlpha = 1f,
+            strokeLineWidth = 2.0f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round,
+        )
+    }.build()
+}
+
 @Composable
 private fun HotRankMarker(item: HotItem) {
-    val glyph = when (item.marker) {
-        HotMarker.Ranked -> item.rank.toString()
-        HotMarker.Pinned -> "⤒"
-        HotMarker.Rising -> "↗"
-        HotMarker.Bullet -> "•"
-    }
+    val colors = COUITheme.colorScheme
+    val dark = colors.onSurface.luminance() > 0.5f
     val description = when (item.marker) {
         HotMarker.Ranked -> "第${item.rank}名"
         HotMarker.Pinned -> "置顶"
         HotMarker.Rising -> "上升"
         HotMarker.Bullet -> ""
     }
-    // 同城榜的 NO. 序号和普通数字使用不同素材，只放大位图，保留序号栏与行高。
-    val numberedArtwork = item.marker == HotMarker.Ranked &&
-        item.markerUrl.substringBefore('?').substringBefore('#').endsWith("entertainment_ranking_${item.rank}.png")
-    HotArtwork(
-        item.markerUrl, description, Modifier.size(24.dp),
-        imageModifier = if (numberedArtwork) Modifier.requiredSize(36.dp) else Modifier,
+    Box(
+        Modifier
+            .size(24.dp)
+            .clearAndSetSemantics { if (description.isNotEmpty()) contentDescription = description },
+        contentAlignment = Alignment.Center,
     ) {
-        val emphasized = item.marker == HotMarker.Pinned || item.rank in 1..3
-        val colors = COUITheme.colorScheme
-        val dark = colors.onSurface.luminance() > 0.5f
-        Text(
-            glyph,
-            color = when {
-                item.marker == HotMarker.Bullet -> colors.onSurfaceSecondary
-                emphasized -> if (dark) Color(0xFFFF8880) else Color(0xFFCE4943)
-                else -> if (dark) Color(0xFFFFB16E) else Color(0xFFBF6415)
-            },
-            style = TextStyle(fontStyle = if (item.marker == HotMarker.Ranked) FontStyle.Italic else FontStyle.Normal),
-            fontWeight = if (emphasized) FontWeight.Bold else FontWeight.Normal,
-            fontSize = 16.sp,
-        )
+        when (item.marker) {
+            HotMarker.Pinned -> Icon(
+                imageVector = HotPinnedDualToneIcon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = if (dark) Color(0xFFFF6C61) else Color(0xFFEB3B2F),
+            )
+            HotMarker.Rising -> Icon(
+                imageVector = HotRisingDualToneIcon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = if (dark) Color(0xFFFF944D) else Color(0xFFE86F1C),
+            )
+            HotMarker.Bullet -> Box(
+                Modifier
+                    .size(5.dp)
+                    .background(colors.onSurfaceSecondary, CircleShape),
+            )
+            HotMarker.Ranked -> {
+                val topThree = item.rank in 1..3
+                val color = when (item.rank) {
+                    1 -> if (dark) Color(0xFFFF6C61) else Color(0xFFEB3B2F)
+                    2 -> if (dark) Color(0xFFFF944D) else Color(0xFFE86F1C)
+                    3 -> if (dark) Color(0xFFFFB74D) else Color(0xFFDE9214)
+                    else -> colors.onSurfaceSecondary
+                }
+                Text(
+                    item.rank.toString(),
+                    color = color,
+                    style = TextStyle(
+                        fontStyle = FontStyle.Normal,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = if (topThree) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = if (topThree) 15.sp else 14.sp,
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
@@ -310,16 +395,13 @@ internal fun formatHotDetail(detail: String): String {
     return match.groupValues[1] + fmtCount(count) + "次"
 }
 
-private fun hotBadgeFilename(url: String): String =
-    url.substringBefore('?').substringBefore('#').substringAfterLast('/')
-
 internal fun hotBadgeImageInset(url: String): Dp {
     // Standard flags contain 42px of artwork on a 72px canvas. The _small variant is cropped to 42px.
-    return if (hotBadgeFilename(url).endsWith("_small.png", ignoreCase = true)) 5.dp else 0.dp
+    return if (hotArtworkFilename(url).endsWith("_small.png", ignoreCase = true)) 5.dp else 0.dp
 }
 
 internal fun hotBadgeLabel(item: HotItem): String =
-    when (hotBadgeFilename(item.badgeUrl).lowercase().removeSuffix(".png").removeSuffix("_small")) {
+    when (hotArtworkFilename(item.badgeUrl).lowercase().removeSuffix(".png").removeSuffix("_small")) {
         "1_0" -> "新"
         "2_0" -> "热"
         "4_0" -> "爆"
@@ -336,26 +418,55 @@ private fun HotBadge(item: HotItem) {
         "↑" -> "热度飙升"
         else -> label
     }
+    if (label.isNotBlank()) {
+        val colors = COUITheme.colorScheme
+        val dark = colors.onSurface.luminance() > 0.5f
+        val (container, content) = when (label) {
+            "新", "↑" -> if (dark) {
+                Color(0x401A8CFF) to Color(0xFF66B2FF)
+            } else {
+                Color(0x240066FF) to Color(0xFF0066FF)
+            }
+            "热" -> if (dark) {
+                Color(0x3DFF9533) to Color(0xFFFFA64D)
+            } else {
+                Color(0x26EB7610) to Color(0xFFCC5E00)
+            }
+            "爆" -> if (dark) {
+                Color(0x40EB493D) to Color(0xFFFF6C61)
+            } else {
+                Color(0x26EB3B2F) to Color(0xFFDB382C)
+            }
+            "沸" -> if (dark) {
+                Color(0x40FF7340) to Color(0xFFFF8C61)
+            } else {
+                Color(0x26F05223) to Color(0xFFD64015)
+            }
+            else -> (if (dark) Color(0x1AFFFFFF) else Color(0x14000000)) to colors.onSurfaceSecondary
+        }
+        Box(
+            Modifier
+                .padding(start = 6.dp)
+                .clearAndSetSemantics { contentDescription = description },
+            contentAlignment = Alignment.Center,
+        ) {
+            TagView(
+                text = label,
+                modifier = Modifier.defaultMinSize(minHeight = 16.dp),
+                cornerRadius = 4.dp,
+                strokeWidth = 0.dp,
+                colors = TagViewDefaults.tagViewColors(
+                    containerColor = container,
+                    contentColor = content,
+                ),
+            )
+        }
+        return
+    }
     HotArtwork(
         url = item.badgeUrl,
         description = description,
         modifier = Modifier.padding(start = 4.dp).size(24.dp),
         imageModifier = Modifier.padding(hotBadgeImageInset(item.badgeUrl)),
-    ) {
-        if (label.isNotBlank()) {
-            val tint = when (label) {
-                "热" -> Color(0xFFE68300)
-                "爆" -> Color(0xFFC91833)
-                else -> Color(0xFFEB4773)
-            }
-            Text(
-                label,
-                modifier = Modifier.background(tint, androidx.compose.foundation.shape.RoundedCornerShape(3.dp))
-                    .padding(horizontal = 2.dp),
-                fontSize = 11.sp,
-                color = Color.White,
-                maxLines = 1,
-            )
-        }
-    }
+    ) {}
 }

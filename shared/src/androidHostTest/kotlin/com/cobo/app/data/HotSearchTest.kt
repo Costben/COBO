@@ -74,4 +74,15 @@ class HotSearchTest {
         assertEquals("同城热度 6233 | @来源", row.detail)
         assertEquals("1_0_small.png", row.badgeUrl)
     }
+
+    @Test
+    fun stripsFragmentFromMarkerPictureUrls() {
+        val items = parseHotSections(JSONArray("""[{"card_group":[
+            {"desc":"置顶词","pic":"https://example.com/img_search_stick.png#top"},
+            {"desc":"第一名","pic":"https://example.com/wb_search_img_search_1.png#rank"}
+        ]}]""")).single().items
+        assertEquals(HotMarker.Pinned, items[0].marker)
+        assertEquals(1, items[1].rank)
+        assertEquals("https://example.com/wb_search_img_search_1.png#rank", items[1].markerUrl)
+    }
 }

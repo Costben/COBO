@@ -74,7 +74,7 @@ private fun parseHotTopic(row: JSONObject, sectionTitle: String, cardType: Int, 
     val title = if (cardType == 25) row.str("title_sub") else row.str("desc").ifBlank { row.str("title_sub") }
     if (title.isBlank()) return null
     val pictureUrl = row.str("pic")
-    val picture = pictureUrl.substringBefore('?').substringAfterLast('/')
+    val picture = hotArtworkFilename(pictureUrl)
     val marker = when {
         "search_stick" in picture -> HotMarker.Pinned
         "plus_new" in picture || sectionTitle.startsWith("实时上升热点") -> HotMarker.Rising
@@ -102,6 +102,9 @@ private fun parseHotTopic(row: JSONObject, sectionTitle: String, cardType: Int, 
         label = row.str("card_type_name"),
     )
 }
+
+internal fun hotArtworkFilename(url: String): String =
+    url.substringBefore('?').substringBefore('#').substringAfterLast('/')
 
 internal const val HotLocationAction = "sinaweibo://checkpermission?key=location"
 
