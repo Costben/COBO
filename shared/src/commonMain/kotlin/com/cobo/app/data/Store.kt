@@ -743,6 +743,58 @@ class Store(
             .toMap()
     }
 
+    internal fun superTopicCheckIns(accountKey: String, dateKey: String): Map<String, String> {
+        if (accountKey.isBlank() || dateKey.isBlank()) return emptyMap()
+        val root = readObject("supertopic_checkins.json") ?: return emptyMap()
+        if (root.str("date") != dateKey) return emptyMap()
+        val map = root.optJSONObject("accounts")?.optJSONObject(accountKey) ?: return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        val keys = map.keys()
+        while (keys.hasNext()) {
+            val id = keys.next().trim()
+            if (id.isNotBlank()) {
+                out[id] = map.str(id).ifBlank { "今天已签到" }
+            }
+        }
+        return out
+    }
+
+    internal fun saveSuperTopicCheckIns(
+        accountKey: String,
+        dateKey: String,
+        entries: Map<String, String>,
+    ) {
+        if (accountKey.isBlank() || dateKey.isBlank()) return
+        val existing = readObject("supertopic_checkins.json")
+        val root = if (existing?.str("date") == dateKey) {
+            existing
+        } else {
+            JSONObject().put("date", dateKey)
+        }
+        val accounts = root.optJSONObject("accounts") ?: JSONObject()
+        val acctObj = JSONObject()
+        entries.forEach { (id, msg) ->
+            val key = id.trim()
+            if (key.isNotBlank()) {
+                acctObj.put(key, msg.ifBlank { "今天已签到" })
+            }
+        }
+        accounts.put(accountKey, acctObj)
+        root.put("accounts", accounts)
+        write("supertopic_checkins.json", root)
+    }
+
+    internal fun clearSuperTopicCheckIns(accountKey: String) {
+        if (accountKey.isBlank()) return
+        val existing = readObject("supertopic_checkins.json") ?: return
+        val accounts = existing.optJSONObject("accounts") ?: return
+        if (accounts.has(accountKey)) {
+            accounts.remove(accountKey)
+            existing.put("accounts", accounts)
+            write("supertopic_checkins.json", existing)
+        }
+    }
+
     internal fun restoreRecommendSeen(files: Map<String, JSONObject>) {
         val dir = baseDir.child("recommend-seen").apply { mkdirs() }
         dir.listFiles().forEach { it.delete() }

@@ -1,15 +1,21 @@
 package com.cobo.app.data
 
+import com.cobo.app.json.JSONArray
+import com.cobo.app.json.JSONObject
+import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.putIfAbsent
-
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.cobo.app.json.JSONObject
 
 data class FollowedSuperTopic(
     val id: String,
     val name: String,
     val avatarUrl: String?,
+    val level: Int? = null,
+    val isIronFan: Boolean = false,
+    val checkedInToday: Boolean = false,
+    val levelText: String = "",
 )
 
 data class FollowedSuperTopicPage(
@@ -19,12 +25,77 @@ data class FollowedSuperTopicPage(
     val hasMore: Boolean,
 )
 
+sealed interface SuperTopicCheckInResult {
+    data class Success(
+        val message: String,
+        val alreadyCheckedIn: Boolean = false,
+    ) : SuperTopicCheckInResult
+
+    data class Failure(
+        val message: String,
+        val requiresVerify: Boolean = false,
+        val authExpired: Boolean = false,
+    ) : SuperTopicCheckInResult
+}
+
 internal const val FOLLOWED_SUPERTOPICS_TAB = "231093_-_chaohua"
 internal const val FOLLOWED_SUPERTOPICS_PAGE_LIMIT = 50
+internal const val IRON_FAN_SUPERTOPIC_MIN_LEVEL = 7
+
+private val SUPERTOPIC_LEVEL_REGEX = Regex("(?:lv\\.?\\s*([0-9]+)|([0-9]+)\\s*级)", RegexOption.IGNORE_CASE)
 
 internal fun followedSuperTopicsWebUrl(uid: String): String? =
     uid.takeIf { it.matches(Regex("[0-9]+")) }
         ?.let { "https://weibo.com/u/page/follow/$it/$FOLLOWED_SUPERTOPICS_TAB" }
+
+internal fun extractSuperTopicLevel(vararg candidates: String): Int? {
+    for (text in candidates) {
+        val m = SUPERTOPIC_LEVEL_REGEX.find(text) ?: continue
+        val num = (m.groupValues.getOrNull(1)?.ifBlank { null }
+            ?: m.groupValues.getOrNull(2)?.ifBlank { null })
+            ?.toIntOrNull()
+        if (num != null && num > 0) return num
+    }
+    return null
+}
+
+internal fun FollowedSuperTopic.isIronFanCandidate(): Boolean =
+    isIronFan || (level != null && level >= IRON_FAN_SUPERTOPIC_MIN_LEVEL)
+
+internal fun mergeFollowedSuperTopicMetadata(
+    primary: List<FollowedSuperTopic>,
+    enrichment: List<FollowedSuperTopic>,
+): List<FollowedSuperTopic> {
+    if (enrichment.isEmpty()) return primary
+    val byId = enrichment.associateBy { it.id }
+    return primary.map { item ->
+        val extra = byId[item.id] ?: return@map item
+        item.copy(
+            level = item.level ?: extra.level,
+            isIronFan = item.isIronFan || extra.isIronFan,
+            checkedInToday = item.checkedInToday || extra.checkedInToday,
+            levelText = item.levelText.ifBlank { extra.levelText },
+        )
+    }
+}
+
+internal fun prioritizeAndFilterCheckInTargets(
+    items: List<FollowedSuperTopic>,
+    checkedInOverrides: Map<String, String>,
+    onlyIronFan: Boolean,
+): List<FollowedSuperTopic> {
+    val scoped = if (onlyIronFan) {
+        items.filter { it.isIronFanCandidate() }
+    } else {
+        items
+    }
+    return scoped
+        .filter { !it.checkedInToday && it.id !in checkedInOverrides }
+        .sortedWith(
+            compareByDescending<FollowedSuperTopic> { it.isIronFan }
+                .thenByDescending { it.level ?: 0 },
+        )
+}
 
 /**
  * 解析桌面端 `weibo.com/ajax/profile/topicContent` 单页响应。
@@ -71,7 +142,44 @@ internal fun parseFollowedSuperTopicPage(root: JSONObject, page: Int): FollowedS
         val avatarUrl = sequenceOf("icon", "portrait", "pic", "pic_url", "avatar")
             .map { normalizeWeiboMediaUrl(card.str(it)) }
             .firstOrNull { it.startsWith("https://") || it.startsWith("http://") }
-        topics.putIfAbsent(id, FollowedSuperTopic(id, name, avatarUrl))
+        val content1 = card.str("content1").trim()
+        val content2 = card.str("content2").trim()
+        val desc1 = card.str("desc1").trim()
+        val fansLevelName = card.str("fans_level_name").trim()
+        val levelName = card.str("level_name").trim()
+        val level = card.int("level", 0).takeIf { it > 0 }
+            ?: extractSuperTopicLevel(levelName, fansLevelName, content1, content2, desc1)
+        val isIronFan = card.bool("is_iron_fan") ||
+            card.bool("iron_fan") ||
+            listOf(fansLevelName, levelName, content1, content2, card.str("tag")).any { it.contains("铁粉") }
+        val btnName = card.optJSONObject("button")?.str("name")?.trim()
+            ?: card.optJSONArray("buttons")?.optJSONObject(0)?.str("name")?.trim()
+            ?: ""
+        val checkedInToday = card.int("is_sign", -1) == 1 ||
+            card.int("sign_status", -1) == 1 ||
+            card.int("check_in", -1) == 1 ||
+            card.int("sign_in", -1) == 1 ||
+            card.bool("is_checkin") ||
+            isAlreadyCheckedInText(btnName)
+        val levelText = when {
+            fansLevelName.isNotBlank() -> fansLevelName
+            levelName.isNotBlank() -> levelName
+            content1.contains("Lv", ignoreCase = true) || content1.contains("级") || content1.contains("铁粉") -> content1
+            level != null -> "Lv.$level"
+            else -> ""
+        }
+        topics.putIfAbsent(
+            id,
+            FollowedSuperTopic(
+                id = id,
+                name = name,
+                avatarUrl = avatarUrl,
+                level = level,
+                isIronFan = isIronFan,
+                checkedInToday = checkedInToday,
+                levelText = levelText,
+            ),
+        )
     }
 
     if (cards.length() > 0 && topics.isEmpty()) {
@@ -87,6 +195,209 @@ internal fun parseFollowedSuperTopicPage(root: JSONObject, page: Int): FollowedS
     )
 }
 
+/**
+ * 解析客户端 `cardlist`（`100803_-_followsuper`）中的已关注超话卡片（跳过未关注的推荐卡片）。
+ */
+internal fun parseFollowedSuperTopicCardList(root: JSONObject): List<FollowedSuperTopic> {
+    val topics = linkedMapOf<String, FollowedSuperTopic>()
+    fun handleCard(card: JSONObject) {
+        if (card.int("card_type", 0) == 8) {
+            val buttons = card.optJSONArray("buttons")
+            val firstBtn = buttons?.optJSONObject(0)
+            val btnType = firstBtn?.str("type")?.trim().orEmpty()
+            val btnName = firstBtn?.str("name")?.trim().orEmpty()
+            if (btnType == "follow" || btnName == "关注") return
+            val id = superTopicId(card.str("scheme"))
+                ?: superTopicId(card.str("openurl"))
+                ?: superTopicId(card.str("itemid"))
+                ?: return
+            val name = card.str("title_sub").trim().ifEmpty { card.str("title").trim() }
+            if (name.isEmpty()) return
+            val avatarUrl = normalizeWeiboMediaUrl(card.str("pic"))
+                .takeIf { it.startsWith("https://") || it.startsWith("http://") }
+            val desc1 = card.str("desc1").trim()
+            val desc2 = card.str("desc2").trim()
+            val level = extractSuperTopicLevel(desc1, desc2)
+            val isIronFan = desc1.contains("铁粉") || desc2.contains("铁粉")
+            val checkedIn = isAlreadyCheckedInText(btnName) ||
+                card.int("is_sign", -1) == 1 ||
+                card.int("sign_status", -1) == 1 ||
+                firstBtn?.int("is_sign", -1) == 1
+            val levelText = when {
+                desc1.contains("铁粉") || desc1.contains("Lv", ignoreCase = true) || desc1.contains("级") -> desc1
+                level != null -> "Lv.$level"
+                else -> ""
+            }
+            topics.putIfAbsent(
+                id,
+                FollowedSuperTopic(
+                    id = id,
+                    name = name,
+                    avatarUrl = avatarUrl,
+                    level = level,
+                    isIronFan = isIronFan,
+                    checkedInToday = checkedIn,
+                    levelText = levelText,
+                ),
+            )
+            return
+        }
+        val group = card.optJSONArray("card_group") ?: return
+        for (j in 0 until group.length()) {
+            group.optJSONObject(j)?.let(::handleCard)
+        }
+    }
+
+    val cards = root.optJSONArray("cards") ?: return emptyList()
+    for (i in 0 until cards.length()) {
+        cards.optJSONObject(i)?.let(::handleCard)
+    }
+    return topics.values.toList()
+}
+
+private fun isAlreadyCheckedInText(text: String): Boolean {
+    val t = text.trim()
+    if (t.isEmpty()) return false
+    return t.contains("已签") || t.contains("已经签") || t.contains("签过") || t.contains("重复签到")
+}
+
+internal fun extractCheckedInFromPageInfo(root: JSONObject): Boolean {
+    val pageInfo = root.optJSONObject("pageInfo") ?: return false
+    fun hasSignedButton(arr: JSONArray?): Boolean {
+        if (arr == null) return false
+        for (i in 0 until arr.length()) {
+            val btn = arr.optJSONObject(i) ?: continue
+            val name = btn.str("name").ifBlank { btn.str("title") }.trim()
+            if (isAlreadyCheckedInText(name)) return true
+            if (btn.int("is_sign", -1) == 1 || btn.int("sign_status", -1) == 1) return true
+        }
+        return false
+    }
+    return pageInfo.int("is_sign", -1) == 1 ||
+        pageInfo.int("sign_status", -1) == 1 ||
+        hasSignedButton(pageInfo.optJSONArray("buttons")) ||
+        hasSignedButton(pageInfo.optJSONArray("toolbar_menus"))
+}
+
+private fun isVerificationScheme(scheme: String): Boolean {
+    val lower = scheme.trim().lowercase()
+    if (lower.isEmpty()) return false
+    return lower.contains("verify") ||
+        lower.contains("captcha") ||
+        lower.contains("geetest") ||
+        lower.contains("security") ||
+        lower.contains("passport") ||
+        lower.contains("challenge") ||
+        lower.contains("validate") ||
+        lower.contains("anti")
+}
+
+private fun extractCheckInRequestUrl(root: JSONObject, superTopicId: String): String {
+    val fallback = "http://i.huati.weibo.com/mobile/super/active_checkin?pageid=$superTopicId"
+    val pageInfo = root.optJSONObject("pageInfo") ?: return fallback
+    fun findInButtons(arr: JSONArray?): String? {
+        if (arr == null) return null
+        for (i in 0 until arr.length()) {
+            val btn = arr.optJSONObject(i) ?: continue
+            val params = btn.optJSONObject("params")
+            val candidates = listOf(
+                params?.str("request_url").orEmpty(),
+                btn.str("request_url"),
+                btn.str("scheme"),
+            )
+            val matched = candidates.firstOrNull { url ->
+                url.contains("checkin", ignoreCase = true) &&
+                    (url.startsWith("http://") || url.startsWith("https://"))
+            }
+            if (!matched.isNullOrBlank()) return matched
+        }
+        return null
+    }
+    return findInButtons(pageInfo.optJSONArray("buttons"))
+        ?: findInButtons(pageInfo.optJSONArray("toolbar_menus"))
+        ?: fallback
+}
+
+/** 解析桌面端 `weibo.com/p/aj/general/button` 超话签到响应。 */
+internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInResult {
+    val code = root.str("code").ifBlank { root.opt("code")?.toString().orEmpty() }.trim()
+    val ok = root.int("ok", 1)
+    val msg = root.str("msg").ifBlank { root.str("message") }.trim()
+    val dataObj = root.optJSONObject("data")
+    val detailMsg = listOf(
+        dataObj?.str("alert_title").orEmpty(),
+        dataObj?.str("tipMessage").orEmpty(),
+        msg,
+    ).firstOrNull { it.isNotBlank() }.orEmpty()
+    val scheme = root.str("scheme").ifBlank { dataObj?.str("scheme").orEmpty() }.trim()
+
+    if (code == "100003" || ok == -100 || msg == "请先登录") {
+        return SuperTopicCheckInResult.Failure("登录态已失效，请重新登录", authExpired = true)
+    }
+    if (code == "382004" || isAlreadyCheckedInText(msg) || isAlreadyCheckedInText(detailMsg)) {
+        return SuperTopicCheckInResult.Success(
+            message = detailMsg.ifBlank { "今天已签到" },
+            alreadyCheckedIn = true,
+        )
+    }
+    if (code == "388000" || msg.contains("验证") || msg.contains("滑块") || isVerificationScheme(scheme)) {
+        return SuperTopicCheckInResult.Failure(
+            message = detailMsg.ifBlank { "需要在微博网页完成验证后再签到" },
+            requiresVerify = true,
+        )
+    }
+    if (code == "100000") {
+        return SuperTopicCheckInResult.Success(
+            message = detailMsg.replace('\n', ' ').trim().ifBlank { "签到成功" },
+            alreadyCheckedIn = false,
+        )
+    }
+    if (scheme.isNotBlank()) {
+        return SuperTopicCheckInResult.Failure(
+            message = detailMsg.ifBlank { "需要在微博网页完成验证后再签到" },
+            requiresVerify = true,
+        )
+    }
+    return SuperTopicCheckInResult.Failure(detailMsg.ifBlank { "签到失败" })
+}
+
+/** 解析客户端 `api.weibo.cn/2/page/button` 超话签到响应。 */
+internal fun parseClientSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInResult {
+    val result = root.str("result").ifBlank { root.opt("result")?.toString().orEmpty() }.trim()
+    val errno = ClientLogin.errorCode(root).orEmpty()
+    val msg = root.str("msg").ifBlank { root.str("errmsg") }.ifBlank { root.str("message") }.trim()
+    val scheme = root.str("scheme").trim()
+
+    if (errno in ContainerApi.AUTH_ERRNOS || result == "-100") {
+        return SuperTopicCheckInResult.Failure("登录态已失效，请重新登录", authExpired = true)
+    }
+    if (errno == "382004" || result == "382004" || isAlreadyCheckedInText(msg)) {
+        return SuperTopicCheckInResult.Success(
+            message = msg.replace('\n', ' ').trim().ifBlank { "今天已签到" },
+            alreadyCheckedIn = true,
+        )
+    }
+    if (errno == "388000" || result == "388000" || msg.contains("验证") || msg.contains("滑块") || isVerificationScheme(scheme)) {
+        return SuperTopicCheckInResult.Failure(
+            message = msg.ifBlank { "需要安全验证，请在网页完成签到" },
+            requiresVerify = true,
+        )
+    }
+    if (result == "1") {
+        return SuperTopicCheckInResult.Success(
+            message = msg.replace('\n', ' ').trim().ifBlank { "签到成功" },
+            alreadyCheckedIn = false,
+        )
+    }
+    if (scheme.isNotBlank()) {
+        return SuperTopicCheckInResult.Failure(
+            message = msg.ifBlank { "需要安全验证，请在网页完成签到" },
+            requiresVerify = true,
+        )
+    }
+    return SuperTopicCheckInResult.Failure(msg.ifBlank { "签到失败" })
+}
+
 /** 读取已关注超话的指定页（1-based）。鉴权失败或结构异常一律抛 [ApiException]，不伪装为空列表。 */
 internal suspend fun Repo.followedSuperTopicsPage(page: Int = 1): FollowedSuperTopicPage {
     val safePage = page.coerceAtLeast(1)
@@ -95,15 +406,58 @@ internal suspend fun Repo.followedSuperTopicsPage(page: Int = 1): FollowedSuperT
         "https://weibo.com/ajax/profile/topicContent",
         mapOf("tabid" to FOLLOWED_SUPERTOPICS_TAB, "page" to safePage.toString()),
     )
-    val root = try {
-        desktopGetAuthenticated(url)
-    } catch (e: ApiHttpException) {
-        if (e.code == 401 || e.code == 403 || e.code == 432) {
-            throw ApiException("登录态已失效，请重新登录或查看官网名单（HTTP ${e.code}）", e.code.toString())
-        }
-        throw ApiException("读取已关注超话失败（HTTP ${e.code}），可查看官网名单")
+    val desktopResult = runCatching {
+        val root = desktopGetAuthenticated(url)
+        parseFollowedSuperTopicPage(root, safePage)
     }
-    return parseFollowedSuperTopicPage(root, safePage)
+    val clientMeta = if (isClientChannel()) {
+        runCatching {
+            val extra = if (safePage > 1) {
+                mapOf("containerid" to "100803_-_followsuper", "page" to safePage.toString())
+            } else {
+                mapOf("containerid" to "100803_-_followsuper")
+            }
+            val cardRoot = containerGet("cardlist", extra)
+            parseFollowedSuperTopicCardList(cardRoot)
+        }.getOrNull().orEmpty()
+    } else {
+        emptyList()
+    }
+    if (clientMeta.isNotEmpty()) {
+        withContext(Dispatchers.Main.immediate) {
+            clientMeta.filter { it.checkedInToday }.forEach {
+                recordSuperTopicCheckIn(it.id, "今天已签到")
+            }
+        }
+    }
+    val desktopPage = desktopResult.getOrNull()
+    if (desktopPage != null) {
+        val merged = mergeFollowedSuperTopicMetadata(desktopPage.items, clientMeta)
+        withContext(Dispatchers.Main.immediate) {
+            merged.filter { it.checkedInToday }.forEach {
+                recordSuperTopicCheckIn(it.id, "今天已签到")
+            }
+        }
+        return desktopPage.copy(items = merged)
+    }
+    if (safePage == 1 && clientMeta.isNotEmpty()) {
+        return FollowedSuperTopicPage(
+            items = clientMeta,
+            page = 1,
+            maxPage = 1,
+            hasMore = false,
+        )
+    }
+    val err = desktopResult.exceptionOrNull()
+    if (err is CancellationException) throw err
+    if (err is ApiHttpException) {
+        if (err.code == 401 || err.code == 403 || err.code == 432) {
+            throw ApiException("登录态已失效，请重新登录或查看官网名单（HTTP ${err.code}）", err.code.toString())
+        }
+        throw ApiException("读取已关注超话失败（HTTP ${err.code}），可查看官网名单")
+    }
+    if (err != null) throw err
+    throw ApiException("读取已关注超话失败")
 }
 
 /** 解析桌面端超话扩展接口（`/ajax_proxy/chaohua/page/extend`）中的当前关注状态。 */
@@ -182,8 +536,12 @@ internal suspend fun Repo.superTopicFollowState(containerId: String): Boolean {
         throw ApiException("查询超话关注状态失败（HTTP ${e.code}）")
     }
     val followed = parseSuperTopicFollowState(root)
+    val checkedIn = root.int("is_sign", -1) == 1 ||
+        root.int("sign_status", -1) == 1 ||
+        isAlreadyCheckedInText(root.str("sign_btn_text"))
     withContext(Dispatchers.Main.immediate) {
         recordSuperTopicFollowState(id, followed, bumpVersion = false)
+        if (checkedIn) recordSuperTopicCheckIn(id, "今天已签到")
     }
     return followed
 }
@@ -214,5 +572,145 @@ internal suspend fun Repo.setSuperTopicFollow(containerId: String, follow: Boole
         return true
     } finally {
         superTopicFollowInFlight.remove(id)
+    }
+}
+
+/**
+ * 签到单个超话。优先走客户端 `page/button`（客户端登录时），遇到风控/appkey 限制或网页登录时走桌面端 `p/aj/general/button`。
+ */
+internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicCheckInResult {
+    val id = superTopicId(containerId) ?: return SuperTopicCheckInResult.Failure("无效的超话地址")
+    if (!hasSession()) return SuperTopicCheckInResult.Failure("请先登录微博", authExpired = true)
+    if (!superTopicCheckInInFlight.add(id)) {
+        return SuperTopicCheckInResult.Failure("正在签到中，请稍候")
+    }
+    try {
+        suspend fun runClientCheckIn(requestUrl: String): SuperTopicCheckInResult = try {
+            val root = containerGet("page/button", mapOf("request_url" to requestUrl))
+            parseClientSuperTopicCheckIn(root)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            when {
+                e.errno == "382004" || e.message?.contains("已签到") == true ->
+                    SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true)
+                e.errno == "388000" || e.message?.contains("验证") == true || e.message?.contains("滑块") == true ->
+                    SuperTopicCheckInResult.Failure(e.message ?: "需要安全验证", requiresVerify = true)
+                e.errno in ContainerApi.AUTH_ERRNOS ->
+                    SuperTopicCheckInResult.Failure("登录态已失效，请重新登录", authExpired = true)
+                else ->
+                    SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
+            }
+        } catch (e: Throwable) {
+            SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
+        }
+
+        val superIndexReferer = "https://weibo.com/p/$id/super_index"
+        var clientOutcome: SuperTopicCheckInResult? = null
+        if (isClientChannel()) {
+            val requestUrl = "http://i.huati.weibo.com/mobile/super/active_checkin?pageid=$id"
+            clientOutcome = runClientCheckIn(requestUrl)
+            if (clientOutcome is SuperTopicCheckInResult.Success) {
+                withContext(Dispatchers.Main.immediate) {
+                    recordSuperTopicCheckIn(id, clientOutcome.message)
+                }
+                return clientOutcome
+            }
+        }
+
+        val url = Api.url(
+            "https://weibo.com/p/aj/general/button",
+            linkedMapOf(
+                "ajwvr" to "6",
+                "api" to "http://i.huati.weibo.com/aj/super/checkin",
+                "texta" to "签到",
+                "textb" to "已签到",
+                "status" to "0",
+                "id" to id,
+                "location" to "page_100808_super_index",
+                "timezone" to "GMT 0800",
+                "lang" to "zh-cn",
+                "plat" to "Win32",
+                "__rnd" to currentTimeMillis().toString(),
+            ),
+        )
+        val desktopOutcome = try {
+            val root = desktopGetAuthenticated(url, referer = superIndexReferer)
+            parseDesktopSuperTopicCheckIn(root)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiException) {
+            val auth = e.errno in setOf("-100", "401", "403", "432")
+            SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
+        } catch (e: ApiHttpException) {
+            val auth = e.code in setOf(401, 403, 432)
+            SuperTopicCheckInResult.Failure(
+                if (auth) "登录态已失效，请重新登录（HTTP ${e.code}）" else "签到失败（HTTP ${e.code}）",
+                authExpired = auth,
+            )
+        } catch (e: Throwable) {
+            SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
+        }
+        if (desktopOutcome is SuperTopicCheckInResult.Success) {
+            withContext(Dispatchers.Main.immediate) {
+                recordSuperTopicCheckIn(id, desktopOutcome.message)
+            }
+            return desktopOutcome
+        }
+
+        // 若直接签到触发安全验证或风控，模拟「进入超话页」查询 extend / 拉取超话首页后再试一次。
+        val needsWarmupRetry =
+            (clientOutcome as? SuperTopicCheckInResult.Failure)?.requiresVerify == true ||
+                (desktopOutcome as? SuperTopicCheckInResult.Failure)?.requiresVerify == true
+        if (needsWarmupRetry) {
+            val extendChecked = runCatching {
+                val extendUrl = Api.url(
+                    "https://weibo.com/ajax_proxy/chaohua/page/extend",
+                    mapOf("page_id" to id),
+                )
+                val extendRoot = desktopGetAuthenticated(extendUrl, referer = superIndexReferer)
+                extendRoot.int("is_sign", -1) == 1 ||
+                    extendRoot.int("sign_status", -1) == 1 ||
+                    extendRoot.str("sign_btn_text").trim() == "已签到"
+            }.getOrDefault(false)
+            if (extendChecked) {
+                val already = SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true)
+                withContext(Dispatchers.Main.immediate) {
+                    recordSuperTopicCheckIn(id, already.message)
+                }
+                return already
+            }
+            if (isClientChannel()) {
+                val pageRoot = try {
+                    containerGet("page", mapOf("containerid" to "${id}_-_feed"))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
+                val retryUrl = pageRoot?.let { extractCheckInRequestUrl(it, id) }
+                    ?: "http://i.huati.weibo.com/mobile/super/active_checkin?pageid=$id"
+                val retried = runClientCheckIn(retryUrl)
+                if (retried is SuperTopicCheckInResult.Success) {
+                    withContext(Dispatchers.Main.immediate) {
+                        recordSuperTopicCheckIn(id, retried.message)
+                    }
+                    return retried
+                }
+                clientOutcome = retried
+            }
+        }
+
+        return if (clientOutcome is SuperTopicCheckInResult.Failure &&
+            desktopOutcome is SuperTopicCheckInResult.Failure &&
+            desktopOutcome.authExpired &&
+            !clientOutcome.authExpired
+        ) {
+            clientOutcome
+        } else {
+            desktopOutcome
+        }
+    } finally {
+        superTopicCheckInInFlight.remove(id)
     }
 }

@@ -53,11 +53,13 @@ import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.DetailInitialSection
 import com.cobo.app.data.FeedPage
 import com.cobo.app.data.FilterSurface
+import com.cobo.app.data.SuperTopicCheckInResult
 import com.cobo.app.data.SuperTopicInfo
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.data.SuperTopicPage
 import com.cobo.app.data.SuperTopicTab
 import com.cobo.app.data.SuperTopicTabKind
+import com.cobo.app.data.checkInSuperTopic
 import com.cobo.app.data.defaultSuperTopicTabs
 import com.cobo.app.data.setSuperTopicFollow
 import com.cobo.app.data.superTopicFollowState
@@ -69,6 +71,7 @@ import com.cobo.app.ui.Route
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
+import com.cobo.app.ui.components.CoboRefreshSpinner
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FoldableIntroText
@@ -205,10 +208,13 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
     val loggedIn = !App.repo.guest && App.repo.session != null
     var followChecked by remember(baseId) { mutableStateOf(App.repo.superTopicFollowOverrides.containsKey(baseId)) }
     var followBusy by remember(baseId) { mutableStateOf(false) }
+    var checkInBusy by remember(baseId) { mutableStateOf(false) }
     val followed = App.repo.superTopicFollowOverrides[baseId]
+    val checkedInMsg = App.repo.superTopicCheckInOverrides[baseId]
 
     LaunchedEffect(baseId, loggedIn) {
         if (!loggedIn) return@LaunchedEffect
+        App.repo.syncSuperTopicCheckInsForToday()
         runCatching { App.repo.superTopicFollowState(baseId) }
         followChecked = true
     }
@@ -461,7 +467,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         BackIconButton { nav.pop() }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
                         Text(
                             text = title,
                             color = COUITheme.colorScheme.onSurface,
@@ -472,11 +478,54 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                             softWrap = false,
                             modifier = Modifier.weight(1f),
                         )
-                        HighlightedIconButton(
-                            onClick = { nav.push(Route.Web(fallbackUrl, title)) },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("supertopic_web"),
+                        Spacer(Modifier.width(TopAppBarDefaults.ActionIconGap))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(
+                                TopAppBarDefaults.ActionMenuItemSpacing,
+                                Alignment.End,
+                            ),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(CoboIcons.Globe, "网页查看", Modifier.size(24.dp))
+                            HighlightedIconButton(
+                                onClick = { nav.push(Route.Web(fallbackUrl, title)) },
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("supertopic_web"),
+                            ) {
+                                Icon(CoboIcons.Globe, "网页查看", Modifier.size(24.dp))
+                            }
+                            if (loggedIn && followed == true) {
+                                val isSigned = checkedInMsg != null
+                                HighlightedIconButton(
+                                    onClick = {
+                                        if (!checkInBusy) {
+                                            haptic.performToggleFeedback(!isSigned)
+                                            checkInBusy = true
+                                            scope.launch {
+                                                when (val res = App.repo.checkInSuperTopic(baseId)) {
+                                                    is SuperTopicCheckInResult.Success -> {
+                                                        App.toast(res.message)
+                                                    }
+                                                    is SuperTopicCheckInResult.Failure -> {
+                                                        App.toast(res.message)
+                                                    }
+                                                }
+                                                checkInBusy = false
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("supertopic_checkin_button"),
+                                ) {
+                                    if (checkInBusy) {
+                                        CoboRefreshSpinner(size = 18.dp, strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = CoboIcons.CheckIn,
+                                            contentDescription = if (isSigned) "今日已签到" else "签到",
+                                            modifier = Modifier.size(22.dp),
+                                            tint = if (isSigned) COUITheme.colorScheme.primary else COUITheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

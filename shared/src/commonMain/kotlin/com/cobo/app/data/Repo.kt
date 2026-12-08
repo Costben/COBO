@@ -12,6 +12,7 @@ import com.cobo.app.platform.formatEpochMillis
 import com.cobo.app.platform.ioDispatcher
 import com.cobo.app.platform.logDebug
 import com.cobo.app.platform.logWarn
+import com.cobo.app.platform.md5Hex
 import com.cobo.app.platform.parseUrlHost
 import com.cobo.app.platform.parseWeiboDateMillis
 import com.cobo.app.platform.syncNotificationSchedule
@@ -400,6 +401,74 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (bumpVersion) superTopicFollowVersion++
     }
 
+    private fun checkInAccountKey(target: Session? = session): String? {
+        val active = target ?: return null
+        active.uid.trim().takeIf { it.isNotBlank() }?.let { return it }
+        val cookie = CookieVault.desktopAuthHeader(active.cookies, CookieVault.WEIBO_COM)
+            .ifBlank { active.cookie }
+            .trim()
+        if (cookie.isBlank()) return null
+        return "cookie:${md5Hex(cookie.encodeToByteArray())}"
+    }
+
+    private fun currentCheckInDateKey(nowMs: Long = currentTimeMillis()): String =
+        formatEpochMillis(nowMs, "yyyy-MM-dd")
+
+    @Volatile
+    private var superTopicCheckInLoadedDate: String = ""
+
+    @Volatile
+    private var superTopicCheckInLoadedAccount: String? = null
+
+    var superTopicCheckInVersion by mutableIntStateOf(0)
+        private set
+
+    /** 当日已签到的超话状态（containerId -> 结果文案），按账号与自然日持久化并在切号/跨日后自动切换。 */
+    val superTopicCheckInOverrides = mutableStateMapOf<String, String>().apply {
+        val accountKey = checkInAccountKey(session)
+        val dateKey = currentCheckInDateKey()
+        if (accountKey != null) {
+            superTopicCheckInLoadedAccount = accountKey
+            superTopicCheckInLoadedDate = dateKey
+            putAll(store.superTopicCheckIns(accountKey, dateKey))
+        }
+    }
+
+    internal val superTopicCheckInInFlight = SynchronizedSet<String>()
+
+    fun syncSuperTopicCheckInsForToday(nowMs: Long = currentTimeMillis()) {
+        val accountKey = checkInAccountKey(session)
+        val dateKey = currentCheckInDateKey(nowMs)
+        if (superTopicCheckInLoadedAccount == accountKey && superTopicCheckInLoadedDate == dateKey) {
+            return
+        }
+        superTopicCheckInOverrides.clear()
+        if (accountKey != null) {
+            superTopicCheckInOverrides.putAll(store.superTopicCheckIns(accountKey, dateKey))
+        }
+        superTopicCheckInLoadedAccount = accountKey
+        superTopicCheckInLoadedDate = dateKey
+        superTopicCheckInVersion++
+    }
+
+    internal fun recordSuperTopicCheckIn(
+        containerId: String,
+        message: String,
+        nowMs: Long = currentTimeMillis(),
+    ) {
+        val id = superTopicId(containerId) ?: containerId.trim()
+        if (id.isBlank()) return
+        syncSuperTopicCheckInsForToday(nowMs)
+        val clean = message.replace('\n', ' ').trim().ifBlank { "今天已签到" }
+        val existing = superTopicCheckInOverrides[id]
+        val finalMessage = if (!existing.isNullOrBlank() && clean == "今天已签到") existing else clean
+        superTopicCheckInOverrides[id] = finalMessage
+        superTopicCheckInVersion++
+        val accountKey = checkInAccountKey(session) ?: return
+        val dateKey = currentCheckInDateKey(nowMs)
+        store.saveSuperTopicCheckIns(accountKey, dateKey, superTopicCheckInOverrides.toMap())
+    }
+
     fun isFollowInFlight(uid: String): Boolean = uid.isNotBlank() && followInFlight.contains(uid)
 
     fun isFollowingUser(uid: String, fallback: Boolean): Boolean =
@@ -768,6 +837,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         App.settings.applyLocalMode(false)
         store.saveSession(cookie, uid)
         session = store.session()
+        syncSuperTopicCheckInsForToday()
         App.notifySessionChanged()
     }
 
@@ -788,10 +858,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             store.saveSession(account.cookie, account.uid)
         }
         session = store.session()
+        syncSuperTopicCheckInsForToday()
         App.notifySessionChanged()
     }
 
     fun logout() {
+        checkInAccountKey(session)?.let { store.clearSuperTopicCheckIns(it) }
         resetAccountCaches(clearGroupTabs = true, clearSnapshotsAndScrolls = true)
         ClientLogin.resetValidator()
         store.clearSession()
@@ -808,6 +880,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         resetAccountCaches(clearGroupTabs = true, clearSnapshotsAndScrolls = true)
         session = store.session()
         visitorCookie = store.visitorCookie()
+        syncSuperTopicCheckInsForToday()
         App.notifySessionChanged()
     }
 
@@ -856,6 +929,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         superTopicFollowOverrides.clear()
         superTopicFollowInFlight.clear()
         superTopicFollowVersion++
+        superTopicCheckInLoadedAccount = null
+        superTopicCheckInLoadedDate = ""
+        superTopicCheckInOverrides.clear()
+        superTopicCheckInInFlight.clear()
+        superTopicCheckInVersion++
         cloudFavoriteOverrides.clear()
         cloudFavoritesVersion++
         resolvedFullPics.clear()
@@ -910,7 +988,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             cookie = cookie,
         )
         store.saveAccount(account)
-        withContext(Dispatchers.Main.immediate) { App.notifySessionChanged() }
+        withContext(Dispatchers.Main.immediate) {
+            syncSuperTopicCheckInsForToday()
+            App.notifySessionChanged()
+        }
         return account
     }
 
@@ -966,7 +1047,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         is ClientLogin.Outcome.WebVerify -> ClientLoginStep.WebVerify(outcome.url, outcome.message)
     }
 
-    private fun isClientChannel(): Boolean =
+    internal fun isClientChannel(): Boolean =
         session?.let { it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() && it.uid.isNotBlank() } == true
 
     /** 会话被拒/被风控的错误：客户端容器通道与网页接口的几种常见返回。 */
@@ -981,7 +1062,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      * `40314 / 10005`（`permission denied! Need a high level appkey!`）。
      * 这类错误换 appkey 无解，只能改走网页通道。
      */
-    private fun isAppkeyRejection(e: Throwable): Boolean {
+    internal fun isAppkeyRejection(e: Throwable): Boolean {
         val errno = (e as? ApiException)?.errno
         if (errno == "40314" || errno == "10005") return true
         return e.message?.contains("high level appkey", ignoreCase = true) == true
@@ -1016,7 +1097,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
     }
 
-    private suspend fun containerGet(path: String, extra: Map<String, String?> = emptyMap()): JSONObject =
+    internal suspend fun containerGet(path: String, extra: Map<String, String?> = emptyMap()): JSONObject =
         withContainerAuth { uid, gsid, aid -> ContainerApi.get(path, uid, gsid, aid, extra) }
 
     private suspend fun containerGetRaw(path: String, extra: Map<String, String?> = emptyMap()): String =
@@ -1137,7 +1218,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             gsidAt = now,
         )
         store.saveAccount(account)
-        withContext(Dispatchers.Main.immediate) { App.notifySessionChanged() }
+        withContext(Dispatchers.Main.immediate) {
+            syncSuperTopicCheckInsForToday()
+            App.notifySessionChanged()
+        }
         return account
     }
 
@@ -2083,6 +2167,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         if (isClientChannel()) {
             val root = containerGet("page", params)
+            if (extractCheckedInFromPageInfo(root)) {
+                withContext(Dispatchers.Main.immediate) {
+                    recordSuperTopicCheckIn(id, "今天已签到")
+                }
+            }
             enrichContainerLongTextCardsRoot(root)
             val parsed = parseContainerSuperTopic(root, id, tabId, currentPage = pageNumber ?: 1)
             return if (tabId.lowercase().endsWith("_-_video") && parsed.items.isNotEmpty()) {
@@ -4765,7 +4854,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      * - 客户端登录（`LOGIN_TYPE_CLIENT`）先确保会话有效；缺 `SUB` 或遇 403/418/432/`ok:-100` 时强制续签并重试一次。
      * - 严格校验 `SUB=`，绝不回落到访客 Cookie，避免私有列表误判为空。
      */
-    internal suspend fun desktopGetAuthenticated(url: String): JSONObject {
+    internal suspend fun desktopGetAuthenticated(url: String, referer: String = "https://weibo.com/"): JSONObject {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, "-100")
         if (isClientLogin()) {
             val active = session
@@ -4782,7 +4871,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (!header.contains("SUB=")) {
                 throw ApiException("当前账号没有可用的微博网页登录态", "-100")
             }
-            return Api.getDesktop(url, header)
+            return Api.getDesktop(url, header, referer = referer)
         }
         var root = try {
             send()
@@ -5901,16 +5990,21 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
         val page = runCatching { parseDesktopTimeline(root) }.getOrNull()
-        if (page != null && page.items.isNotEmpty()) return page
+        if (page != null && page.items.isNotEmpty()) {
+            return page.copy(items = enrichDowngradedMultiVideoStatuses(page.items))
+        }
         if (root.optInt("ok", 1) != 1 || page == null) {
             if (isClientLogin() && refreshClientSession(force = true)) {
                 val retried = runCatching {
                     parseDesktopTimeline(Api.getDesktop(url, desktopCookieOrNull() ?: visitorFor(null)))
                 }.getOrNull()
-                if (retried != null && retried.items.isNotEmpty()) return retried
+                if (retried != null && retried.items.isNotEmpty()) {
+                    return retried.copy(items = enrichDowngradedMultiVideoStatuses(retried.items))
+                }
             }
             val visitorRoot = Api.getDesktop(url, visitorFor(null))
-            return parseDesktopTimeline(visitorRoot)
+            val visitorPage = parseDesktopTimeline(visitorRoot)
+            return visitorPage.copy(items = enrichDowngradedMultiVideoStatuses(visitorPage.items))
         }
         return page
     }

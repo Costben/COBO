@@ -28,9 +28,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +49,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,9 +85,13 @@ import com.cobo.app.App
 import com.cobo.app.data.ApiException
 import com.cobo.app.data.FollowedSuperTopic
 import com.cobo.app.data.FollowedSuperTopicPage
+import com.cobo.app.data.SuperTopicCheckInResult
 import com.cobo.app.data.TopicItem
+import com.cobo.app.data.checkInSuperTopic
 import com.cobo.app.data.followedSuperTopicsPage
 import com.cobo.app.data.followedSuperTopicsWebUrl
+import com.cobo.app.data.isIronFanCandidate
+import com.cobo.app.data.prioritizeAndFilterCheckInTargets
 import com.cobo.app.data.superTopicId
 import com.cobo.app.platform.PlatformPrefs
 import com.cobo.app.platform.urlEncode
@@ -197,7 +205,32 @@ class SuperTopicSearchStore(
 private fun normalizedTopicName(name: String): String =
     name.trim().trim('#').trim().removeSuffix("[超话]").removeSuffix("超话").trim().lowercase()
 
+enum class TopicCheckInItemStatus {
+    CheckedIn,
+    AlreadyCheckedIn,
+    Failed,
+    RequiresVerify,
+}
+
+data class TopicCheckInItemState(
+    val status: TopicCheckInItemStatus,
+    val message: String,
+)
+
+data class BatchCheckInSummary(
+    val totalTargets: Int,
+    val completed: Int,
+    val newlyCheckedIn: Int,
+    val alreadyCheckedIn: Int,
+    val failed: Int,
+    val stoppedReason: String? = null,
+    val requiresVerify: Boolean = false,
+    val authExpired: Boolean = false,
+)
+
 class FollowedSuperTopicsStore(
+    private val checkInTopic: suspend (String) -> SuperTopicCheckInResult = { id -> App.repo.checkInSuperTopic(id) },
+    private val checkInDelayMs: Long = 900L,
     private val loader: suspend (Int) -> FollowedSuperTopicPage = { page -> App.repo.followedSuperTopicsPage(page) },
 ) {
     var items by mutableStateOf<List<FollowedSuperTopic>>(emptyList())
@@ -216,10 +249,24 @@ class FollowedSuperTopicsStore(
         private set
     var loginRequired by mutableStateOf(false)
         private set
+    var checkingIn by mutableStateOf(false)
+        private set
+    var onlyIronFan by mutableStateOf(false)
+        private set
+    var currentCheckInName by mutableStateOf<String?>(null)
+        private set
+    var checkInProgressDone by mutableIntStateOf(0)
+        private set
+    var checkInProgressTotal by mutableIntStateOf(0)
+        private set
+    val checkInStates = mutableStateMapOf<String, TopicCheckInItemState>()
+    var batchSummary by mutableStateOf<BatchCheckInSummary?>(null)
+        private set
 
     private var nextPage = 1
     private var generation = 0
     private val seenIds = LinkedHashSet<String>()
+    private var checkInStopRequested = false
 
     fun reset() {
         generation++
@@ -231,8 +278,154 @@ class FollowedSuperTopicsStore(
         error = null
         loadMoreError = null
         loginRequired = false
+        checkingIn = false
+        onlyIronFan = false
+        currentCheckInName = null
+        checkInProgressDone = 0
+        checkInProgressTotal = 0
+        checkInStates.clear()
+        batchSummary = null
         nextPage = 1
         seenIds.clear()
+        checkInStopRequested = false
+    }
+
+    fun setIronFanFilter(onlyIronFan: Boolean) {
+        this.onlyIronFan = onlyIronFan
+    }
+
+    fun hasIronFanCandidates(): Boolean = items.any { it.isIronFanCandidate() }
+
+    fun requestStopCheckIn() {
+        if (checkingIn) checkInStopRequested = true
+    }
+
+    fun dismissBatchSummary() {
+        if (!checkingIn) batchSummary = null
+    }
+
+    suspend fun checkInAll(checkedInOverrides: Map<String, String> = emptyMap()): BatchCheckInSummary? {
+        if (checkingIn || loading) return null
+        val requestGen = generation
+        checkingIn = true
+        checkInStopRequested = false
+        batchSummary = null
+        currentCheckInName = null
+        checkInProgressDone = 0
+        checkInProgressTotal = 0
+        try {
+            while (hasMore && !checkInStopRequested && requestGen == generation) {
+                loadMore()
+                if (loadMoreError != null) break
+            }
+            if (requestGen != generation) return null
+            val targets = prioritizeAndFilterCheckInTargets(items, checkedInOverrides, onlyIronFan)
+            if (targets.isEmpty()) {
+                val summary = BatchCheckInSummary(
+                    totalTargets = 0,
+                    completed = 0,
+                    newlyCheckedIn = 0,
+                    alreadyCheckedIn = if (onlyIronFan && !hasIronFanCandidates()) 0 else items.size,
+                    failed = 0,
+                    stoppedReason = if (onlyIronFan && !hasIronFanCandidates()) "当前没有匹配到铁粉超话" else null,
+                )
+                batchSummary = summary
+                return summary
+            }
+
+            checkInProgressTotal = targets.size
+            var newlyCheckedIn = 0
+            var alreadyCheckedIn = 0
+            var failed = 0
+            var completed = 0
+            var stoppedReason: String? = null
+            var requiresVerify = false
+            var authExpired = false
+            var consecutiveVerifies = 0
+
+            for ((index, topic) in targets.withIndex()) {
+                if (checkInStopRequested || requestGen != generation) {
+                    stoppedReason = "已停止批量签到"
+                    break
+                }
+                currentCheckInName = topic.name
+                val result = try {
+                    checkInTopic(topic.id)
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    SuperTopicCheckInResult.Failure(t.message ?: "签到失败")
+                }
+                if (requestGen != generation) return null
+                completed++
+                checkInProgressDone = completed
+                when (result) {
+                    is SuperTopicCheckInResult.Success -> {
+                        consecutiveVerifies = 0
+                        if (result.alreadyCheckedIn) {
+                            alreadyCheckedIn++
+                            checkInStates[topic.id] = TopicCheckInItemState(
+                                TopicCheckInItemStatus.AlreadyCheckedIn,
+                                result.message,
+                            )
+                        } else {
+                            newlyCheckedIn++
+                            checkInStates[topic.id] = TopicCheckInItemState(
+                                TopicCheckInItemStatus.CheckedIn,
+                                result.message,
+                            )
+                        }
+                        items = items.map { existing ->
+                            if (existing.id == topic.id) existing.copy(checkedInToday = true) else existing
+                        }
+                    }
+                    is SuperTopicCheckInResult.Failure -> {
+                        failed++
+                        checkInStates[topic.id] = TopicCheckInItemState(
+                            if (result.requiresVerify) TopicCheckInItemStatus.RequiresVerify else TopicCheckInItemStatus.Failed,
+                            result.message,
+                        )
+                        if (result.authExpired) {
+                            authExpired = true
+                            stoppedReason = result.message
+                            break
+                        }
+                        if (result.requiresVerify) {
+                            requiresVerify = true
+                            consecutiveVerifies++
+                            if (stoppedReason == null) stoppedReason = result.message
+                            if (consecutiveVerifies >= 2) {
+                                stoppedReason = result.message
+                                break
+                            }
+                        } else {
+                            consecutiveVerifies = 0
+                        }
+                    }
+                }
+                if (index < targets.lastIndex && !checkInStopRequested && checkInDelayMs > 0L) {
+                    delay(checkInDelayMs)
+                }
+            }
+            val summary = BatchCheckInSummary(
+                totalTargets = targets.size,
+                completed = completed,
+                newlyCheckedIn = newlyCheckedIn,
+                alreadyCheckedIn = alreadyCheckedIn,
+                failed = failed,
+                stoppedReason = stoppedReason,
+                requiresVerify = requiresVerify,
+                authExpired = authExpired,
+            )
+            batchSummary = summary
+            return summary
+        } finally {
+            if (requestGen == generation) {
+                checkingIn = false
+                currentCheckInName = null
+                checkInStopRequested = false
+            }
+        }
     }
 
     suspend fun refresh() {
@@ -323,7 +516,9 @@ fun TopicScreen(nav: NavState, initial: String = "") {
     var seenFollowVersion by remember(sessionKey) { mutableStateOf(superTopicFollowVersion) }
 
     LaunchedEffect(sessionKey, query.isBlank(), currentRoute is Route.Topic, superTopicFollowVersion) {
-        if (!loggedIn || !query.isBlank() || currentRoute !is Route.Topic) return@LaunchedEffect
+        if (!loggedIn) return@LaunchedEffect
+        App.repo.syncSuperTopicCheckInsForToday()
+        if (!query.isBlank() || currentRoute !is Route.Topic) return@LaunchedEffect
         if (officialList == null) {
             officialList = runCatching { App.repo.ownUid() }.getOrNull()?.let(::followedSuperTopicsWebUrl)
         }
@@ -417,6 +612,55 @@ fun TopicScreen(nav: NavState, initial: String = "") {
         !followedStore.hasLoaded -> TopicContentStage.FollowedLoading
         followedStore.items.isEmpty() -> TopicContentStage.FollowedEmpty
         else -> TopicContentStage.FollowedContent
+    }
+    val checkInOverrides = App.repo.superTopicCheckInOverrides
+    val checkInVersion = App.repo.superTopicCheckInVersion
+    val hasIronFan = followedStore.hasIronFanCandidates()
+    val ironFanCount = remember(followedStore.items) {
+        followedStore.items.count { it.isIronFanCandidate() }
+    }
+    val displayedItems = remember(followedStore.items, followedStore.onlyIronFan, hasIronFan) {
+        if (followedStore.onlyIronFan && hasIronFan) {
+            followedStore.items.filter { it.isIronFanCandidate() }
+        } else {
+            followedStore.items
+        }
+    }
+    val pendingTargets = remember(
+        displayedItems,
+        checkInVersion,
+        followedStore.checkInStates.size,
+    ) {
+        displayedItems.count { topic ->
+            !topic.checkedInToday && topic.id !in checkInOverrides
+        }
+    }
+    val signedCount = displayedItems.size - pendingTargets
+    val allSigned = displayedItems.isNotEmpty() && pendingTargets == 0 && !followedStore.hasMore
+    val showTopCheckInAction = loggedIn && query.isBlank() &&
+        (followedStore.items.isNotEmpty() || followedStore.checkingIn)
+    fun triggerBatchCheckIn() {
+        if (followedStore.checkingIn) {
+            followedStore.requestStopCheckIn()
+        } else if (!followedStore.loading) {
+            scope.launch {
+                App.repo.syncSuperTopicCheckInsForToday()
+                val result = followedStore.checkInAll(App.repo.superTopicCheckInOverrides)
+                if (result != null) {
+                    val toast = when {
+                        result.authExpired -> "登录态已失效，请重新登录"
+                        result.requiresVerify && result.newlyCheckedIn > 0 ->
+                            "新签 ${result.newlyCheckedIn} 个，部分超话需网页验证"
+                        result.requiresVerify -> result.stoppedReason ?: "需要网页验证后继续签到"
+                        result.totalTargets == 0 && result.alreadyCheckedIn > 0 -> "当前超话今天已全部签到"
+                        result.newlyCheckedIn > 0 -> "一键签到完成：新签 ${result.newlyCheckedIn} 个"
+                        result.failed > 0 -> "签到结束：成功 ${result.newlyCheckedIn} 个，失败 ${result.failed} 个"
+                        else -> "已完成超话签到"
+                    }
+                    App.toast(toast)
+                }
+            }
+        }
     }
 
     Box(Modifier.fillMaxSize().background(pageColor)) {
@@ -668,16 +912,53 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                                     }
 
                                     TopicContentStage.FollowedContent -> {
+                                        val signedLabel = when {
+                                            allSigned -> "今日已签"
+                                            signedCount > 0 -> "今日已签 $signedCount"
+                                            else -> null
+                                        }
                                         FollowedSuperTopicsHeaderRow(
-                                            count = followedStore.items.size.takeIf { it > 0 },
+                                            count = displayedItems.size.takeIf { it > 0 },
+                                            signedText = signedLabel,
+                                            allSigned = allSigned,
                                             showRefresh = loggedIn,
                                             refreshing = followedStore.loading,
+                                            checkingIn = followedStore.checkingIn,
                                             onRefresh = {
-                                                if (!followedStore.loading) {
+                                                if (!followedStore.loading && !followedStore.checkingIn) {
                                                     scope.launch { followedStore.refresh() }
                                                 }
                                             },
                                         )
+                                        if (hasIronFan) {
+                                            TopicIronFanFilterRow(
+                                                onlyIronFan = followedStore.onlyIronFan,
+                                                totalCount = followedStore.items.size,
+                                                ironFanCount = ironFanCount,
+                                                enabled = !followedStore.checkingIn,
+                                                onSelect = { followedStore.setIronFanFilter(it) },
+                                            )
+                                        }
+                                        if (followedStore.checkingIn || followedStore.batchSummary != null) {
+                                            TopicBatchCheckInCard(
+                                                checkingIn = followedStore.checkingIn,
+                                                currentName = followedStore.currentCheckInName,
+                                                done = followedStore.checkInProgressDone,
+                                                total = followedStore.checkInProgressTotal,
+                                                summary = followedStore.batchSummary,
+                                                onStop = { followedStore.requestStopCheckIn() },
+                                                onRetry = {
+                                                    scope.launch {
+                                                        followedStore.checkInAll(App.repo.superTopicCheckInOverrides)
+                                                    }
+                                                },
+                                                onLogin = { nav.push(Route.SmsLogin()) },
+                                                onOpenOfficial = officialList?.let { url ->
+                                                    { nav.push(Route.Web(url, "我关注的超话")) }
+                                                },
+                                                onDismiss = { followedStore.dismissBatchSummary() },
+                                            )
+                                        }
                                         if (followedStore.error != null) {
                                             Card(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -705,10 +986,12 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                                         }
 
                                         TopicFollowedLayoutSwitcher(
-                                            items = followedStore.items,
+                                            items = displayedItems,
                                             gridMode = gridMode,
                                             listSummary = null,
                                             staggerKey = Unit,
+                                            checkInStates = followedStore.checkInStates,
+                                            checkedInOverrides = checkInOverrides,
                                             onOpen = { topic ->
                                                 openTopic(TopicItem(topic.name, containerId = topic.id))
                                             },
@@ -821,6 +1104,23 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                                     modifier = Modifier.couiTopAppBarActionItem().testTag("topic_official_list"),
                                 ) {
                                     Icon(CoboIcons.Globe, "查看官网关注列表", Modifier.size(22.dp))
+                                }
+                            }
+                            if (showTopCheckInAction) {
+                                HighlightedIconButton(
+                                    onClick = ::triggerBatchCheckIn,
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("topic_batch_checkin"),
+                                ) {
+                                    if (followedStore.checkingIn) {
+                                        CoboRefreshSpinner(size = 18.dp, strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = CoboIcons.CheckIn,
+                                            contentDescription = if (allSigned) "今日已全部签到" else "超话一键签到",
+                                            modifier = Modifier.size(22.dp),
+                                            tint = if (allSigned) scheme.primary else LocalContentColor.current,
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -1219,6 +1519,8 @@ private fun TopicFollowedLayoutSwitcher(
     gridMode: Boolean,
     listSummary: String?,
     staggerKey: Any?,
+    checkInStates: Map<String, TopicCheckInItemState> = emptyMap(),
+    checkedInOverrides: Map<String, String> = emptyMap(),
     onOpen: (FollowedSuperTopic) -> Unit,
 ) {
     AnimatedContent(
@@ -1242,6 +1544,8 @@ private fun TopicFollowedLayoutSwitcher(
                     val tile = @Composable {
                         FollowedSuperTopicGridRow(
                             rowItems = rowItems,
+                            checkInStates = checkInStates,
+                            checkedInOverrides = checkedInOverrides,
                             onOpen = onOpen,
                         )
                     }
@@ -1262,6 +1566,8 @@ private fun TopicFollowedLayoutSwitcher(
                 list = items,
                 summary = listSummary,
                 staggerKey = staggerKey,
+                checkInStates = checkInStates,
+                checkedInOverrides = checkedInOverrides,
                 onOpen = onOpen,
             )
         }
@@ -1271,8 +1577,11 @@ private fun TopicFollowedLayoutSwitcher(
 @Composable
 private fun FollowedSuperTopicsHeaderRow(
     count: Int?,
+    signedText: String? = null,
+    allSigned: Boolean = false,
     showRefresh: Boolean,
     refreshing: Boolean,
+    checkingIn: Boolean = false,
     onRefresh: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
@@ -1309,12 +1618,35 @@ private fun FollowedSuperTopicsHeaderRow(
                     )
                 }
             }
+            if (!signedText.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (allSigned) {
+                                scheme.primary.copy(alpha = 0.12f)
+                            } else {
+                                scheme.onSurface.copy(alpha = if (isDarkTheme()) 0.08f else 0.05f)
+                            },
+                        )
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("topic_signed_summary"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = signedText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (allSigned) scheme.primary else scheme.onSurfaceSecondary,
+                    )
+                }
+            }
         }
         if (showRefresh) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .clickable(enabled = !refreshing, onClick = onRefresh)
+                    .clickable(enabled = !refreshing && !checkingIn, onClick = onRefresh)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
                     .testTag("topic_refresh"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1342,10 +1674,262 @@ private fun FollowedSuperTopicsHeaderRow(
 }
 
 @Composable
+private fun TopicIronFanFilterRow(
+    onlyIronFan: Boolean,
+    totalCount: Int,
+    ironFanCount: Int,
+    enabled: Boolean,
+    onSelect: (Boolean) -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val dark = isDarkTheme()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val tabs = listOf(
+            false to "全部超话 $totalCount",
+            true to "铁粉超话 $ironFanCount",
+        )
+        tabs.forEach { (selectedValue, label) ->
+            val selected = onlyIronFan == selectedValue
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (selected) {
+                            scheme.primary.copy(alpha = 0.14f)
+                        } else {
+                            scheme.onSurface.copy(alpha = if (dark) 0.08f else 0.05f)
+                        },
+                    )
+                    .clickable(enabled = enabled) { onSelect(selectedValue) }
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                    .testTag(if (selectedValue) "topic_filter_iron_fan" else "topic_filter_all"),
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) scheme.primary else scheme.onSurfaceSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopicBatchCheckInCard(
+    checkingIn: Boolean,
+    currentName: String?,
+    done: Int,
+    total: Int,
+    summary: BatchCheckInSummary?,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+    onLogin: () -> Unit,
+    onOpenOfficial: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val dark = isDarkTheme()
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("topic_batch_checkin_card"),
+        cornerRadius = CardDefaults.GroupCornerRadius,
+        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        weight = CardDefaults.GroupWeight,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (checkingIn) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CoboRefreshSpinner(size = 16.dp, strokeWidth = 2.dp)
+                        Text(
+                            text = if (!currentName.isNullOrBlank()) "正在签到：$currentName" else "正在拉取全部已关注超话…",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (total > 0) {
+                            Text(
+                                text = "$done/$total",
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(scheme.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
+                                .clickable(onClick = onStop)
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "停止",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                    }
+                }
+                if (total > 0) {
+                    val progress = (done.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(scheme.onSurface.copy(alpha = if (dark) 0.10f else 0.08f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary),
+                        )
+                    }
+                }
+            } else if (summary != null) {
+                val headline = when {
+                    summary.authExpired -> "签到中断：登录态已失效"
+                    summary.requiresVerify && (summary.newlyCheckedIn > 0 || summary.alreadyCheckedIn > 0) -> "部分超话需要网页安全验证"
+                    summary.requiresVerify -> "需要网页安全验证"
+                    summary.totalTargets == 0 && summary.alreadyCheckedIn > 0 -> "今日超话已全部签到"
+                    summary.totalTargets == 0 -> summary.stoppedReason ?: "没有需要签到的超话"
+                    summary.stoppedReason != null -> summary.stoppedReason
+                    else -> "一键签到完成"
+                }
+                val stats = buildList {
+                    if (summary.newlyCheckedIn > 0) add("新签 ${summary.newlyCheckedIn} 个")
+                    if (summary.alreadyCheckedIn > 0) add("已签 ${summary.alreadyCheckedIn} 个")
+                    if (summary.failed > 0) add("失败 ${summary.failed} 个")
+                }.joinToString(" · ")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = headline,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (summary.authExpired || summary.requiresVerify || summary.failed > 0) {
+                                scheme.error
+                            } else {
+                                scheme.onSurface
+                            },
+                        )
+                        val detail = listOfNotNull(
+                            stats.takeIf { it.isNotBlank() },
+                            summary.stoppedReason?.takeIf { it != headline },
+                        ).joinToString(" · ")
+                        if (detail.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = detail,
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val actionPill: Pair<String, () -> Unit>? = when {
+                            summary.authExpired -> "重新登录" to onLogin
+                            summary.requiresVerify && onOpenOfficial != null -> "网页签到" to onOpenOfficial
+                            summary.failed > 0 -> "重试" to onRetry
+                            else -> null
+                        }
+                        if (actionPill != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(scheme.primary.copy(alpha = 0.12f))
+                                    .clickable(onClick = actionPill.second)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = actionPill.first,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.primary,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(onClick = onDismiss)
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "收起",
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatFollowedSuperTopicSummary(
+    topic: FollowedSuperTopic,
+    fallbackSummary: String?,
+    itemState: TopicCheckInItemState?,
+    overrideMsg: String?,
+): String? {
+    if (fallbackSummary != null) return fallbackSummary
+    val parts = ArrayList<String>(3)
+    if (topic.isIronFan) parts.add("铁粉")
+    if (topic.levelText.isNotBlank()) parts.add(topic.levelText)
+    when {
+        itemState != null -> when (itemState.status) {
+            TopicCheckInItemStatus.CheckedIn -> parts.add(itemState.message.ifBlank { "已签到" })
+            TopicCheckInItemStatus.AlreadyCheckedIn -> parts.add("今日已签")
+            TopicCheckInItemStatus.RequiresVerify -> parts.add("需网页验证")
+            TopicCheckInItemStatus.Failed -> parts.add(itemState.message.ifBlank { "签到失败" })
+        }
+        topic.checkedInToday || !overrideMsg.isNullOrBlank() -> parts.add("今日已签")
+    }
+    return parts.joinToString(" · ").ifBlank { null }
+}
+
+@Composable
 private fun FollowedSuperTopicListCard(
     list: List<FollowedSuperTopic>,
     summary: String?,
     staggerKey: Any? = null,
+    checkInStates: Map<String, TopicCheckInItemState> = emptyMap(),
+    checkedInOverrides: Map<String, String> = emptyMap(),
     onOpen: (FollowedSuperTopic) -> Unit,
 ) {
     Card(
@@ -1355,10 +1939,16 @@ private fun FollowedSuperTopicListCard(
         weight = CardDefaults.GroupWeight,
     ) {
         list.forEachIndexed { index, topic ->
+            val rowSummary = formatFollowedSuperTopicSummary(
+                topic = topic,
+                fallbackSummary = summary,
+                itemState = checkInStates[topic.id],
+                overrideMsg = checkedInOverrides[topic.id],
+            )
             val row = @Composable {
                 ArrowPreference(
                     title = topic.name,
-                    summary = summary,
+                    summary = rowSummary,
                     modifier = Modifier.testTag("followed_supertopic_${topic.id}"),
                     startAction = {
                         TopicSquircleAvatar(
@@ -1390,17 +1980,32 @@ private fun FollowedSuperTopicListCard(
 @Composable
 private fun FollowedSuperTopicGridRow(
     rowItems: List<FollowedSuperTopic>,
+    checkInStates: Map<String, TopicCheckInItemState> = emptyMap(),
+    checkedInOverrides: Map<String, String> = emptyMap(),
     onOpen: (FollowedSuperTopic) -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         rowItems.forEach { topic ->
+            val itemState = checkInStates[topic.id]
+            val signed = topic.checkedInToday ||
+                topic.id in checkedInOverrides ||
+                itemState?.status == TopicCheckInItemStatus.CheckedIn ||
+                itemState?.status == TopicCheckInItemStatus.AlreadyCheckedIn
+            val badgeText = when {
+                itemState?.status == TopicCheckInItemStatus.RequiresVerify -> "需验证"
+                itemState?.status == TopicCheckInItemStatus.Failed -> "失败"
+                signed -> "已签到"
+                topic.levelText.isNotBlank() -> topic.levelText
+                else -> null
+            }
             Card(
                 modifier = Modifier
                     .weight(1f)
+                    .fillMaxHeight()
                     .testTag("followed_supertopic_${topic.id}"),
                 cornerRadius = 18.dp,
                 insideMargin = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
@@ -1428,6 +2033,22 @@ private fun FollowedSuperTopicGridRow(
                         minLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (badgeText != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = badgeText,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = when {
+                                itemState?.status == TopicCheckInItemStatus.Failed ||
+                                    itemState?.status == TopicCheckInItemStatus.RequiresVerify -> scheme.error
+                                signed -> scheme.primary
+                                else -> scheme.onSurfaceSecondary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

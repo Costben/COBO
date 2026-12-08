@@ -97,6 +97,19 @@ object CoboIcons {
         )
     }
 
+    /** 超话签到：圆角日历框内嵌勾选符号。 */
+    val CheckIn: ImageVector by lazy {
+        outlineVector(
+            name = "CheckIn",
+            1.8f to "M6.2,5.2 H17.8 C19.2,5.2 20.2,6.2 20.2,7.6 V17.8 C20.2,19.2 19.2,20.2 17.8,20.2 " +
+                "H6.2 C4.8,20.2 3.8,19.2 3.8,17.8 V7.6 C3.8,6.2 4.8,5.2 6.2,5.2 Z",
+            1.8f to "M8.2,3.2 V6.4",
+            1.8f to "M15.8,3.2 V6.4",
+            1.8f to "M3.8,9.6 H20.2",
+            1.8f to "M8.5,14.7 L10.9,17.1 L15.7,12.3",
+        )
+    }
+
     val SuperTopic: ImageVector get() = COUIIcons.Line.SuperTopic
     val VideoCamera: ImageVector get() = COUIIcons.Line.VideoCamera
     val Poll: ImageVector get() = COUIIcons.Line.Poll

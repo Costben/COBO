@@ -2,6 +2,9 @@ package com.cobo.app.data
 
 import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
+import com.cobo.app.platform.PlatformContext
+import com.cobo.app.platform.PlatformFile
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -176,5 +179,176 @@ class FollowedSuperTopicsTest {
             )
         }.exceptionOrNull() as? ApiException
         assertEquals("-100", authErr?.errno)
+    }
+
+    @Test
+    fun parsesIronFanLevelAndCheckInStateFromTopicContentAndCardList() {
+        val richCard = card(first, "测试甲")
+            .put("level", 11)
+            .put("fans_level_name", "铁粉 Lv.11")
+            .put("is_iron_fan", true)
+            .put("is_sign", 1)
+        val normalCard = card(second, "测试乙")
+            .put("content1", "Lv.5")
+            .put("is_sign", 0)
+        val parsed = parseFollowedSuperTopicPage(pageJson(1, richCard, normalCard), page = 1)
+        assertEquals(2, parsed.items.size)
+        assertTrue(parsed.items[0].isIronFan)
+        assertEquals(11, parsed.items[0].level)
+        assertTrue(parsed.items[0].checkedInToday)
+        assertEquals("铁粉 Lv.11", parsed.items[0].levelText)
+        assertFalse(parsed.items[1].isIronFan)
+        assertEquals(5, parsed.items[1].level)
+        assertFalse(parsed.items[1].checkedInToday)
+
+        val cardListRoot = JSONObject().put(
+            "cards",
+            JSONArray().put(
+                JSONObject().put("card_type", 11).put(
+                    "card_group",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("card_type", 8)
+                                .put("title_sub", "已关注超话")
+                                .put("desc1", "超话等级 Lv.9")
+                                .put("scheme", "sinaweibo://pageinfo?containerid=$first")
+                                .put("buttons", JSONArray().put(JSONObject().put("type", "default").put("name", "签到"))),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("card_type", 8)
+                                .put("title_sub", "推荐未关注")
+                                .put("desc1", "粉丝 10万")
+                                .put("scheme", "sinaweibo://pageinfo?containerid=$second")
+                                .put("buttons", JSONArray().put(JSONObject().put("type", "follow").put("name", "关注"))),
+                        ),
+                ),
+            ),
+        )
+        val cardItems = parseFollowedSuperTopicCardList(cardListRoot)
+        assertEquals(listOf(first), cardItems.map { it.id })
+        assertEquals(9, cardItems[0].level)
+        assertFalse(cardItems[0].checkedInToday)
+    }
+
+    @Test
+    fun parsesDesktopAndClientSuperTopicCheckInResponses() {
+        val desktopOk = parseDesktopSuperTopicCheckIn(
+            JSONObject().put("code", "100000").put("data", JSONObject().put("alert_title", "经验+6")),
+        )
+        assertEquals(SuperTopicCheckInResult.Success("经验+6", alreadyCheckedIn = false), desktopOk)
+
+        val desktopAlready = parseDesktopSuperTopicCheckIn(
+            JSONObject().put("code", 382004).put("msg", "今天已签到(382004)"),
+        )
+        assertEquals(SuperTopicCheckInResult.Success("今天已签到(382004)", alreadyCheckedIn = true), desktopAlready)
+
+        val desktopVerify = parseDesktopSuperTopicCheckIn(
+            JSONObject().put("code", 388000).put("msg", "需要验证"),
+        ) as SuperTopicCheckInResult.Failure
+        assertTrue(desktopVerify.requiresVerify)
+
+        val clientOk = parseClientSuperTopicCheckIn(JSONObject().put("result", 1).put("msg", "签到成功\n经验+8"))
+        assertEquals(SuperTopicCheckInResult.Success("签到成功 经验+8", alreadyCheckedIn = false), clientOk)
+
+        val clientAlready = parseClientSuperTopicCheckIn(JSONObject().put("errno", "382004").put("errmsg", "今天已签到"))
+        assertEquals(SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true), clientAlready)
+
+        val clientAuth = parseClientSuperTopicCheckIn(JSONObject().put("errno", "-100").put("errmsg", "未登录"))
+        assertTrue((clientAuth as SuperTopicCheckInResult.Failure).authExpired)
+
+        val clientSuccessWithScheme = parseClientSuperTopicCheckIn(
+            JSONObject()
+                .put("result", 1)
+                .put("msg", "签到成功")
+                .put("scheme", "sinaweibo://cardlist?containerid=100808abc"),
+        )
+        assertEquals(SuperTopicCheckInResult.Success("签到成功", alreadyCheckedIn = false), clientSuccessWithScheme)
+
+        val desktopSuccessWithScheme = parseDesktopSuperTopicCheckIn(
+            JSONObject()
+                .put("code", "100000")
+                .put("msg", "经验+6")
+                .put("data", JSONObject().put("scheme", "https://huati.weibo.com/super/index")),
+        )
+        assertEquals(SuperTopicCheckInResult.Success("经验+6", alreadyCheckedIn = false), desktopSuccessWithScheme)
+
+        val clientVerifyScheme = parseClientSuperTopicCheckIn(
+            JSONObject()
+                .put("result", 0)
+                .put("scheme", "https://passport.weibo.cn/captcha/verify"),
+        ) as SuperTopicCheckInResult.Failure
+        assertTrue(clientVerifyScheme.requiresVerify)
+    }
+
+    @Test
+    fun prioritizesIronFanAndSkipsAlreadyCheckedInTargets() {
+        val signedIron = FollowedSuperTopic(first, "已签铁粉", null, level = 12, isIronFan = true, checkedInToday = true)
+        val lowNormal = FollowedSuperTopic(second, "普通低级", null, level = 3, isIronFan = false, checkedInToday = false)
+        val third = "100808" + "3".repeat(32)
+        val highIron = FollowedSuperTopic(third, "未签铁粉", null, level = 8, isIronFan = true, checkedInToday = false)
+
+        val allTargets = prioritizeAndFilterCheckInTargets(
+            items = listOf(signedIron, lowNormal, highIron),
+            checkedInOverrides = emptyMap(),
+            onlyIronFan = false,
+        )
+        assertEquals(listOf(third, second), allTargets.map { it.id })
+
+        val ironOnly = prioritizeAndFilterCheckInTargets(
+            items = listOf(signedIron, lowNormal, highIron),
+            checkedInOverrides = emptyMap(),
+            onlyIronFan = true,
+        )
+        assertEquals(listOf(third), ironOnly.map { it.id })
+    }
+
+    @Test
+    fun detectsSignedStateFromPageInfoAndVariantWording() {
+        val pageSigned = JSONObject().put(
+            "pageInfo",
+            JSONObject().put(
+                "buttons",
+                JSONArray().put(JSONObject().put("name", "已签到")),
+            ),
+        )
+        assertTrue(extractCheckedInFromPageInfo(pageSigned))
+
+        val pageUnsigned = JSONObject().put(
+            "pageInfo",
+            JSONObject().put(
+                "buttons",
+                JSONArray().put(JSONObject().put("name", "签到")),
+            ),
+        )
+        assertFalse(extractCheckedInFromPageInfo(pageUnsigned))
+
+        val clientVariant = parseClientSuperTopicCheckIn(
+            JSONObject().put("result", 1).put("msg", "今日已签"),
+        )
+        assertEquals(SuperTopicCheckInResult.Success("今日已签", alreadyCheckedIn = true), clientVariant)
+    }
+
+    @Test
+    fun persistsDailyCheckInsPerAccountAndExpiresAcrossDates() {
+        val dir = Files.createTempDirectory("cobo-checkin-store").toFile()
+        try {
+            val baseDir = PlatformFile(dir.absolutePath)
+            val store1 = Store(PlatformContext(), baseDir)
+            store1.saveSuperTopicCheckIns("1001", "2026-12-08", mapOf(first to "经验+6"))
+            store1.saveSuperTopicCheckIns("1002", "2026-12-08", mapOf(second to "今天已签到"))
+
+            val reopened = Store(PlatformContext(), baseDir)
+            assertEquals(mapOf(first to "经验+6"), reopened.superTopicCheckIns("1001", "2026-12-08"))
+            assertEquals(mapOf(second to "今天已签到"), reopened.superTopicCheckIns("1002", "2026-12-08"))
+            assertEquals(emptyMap<String, String>(), reopened.superTopicCheckIns("1001", "2026-12-09"))
+
+            reopened.clearSuperTopicCheckIns("1001")
+            assertEquals(emptyMap<String, String>(), reopened.superTopicCheckIns("1001", "2026-12-08"))
+            assertEquals(mapOf(second to "今天已签到"), reopened.superTopicCheckIns("1002", "2026-12-08"))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }
