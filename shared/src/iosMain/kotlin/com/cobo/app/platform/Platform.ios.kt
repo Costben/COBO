@@ -211,7 +211,8 @@ actual fun parseUrlPath(url: String): String =
     NSURLComponents.componentsWithString(url)?.path.orEmpty()
 
 actual fun parseUrlQueryParam(url: String, key: String): String? {
-    val comps = NSURLComponents.componentsWithString(url) ?: return null
+    val comps = NSURLComponents.componentsWithString(url)
+        ?: return parseUrlQueryParamFallback(url, key)
     val items = comps.queryItems ?: return null
     for (raw in items) {
         val item = raw as? NSURLQueryItem ?: continue
@@ -221,7 +222,8 @@ actual fun parseUrlQueryParam(url: String, key: String): String? {
 }
 
 actual fun parseUrlQueryParams(url: String): Map<String, String> {
-    val comps = NSURLComponents.componentsWithString(url) ?: return emptyMap()
+    val comps = NSURLComponents.componentsWithString(url)
+        ?: return parseUrlQueryParamsFallback(url)
     val out = LinkedHashMap<String, String>()
     comps.queryItems?.forEach { raw ->
         val item = raw as? NSURLQueryItem ?: return@forEach

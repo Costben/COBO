@@ -1970,8 +1970,9 @@ private fun HomeSearchOverlay(
 
     LaunchedEffect(transitionState.shownResults, resultsState.submitted, suggesting, resultsState.tab, discoverState.hotBoard) {
         // 淡出过程中旧内容还在画，先把滚动位置钉住；换完内容再回到顶部。
+        // 二级子榜有独立的 page.scroll，从搜索结果或联想词退回子榜时保留原阅读位置。
         if (transitionState.shownResults != showingResults) return@LaunchedEffect
-        listState.scrollToItem(0)
+        if (listState === mainListState) mainListState.scrollToItem(0)
     }
 
     val activeSelectKeyword: (String) -> Unit = { keyword ->
@@ -2066,6 +2067,7 @@ private fun HomeSearchOverlay(
                                     onSelectKeyword = activeSelectKeyword,
                                     onRetryHot = { scope.launch { hotList?.refresh() } },
                                     onOpenLink = openLink@{ link ->
+                                        discoverState.clearEditing()
                                         if (link.scheme == com.cobo.app.data.HotLocationAction) {
                                             nav.push(Route.Nearby)
                                             return@openLink

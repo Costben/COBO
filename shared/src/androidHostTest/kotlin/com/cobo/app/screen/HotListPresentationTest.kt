@@ -5,6 +5,8 @@ import com.cobo.app.data.HotItem
 import com.cobo.app.data.HotLink
 import com.cobo.app.data.HotLocationAction
 import com.cobo.app.data.HotSection
+import com.cobo.app.platform.parseUrlQueryParamFallback
+import com.cobo.app.platform.parseUrlQueryParamsFallback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -70,5 +72,19 @@ class HotListPresentationTest {
         assertEquals(page.extparam, webPage.extparam)
         assertNull(HotListPage.from(HotLink("其他容器", "https://m.weibo.cn/p/index?containerid=100808abc")))
         assertNull(HotListPage.from(HotLink("规则", "https://m.s.weibo.com/vtopic/datadescription?tab=rank")))
+    }
+
+    @Test
+    fun fallbackQueryParserHandlesUnencodedCustomSchemes() {
+        val scheme = "sinaweibo://pageinfo?containerid=106003type%3D25%26filter_type%3Dregion&extparam=title=同城热搜|more=1#sec"
+        assertEquals("106003type=25&filter_type=region", parseUrlQueryParamFallback(scheme, "containerid"))
+        assertEquals("title=同城热搜|more=1", parseUrlQueryParamFallback(scheme, "extparam"))
+        assertEquals(
+            mapOf(
+                "containerid" to "106003type=25&filter_type=region",
+                "extparam" to "title=同城热搜|more=1",
+            ),
+            parseUrlQueryParamsFallback(scheme),
+        )
     }
 }
