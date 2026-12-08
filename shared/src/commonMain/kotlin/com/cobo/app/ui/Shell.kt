@@ -247,6 +247,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -305,6 +306,13 @@ internal sealed class FeedTabSpec {
         }
     }
 }
+
+internal fun shouldRefreshOnCenterSwitch(
+    autoRefresh: Boolean,
+    hasItems: Boolean,
+    loaded: Boolean,
+    hasError: Boolean,
+): Boolean = if (autoRefresh) true else !hasItems && (hasError || loaded)
 
 internal fun resolveFeedTabSpecs(
     leftTab: FeedTabSelection,
@@ -1093,10 +1101,17 @@ fun MainShell(nav: NavState) {
     val handleCenterSelected: (FeedTabSelection) -> Unit = { selection ->
         feedFilterMenuExpanded = false
         App.settings.applyFeedCenterTab(selection)
-        // 只补一次「还没拉到过 / 上次失败」的流：已经加载好的分组和它的续看位置
-        // 留给 TimelinePage，不要在切回来的时候冲掉。
         val target = storeFor(selection)
-        if (target.error != null) scope.launch { target.refresh() }
+        if (shouldRefreshOnCenterSwitch(
+                autoRefresh = App.settings.autoRefreshOnGroupSwitch,
+                hasItems = target.items.isNotEmpty(),
+                loaded = target.loaded,
+                hasError = target.error != null,
+            )
+        ) {
+            // UNDISPATCHED 让 refreshing 立即置位，避免随后的 LaunchedEffect(store) 重复触发 loadInitial。
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { target.refresh() }
+        }
         val targetPage = if (leftTab.item != FeedTabItem.None) 1 else 0
         scope.launch { feedPager.animateScrollToPage(targetPage) }
     }

@@ -583,6 +583,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var collapseFollowGroups by mutableStateOf(sp.getBoolean("collapse_follow_groups", true))
         private set
 
+    /** 切换分组自动刷新：开启后从首页中间栏菜单切换分组或分类时自动刷新最新内容；关闭时仅在当前没有内容时加载。默认关。 */
+    var autoRefreshOnGroupSwitch by mutableStateOf(sp.getBoolean("auto_refresh_on_group_switch", false))
+        private set
+
     /** 显示微博中间栏箭头：开启后在微博中间栏名称旁显示筛选箭头。默认开。 */
     var showFeedCenterArrow by mutableStateOf(sp.getBoolean("show_feed_center_arrow", true))
         private set
@@ -1101,6 +1105,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("collapse_follow_groups", value).apply()
     }
 
+    fun applyAutoRefreshOnGroupSwitch(value: Boolean) {
+        autoRefreshOnGroupSwitch = value
+        sp.edit().putBoolean("auto_refresh_on_group_switch", value).apply()
+    }
+
     fun applyShowFeedCenterArrow(value: Boolean) {
         showFeedCenterArrow = value
         sp.edit().putBoolean("show_feed_center_arrow", value).apply()
@@ -1309,6 +1318,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedCenterTabKey = feedCenterTab.takeIf { !it.isGroup }?.item?.key,
         feedRightTabKey = feedRightTab.takeIf { !it.isGroup }?.item?.key,
         collapseFollowGroups = collapseFollowGroups,
+        autoRefreshOnGroupSwitch = autoRefreshOnGroupSwitch,
         showFeedCenterArrow = showFeedCenterArrow,
         minimalTopBar = minimalTopBar,
         feedTopBarStyleKey = feedTopBarStyle.key,
@@ -1423,6 +1433,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
                 ?.let { applyFeedRightTab(FeedTabSelection(it)) }
         }
         backup.collapseFollowGroups?.let(::applyCollapseFollowGroups)
+        backup.autoRefreshOnGroupSwitch?.let(::applyAutoRefreshOnGroupSwitch)
         backup.showFeedCenterArrow?.let(::applyShowFeedCenterArrow)
         when {
             backup.feedTopBarStyleKey != null -> {

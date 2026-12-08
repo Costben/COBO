@@ -3,6 +3,7 @@ package com.cobo.app.screen
 import com.cobo.app.data.FeedPage
 import com.cobo.app.data.Status
 import com.cobo.app.data.User
+import com.cobo.app.ui.shouldRefreshOnCenterSwitch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -195,6 +196,73 @@ class FeedStoreRefreshTest {
 
         assertEquals(0, store.refreshSwapGeneration)
         assertEquals(listOf("10", "11"), store.items.map { it.id })
+    }
+
+    @Test
+    fun ensureLoadedIfEmptySkipsRefreshWhenItemsAlreadyExist() = runBlocking {
+        var calls = 0
+        val store = FeedStore("group_1", isStatusDeleted = { false }) { _, _ ->
+            calls++
+            when (calls) {
+                1 -> FeedPage(listOf(sampleStatus("1")), sinceId = "c1")
+                else -> throw IllegalStateException("pagination failed")
+            }
+        }
+
+        store.ensureLoadedIfEmpty()
+        assertEquals(1, calls)
+        assertEquals(listOf("1"), store.items.map { it.id })
+
+        // 已有内容时不该因为切回分组而自动刷新；即使之前翻页报错也不该冲掉现有内容。
+        store.loadMore()
+        assertEquals(2, calls)
+        assertEquals("pagination failed", store.error)
+
+        store.ensureLoadedIfEmpty()
+        assertEquals(2, calls)
+        assertEquals(listOf("1"), store.items.map { it.id })
+    }
+
+    @Test
+    fun ensureLoadedIfEmptyRefreshesOnlyWhenEmpty() = runBlocking {
+        var calls = 0
+        val store = FeedStore("group_2", isStatusDeleted = { false }) { _, _ ->
+            calls++
+            when (calls) {
+                1 -> FeedPage(emptyList(), sinceId = null)
+                else -> FeedPage(listOf(sampleStatus("2")), sinceId = null)
+            }
+        }
+
+        // 首次为空时只拉一次，不在同一次调用里重复刷新。
+        store.ensureLoadedIfEmpty()
+        assertEquals(1, calls)
+        assertTrue(store.loaded)
+        assertTrue(store.items.isEmpty())
+
+        // 再次切回时仍为空，才补一次刷新。
+        store.ensureLoadedIfEmpty()
+        assertEquals(2, calls)
+        assertEquals(listOf("2"), store.items.map { it.id })
+
+        // 有内容后再次切回不再刷新。
+        store.ensureLoadedIfEmpty()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun shouldRefreshOnCenterSwitchRespectsSettingAndExistingItems() {
+        // 默认关闭自动刷新：有内容不刷新；未加载过但可能有快照也不强制 refresh（交由 loadInitial 先查快照）。
+        assertFalse(shouldRefreshOnCenterSwitch(autoRefresh = false, hasItems = true, loaded = true, hasError = false))
+        assertFalse(shouldRefreshOnCenterSwitch(autoRefresh = false, hasItems = true, loaded = true, hasError = true))
+        assertFalse(shouldRefreshOnCenterSwitch(autoRefresh = false, hasItems = false, loaded = false, hasError = false))
+        // 仅在没有内容且之前加载为空或失败时才主动刷新。
+        assertTrue(shouldRefreshOnCenterSwitch(autoRefresh = false, hasItems = false, loaded = true, hasError = false))
+        assertTrue(shouldRefreshOnCenterSwitch(autoRefresh = false, hasItems = false, loaded = false, hasError = true))
+
+        // 开启自动刷新：无论是否有内容，切组时都自动刷新。
+        assertTrue(shouldRefreshOnCenterSwitch(autoRefresh = true, hasItems = true, loaded = true, hasError = false))
+        assertTrue(shouldRefreshOnCenterSwitch(autoRefresh = true, hasItems = false, loaded = false, hasError = false))
     }
 
     private fun sampleStatus(id: String) = Status(

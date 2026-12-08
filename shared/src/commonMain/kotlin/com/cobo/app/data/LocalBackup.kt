@@ -45,6 +45,7 @@ data class SettingsBackup(
     val feedCenterTabKey: String? = null,
     val feedRightTabKey: String? = null,
     val collapseFollowGroups: Boolean? = null,
+    val autoRefreshOnGroupSwitch: Boolean? = null,
     val showFeedCenterArrow: Boolean? = null,
     val minimalTopBar: Boolean? = null,
     val feedTopBarStyleKey: String? = null,
@@ -467,6 +468,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.feedCenterTabKey?.let { put("feedCenterTabKey", it) }
     s.feedRightTabKey?.let { put("feedRightTabKey", it) }
     s.collapseFollowGroups?.let { put("collapseFollowGroups", it) }
+    s.autoRefreshOnGroupSwitch?.let { put("autoRefreshOnGroupSwitch", it) }
     s.showFeedCenterArrow?.let { put("showFeedCenterArrow", it) }
     s.minimalTopBar?.let { put("minimalTopBar", it) }
     s.feedTopBarStyleKey?.let { put("feedTopBarStyleKey", it) }
@@ -589,6 +591,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         feedCenterTabKey = optStrOrNull("feedCenterTabKey"),
         feedRightTabKey = optStrOrNull("feedRightTabKey"),
         collapseFollowGroups = optBoolOrNull("collapseFollowGroups"),
+        autoRefreshOnGroupSwitch = optBoolOrNull("autoRefreshOnGroupSwitch"),
         showFeedCenterArrow = optBoolOrNull("showFeedCenterArrow"),
         minimalTopBar = optBoolOrNull("minimalTopBar"),
         feedTopBarStyleKey = optStrOrNull("feedTopBarStyleKey"),

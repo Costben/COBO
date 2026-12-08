@@ -269,6 +269,7 @@ private class SettingsUiState(context: PlatformContext) {
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
+    var autoRefreshOnGroupSwitch by mutableStateOf(App.settings.autoRefreshOnGroupSwitch)
     var showFeedCenterArrow by mutableStateOf(App.settings.showFeedCenterArrow)
     var feedTopBarStyle by mutableStateOf(App.settings.feedTopBarStyle)
     var feedTopBarAvatar by mutableStateOf(App.settings.feedTopBarAvatar)
@@ -344,6 +345,7 @@ private class SettingsUiState(context: PlatformContext) {
         filterSeenRecommend = App.settings.filterSeenRecommend
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
+        autoRefreshOnGroupSwitch = App.settings.autoRefreshOnGroupSwitch
         showFeedCenterArrow = App.settings.showFeedCenterArrow
         feedTopBarStyle = App.settings.feedTopBarStyle
         feedTopBarAvatar = App.settings.feedTopBarAvatar
@@ -1693,6 +1695,24 @@ private fun feedTabsSubEntries(
             title = "收纳关注分组",
             summary = "开启后收进中间栏二级菜单，关闭后直接全部展开",
             modifier = Modifier.testTag("settings_collapse_follow_groups"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "auto_refresh_on_group_switch",
+        title = "切换分组自动刷新",
+        summary = "开启后切换分组或分类时自动刷新最新内容；关闭时仅在当前没有内容时加载",
+        keywords = "分组 切换 自动刷新 刷新 菜单 group refresh",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.autoRefreshOnGroupSwitch,
+            onCheckedChange = {
+                state.autoRefreshOnGroupSwitch = it
+                App.settings.applyAutoRefreshOnGroupSwitch(it)
+            },
+            title = "切换分组自动刷新",
+            summary = "开启后切换分组或分类时自动刷新最新内容；关闭时仅在当前没有内容时加载",
+            modifier = Modifier.testTag("settings_auto_refresh_on_group_switch"),
             cardListPosition = pos,
         )
     },

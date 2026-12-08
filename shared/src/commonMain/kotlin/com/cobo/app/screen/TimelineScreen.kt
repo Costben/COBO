@@ -343,6 +343,20 @@ class FeedStore(
     }
 
     /**
+     * 切到当前流时调用：已有内容或正在加载/刷新时不自动刷新；没有内容时优先恢复快照，仍为空（含此前加载为空或失败）才拉取。
+     */
+    suspend fun ensureLoadedIfEmpty() {
+        if (items.isNotEmpty() || loading || refreshing) return
+        if (!loaded && error == null) {
+            loadInitial()
+            return
+        }
+        if (items.isEmpty() && !loading && !refreshing) {
+            refresh()
+        }
+    }
+
+    /**
      * 冷启动把上一次的列表填回来：翻过几页、游标在哪、有没有到底，全都跟关掉之前一样，
      * 不再重发请求；位置由 [App.settings] 里记的那一条补上。
      */
@@ -1366,11 +1380,13 @@ private fun TimelinePage(
             memory.seen = store.loaded
             memory.returnAnchor = null
             if (previous != null) {
-                listState.scrollToItem(0)
-                gridState.scrollToItem(0)
+                // 使用非挂起的 requestScrollToItem，避免单列模式下未挂载的 gridState.scrollToItem
+                // 一直等待首次布局而卡死，导致后续 store.loadInitial() 永远不被执行。
+                listState.requestScrollToItem(0)
+                gridState.requestScrollToItem(0)
             }
         }
-        if (!store.loaded) store.loadInitial()
+        store.ensureLoadedIfEmpty()
     }
     // 刷新出新内容时，先让旧列表原地淡出，在完全透明时换上新批次并回到第一条，再淡入。
     // 这样既不会在顶上闪现新旧混排，也不影响倒序阅读时的原地增量插入。
