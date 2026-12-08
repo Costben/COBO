@@ -191,6 +191,7 @@ import com.cobo.app.ui.components.MemberBadge
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.WeiboText
 import com.cobo.app.ui.components.fmtCount
+import com.cobo.app.ui.components.performToggleFeedback
 import com.cobo.app.ui.components.rememberCoboShimmerColors
 import com.cobo.app.ui.components.rememberCoboShimmerProgress
 import com.cobo.app.ui.components.shimmerPlaceholder
@@ -326,6 +327,7 @@ fun DetailScreen(
     var activeCommentDetail by remember(id) { mutableStateOf<Comment?>(null) }
     var commentFilter by remember(id) { mutableStateOf(CommentFilterState()) }
     val screenConfig = LocalScreenConfig.current
+    val haptic = LocalHapticFeedback.current
     val inDetailPane = LocalInDetailPane.current
     val isSplitLandscape = shouldSplitDetailScreen(
         isLandscape = screenConfig.isLandscape,
@@ -1605,6 +1607,7 @@ fun DetailScreen(
                                         dismiss?.invoke()
                                         favoriteMenuExpanded = false
                                         val next = App.repo.toggleLocalFavorite(s)
+                                        haptic.performToggleFeedback(next)
                                         status = s
                                         App.toast(if (next) "已收藏到本地" else "已取消本地收藏")
                                     },
@@ -1635,6 +1638,7 @@ fun DetailScreen(
                                             dismiss?.invoke()
                                             favoriteMenuExpanded = false
                                             val beforeCloudFav = currentCloudFavorited
+                                            haptic.performToggleFeedback(!beforeCloudFav)
                                             scope.launch {
                                                 runCatching { App.repo.favorite(s.id, beforeCloudFav) }
                                                     .onSuccess {
@@ -1672,6 +1676,7 @@ fun DetailScreen(
                                         dismiss?.invoke()
                                         favoriteMenuExpanded = false
                                         val added = ReadLater.toggle(s)
+                                        haptic.performToggleFeedback(added)
                                         App.toast(if (added) "已加入稍后再看" else "已移出稍后再看")
                                     },
                                 )
@@ -1684,6 +1689,7 @@ fun DetailScreen(
                         contentDescription = if (current?.liked == true) "已赞" else "赞",
                         onClick = {
                             val s = status ?: return@DetailFloatingToolbarItem
+                            haptic.performToggleFeedback(!s.liked)
                             scope.launch {
                                 App.toggleStatusLike(s)?.let { status = it }
                             }
@@ -2905,6 +2911,7 @@ internal fun CommentActionButtons(
     onLike: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     val cornerRadius = if (compact) 10.dp else 11.dp
     val iconSize = if (compact) 12.dp else 14.dp
     val fontSize = if (compact) 11.sp else 12.sp
@@ -2934,7 +2941,10 @@ internal fun CommentActionButtons(
         modifier = likeModifier
             .clip(RoundedCornerShape(cornerRadius))
             .then(
-                if (enabled) Modifier.clickable(onClick = onLike)
+                if (enabled) Modifier.clickable {
+                    haptic.performToggleFeedback(!liked)
+                    onLike()
+                }
                 else Modifier.alpha(0.38f),
             )
             .padding(horizontal = 4.dp, vertical = verticalPad),

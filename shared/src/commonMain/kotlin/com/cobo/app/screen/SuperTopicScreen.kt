@@ -76,6 +76,7 @@ import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.StatusCard
+import com.cobo.app.ui.components.performToggleFeedback
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.layerBackdropIf
@@ -174,6 +175,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
     val backdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val horizontalPadding = searchHorizontalPadding()
     var filterMenuOpen by remember { mutableStateOf(false) }
 
@@ -306,6 +308,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                                         onClick = {
                                                             if (!followBusy) {
                                                                 val targetFollow = !isFollowed
+                                                                haptic.performToggleFeedback(targetFollow)
                                                                 followBusy = true
                                                                 scope.launch {
                                                                     runCatching {

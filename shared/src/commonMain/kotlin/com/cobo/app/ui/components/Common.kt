@@ -56,6 +56,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -655,6 +657,11 @@ fun ActionIcon(
             Text(text, fontSize = 12.sp, color = color)
         }
     }
+}
+
+/** 开关/状态类操作统一触觉反馈：开启用 [HapticFeedbackType.ToggleOn]，取消用 [HapticFeedbackType.ToggleOff]。 */
+internal fun HapticFeedback.performToggleFeedback(activeAfter: Boolean) {
+    performHapticFeedback(if (activeAfter) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
 }
 
 /**

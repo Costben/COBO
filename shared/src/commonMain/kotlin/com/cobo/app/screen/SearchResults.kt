@@ -77,6 +77,7 @@ import com.cobo.app.ui.components.MemberBadge
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.UserRow
 import com.cobo.app.ui.components.fmtCount
+import com.cobo.app.ui.components.performToggleFeedback
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.rememberExpandOrigin
 import com.cobo.app.ui.resolveWeiboLink
@@ -724,6 +725,7 @@ fun LazyListScope.searchResultsItems(
                     contentType = { _, _ -> "search_featured_user" },
                 ) { idx, featured ->
                     val linkHandler = LocalLinkHandler.current
+                    val haptic = LocalHapticFeedback.current
                     val effectiveUser = featured.user.copy(
                         following = App.repo.isFollowingUser(featured.user.id, featured.user.following),
                     )
@@ -735,6 +737,7 @@ fun LazyListScope.searchResultsItems(
                                 val target = effectiveUser
                                 if (!App.repo.isFollowInFlight(target.id)) {
                                     val targetFollow = !target.following
+                                    haptic.performToggleFeedback(targetFollow)
                                     scope.launch {
                                         runCatching { App.repo.follow(target.id, targetFollow) }
                                             .onSuccess { applied ->

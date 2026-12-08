@@ -232,6 +232,7 @@ fun StatusCard(
     }
     val scheme = COUITheme.colorScheme
     val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
     val linkHandler = LocalLinkHandler.current
     val statusEditor = LocalStatusEditor.current
     val effectiveFavorited = App.repo.isFavorited(displayStatus.id)
@@ -264,10 +265,12 @@ fun StatusCard(
     var showShareSheet by remember(displayStatus.id) { mutableStateOf(false) }
     val handleFavorite: () -> Unit = {
         val nowFavorited = App.repo.toggleLocalFavorite(displayStatus)
+        haptic.performToggleFeedback(nowFavorited)
         App.toast(if (nowFavorited) "已收藏到本地" else "已取消本地收藏")
     }
     val handleReadLater: () -> Unit = {
         val added = ReadLater.toggle(displayStatus)
+        haptic.performToggleFeedback(added)
         App.toast(if (added) "已加入稍后再看" else "已移出稍后再看")
     }
     val handleCloudFavorite: (() -> Unit)? = if (isGuest || deletedBadge) {
@@ -275,6 +278,7 @@ fun StatusCard(
     } else {
         {
             val currentCloudFav = cloudFavorited
+            haptic.performToggleFeedback(!currentCloudFav)
             scope.launch {
                 runCatching { App.repo.favorite(displayStatus.id, currentCloudFav) }
                     .onSuccess {
@@ -300,11 +304,13 @@ fun StatusCard(
         {
             if (isGuest) {
                 val on = FollowTags[authorId] == FollowTag.Local
+                haptic.performToggleFeedback(!on)
                 FollowTags.set(authorId, if (on) null else FollowTag.Local)
                 App.notifyFollowChanged()
                 App.toast(if (on) "已取消本地关注" else "已加入本地关注")
             } else if (!App.repo.isFollowInFlight(authorId)) {
                 val targetFollow = !effectiveFollowing
+                haptic.performToggleFeedback(targetFollow)
                 scope.launch {
                     runCatching { App.repo.follow(authorId, targetFollow) }
                         .onSuccess { applied ->
@@ -453,7 +459,10 @@ fun StatusCard(
                     ActionIcon(
                         icon = if (displayStatus.liked) CoboIcons.HeartFill else CoboIcons.Heart,
                         text = fmtCount(displayStatus.attitudes),
-                        onClick = onLike,
+                        onClick = {
+                            haptic.performToggleFeedback(!displayStatus.liked)
+                            onLike()
+                        },
                         tint = if (displayStatus.liked) scheme.primary else scheme.onSurfaceSecondary,
                         enabled = actionsEnabled,
                     )

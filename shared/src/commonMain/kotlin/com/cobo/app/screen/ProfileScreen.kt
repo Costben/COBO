@@ -84,6 +84,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.Velocity
 import com.cobo.app.ui.LocalRouteTransition
@@ -172,6 +173,7 @@ import com.cobo.app.ui.components.MediaWallFooterState
 import com.cobo.app.ui.components.mediaAlbumGridItems
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.components.fmtCount
+import com.cobo.app.ui.components.performToggleFeedback
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Button
@@ -335,6 +337,7 @@ internal fun rememberCoverContrast(
 fun ProfileScreen(nav: NavState, uid: String?) {
     val key = uid.orEmpty()
     val tag = FollowTags[key]
+    val haptic = LocalHapticFeedback.current
     // 顶栏的「更多」菜单要用到头像和昵称（二维码弹窗），而资料本身在内容区里加载，
     // 这里只收一份镜像，不参与页面布局。
     var profileUser by remember(uid) { mutableStateOf<User?>(null) }
@@ -487,7 +490,10 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                     uid = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() },
                                     user = profileUser,
                                     nav = nav,
-                                    onSelect = { picked -> FollowTags.set(key, picked) },
+                                    onSelect = { picked ->
+                                        haptic.performToggleFeedback(picked != null)
+                                        FollowTags.set(key, picked)
+                                    },
                                 )
                             },
                         )
@@ -2008,6 +2014,7 @@ fun ProfileContent(
                     ),
             ) {
                 Column(Modifier.fillMaxWidth().background(pageContainerColor())) {
+                    val haptic = LocalHapticFeedback.current
                     val currentUser = tabState.user
                     val tag = FollowTags[currentUser?.id ?: uid]
                     val targetId = currentUser?.id ?: tabState.resolvedUid
@@ -2058,6 +2065,7 @@ fun ProfileContent(
                                 // 纯本地模式没有账号可关注，按钮直接切本机的「本地关注」标记。
                                 {
                                     val on = FollowTags[target.id] == FollowTag.Local
+                                    haptic.performToggleFeedback(!on)
                                     FollowTags.set(target.id, if (on) null else FollowTag.Local)
                                     App.notifyFollowChanged()
                                     App.toast(if (on) "已取消本地关注" else "已加入本地关注")
@@ -2068,6 +2076,7 @@ fun ProfileContent(
                                 {
                                     if (!App.repo.isFollowInFlight(target.id)) {
                                         val targetFollow = !currentFollowing
+                                        haptic.performToggleFeedback(targetFollow)
                                         scope.launch {
                                             runCatching { App.repo.follow(target.id, targetFollow) }
                                                 .onSuccess { applied ->
