@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -48,7 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -58,6 +57,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -94,7 +95,6 @@ import io.github.suqi8.coui.kmp.anim.COUIInEase
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.ChipColors
 import io.github.suqi8.coui.kmp.basic.ChipDefaults
-import io.github.suqi8.coui.kmp.basic.FlowLayout
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.SearchHistoryDeleteIcon
 import io.github.suqi8.coui.kmp.basic.SearchHistoryExpandIcon
@@ -279,8 +279,6 @@ fun LazyListScope.searchDiscoverItems(
                     },
                     title = "搜索历史",
                     deleteIconDescription = "清空搜索历史",
-                    expandable = false,
-                    maxRowFolded = SearchHistoryViewDefaults.MaxRowUnfolded,
                     highlightTerms = terms,
                 )
             }
@@ -510,18 +508,13 @@ fun CoboSearchHistoryPanel(
     onDeleteAllClick: () -> Unit,
     title: String,
     deleteIconDescription: String,
-    expandable: Boolean = true,
-    maxRowFolded: Int = SearchHistoryViewDefaults.MaxRowFolded,
-    maxRowUnfolded: Int = SearchHistoryViewDefaults.MaxRowUnfolded,
     highlightTerms: List<String> = emptyList(),
 ) {
     val scope = rememberCoroutineScope()
     val viewAlpha = remember { Animatable(1f) }
     var clearingAll by remember { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(highlightTerms) { mutableStateOf(false) }
     val colors = SearchHistoryViewDefaults.colors()
-    val canExpand = expandable && maxRowFolded < maxRowUnfolded
-    val maxRows = if (canExpand && expanded) maxRowUnfolded else maxRowFolded
     val anyEditing = editingItem != null
 
     LaunchedEffect(items.isEmpty()) {
@@ -532,100 +525,141 @@ fun CoboSearchHistoryPanel(
 
     val horizontalPadding = searchHorizontalPadding()
 
-    Column(
+    val reveal by animateFloatAsState(
+        targetValue = if (expanded) 1f else 0f,
+        animationSpec = tween(durationMillis = 240, easing = HistoryEase),
+        label = "searchHistoryReveal",
+    )
+    HistoryPanelLayout(
+        reveal = { reveal },
         modifier = Modifier
             .graphicsLayer { alpha = viewAlpha.value }
             .padding(
                 start = horizontalPadding,
-                top = SearchHistoryViewDefaults.PaddingTop,
+                top = 0.dp,
                 end = horizontalPadding,
-                bottom = SearchHistoryViewDefaults.PaddingBottom,
+                bottom = 12.dp,
             ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = SearchHistoryViewDefaults.TitleMarginVertical),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                color = colors.titleColor,
-                style = SearchHistoryViewDefaults.titleTextStyle(),
-            )
-            Box(
+        header = { hasOverflow ->
+            Row(
                 modifier = Modifier
-                    .padding(end = SearchHistoryViewDefaults.DeleteIconEndMargin)
-                    .size(SearchHistoryViewDefaults.DeleteIconSize)
-                    .clickable(enabled = !clearingAll) {
-                        clearingAll = true
-                        onCancelEditing()
-                        scope.launch {
-                            viewAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 300, easing = HistoryEase),
-                            )
-                            onDeleteAllClick()
-                            clearingAll = false
-                        }
-                    },
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .padding(vertical = SearchHistoryViewDefaults.TitleMarginVertical),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = SearchHistoryDeleteIcon,
-                    contentDescription = deleteIconDescription,
-                    modifier = Modifier.size(SearchHistoryViewDefaults.DeleteIconSize),
-                    tint = colors.deleteIconColor,
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    color = colors.titleColor,
+                    style = SearchHistoryViewDefaults.titleTextStyle(),
                 )
-            }
-        }
-
-        FlowLayout(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = SearchHistoryViewDefaults.FlowMarginTop),
-            itemSpacing = SearchHistoryViewDefaults.FlowItemSpacing,
-            lineSpacing = SearchHistoryViewDefaults.FlowLineSpacing,
-            maxRows = maxRows,
-            expandable = false,
-        ) {
-            items.forEach { item ->
-                key(item) {
-                    SearchHistoryChip(
-                        item = item,
-                        isEditing = editingItem == item,
-                        anyEditing = anyEditing,
-                        highlightTerms = highlightTerms,
-                        onClick = { onItemClick(item) },
-                        onStartEditing = { onStartEditing(item) },
-                        onCancelEditing = onCancelEditing,
-                        onCommitRemove = { onRemoveItem(item) },
-                    )
+                if (hasOverflow) {
+                    val label = if (expanded) "收起" else "展开"
+                    Row(
+                        Modifier.clickable(enabled = !clearingAll, role = Role.Button, onClickLabel = "${label}搜索历史") {
+                            onCancelEditing()
+                            expanded = !expanded
+                        }.padding(horizontal = 8.dp).defaultMinSize(minHeight = SearchHistoryViewDefaults.ChipHeight),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, fontSize = 12.sp, color = COUITheme.colorScheme.primary)
+                        Icon(
+                            imageVector = SearchHistoryExpandIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = 180f * reveal },
+                            tint = COUITheme.colorScheme.primary,
+                        )
+                    }
                 }
-            }
-        }
-
-        if (canExpand) {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
                 Box(
                     modifier = Modifier
-                        .size(SearchHistoryViewDefaults.ExpandButtonSize)
-                        .clickable { expanded = !expanded },
+                        .padding(end = SearchHistoryViewDefaults.DeleteIconEndMargin)
+                        .size(SearchHistoryViewDefaults.DeleteIconSize)
+                        .clickable(enabled = !clearingAll) {
+                            clearingAll = true
+                            onCancelEditing()
+                            scope.launch {
+                                viewAlpha.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(durationMillis = 300, easing = HistoryEase),
+                                )
+                                onDeleteAllClick()
+                                clearingAll = false
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = SearchHistoryExpandIcon,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(SearchHistoryViewDefaults.ExpandIconSize)
-                            .rotate(if (expanded) 180f else 0f),
-                        tint = colors.expandIconColor,
+                        imageVector = SearchHistoryDeleteIcon,
+                        contentDescription = deleteIconDescription,
+                        modifier = Modifier.size(SearchHistoryViewDefaults.DeleteIconSize),
+                        tint = colors.deleteIconColor,
                     )
                 }
+            }
+        },
+    ) {
+        items.forEach { item ->
+            key(item) {
+                SearchHistoryChip(
+                    item = item,
+                    isEditing = editingItem == item,
+                    anyEditing = anyEditing,
+                    highlightTerms = highlightTerms,
+                    onClick = { onItemClick(item) },
+                    onStartEditing = { onStartEditing(item) },
+                    onCancelEditing = onCancelEditing,
+                    onCommitRemove = { onRemoveItem(item) },
+                )
+            }
+        }
+    }
+}
+
+private const val CollapsedHistoryRows = 2
+
+@Composable
+private fun HistoryPanelLayout(
+    modifier: Modifier,
+    reveal: () -> Float,
+    header: @Composable (hasOverflow: Boolean) -> Unit,
+    chips: @Composable () -> Unit,
+) {
+    SubcomposeLayout(modifier.fillMaxWidth().clipToBounds()) { constraints ->
+        val spacing = SearchHistoryViewDefaults.FlowItemSpacing.roundToPx()
+        val lineSpacing = SearchHistoryViewDefaults.FlowLineSpacing.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val rows = mutableListOf<MutableList<Placeable>>()
+        var used = 0
+        for (node in subcompose("chips", chips)) {
+            val chip = node.measure(loose)
+            if (rows.isEmpty() || used + spacing + chip.width > constraints.maxWidth) {
+                rows.add(mutableListOf())
+                used = 0
+            }
+            if (rows.last().isNotEmpty()) used += spacing
+            rows.last().add(chip)
+            used += chip.width
+        }
+
+        val title = subcompose("header") { header(rows.size > CollapsedHistoryRows) }.single().measure(loose)
+        val heights = rows.map { line -> line.maxOf { it.height } }
+        val folded = heights.take(CollapsedHistoryRows)
+        val foldedHeight = folded.sum() + lineSpacing * (folded.size - 1).coerceAtLeast(0)
+        val fullHeight = heights.sum() + lineSpacing * (heights.size - 1).coerceAtLeast(0)
+        val visibleHeight = foldedHeight + ((fullHeight - foldedHeight) * reveal()).roundToInt()
+        val chipsTop = title.height + SearchHistoryViewDefaults.FlowMarginTop.roundToPx()
+        layout(constraints.maxWidth, chipsTop + visibleHeight) {
+            title.placeRelative(0, 0)
+            var y = 0
+            for ((index, line) in rows.withIndex()) {
+                if (y >= visibleHeight) break
+                var x = 0
+                for (chip in line) {
+                    chip.placeRelative(x, chipsTop + y + (heights[index] - chip.height) / 2)
+                    x += chip.width + spacing
+                }
+                y += heights[index] + lineSpacing
             }
         }
     }

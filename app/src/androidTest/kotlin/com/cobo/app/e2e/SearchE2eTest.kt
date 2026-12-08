@@ -113,6 +113,41 @@ class SearchE2eTest : UiE2eTest() {
     }
 
     @Test
+    fun searchHistory_foldsOnlyWhenChipsOverflow() {
+        val original = App.settings.searchHistory.toList()
+        val samples = (1..8).map { "搜索历史折叠测试第${it}个较长的词条" }
+        fun setHistory(terms: List<String>) = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            App.settings.clearSearchHistory()
+            terms.asReversed().forEach(App.settings::pushSearchHistory)
+        }
+        try {
+            setHistory(samples.take(1))
+            openFeedSearchPanel()
+            device.executeShellCommand("input keyevent 111")
+            waitText(samples.first())
+            waitGone(By.text("展开"))
+            setHistory(samples)
+            val toggle = waitText("展开").visibleBounds
+            assertTrue("展开按钮应与标题同一行", waitText("搜索历史").visibleBounds.centerY() in toggle.top..toggle.bottom)
+            assertTrue("展开按钮应在清空按钮之前", toggle.centerX() < waitDesc("清空搜索历史").visibleBounds.centerX())
+            waitGone(By.text(samples.last()))
+            tapText("展开")
+            waitText(samples.last())
+            assertEquals("收起按钮不应随词条下移", toggle, waitText("收起").visibleBounds)
+            tapText("收起")
+            waitGone(By.text(samples.last()))
+
+            device.click(toggle.centerX(), toggle.centerY())
+            device.click(toggle.centerX(), toggle.centerY())
+            waitText("展开")
+            waitGone(By.text(samples.last()))
+
+        } finally {
+            setHistory(original)
+        }
+    }
+
+    @Test
     fun searchHistory_longPressDeletesSingleItemAndDismissesOnBlank() {
         io {
             App.settings.clearSearchHistory()
