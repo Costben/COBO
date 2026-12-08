@@ -17,13 +17,17 @@
 </div>
 
 <div align="center">
-  <img src="docs/images/feed.jpg" width="23%" alt="信息流" />
-  <img src="docs/images/detail.jpg" width="23%" alt="详情页" />
-  <img src="docs/images/menu.jpg" width="23%" alt="长按菜单" />
-  <img src="docs/images/viewer.jpg" width="23%" alt="图片查看器" />
+  <img src="docs/images/feed.jpg" width="28%" alt="信息流" />
+  <img src="docs/images/detail.jpg" width="28%" alt="详情页" />
+  <img src="docs/images/menu.jpg" width="28%" alt="玻璃菜单" />
+</div>
+<div align="center">
+  <img src="docs/images/viewer.jpg" width="28%" alt="图片查看器" />
+  <img src="docs/images/video.jpg" width="28%" alt="视频播放" />
+  <img src="docs/images/profile.jpg" width="28%" alt="个人主页" />
 </div>
 
-<div align="center"><sub>信息流 · 详情页 · 长按玻璃菜单 · 图片查看器</sub></div>
+<div align="center"><sub>信息流 · 详情页 · 玻璃菜单 · 图片查看器 · 视频播放 · 个人主页</sub></div>
 
 ---
 
