@@ -3,6 +3,9 @@ package com.cobo.app.screen
 import com.cobo.app.data.FeedPage
 import com.cobo.app.data.Status
 import com.cobo.app.data.User
+import com.cobo.app.data.extractHotTimelineNextCursor
+import com.cobo.app.data.hotTimelineRefreshType
+import com.cobo.app.json.JSONObject
 import com.cobo.app.ui.shouldRefreshOnCenterSwitch
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
@@ -10,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -263,6 +267,46 @@ class FeedStoreRefreshTest {
         // 开启自动刷新：无论是否有内容，切组时都自动刷新。
         assertTrue(shouldRefreshOnCenterSwitch(autoRefresh = true, hasItems = true, loaded = true, hasError = false))
         assertTrue(shouldRefreshOnCenterSwitch(autoRefresh = true, hasItems = false, loaded = false, hasError = false))
+    }
+
+    @Test
+    fun hotTimelineRefreshTypeAndCursorExtractionHandlePagination() {
+        assertEquals("0", hotTimelineRefreshType(null))
+        assertEquals("0", hotTimelineRefreshType(""))
+        assertEquals("2", hotTimelineRefreshType("1"))
+        assertEquals("2", hotTimelineRefreshType("2"))
+
+        assertEquals("2", extractHotTimelineNextCursor(JSONObject().put("max_id", 2), "1"))
+        assertEquals("3", extractHotTimelineNextCursor(JSONObject().put("max_id_str", "3"), "2"))
+        assertNull(extractHotTimelineNextCursor(JSONObject().put("max_id", 0), "1"))
+        assertNull(extractHotTimelineNextCursor(JSONObject().put("max_id", 1), "1"))
+    }
+
+    @Test
+    fun recommendLoadMoreAdvancesAcrossPagesAndSkipsDuplicateBatch() = runBlocking {
+        val store = FeedStore("102803", isStatusDeleted = { false }) { cursor, _ ->
+            when (cursor) {
+                null -> FeedPage(List(15) { sampleStatus("p1_$it") }, sinceId = "1")
+                "1" -> FeedPage(List(15) { sampleStatus("p1_$it") }, sinceId = "2")
+                "2" -> FeedPage(List(15) { sampleStatus("p2_$it") }, sinceId = "3")
+                else -> FeedPage(emptyList(), sinceId = null)
+            }
+        }
+
+        store.loadInitial()
+        assertEquals(15, store.items.size)
+        assertEquals("1", store.sinceId)
+        assertFalse(store.end)
+
+        // 当 cursor="1" 返回重复批但游标推进到 "2" 时，应自动顺延拉取 "2" 的新内容。
+        store.loadMore()
+        assertEquals(30, store.items.size)
+        assertEquals("3", store.sinceId)
+        assertFalse(store.end)
+
+        store.loadMore()
+        assertEquals(30, store.items.size)
+        assertTrue(store.end)
     }
 
     private fun sampleStatus(id: String) = Status(

@@ -111,6 +111,7 @@ import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
@@ -508,7 +509,7 @@ class FeedStore(
                 null
             }
             sinceId = page.sinceId
-            end = unique.isEmpty()
+            end = unique.isEmpty() || page.sinceId.isNullOrBlank()
             lastAppliedLikeSeq = if (App.isRepoReady()) App.repo.currentLikeSeq() else 0L
             loaded = true
             // 这次是真的拉回来了，列表不再代表「上次的快照」，后面的刷新该照常回顶。
@@ -702,11 +703,29 @@ class FeedStore(
                     }
                     return@withLock
                 }
-                val page = loader(cursor, false)
                 val known = items.mapTo(HashSet()) { it.id }
-                page.items.forEach { if (known.add(it.id)) items.add(it) }
-                sinceId = page.sinceId
-                if (page.items.isEmpty()) end = true
+                var nextCursor: String? = cursor
+                var added = 0
+                var lastPageEmpty = false
+                // 若某页内容均与已加载条目重复且游标仍在推进，最多顺延补拉 2 页避免触底停滞。
+                for (attempt in 0..2) {
+                    val activeCursor = nextCursor ?: break
+                    val page = loader(activeCursor, false)
+                    var pageAdded = 0
+                    page.items.forEach {
+                        if (!isStatusDeleted(it.id) && known.add(it.id)) {
+                            items.add(it)
+                            pageAdded++
+                        }
+                    }
+                    added += pageAdded
+                    val advanced = page.sinceId?.takeIf { it.isNotBlank() && it != activeCursor }
+                    nextCursor = advanced
+                    lastPageEmpty = page.items.isEmpty()
+                    if (added > 0 || lastPageEmpty || nextCursor == null) break
+                }
+                sinceId = nextCursor
+                if (lastPageEmpty || nextCursor == null) end = true
                 persist()
             }
         } catch (c: CancellationException) {
@@ -1462,15 +1481,23 @@ private fun TimelinePage(
     }
     LaunchedEffect(listState, gridState, isWaterfall, store) {
         snapshotFlow {
-            if (isWaterfall) {
+            val (last, total) = if (isWaterfall) {
                 val info = gridState.layoutInfo
                 (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
             } else {
                 val info = listState.layoutInfo
                 (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
             }
-        }.collect { (last, total) ->
-            if (total > 0 && last >= total - 2 && store.items.isNotEmpty()) store.loadMore()
+            val canLoadMore = !store.loading &&
+                !store.refreshing &&
+                !store.end &&
+                store.sinceId != null &&
+                store.error == null
+            Triple(last, total, canLoadMore)
+        }.collect { (last, total, canLoadMore) ->
+            if (canLoadMore && total > 0 && last >= total - 2 && store.items.isNotEmpty()) {
+                store.loadMore()
+            }
         }
     }
     // 快照恢复之后落回上次停下的那张卡片。只落一次：之后的位置归 LazyListState / LazyStaggeredGridState 自己管。
@@ -1678,7 +1705,11 @@ private fun TimelinePage(
                 if (showFooter) {
                     item(key = "footer", span = StaggeredGridItemSpan.FullLine) {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            FeedFooterBlock(store = store)
+                            FeedFooterBlock(
+                                store = store,
+                                onLoadMore = { scope.launch { store.loadMore() } },
+                                onRefresh = { scope.launch { store.refresh() } },
+                            )
                         }
                     }
                 }
@@ -1725,7 +1756,15 @@ private fun TimelinePage(
                     )
                 }
                 if (showFooter) {
-                    item { FeedFooterBlock(store = store) }
+                    item {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            FeedFooterBlock(
+                                store = store,
+                                onLoadMore = { scope.launch { store.loadMore() } },
+                                onRefresh = { scope.launch { store.refresh() } },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1755,15 +1794,29 @@ private fun FeedEmptyOrErrorBlock(
 }
 
 @Composable
-private fun FeedFooterBlock(store: FeedStore) {
-    if (store.loading) {
-        LoadingState()
-    } else if (store.end) {
-        Text(
+private fun FeedFooterBlock(
+    store: FeedStore,
+    onLoadMore: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    when {
+        store.loading -> LoadingState()
+        store.error != null -> ErrorState(store.error!!, onRetry = onLoadMore)
+        store.end -> Text(
             text = "没有更多了",
             color = COUITheme.colorScheme.onSurfaceSecondary,
             fontSize = 12.sp,
             modifier = Modifier.padding(vertical = 16.dp),
+        )
+        store.sinceId != null -> TextButton(
+            text = "轻点继续加载",
+            onClick = onLoadMore,
+            modifier = Modifier.padding(vertical = 8.dp),
+        )
+        else -> TextButton(
+            text = "轻点重新加载",
+            onClick = onRefresh,
+            modifier = Modifier.padding(vertical = 8.dp),
         )
     }
 }

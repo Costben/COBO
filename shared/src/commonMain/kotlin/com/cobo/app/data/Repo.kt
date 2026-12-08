@@ -1450,6 +1450,30 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return FeedPage(items, cursor)
     }
 
+    private suspend fun clientHotTimeline(
+        groupId: String,
+        cursor: String?,
+        lat: String? = null,
+        lon: String? = null,
+    ): FeedPage {
+        val params = LinkedHashMap<String, String?>()
+        params["group_id"] = groupId
+        params["refresh_type"] = hotTimelineRefreshType(cursor)
+        params["count"] = "15"
+        params["isGetLongText"] = "1"
+        if (!lat.isNullOrBlank() && !lon.isNullOrBlank()) {
+            params["lat"] = lat
+            params["lon"] = lon
+        }
+        if (!cursor.isNullOrBlank()) params["max_id"] = cursor
+        val root = containerGet("statuses/unread_hot_timeline", params)
+        val arr = root.optJSONArray("statuses") ?: JSONArray()
+        enrichContainerLongTextArray(arr)
+        val items = statusesOf(arr)
+        val next = extractHotTimelineNextCursor(root, cursor)
+        return FeedPage(enrichDowngradedMultiVideoStatuses(items), next)
+    }
+
     suspend fun container(
         cid: String,
         sinceId: String? = null,
@@ -1460,18 +1484,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     ): FeedPage {
         if (allowClientChannel && isClientChannel() && (cookie == null || cookie == this.cookie())) {
             if (cid == "102803" && extra.isEmpty()) {
-                val params = LinkedHashMap<String, String?>()
-                params["group_id"] = "102803"
-                params["refresh_type"] = if (sinceId.isNullOrBlank()) "0" else "1"
-                params["count"] = "15"
-                params["isGetLongText"] = "1"
-                if (!sinceId.isNullOrBlank()) params["max_id"] = sinceId
-                val root = containerGet("statuses/unread_hot_timeline", params)
-                val arr = root.optJSONArray("statuses") ?: JSONArray()
-                enrichContainerLongTextArray(arr)
-                val items = statusesOf(arr)
-                val next = root.str("max_id").takeIf { it.isNotBlank() && it != "0" && it != sinceId }
-                return FeedPage(enrichDowngradedMultiVideoStatuses(items), next)
+                return clientHotTimeline(groupId = "102803", cursor = sinceId)
             }
             val params = LinkedHashMap<String, String?>()
             params["containerid"] = cid
@@ -1495,16 +1508,28 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         params["containerid"] = cid
         if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
         params.putAll(extra)
-        val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie, force)
-        val page = parseCards(root)
-        if (page.items.isEmpty() && root.optInt("ok", 1) != 1) {
-            val message = root.str("msg", "加载失败")
-            if (message.contains("还没有内容") || message.contains("暂无")) {
-                return FeedPage(emptyList(), null)
+        val mobileResult = runCatching {
+            val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie, force)
+            val page = parseCards(root)
+            if (page.items.isEmpty() && root.optInt("ok", 1) != 1) {
+                val message = root.str("msg", "加载失败")
+                if (message.contains("还没有内容") || message.contains("暂无")) {
+                    FeedPage(emptyList(), null)
+                } else {
+                    throw ApiException(message)
+                }
+            } else {
+                page.copy(items = enrichDowngradedMultiVideoStatuses(page.items))
             }
-            throw ApiException(message)
         }
-        return page.copy(items = enrichDowngradedMultiVideoStatuses(page.items))
+        val page = mobileResult.getOrNull()
+        if (page != null && (page.items.isNotEmpty() || cid != "102803" || extra.isNotEmpty())) {
+            return page
+        }
+        if (cid == "102803" && extra.isEmpty() && (cookie == null || cookie == this.cookie())) {
+            return desktopHotTimeline(groupId = "102803", containerId = "102803", maxId = sinceId)
+        }
+        throw mobileResult.exceptionOrNull()!!
     }
 
     /**
@@ -5813,20 +5838,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         force: Boolean = false,
     ): FeedPage {
         if (isClientChannel() && maxId?.contains("_-_") != true) {
-            val params = LinkedHashMap<String, String?>()
-            params["group_id"] = "102803_2222"
-            params["refresh_type"] = if (maxId.isNullOrBlank()) "0" else "1"
-            params["count"] = "15"
-            params["isGetLongText"] = "1"
-            params["lat"] = lat
-            params["lon"] = lon
-            if (!maxId.isNullOrBlank()) params["max_id"] = maxId
-            val root = containerGet("statuses/unread_hot_timeline", params)
-            val arr = root.optJSONArray("statuses") ?: JSONArray()
-            enrichContainerLongTextArray(arr)
-            val items = statusesOf(arr)
-            val next = root.str("max_id").takeIf { it.isNotBlank() && it != "0" && it != maxId }
-            return FeedPage(items, next)
+            return clientHotTimeline(groupId = "102803_2222", cursor = maxId, lat = lat, lon = lon)
         }
         val useDesktop = isClientLogin() || maxId?.contains("_-_") == true
         if (useDesktop) {
@@ -5850,16 +5862,32 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         lat: String,
         lon: String,
         maxId: String?,
+    ): FeedPage = desktopHotTimeline(
+        groupId = "1028032222",
+        containerId = "102803_2222",
+        maxId = maxId,
+        lat = lat,
+        lon = lon,
+    )
+
+    private suspend fun desktopHotTimeline(
+        groupId: String,
+        containerId: String,
+        maxId: String?,
+        lat: String? = null,
+        lon: String? = null,
     ): FeedPage {
         if (isClientLogin()) ensureClientSession()
         val params = LinkedHashMap<String, String?>()
-        params["group_id"] = "1028032222"
-        params["containerid"] = "102803_2222"
+        params["group_id"] = groupId
+        params["containerid"] = containerId
         params["extparam"] = "discover|new_feed"
-        params["refresh"] = if (maxId.isNullOrBlank()) "0" else "2"
+        params["refresh"] = hotTimelineRefreshType(maxId)
         params["count"] = "15"
-        params["lat"] = lat
-        params["lon"] = lon
+        if (!lat.isNullOrBlank() && !lon.isNullOrBlank()) {
+            params["lat"] = lat
+            params["lon"] = lon
+        }
         if (!maxId.isNullOrBlank()) params["max_id"] = maxId
         val url = Api.url("https://weibo.com/ajax/feed/hottimeline", params)
         val initialCookie = desktopCookieOrNull() ?: visitorFor(null)
@@ -6275,3 +6303,11 @@ internal suspend fun resolveUserStatusesWithFallback(
         throw e
     }
 }
+
+internal fun hotTimelineRefreshType(cursor: String?): String =
+    if (cursor.isNullOrBlank()) "0" else "2"
+
+internal fun extractHotTimelineNextCursor(root: JSONObject, currentCursor: String?): String? =
+    root.str("max_id_str")
+        .ifBlank { root.str("max_id") }
+        .takeIf { it.isNotBlank() && it != "0" && it != currentCursor }
