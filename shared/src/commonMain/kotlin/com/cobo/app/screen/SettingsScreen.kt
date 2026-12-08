@@ -266,6 +266,7 @@ private class SettingsUiState(context: PlatformContext) {
     var profileTabAvatar by mutableStateOf(App.settings.profileTabAvatar)
     var profileShowStatuses by mutableStateOf(App.settings.profileShowStatuses)
     var reverseBrowse by mutableStateOf(App.settings.reverseBrowse)
+    var foldSearchHistory by mutableStateOf(App.settings.foldSearchHistory)
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
@@ -342,6 +343,7 @@ private class SettingsUiState(context: PlatformContext) {
         profileTabAvatar = App.settings.profileTabAvatar
         profileShowStatuses = App.settings.profileShowStatuses
         reverseBrowse = App.settings.reverseBrowse
+        foldSearchHistory = App.settings.foldSearchHistory
         filterSeenRecommend = App.settings.filterSeenRecommend
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
@@ -1966,6 +1968,24 @@ private fun feedGeneralEntries(
                 summary = hotBoardsSummary,
                 cardListPosition = pos,
                 onClick = { state.pickHotBoards = true },
+            )
+        },
+        SettingsEntry(
+            id = "fold_search_history",
+            title = "折叠搜索历史",
+            summary = "开启后搜索历史超过两行时默认收起，可点击箭头展开",
+            keywords = "搜索历史 折叠 展开 收起 箭头 search history fold",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.foldSearchHistory,
+                onCheckedChange = {
+                    state.foldSearchHistory = it
+                    App.settings.applyFoldSearchHistory(it)
+                },
+                title = "折叠搜索历史",
+                summary = "开启后搜索历史超过两行时默认收起，可点击箭头展开",
+                modifier = Modifier.testTag("settings_fold_search_history"),
+                cardListPosition = pos,
             )
         },
         SettingsEntry(

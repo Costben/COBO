@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -223,6 +224,7 @@ fun LazyListScope.searchDiscoverItems(
     filterRules: ContentFilterRules = ContentFilters.rules,
     query: String = "",
 ) {
+    val foldHistory = App.settings.foldSearchHistory
     if (suggesting) {
         val terms = SearchTextMatcher.parseTerms(query)
         val matchedHistory = filterSearchHistoryItems(history, terms)
@@ -244,6 +246,7 @@ fun LazyListScope.searchDiscoverItems(
                     },
                     title = "搜索历史",
                     deleteIconDescription = "清空搜索历史",
+                    foldable = foldHistory,
                     highlightTerms = terms,
                 )
             }
@@ -294,6 +297,7 @@ fun LazyListScope.searchDiscoverItems(
                     },
                     title = "搜索历史",
                     deleteIconDescription = "清空搜索历史",
+                    foldable = foldHistory,
                 )
             }
         }
@@ -458,12 +462,17 @@ fun CoboSearchHistoryPanel(
     onDeleteAllClick: () -> Unit,
     title: String,
     deleteIconDescription: String,
+    foldable: Boolean = true,
     highlightTerms: List<String> = emptyList(),
 ) {
     val scope = rememberCoroutineScope()
     val viewAlpha = remember { Animatable(1f) }
     var clearingAll by remember { mutableStateOf(false) }
-    var expanded by remember(highlightTerms) { mutableStateOf(false) }
+    var expanded by remember(highlightTerms, foldable) { mutableStateOf(false) }
+    var hasOverflow by remember(highlightTerms, foldable) { mutableStateOf(false) }
+    LaunchedEffect(hasOverflow) {
+        if (!hasOverflow) expanded = false
+    }
     val colors = SearchHistoryViewDefaults.colors()
     val anyEditing = editingItem != null
 
@@ -476,11 +485,12 @@ fun CoboSearchHistoryPanel(
     val horizontalPadding = searchHorizontalPadding()
 
     val reveal by animateFloatAsState(
-        targetValue = if (expanded) 1f else 0f,
+        targetValue = if (foldable && expanded) 1f else 0f,
         animationSpec = tween(durationMillis = 240, easing = HistoryEase),
         label = "searchHistoryReveal",
     )
     HistoryPanelLayout(
+        foldable = foldable,
         reveal = { reveal },
         modifier = Modifier
             .graphicsLayer { alpha = viewAlpha.value }
@@ -490,37 +500,63 @@ fun CoboSearchHistoryPanel(
                 end = horizontalPadding,
                 bottom = 12.dp,
             ),
-        header = { hasOverflow ->
+        header = { overflow ->
+            SideEffect { hasOverflow = overflow }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = SearchHistoryViewDefaults.TitleMarginVertical),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = title,
-                    modifier = Modifier.weight(1f),
-                    color = colors.titleColor,
-                    style = SearchHistoryViewDefaults.titleTextStyle(),
-                )
-                if (hasOverflow) {
-                    val label = if (expanded) "收起" else "展开"
-                    Row(
-                        Modifier.clickable(enabled = !clearingAll, role = Role.Button, onClickLabel = "${label}搜索历史") {
-                            onCancelEditing()
-                            expanded = !expanded
-                        }.padding(horizontal = 8.dp).defaultMinSize(minHeight = SearchHistoryViewDefaults.ChipHeight),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(label, fontSize = 12.sp, color = COUITheme.colorScheme.primary)
-                        Icon(
-                            imageVector = SearchHistoryExpandIcon,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = 180f * reveal },
-                            tint = COUITheme.colorScheme.primary,
-                        )
+                val canToggle = foldable && overflow
+                val actionLabel = if (expanded) "收起搜索历史" else "展开搜索历史"
+                val toggleInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = if (canToggle) {
+                        Modifier
+                            .testTag("search_history_expand_toggle")
+                            .clickable(
+                                interactionSource = toggleInteraction,
+                                indication = null,
+                                enabled = !clearingAll,
+                                role = Role.Button,
+                                onClickLabel = actionLabel,
+                            ) {
+                                if (anyEditing) {
+                                    onCancelEditing()
+                                } else {
+                                    expanded = !expanded
+                                }
+                            }
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        color = colors.titleColor,
+                        style = SearchHistoryViewDefaults.titleTextStyle(),
+                    )
+                    if (canToggle) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 2.dp)
+                                .size(SearchHistoryViewDefaults.ExpandButtonSize),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = SearchHistoryExpandIcon,
+                                contentDescription = actionLabel,
+                                modifier = Modifier
+                                    .size(SearchHistoryViewDefaults.ExpandIconSize)
+                                    .graphicsLayer { rotationZ = 180f * reveal },
+                                tint = colors.expandIconColor,
+                            )
+                        }
                     }
                 }
+                Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
                         .padding(end = SearchHistoryViewDefaults.DeleteIconEndMargin)
@@ -571,6 +607,7 @@ private const val CollapsedHistoryRows = 2
 @Composable
 private fun HistoryPanelLayout(
     modifier: Modifier,
+    foldable: Boolean,
     reveal: () -> Float,
     header: @Composable (hasOverflow: Boolean) -> Unit,
     chips: @Composable () -> Unit,
@@ -592,9 +629,9 @@ private fun HistoryPanelLayout(
             used += chip.width
         }
 
-        val title = subcompose("header") { header(rows.size > CollapsedHistoryRows) }.single().measure(loose)
+        val title = subcompose("header") { header(foldable && rows.size > CollapsedHistoryRows) }.single().measure(loose)
         val heights = rows.map { line -> line.maxOf { it.height } }
-        val folded = heights.take(CollapsedHistoryRows)
+        val folded = if (foldable) heights.take(CollapsedHistoryRows) else heights
         val foldedHeight = folded.sum() + lineSpacing * (folded.size - 1).coerceAtLeast(0)
         val fullHeight = heights.sum() + lineSpacing * (heights.size - 1).coerceAtLeast(0)
         val visibleHeight = foldedHeight + ((fullHeight - foldedHeight) * reveal()).roundToInt()
