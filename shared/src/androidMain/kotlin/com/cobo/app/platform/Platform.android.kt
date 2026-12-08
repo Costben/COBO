@@ -174,17 +174,7 @@ actual fun parseUrlPath(url: String): String {
 
 actual fun parseUrlQueryParam(url: String, key: String): String? {
     url.toHttpUrlOrNull()?.let { return it.queryParameter(key) }
-    val query = url.substringAfter('?', "").substringBefore('#')
-    if (query.isBlank()) return null
-    for (pair in query.split('&')) {
-        if (pair.isEmpty()) continue
-        val eq = pair.indexOf('=')
-        val k = if (eq >= 0) urlDecode(pair.substring(0, eq)) else urlDecode(pair)
-        if (k == key) {
-            return if (eq >= 0) urlDecode(pair.substring(eq + 1)) else ""
-        }
-    }
-    return null
+    return parseUrlQueryParamFallback(url, key)
 }
 
 actual fun parseUrlQueryParams(url: String): Map<String, String> {
@@ -197,18 +187,7 @@ actual fun parseUrlQueryParams(url: String): Map<String, String> {
         }
         return out
     }
-    val query = url.substringAfter('?', "").substringBefore('#')
-    if (query.isBlank()) return out
-    for (pair in query.split('&')) {
-        if (pair.isEmpty()) continue
-        val eq = pair.indexOf('=')
-        if (eq > 0) {
-            out[urlDecode(pair.substring(0, eq))] = urlDecode(pair.substring(eq + 1))
-        } else if (eq < 0) {
-            out[urlDecode(pair)] = ""
-        }
-    }
-    return out
+    return parseUrlQueryParamsFallback(url)
 }
 
 actual fun buildUrl(base: String, params: Map<String, String?>): String {

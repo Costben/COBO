@@ -23,6 +23,36 @@ expect fun parseUrlHost(url: String): String
 expect fun parseUrlPath(url: String): String
 expect fun parseUrlQueryParam(url: String, key: String): String?
 expect fun parseUrlQueryParams(url: String): Map<String, String>
+
+internal fun parseUrlQueryParamFallback(url: String, key: String): String? {
+    val query = url.substringAfter('?', "").substringBefore('#')
+    if (query.isBlank()) return null
+    for (pair in query.split('&')) {
+        if (pair.isEmpty()) continue
+        val eq = pair.indexOf('=')
+        val k = if (eq >= 0) urlDecode(pair.substring(0, eq)) else urlDecode(pair)
+        if (k == key) {
+            return if (eq >= 0) urlDecode(pair.substring(eq + 1)) else ""
+        }
+    }
+    return null
+}
+
+internal fun parseUrlQueryParamsFallback(url: String): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    val query = url.substringAfter('?', "").substringBefore('#')
+    if (query.isBlank()) return out
+    for (pair in query.split('&')) {
+        if (pair.isEmpty()) continue
+        val eq = pair.indexOf('=')
+        if (eq > 0) {
+            out[urlDecode(pair.substring(0, eq))] = urlDecode(pair.substring(eq + 1))
+        } else if (eq < 0) {
+            out[urlDecode(pair)] = ""
+        }
+    }
+    return out
+}
 expect fun buildUrl(base: String, params: Map<String, String?> = emptyMap()): String
 expect fun resolveRelativeUrl(baseUrl: String, relative: String): String
 

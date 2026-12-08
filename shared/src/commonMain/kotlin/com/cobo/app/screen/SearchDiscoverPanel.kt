@@ -18,7 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -30,15 +29,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,7 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -59,6 +57,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -79,14 +79,12 @@ import com.cobo.app.App
 import com.cobo.app.data.ContentFilterRules
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.HotBoard
-import com.cobo.app.data.HotItem
+import com.cobo.app.data.HotLink
 import com.cobo.app.data.Membership
 import com.cobo.app.data.SearchSuggestEntry
 import com.cobo.app.data.User
 import com.cobo.app.data.buildSearchSuggestEntries
-import com.cobo.app.data.shouldFilterHotItem
 import com.cobo.app.ui.components.Avatar
-import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.MemberBadge
@@ -95,7 +93,6 @@ import io.github.suqi8.coui.kmp.anim.COUIInEase
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.ChipColors
 import io.github.suqi8.coui.kmp.basic.ChipDefaults
-import io.github.suqi8.coui.kmp.basic.FlowLayout
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.SearchHistoryDeleteIcon
 import io.github.suqi8.coui.kmp.basic.SearchHistoryExpandIcon
@@ -128,59 +125,40 @@ class SearchDiscoverState {
         get() = pickedBoard?.takeIf { it in boards } ?: boards.firstOrNull()
 
     /** 每个榜各存一份，来回切不用重拉。 */
-    private val hotBoards = mutableStateMapOf<HotBoard, List<HotItem>>()
+    private val hotBoards = HotBoard.entries.associateWith { board ->
+        HotListContent { force -> App.repo.hotSections(board, force) }
+    }
 
-    val hot: List<HotItem> get() = hotBoard?.let { hotBoards[it] }.orEmpty()
+    internal val currentList: HotListContent? get() = page?.content ?: hotBoard?.let(hotBoards::getValue)
 
-    var hotLoading by mutableStateOf(false)
-        private set
-    var hotError by mutableStateOf<String?>(null)
-        private set
+    private val pages = androidx.compose.runtime.mutableStateListOf<HotListPage>()
+    val page: HotListPage? get() = pages.lastOrNull()
+
+    fun openPage(page: HotListPage) {
+        if (this.page?.cid != page.cid || this.page?.extparam != page.extparam) pages.add(page)
+    }
+
+    fun backToPreviousBoard() {
+        if (pages.isNotEmpty()) pages.removeAt(pages.lastIndex)
+    }
+
+    fun clearPages() = pages.clear()
+
     var suggestions by mutableStateOf<List<SearchSuggestEntry>>(emptyList())
         internal set
     var editingHistoryItem by mutableStateOf<String?>(null)
 
-    /**
-     * 正在拉的榜，以及这一轮的凭据：切榜之后先回来的旧请求不能改新榜的状态。
-     * 按榜记而不是一个全局标志——旧榜还在路上时切到新榜，新榜照样要拉。
-     */
-    private val inflightBoards = HashSet<HotBoard>()
-    private var hotToken = 0
-
     fun selectHotBoard(board: HotBoard) {
         if (board == pickedBoard) return
         pickedBoard = board
-        hotError = null
     }
 
     fun clearEditing() {
         editingHistoryItem = null
     }
 
-    suspend fun loadHot(force: Boolean = false) {
-        val board = hotBoard ?: return
-        if (!force && board in inflightBoards) return
-        val token = ++hotToken
-        inflightBoards += board
-        hotLoading = true
-        hotError = null
-        try {
-            hotBoards[board] = App.repo.hot(board, force)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            if (token == hotToken) hotError = t.message ?: "热搜加载失败"
-        } finally {
-            inflightBoards -= board
-            if (token == hotToken) hotLoading = false
-        }
-    }
-
     suspend fun ensureHotLoaded() {
-        val board = hotBoard ?: return
-        if (hotBoards[board] == null && board !in inflightBoards) {
-            loadHot(force = false)
-        }
+        hotBoard?.let { hotBoards.getValue(it).load() }
     }
 }
 
@@ -237,13 +215,16 @@ internal fun filterSearchHistoryItems(
 fun LazyListScope.searchDiscoverItems(
     state: SearchDiscoverState,
     suggesting: Boolean,
+    locationGranted: Boolean,
     history: List<String>,
     onSelectKeyword: (String) -> Unit,
     onRetryHot: () -> Unit,
+    onOpenLink: (HotLink) -> Unit,
     onSelectUser: (User) -> Unit = { onSelectKeyword(it.name) },
     filterRules: ContentFilterRules = ContentFilters.rules,
     query: String = "",
 ) {
+    val foldHistory = App.settings.foldSearchHistory
     if (suggesting) {
         val terms = SearchTextMatcher.parseTerms(query)
         val matchedHistory = filterSearchHistoryItems(history, terms)
@@ -265,8 +246,7 @@ fun LazyListScope.searchDiscoverItems(
                     },
                     title = "搜索历史",
                     deleteIconDescription = "清空搜索历史",
-                    expandable = false,
-                    maxRowFolded = SearchHistoryViewDefaults.MaxRowUnfolded,
+                    foldable = foldHistory,
                     highlightTerms = terms,
                 )
             }
@@ -293,59 +273,48 @@ fun LazyListScope.searchDiscoverItems(
         }
         return
     }
-    if (history.isNotEmpty()) {
-        item(key = "search_history_panel") {
-            CoboSearchHistoryPanel(
-                items = history,
-                editingItem = state.editingHistoryItem,
-                onItemClick = { keyword -> onSelectKeyword(keyword) },
-                onStartEditing = { keyword -> state.editingHistoryItem = keyword },
-                onCancelEditing = { state.clearEditing() },
-                onRemoveItem = { keyword ->
-                    if (state.editingHistoryItem == keyword) state.clearEditing()
-                    App.settings.removeSearchHistory(keyword)
-                },
-                onDeleteAllClick = {
-                    state.clearEditing()
-                    App.settings.clearSearchHistory()
-                },
-                title = "搜索历史",
-                deleteIconDescription = "清空搜索历史",
-            )
-        }
-    }
-    if (state.boards.isEmpty()) return
-    item(key = "hot_search_header") {
-        HotSearchSectionHeader(state)
-    }
-    if (state.hot.isEmpty()) {
-        item(key = "hot_search_state") {
-            val horizontalPadding = searchHorizontalPadding()
-            Box(Modifier.padding(horizontal = horizontalPadding)) {
-                when {
-                    state.hotLoading -> LoadingState()
-                    state.hotError != null -> ErrorState(state.hotError!!, onRetry = onRetryHot)
-                    else -> EmptyState("这个榜单暂时没有内容")
-                }
-            }
+    val page = state.page
+    if (page != null) {
+        item(key = "hot_subpage_header") {
+            HotPageHeader(page.title, state::backToPreviousBoard)
         }
     } else {
-        val visibleHot = state.hot.filterNot { shouldFilterHotItem(it, filterRules) }
-        if (visibleHot.isEmpty()) {
-            item(key = "hot_search_filtered_empty") {
-                val horizontalPadding = searchHorizontalPadding()
-                Box(Modifier.padding(horizontal = horizontalPadding)) {
-                    EmptyState("当前热搜均已被屏蔽规则隐藏")
-                }
-            }
-        } else {
-            items(visibleHot, key = { state.hotBoard?.name + it.rank.toString() + it.title }) { item ->
-                HotSearchRow(item) {
-                    state.clearEditing()
-                    onSelectKeyword(item.title)
-                }
+        if (history.isNotEmpty()) {
+            item(key = "search_history_panel") {
+                CoboSearchHistoryPanel(
+                    items = history,
+                    editingItem = state.editingHistoryItem,
+                    onItemClick = { keyword -> onSelectKeyword(keyword) },
+                    onStartEditing = { keyword -> state.editingHistoryItem = keyword },
+                    onCancelEditing = { state.clearEditing() },
+                    onRemoveItem = { keyword ->
+                        if (state.editingHistoryItem == keyword) state.clearEditing()
+                        App.settings.removeSearchHistory(keyword)
+                    },
+                    onDeleteAllClick = {
+                        state.clearEditing()
+                        App.settings.clearSearchHistory()
+                    },
+                    title = "搜索历史",
+                    deleteIconDescription = "清空搜索历史",
+                    foldable = foldHistory,
+                )
             }
         }
+        if (state.boards.isEmpty()) return
+        item(key = "hot_search_header") {
+            HotSearchSectionHeader(state)
+        }
+    }
+    val list = state.currentList ?: return
+    val sections = list.sections
+    if (sections == null || (sections.isEmpty() && list.error != null)) {
+        item(key = "hot_search_state") {
+            val error = list.error
+            if (error == null) LoadingState() else ErrorState(error, onRetry = onRetryHot)
+        }
+    } else {
+        hotSectionItems(sections, filterRules, locationGranted, onSelectKeyword, onOpenLink)
     }
 }
 
@@ -359,9 +328,6 @@ fun LazyListScope.searchDiscoverItems(
 private fun HotSearchSectionHeader(state: SearchDiscoverState) {
     val boards = state.boards
     val current = state.hotBoard ?: return
-    // 标签栏自己在这里补一次取数：切榜时这个 item 一定在组合里（标签就在它身上），
-    // 点开搜索面板的那次加载由外面负责，两处都走 ensureHotLoaded，重复调用是空操作。
-    LaunchedEffect(current) { state.ensureHotLoaded() }
     val horizontalPadding = searchHorizontalPadding()
     // 只勾了一个榜时没有可切的东西，在原本标签栏位置改用和「搜索历史」同款的小标题。
     if (boards.size == 1) {
@@ -391,34 +357,6 @@ private fun HotSearchSectionHeader(state: SearchDiscoverState) {
         // 五个格子挤在整行里，默认 12dp 的内边距会让「全部热搜」放不下。
         segmentPadding = 4.dp,
     )
-}
-
-@Composable
-fun HotSearchRow(
-    item: HotItem,
-    horizontalPadding: androidx.compose.ui.unit.Dp = searchHorizontalPadding(),
-    onClick: () -> Unit,
-) {
-    val scheme = COUITheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = horizontalPadding, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            item.rank.toString(),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (item.rank <= 3) scheme.primary else scheme.onSurfaceSecondary,
-            modifier = Modifier.width(28.dp),
-        )
-        Text(item.title, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f))
-        if (item.label.isNotBlank()) {
-            Text(item.label, fontSize = 10.sp, color = scheme.onSurfaceSecondary)
-        }
-    }
 }
 
 @Composable
@@ -524,18 +462,18 @@ fun CoboSearchHistoryPanel(
     onDeleteAllClick: () -> Unit,
     title: String,
     deleteIconDescription: String,
-    expandable: Boolean = true,
-    maxRowFolded: Int = SearchHistoryViewDefaults.MaxRowFolded,
-    maxRowUnfolded: Int = SearchHistoryViewDefaults.MaxRowUnfolded,
+    foldable: Boolean = true,
     highlightTerms: List<String> = emptyList(),
 ) {
     val scope = rememberCoroutineScope()
     val viewAlpha = remember { Animatable(1f) }
     var clearingAll by remember { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(highlightTerms, foldable) { mutableStateOf(false) }
+    var hasOverflow by remember(highlightTerms, foldable) { mutableStateOf(false) }
+    LaunchedEffect(hasOverflow) {
+        if (!hasOverflow) expanded = false
+    }
     val colors = SearchHistoryViewDefaults.colors()
-    val canExpand = expandable && maxRowFolded < maxRowUnfolded
-    val maxRows = if (canExpand && expanded) maxRowUnfolded else maxRowFolded
     val anyEditing = editingItem != null
 
     LaunchedEffect(items.isEmpty()) {
@@ -546,100 +484,169 @@ fun CoboSearchHistoryPanel(
 
     val horizontalPadding = searchHorizontalPadding()
 
-    Column(
+    val reveal by animateFloatAsState(
+        targetValue = if (foldable && expanded) 1f else 0f,
+        animationSpec = tween(durationMillis = 240, easing = HistoryEase),
+        label = "searchHistoryReveal",
+    )
+    HistoryPanelLayout(
+        foldable = foldable,
+        reveal = { reveal },
         modifier = Modifier
             .graphicsLayer { alpha = viewAlpha.value }
             .padding(
                 start = horizontalPadding,
-                top = SearchHistoryViewDefaults.PaddingTop,
+                top = 0.dp,
                 end = horizontalPadding,
-                bottom = SearchHistoryViewDefaults.PaddingBottom,
+                bottom = 12.dp,
             ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = SearchHistoryViewDefaults.TitleMarginVertical),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                color = colors.titleColor,
-                style = SearchHistoryViewDefaults.titleTextStyle(),
-            )
-            Box(
+        header = { overflow ->
+            SideEffect { hasOverflow = overflow }
+            Row(
                 modifier = Modifier
-                    .padding(end = SearchHistoryViewDefaults.DeleteIconEndMargin)
-                    .size(SearchHistoryViewDefaults.DeleteIconSize)
-                    .clickable(enabled = !clearingAll) {
-                        clearingAll = true
-                        onCancelEditing()
-                        scope.launch {
-                            viewAlpha.animateTo(
-                                targetValue = 0f,
-                                animationSpec = tween(durationMillis = 300, easing = HistoryEase),
-                            )
-                            onDeleteAllClick()
-                            clearingAll = false
-                        }
+                    .fillMaxWidth()
+                    .padding(vertical = SearchHistoryViewDefaults.TitleMarginVertical),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val canToggle = foldable && overflow
+                val actionLabel = if (expanded) "收起搜索历史" else "展开搜索历史"
+                val toggleInteraction = remember { MutableInteractionSource() }
+                Row(
+                    modifier = if (canToggle) {
+                        Modifier
+                            .testTag("search_history_expand_toggle")
+                            .clickable(
+                                interactionSource = toggleInteraction,
+                                indication = null,
+                                enabled = !clearingAll,
+                                role = Role.Button,
+                                onClickLabel = actionLabel,
+                            ) {
+                                if (anyEditing) {
+                                    onCancelEditing()
+                                } else {
+                                    expanded = !expanded
+                                }
+                            }
+                    } else {
+                        Modifier
                     },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = SearchHistoryDeleteIcon,
-                    contentDescription = deleteIconDescription,
-                    modifier = Modifier.size(SearchHistoryViewDefaults.DeleteIconSize),
-                    tint = colors.deleteIconColor,
-                )
-            }
-        }
-
-        FlowLayout(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = SearchHistoryViewDefaults.FlowMarginTop),
-            itemSpacing = SearchHistoryViewDefaults.FlowItemSpacing,
-            lineSpacing = SearchHistoryViewDefaults.FlowLineSpacing,
-            maxRows = maxRows,
-            expandable = false,
-        ) {
-            items.forEach { item ->
-                key(item) {
-                    SearchHistoryChip(
-                        item = item,
-                        isEditing = editingItem == item,
-                        anyEditing = anyEditing,
-                        highlightTerms = highlightTerms,
-                        onClick = { onItemClick(item) },
-                        onStartEditing = { onStartEditing(item) },
-                        onCancelEditing = onCancelEditing,
-                        onCommitRemove = { onRemoveItem(item) },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        color = colors.titleColor,
+                        style = SearchHistoryViewDefaults.titleTextStyle(),
                     )
+                    if (canToggle) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 2.dp)
+                                .size(SearchHistoryViewDefaults.ExpandButtonSize),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = SearchHistoryExpandIcon,
+                                contentDescription = actionLabel,
+                                modifier = Modifier
+                                    .size(SearchHistoryViewDefaults.ExpandIconSize)
+                                    .graphicsLayer { rotationZ = 180f * reveal },
+                                tint = colors.expandIconColor,
+                            )
+                        }
+                    }
                 }
-            }
-        }
-
-        if (canExpand) {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
+                Spacer(Modifier.weight(1f))
                 Box(
                     modifier = Modifier
-                        .size(SearchHistoryViewDefaults.ExpandButtonSize)
-                        .clickable { expanded = !expanded },
+                        .padding(end = SearchHistoryViewDefaults.DeleteIconEndMargin)
+                        .size(SearchHistoryViewDefaults.DeleteIconSize)
+                        .clickable(enabled = !clearingAll) {
+                            clearingAll = true
+                            onCancelEditing()
+                            scope.launch {
+                                viewAlpha.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(durationMillis = 300, easing = HistoryEase),
+                                )
+                                onDeleteAllClick()
+                                clearingAll = false
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = SearchHistoryExpandIcon,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .size(SearchHistoryViewDefaults.ExpandIconSize)
-                            .rotate(if (expanded) 180f else 0f),
-                        tint = colors.expandIconColor,
+                        imageVector = SearchHistoryDeleteIcon,
+                        contentDescription = deleteIconDescription,
+                        modifier = Modifier.size(SearchHistoryViewDefaults.DeleteIconSize),
+                        tint = colors.deleteIconColor,
                     )
                 }
+            }
+        },
+    ) {
+        items.forEach { item ->
+            key(item) {
+                SearchHistoryChip(
+                    item = item,
+                    isEditing = editingItem == item,
+                    anyEditing = anyEditing,
+                    highlightTerms = highlightTerms,
+                    onClick = { onItemClick(item) },
+                    onStartEditing = { onStartEditing(item) },
+                    onCancelEditing = onCancelEditing,
+                    onCommitRemove = { onRemoveItem(item) },
+                )
+            }
+        }
+    }
+}
+
+private const val CollapsedHistoryRows = 2
+
+@Composable
+private fun HistoryPanelLayout(
+    modifier: Modifier,
+    foldable: Boolean,
+    reveal: () -> Float,
+    header: @Composable (hasOverflow: Boolean) -> Unit,
+    chips: @Composable () -> Unit,
+) {
+    SubcomposeLayout(modifier.fillMaxWidth().clipToBounds()) { constraints ->
+        val spacing = SearchHistoryViewDefaults.FlowItemSpacing.roundToPx()
+        val lineSpacing = SearchHistoryViewDefaults.FlowLineSpacing.roundToPx()
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val rows = mutableListOf<MutableList<Placeable>>()
+        var used = 0
+        for (node in subcompose("chips", chips)) {
+            val chip = node.measure(loose)
+            if (rows.isEmpty() || used + spacing + chip.width > constraints.maxWidth) {
+                rows.add(mutableListOf())
+                used = 0
+            }
+            if (rows.last().isNotEmpty()) used += spacing
+            rows.last().add(chip)
+            used += chip.width
+        }
+
+        val title = subcompose("header") { header(foldable && rows.size > CollapsedHistoryRows) }.single().measure(loose)
+        val heights = rows.map { line -> line.maxOf { it.height } }
+        val folded = if (foldable) heights.take(CollapsedHistoryRows) else heights
+        val foldedHeight = folded.sum() + lineSpacing * (folded.size - 1).coerceAtLeast(0)
+        val fullHeight = heights.sum() + lineSpacing * (heights.size - 1).coerceAtLeast(0)
+        val visibleHeight = foldedHeight + ((fullHeight - foldedHeight) * reveal()).roundToInt()
+        val chipsTop = title.height + SearchHistoryViewDefaults.FlowMarginTop.roundToPx()
+        layout(constraints.maxWidth, chipsTop + visibleHeight) {
+            title.placeRelative(0, 0)
+            var y = 0
+            for ((index, line) in rows.withIndex()) {
+                if (y >= visibleHeight) break
+                var x = 0
+                for (chip in line) {
+                    chip.placeRelative(x, chipsTop + y + (heights[index] - chip.height) / 2)
+                    x += chip.width + spacing
+                }
+                y += heights[index] + lineSpacing
             }
         }
     }

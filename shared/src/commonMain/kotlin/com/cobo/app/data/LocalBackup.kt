@@ -51,6 +51,7 @@ data class SettingsBackup(
     val feedTopBarStyleKey: String? = null,
     val feedTopBarAvatar: Boolean? = null,
     val hotBoardKeys: List<String>? = null,
+    val foldSearchHistory: Boolean? = null,
     val reverseBrowse: Boolean? = null,
     val filterSeenRecommend: Boolean? = null,
     val recommendSeenRetentionDays: Int? = null,
@@ -479,6 +480,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
         keys.forEach(arr::put)
         put("hotBoardKeys", arr)
     }
+    s.foldSearchHistory?.let { put("foldSearchHistory", it) }
     s.reverseBrowse?.let { put("reverseBrowse", it) }
     s.filterSeenRecommend?.let { put("filterSeenRecommend", it) }
     s.recommendSeenRetentionDays?.let { put("recommendSeenRetentionDays", it) }
@@ -599,6 +601,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         feedTopBarStyleKey = optStrOrNull("feedTopBarStyleKey"),
         feedTopBarAvatar = optBoolOrNull("feedTopBarAvatar"),
         hotBoardKeys = hotBoardKeys,
+        foldSearchHistory = optBoolOrNull("foldSearchHistory"),
         reverseBrowse = optBoolOrNull("reverseBrowse"),
         filterSeenRecommend = optBoolOrNull("filterSeenRecommend"),
         recommendSeenRetentionDays = optIntOrNull("recommendSeenRetentionDays"),

@@ -53,6 +53,7 @@ class LocalBackupTest {
             feedTopBarStyleKey = FeedTopBarStyle.MinimalTiny.key,
             feedTopBarAvatar = true,
             hotBoardKeys = listOf(HotBoard.Realtime.filterType, HotBoard.Life.filterType),
+            foldSearchHistory = true,
             reverseBrowse = true,
             feedCardFrame = false,
             detailCardFrame = false,

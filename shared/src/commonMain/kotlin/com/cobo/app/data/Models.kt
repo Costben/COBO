@@ -2873,7 +2873,28 @@ data class CommentPage(
     val nextPage: Int = 0,
 )
 
-data class HotItem(val title: String, val scheme: String, val label: String = "", val rank: Int = 0)
+enum class HotMarker { Ranked, Pinned, Rising, Bullet }
+
+data class HotItem(
+    val title: String,
+    val scheme: String,
+    val label: String = "",
+    val rank: Int = 0,
+    val marker: HotMarker = HotMarker.Ranked,
+    val detail: String = "",
+    val badgeUrl: String = "",
+    val markerUrl: String = "",
+)
+
+data class HotLink(val title: String, val scheme: String)
+
+data class HotSection(
+    val title: String,
+    val subtitle: String,
+    val headerLink: HotLink?,
+    val items: List<HotItem>,
+    val links: List<HotLink>,
+)
 
 /**
  * 热搜的榜单。[filterType] 就是 `106003type=25` 容器认的 `filter_type`。
@@ -3233,42 +3254,6 @@ internal fun statusesOf(
         Status.from(o)?.let(items::add)
     }
     return items
-}
-
-/**
- * 热搜榜条目。
- *
- * 广告位的 `itemid` 带 `is_ad_pos:1|adid:<id>`，普通词条只有 `seqid` / `cate` / `t`，
- * 按这个字段就能整条跳过，不必看标题。跳过后 [HotItem.rank] 自然顺延，榜单不留空号。
- */
-internal fun parseHotItems(root: JSONObject?): List<HotItem> =
-    parseHotItemsFromCards(root?.optJSONObject("data")?.optJSONArray("cards"))
-
-internal fun parseContainerHotItems(root: JSONObject?): List<HotItem> =
-    parseHotItemsFromCards(root?.optJSONArray("cards"))
-
-private fun parseHotItemsFromCards(cards: JSONArray?): List<HotItem> {
-    if (cards == null) return emptyList()
-    val out = ArrayList<HotItem>()
-    for (i in 0 until cards.length()) {
-        val card = cards.optJSONObject(i) ?: continue
-        val group = card.optJSONArray("card_group") ?: continue
-        for (j in 0 until group.length()) {
-            val g = group.optJSONObject(j) ?: continue
-            if (g.str("itemid").contains("is_ad_pos")) continue
-            val title = g.str("desc").ifBlank { g.str("title_sub") }
-            if (title.isBlank()) continue
-            out.add(
-                HotItem(
-                    title = title,
-                    scheme = g.str("scheme"),
-                    label = g.str("card_type_name"),
-                    rank = out.size + 1,
-                )
-            )
-        }
-    }
-    return out
 }
 
 fun parseCards(root: JSONObject?): FeedPage =

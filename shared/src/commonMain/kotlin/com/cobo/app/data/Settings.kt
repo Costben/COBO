@@ -712,6 +712,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var hotBoards by mutableStateOf(parseHotBoards(sp.getString("hot_boards", null)))
         private set
 
+    /** 搜索历史超过两行时是否默认收纳并显示展开箭头。默认关闭，保留全量平铺。 */
+    var foldSearchHistory by mutableStateOf(sp.getBoolean("fold_search_history", false))
+        private set
+
     /** 上次检查更新的时间戳。 */
     var updateCheckedAt by mutableLongStateOf(sp.getLong("update_checked_at", 0L))
         private set
@@ -1241,6 +1245,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putString("hot_boards", ordered.joinToString(",") { it.filterType }).apply()
     }
 
+    fun applyFoldSearchHistory(value: Boolean) {
+        foldSearchHistory = value
+        sp.edit().putBoolean("fold_search_history", value).apply()
+    }
+
     fun applyLocalFollowUid(uid: String) {
         localFollowUid = uid
         sp.edit().putString("local_follow_uid", uid).apply()
@@ -1333,6 +1342,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedTopBarStyleKey = feedTopBarStyle.key,
         feedTopBarAvatar = feedTopBarAvatar,
         hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
+        foldSearchHistory = foldSearchHistory,
         reverseBrowse = reverseBrowse,
         filterSeenRecommend = filterSeenRecommend,
         recommendSeenRetentionDays = recommendSeenRetentionDays,
@@ -1458,6 +1468,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             val keySet = keys.toSet()
             applyHotBoards(HotBoard.entries.filter { it.filterType in keySet }.toSet())
         }
+        backup.foldSearchHistory?.let(::applyFoldSearchHistory)
         backup.reverseBrowse?.let(::applyReverseBrowse)
         backup.filterSeenRecommend?.let(::applyFilterSeenRecommend)
         backup.recommendSeenRetentionDays?.let(::applyRecommendSeenRetentionDays)

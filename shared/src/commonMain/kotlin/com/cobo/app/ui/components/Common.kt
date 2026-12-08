@@ -1,5 +1,7 @@
 package com.cobo.app.ui.components
 
+import com.cobo.app.platform.currentTimeMillis
+import kotlinx.coroutines.delay
 import com.cobo.app.platform.formatDecimal
 
 import androidx.compose.animation.core.LinearEasing
@@ -732,6 +734,14 @@ val FullPageRefreshTexts = FullPagePullToRefreshTexts(
 
 /** How long the success hint stays up before the page rebounds; COUI's 800ms default drags. */
 const val FullPageRefreshHoldMillis = 420L
+
+/** Keep the refreshing flag visible to COUI even if the request finishes within one frame. */
+internal suspend fun withMinimumRefreshDuration(refresh: suspend () -> Unit) {
+    val startedAt = currentTimeMillis()
+    refresh()
+    val remaining = 320L - (currentTimeMillis() - startedAt)
+    if (remaining > 0) delay(remaining)
+}
 
 @Composable
 fun navBottomPadding(): Dp =

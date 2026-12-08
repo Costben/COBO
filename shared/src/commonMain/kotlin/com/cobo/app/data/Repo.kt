@@ -1943,23 +1943,28 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return FeedPage(items, next.ifBlank { null })
     }
 
-    /** 热搜榜。[board] 换的是容器上的 `filter_type`，几个榜的条目结构完全一样。 */
-    suspend fun hot(board: HotBoard = HotBoard.Realtime, force: Boolean = false): List<HotItem> {
-        val cid = "106003type=25&t=3&disable_hot=1&filter_type=${board.filterType}"
-        if (isClientChannel()) {
-            val root = containerGet("page", mapOf("containerid" to cid))
-            return parseContainerHotItems(root)
+    suspend fun hot(board: HotBoard = HotBoard.Realtime, force: Boolean = false): List<HotItem> =
+        hotSections(board, force).flatMap { it.items }
+
+    suspend fun hotSections(board: HotBoard, force: Boolean = false): List<HotSection> =
+        hotSections("106003type=25&t=3&disable_hot=1&filter_type=${board.filterType}", "", force)
+
+    suspend fun hotSections(cid: String, extparam: String, force: Boolean): List<HotSection> {
+        val params = buildMap {
+            put("containerid", cid)
+            if (extparam.isNotEmpty()) put("extparam", extparam)
         }
-        val cookie = cookie()
-        val root = get(
-            Api.url(
-                "https://m.weibo.cn/api/container/getIndex",
-                mapOf("containerid" to cid),
-            ),
-            cookie,
-            force,
-        )
-        return parseHotItems(root)
+        val data = if (isClientChannel()) {
+            containerGet("page", params)
+        } else {
+            val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie(), force)
+            if (root.optInt("ok", 1) != 1) throw ApiException(root.str("msg").ifBlank { "热搜加载失败" })
+            root.optJSONObject("data")
+        }
+        val channelHeaders = if (cid.endsWith("&filter_type=${HotBoard.Realtime.filterType}")) {
+            data?.optJSONObject("cardlistInfo")?.optJSONArray("cardlist_head_cards")
+        } else null
+        return parseHotSections(data?.optJSONArray("cards"), channelHeaders)
     }
 
     /**

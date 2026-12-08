@@ -113,6 +113,61 @@ class SearchE2eTest : UiE2eTest() {
     }
 
     @Test
+    fun searchHistory_foldsOnlyWhenChipsOverflow() {
+        val original = App.settings.searchHistory.toList()
+        val originalFold = App.settings.foldSearchHistory
+        val samples = (1..8).map { "搜索历史折叠测试第${it}个较长的词条" }
+        fun setHistory(terms: List<String>) = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            App.settings.clearSearchHistory()
+            terms.asReversed().forEach(App.settings::pushSearchHistory)
+        }
+        fun setFold(enabled: Boolean) = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            App.settings.applyFoldSearchHistory(enabled)
+        }
+        try {
+            setFold(false)
+            setHistory(samples)
+            openFeedSearchPanel()
+            device.executeShellCommand("input keyevent 111")
+            waitText(samples.last())
+            waitGone(By.res("search_history_expand_toggle"))
+
+            setFold(true)
+            setHistory(samples.take(1))
+            waitText(samples.first())
+            waitGone(By.res("search_history_expand_toggle"))
+
+            setHistory(samples)
+            val toggle = waitDesc("展开搜索历史").visibleBounds
+            val titleBounds = waitText("搜索历史").visibleBounds
+            waitGone(By.text("展开"))
+            assertTrue("展开箭头应与标题同一行", titleBounds.centerY() in toggle.top..toggle.bottom)
+            assertTrue("展开箭头应在搜索历史右侧", toggle.centerX() > titleBounds.centerX())
+            assertTrue("展开箭头应在清空按钮之前", toggle.centerX() < waitDesc("清空搜索历史").visibleBounds.centerX())
+            waitGone(By.text(samples.last()))
+            tapDesc("展开搜索历史")
+            waitText(samples.last())
+            assertEquals("收起箭头不应随词条下移", toggle, waitDesc("收起搜索历史").visibleBounds)
+            tapDesc("收起搜索历史")
+            waitGone(By.text(samples.last()))
+
+            tapText("搜索历史")
+            waitText(samples.last())
+            tapText("搜索历史")
+            waitGone(By.text(samples.last()))
+
+            device.click(toggle.centerX(), toggle.centerY())
+            device.click(toggle.centerX(), toggle.centerY())
+            waitDesc("展开搜索历史")
+            waitGone(By.text(samples.last()))
+
+        } finally {
+            setFold(originalFold)
+            setHistory(original)
+        }
+    }
+
+    @Test
     fun searchHistory_longPressDeletesSingleItemAndDismissesOnBlank() {
         io {
             App.settings.clearSearchHistory()
