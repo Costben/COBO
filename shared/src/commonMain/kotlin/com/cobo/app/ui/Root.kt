@@ -73,6 +73,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import com.cobo.app.App
+import com.cobo.app.data.AnywhereButtonTarget
+import com.cobo.app.data.AnywhereContext
+import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.DetectedWeiboLink
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
@@ -86,6 +89,12 @@ import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.superTopicId
 import com.cobo.app.screen.AboutScreen
 import com.cobo.app.screen.AccountsScreen
+import com.cobo.app.screen.AnywhereActionSelectScreen
+import com.cobo.app.screen.AnywherePageSelectScreen
+import com.cobo.app.screen.AnywhereQuickPickerDialog
+import com.cobo.app.screen.AnywhereRuleEditorScreen
+import com.cobo.app.screen.AnywhereSettingsScreen
+import com.cobo.app.screen.AnywhereSuperTopicSelectScreen
 import com.cobo.app.screen.ChangelogScreen
 import com.cobo.app.screen.ChatScreen
 import com.cobo.app.screen.ContainerScreen
@@ -250,6 +259,14 @@ fun CoboRoot(
     val context = App.context
     val linkHandler = rememberLinkHandler(nav, scope, context)
     val mainLinkHandler = rememberLinkHandler(mainPaneNav, scope, context)
+
+    SideEffect {
+        AnywhereEngine.bind(nav, scope, linkHandler)
+    }
+    val topActiveEntry = nav.stack.lastOrNull { !it.exiting }
+    LaunchedEffect(topActiveEntry?.id) {
+        AnywhereEngine.onEnterRoute(topActiveEntry)
+    }
 
     LaunchedEffect(App.deepLinkVersion) {
         val deepLink = App.consumeDeepLink() ?: return@LaunchedEffect
@@ -751,6 +768,8 @@ fun CoboRoot(
                     )
                     // 点赞前确认也挂在根节点：任何页面的爱心都走 App.confirmLike，由这里统一问一句。
                     LikeConfirmPrompt()
+                    // anywhere 多条融合球规则匹配时在根节点弹出原生选择器。
+                    AnywhereQuickPickerDialog()
                     // 混合分享（含文案与微博链接）在此询问是打开链接还是作为发微博草稿。
                     pendingSharePrompt?.let { prompt ->
                         key(prompt) {
@@ -1384,6 +1403,11 @@ private fun RouteContent(route: Route, nav: NavState) {
         Route.PredictiveBackSettings -> PredictiveBackSettingsScreen(nav)
         Route.MediaTopBarSettings -> MediaTopBarSettingsScreen(nav)
         Route.BottomBarOrderSettings -> BottomBarOrderSettingsScreen(nav)
+        Route.AnywhereSettings -> AnywhereSettingsScreen(nav)
+        Route.AnywhereRuleEditor -> AnywhereRuleEditorScreen(nav)
+        Route.AnywherePageSelect -> AnywherePageSelectScreen(nav)
+        Route.AnywhereActionSelect -> AnywhereActionSelectScreen(nav)
+        Route.AnywhereSuperTopicSelect -> AnywhereSuperTopicSelectScreen(nav)
         Route.ContentFilterSettings -> ContentFilterSettingsScreen(nav)
         Route.About -> AboutScreen(nav)
         Route.Changelog -> ChangelogScreen(nav)
@@ -1463,12 +1487,14 @@ private fun rememberLinkHandler(
             val topicId = superTopicId(url)
             val topicQuery = weiboTopicQuery(url)
             when {
-                topicId != null -> nav.push(
-                    Route.SuperTopic(
-                        topicId,
-                        resolveWeiboLink(url) ?: "https://m.weibo.cn/p/index?containerid=$topicId",
-                    ),
-                )
+                topicId != null -> {
+                    val resolvedTopicUrl = resolveWeiboLink(url) ?: "https://m.weibo.cn/p/index?containerid=$topicId"
+                    nav.push(Route.SuperTopic(topicId, resolvedTopicUrl))
+                    AnywhereEngine.onButtonClick(
+                        AnywhereButtonTarget.EnterSuperTopic,
+                        AnywhereContext(superTopicId = topicId, superTopicUrl = resolvedTopicUrl, url = url),
+                    )
+                }
                 topicQuery != null -> nav.push(Route.TopicFeed(topicQuery))
                 voteId != null -> nav.push(
                     if (readOnly) {
@@ -1501,7 +1527,9 @@ private fun rememberLinkHandler(
                 } else {
                     nav.push(Route.Detail(statusId, "", readOnly))
                 }
-                uid != null -> nav.push(Route.Profile(uid))
+                uid != null -> {
+                    nav.push(Route.Profile(uid))
+                }
                 // @ 只有昵称，得先换成 uid；换不到才退回内置 WebView。
                 mention != null -> scope.launch {
                     val target = runCatching { App.repo.uidForName(mention) }.getOrNull()

@@ -25,6 +25,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +49,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
+import com.cobo.app.data.AnywhereButtonTarget
+import com.cobo.app.data.AnywhereContext
+import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.ApiException
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.DetailInitialSection
@@ -204,6 +208,15 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
     val headerInfo = defaultStore.info ?: stores.values.firstNotNullOfOrNull { it.info }
     val title = headerInfo?.title ?: "超话"
     val chipTabs = remember(tabs) { tabs.toChipTabData() }
+
+    DisposableEffect(baseId, title, fallbackUrl) {
+        AnywhereEngine.activeSuperTopicContext = Triple(baseId, title, fallbackUrl)
+        onDispose {
+            if (AnywhereEngine.activeSuperTopicContext?.first == baseId) {
+                AnywhereEngine.activeSuperTopicContext = null
+            }
+        }
+    }
 
     val loggedIn = !App.repo.guest && App.repo.session != null
     var followChecked by remember(baseId) { mutableStateOf(App.repo.superTopicFollowOverrides.containsKey(baseId)) }
@@ -509,6 +522,14 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                                     }
                                                 }
                                                 checkInBusy = false
+                                                AnywhereEngine.onButtonClick(
+                                                    AnywhereButtonTarget.SuperTopicCheckIn,
+                                                    AnywhereContext(
+                                                        superTopicId = baseId,
+                                                        superTopicTitle = title,
+                                                        superTopicUrl = fallbackUrl,
+                                                    ),
+                                                )
                                             }
                                         }
                                     },

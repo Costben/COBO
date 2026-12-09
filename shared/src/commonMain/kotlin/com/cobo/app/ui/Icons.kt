@@ -138,6 +138,15 @@ object CoboIcons {
     val Cloud: ImageVector get() = COUIIcons.Line.Cloud
     val CloudFill: ImageVector get() = COUIIcons.Solid.CloudFill
     val BookmarkFill: ImageVector get() = COUIIcons.Solid.BookmarkFill
+
+    /** anywhere：四角星形快捷指令触发图标。 */
+    val Anywhere: ImageVector by lazy {
+        outlineVector(
+            "CoboAnywhere",
+            1.8f to "M12 3 L14.1 9.9 L21 12 L14.1 14.1 L12 21 L9.9 14.1 L3 12 L9.9 9.9 Z",
+            1.6f to "M18.5 4.5 V7.5 M17 6 H20",
+        )
+    }
 }
 
 /** 通知标签页与底栏「更多菜单」共用的分类图标映射。 */

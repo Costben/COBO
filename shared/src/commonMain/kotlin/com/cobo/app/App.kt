@@ -6,6 +6,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.cobo.app.data.AnywhereButtonTarget
+import com.cobo.app.data.AnywhereContext
+import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.Api
 import com.cobo.app.data.CacheStore
 import com.cobo.app.data.ContentFilters
@@ -87,6 +90,8 @@ object App {
         private set
 
     fun isRepoReady(): Boolean = ::repo.isInitialized
+
+    fun isSettingsReady(): Boolean = ::settings.isInitialized
 
     fun isRecommendSeenReady(): Boolean = ::recommendSeen.isInitialized
 
@@ -235,6 +240,7 @@ object App {
     private var pendingMessagesNotificationTab: NotificationTab? = null
     val messagesNotificationTabEvents = MutableSharedFlow<NotificationTab>(extraBufferCapacity = 1)
     val detailRefreshEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val detailComposerEvents = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 4)
     val followEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val profileUpdatedEvents = MutableSharedFlow<User>(extraBufferCapacity = 4)
     var profileRenameVersion by mutableIntStateOf(0)
@@ -280,6 +286,10 @@ object App {
 
     fun requestDetailRefresh(statusId: String) {
         if (statusId.isNotBlank()) detailRefreshEvents.tryEmit(statusId)
+    }
+
+    fun requestDetailComposer(statusId: String, isRepost: Boolean) {
+        if (statusId.isNotBlank()) detailComposerEvents.tryEmit(statusId to isRepost)
     }
 
     val toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -330,7 +340,12 @@ object App {
             val nextLiked = !status.liked
             val nextAttitudes = (status.attitudes + if (status.liked) -1 else 1).coerceAtLeast(0)
             repo.recordStatusLike(status.id, nextLiked, nextAttitudes)
-            status.copy(liked = nextLiked, attitudes = nextAttitudes)
+            val updated = status.copy(liked = nextLiked, attitudes = nextAttitudes)
+            AnywhereEngine.onButtonClick(
+                AnywhereButtonTarget.LikeStatus,
+                AnywhereContext(status = updated, uid = updated.user?.id, userName = updated.user?.name),
+            )
+            updated
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {

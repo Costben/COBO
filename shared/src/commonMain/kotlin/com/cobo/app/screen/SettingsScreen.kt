@@ -171,6 +171,7 @@ import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.Slider
 import io.github.suqi8.coui.kmp.basic.SliderDefaults
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.Switch
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TextField
@@ -1623,6 +1624,7 @@ private fun displayOverviewSections(
                 onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.MediaPlayback)) },
             )
         },
+        anywhereOverviewEntry(nav),
     ) + displayGeneralInteractionEntries(state)
 
     return listOf(
@@ -1644,6 +1646,38 @@ private fun displayOverviewSections(
 }
 
 @Composable
+private fun anywhereOverviewEntry(nav: NavState): SettingsEntry {
+    val enabled = App.settings.anywhereEnabled
+    val rulesCount = App.settings.anywhereRules.count { it.enabled }
+    val summaryText = if (enabled) {
+        if (rulesCount > 0) "已开启 · $rulesCount 条规则生效，点此设定触发与动作"
+        else "已开启 · 点此添加触发条件与执行动作"
+    } else {
+        "自定义融合球、二/三级页面与按钮的触发及执行动作"
+    }
+    return SettingsEntry(
+        id = "anywhere",
+        title = "anywhere",
+        summary = summaryText,
+        keywords = "anywhere 融合球 触发 动作 快捷 超话 签到 二级页面 三级页面",
+    ) { pos ->
+        SettingsArrowRow(
+            title = "anywhere",
+            summary = summaryText,
+            modifier = Modifier.testTag("settings_anywhere"),
+            endActions = {
+                Switch(
+                    checked = App.settings.anywhereEnabled,
+                    onCheckedChange = { App.settings.applyAnywhereEnabled(it) },
+                )
+            },
+            cardListPosition = pos,
+            onClick = { nav.push(Route.AnywhereSettings) },
+        )
+    }
+}
+
+@Composable
 private fun displayAllSearchableEntries(
     nav: NavState,
     state: SettingsUiState,
@@ -1653,6 +1687,7 @@ private fun displayAllSearchableEntries(
         displayBarsSubEntries(nav, state) +
         displayGesturesSubEntries(nav, state) +
         displayMediaSubEntries(nav, state) +
+        anywhereOverviewEntry(nav) +
         displayGeneralInteractionEntries(state)
 
 @Composable
@@ -4572,6 +4607,7 @@ private fun bottomLeftPreviewIcon(action: BottomLeftAction) = when (action) {
     BottomLeftAction.Refresh -> COUIIcons.Refresh
     BottomLeftAction.Search -> COUIIcons.Search
     BottomLeftAction.Favorites -> CoboIcons.Star
+    BottomLeftAction.Anywhere -> CoboIcons.Anywhere
 }
 
 @Composable

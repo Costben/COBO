@@ -82,6 +82,9 @@ import coil3.request.ImageRequest
 import coil3.size.Precision
 import coil3.size.Scale
 import com.cobo.app.App
+import com.cobo.app.data.AnywhereButtonTarget
+import com.cobo.app.data.AnywhereContext
+import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.ApiException
 import com.cobo.app.data.FollowedSuperTopic
 import com.cobo.app.data.FollowedSuperTopicPage
@@ -536,6 +539,10 @@ fun TopicScreen(nav: NavState, initial: String = "") {
         val original = topic.scheme.takeIf { it != id && superTopicId(it) == id }
         val fallback = original?.let(::resolveWeiboLink) ?: "https://m.weibo.cn/p/index?containerid=$id"
         nav.push(Route.SuperTopic(id, fallback))
+        AnywhereEngine.onButtonClick(
+            AnywhereButtonTarget.EnterSuperTopic,
+            AnywhereContext(superTopicId = id, superTopicTitle = topic.title, superTopicUrl = fallback),
+        )
     }
 
     fun submit() {
@@ -659,6 +666,7 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                     }
                     App.toast(toast)
                 }
+                AnywhereEngine.onButtonClick(AnywhereButtonTarget.SuperTopicBatchCheckIn)
             }
         }
     }

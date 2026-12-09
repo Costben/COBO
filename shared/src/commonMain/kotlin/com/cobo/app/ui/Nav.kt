@@ -299,6 +299,11 @@ sealed interface Route {
     data object PredictiveBackSettings : Route
     data object MediaTopBarSettings : Route
     data object BottomBarOrderSettings : Route
+    data object AnywhereSettings : Route
+    data object AnywhereRuleEditor : Route
+    data object AnywherePageSelect : Route
+    data object AnywhereActionSelect : Route
+    data object AnywhereSuperTopicSelect : Route
     data object ContentFilterSettings : Route
     data object About : Route
     data object Changelog : Route
@@ -507,6 +512,38 @@ class NavState private constructor(
     fun setTab(index: Int) {
         mainTab = index
         App.settings.applyMainTab(index)
+    }
+
+    /**
+     * 导航栈去重压入：若栈中已存在逻辑等价的页面（由 [sameRoute] 判定），则仅保留那一个实例：
+     * - 已在栈顶时跳过本次压入；
+     * - 在栈中更深层时清理中间页并退回到该已有实例。
+     * 返回 true 表示新压入页面，false 表示复用了栈中已有页面。
+     */
+    fun pushUnique(
+        route: Route,
+        origin: ExpandOrigin? = null,
+        sameRoute: (Route, Route) -> Boolean,
+    ): Boolean {
+        val active = stack.filter { !it.exiting }
+        val existingIdx = active.indexOfLast { sameRoute(it.route, route) }
+        if (existingIdx >= 0) {
+            if (existingIdx == active.lastIndex) {
+                PerfDiag.logNav("push_unique_skip_top", this, "route=$route")
+                return false
+            }
+            val middle = active.subList(existingIdx + 1, active.lastIndex)
+            if (middle.isNotEmpty()) {
+                middle.forEach { it.transitionJob?.cancel() }
+                stack.removeAll(middle)
+                navigationVersion++
+            }
+            pop()
+            PerfDiag.logNav("push_unique_reuse", this, "route=$route")
+            return false
+        }
+        push(route, origin)
+        return true
     }
 
     fun push(route: Route, origin: ExpandOrigin? = null) {

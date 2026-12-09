@@ -57,6 +57,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
@@ -132,6 +133,9 @@ import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
 import com.cobo.app.FeedTopAction
+import com.cobo.app.data.AnywhereButtonTarget
+import com.cobo.app.data.AnywhereContext
+import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.Account
 import com.cobo.app.data.AnimationSpeed
 import com.cobo.app.data.BottomBarItem
@@ -686,6 +690,11 @@ fun MainShell(nav: NavState) {
         homeResultsState.clearResults()
         feedSearchQuery = ""
         feedSearchExpanded = true
+        AnywhereEngine.onButtonClick(AnywhereButtonTarget.SearchButton)
+    }
+    DisposableEffect(openFeedSearch) {
+        AnywhereEngine.registerOpenSearch(openFeedSearch)
+        onDispose { AnywhereEngine.registerOpenSearch(null) }
     }
     val cancelFeedSearch: () -> Unit = {
         keyboard?.hide()
@@ -1314,6 +1323,7 @@ fun MainShell(nav: NavState) {
                         else {
                             if (tab != 0) nav.setTab(0)
                             App.requestFeedTop(FeedTopAction.RefreshFromAccessory)
+                            AnywhereEngine.onButtonClick(AnywhereButtonTarget.RefreshFeed)
                         }
                     }
                     BottomLeftAction.Search -> {
@@ -1322,6 +1332,11 @@ fun MainShell(nav: NavState) {
                     }
                     BottomLeftAction.Favorites -> {
                         nav.push(Route.Favorites)
+                    }
+                    BottomLeftAction.Anywhere -> {
+                        AnywhereEngine.onFusionBallClick(
+                            AnywhereContext(route = nav.stack.lastOrNull { !it.exiting }?.route),
+                        )
                     }
                 }
             }
@@ -1428,7 +1443,10 @@ fun MainShell(nav: NavState) {
                         },
                         onPublish = {
                             if (bottomBarActive) {
-                                if (guest) App.toast("纯本地模式不能发微博，登录后可用") else nav.push(Route.Publish())
+                                if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
+                                    nav.push(Route.Publish())
+                                    AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
+                                }
                             }
                         },
                         profileAvatarUrl = if (profileTabAvatar && !guest) profileAvatarUrl else null,
@@ -3883,6 +3901,7 @@ private fun bottomLeftActionIcon(action: BottomLeftAction): ImageVector = when (
     BottomLeftAction.Refresh -> COUIIcons.Refresh
     BottomLeftAction.Search -> COUIIcons.Search
     BottomLeftAction.Favorites -> CoboIcons.Star
+    BottomLeftAction.Anywhere -> CoboIcons.Anywhere
 }
 
 private fun bottomLeftPopupPositionProvider(): PopupPositionProvider =

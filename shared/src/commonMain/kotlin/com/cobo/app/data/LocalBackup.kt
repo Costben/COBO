@@ -41,6 +41,8 @@ data class SettingsBackup(
     val bottomBarOrderKeys: List<String>? = null,
     val alwaysShowBottomEndBall: Boolean? = null,
     val profileBottomLeftSearch: Boolean? = null,
+    val anywhereEnabled: Boolean? = null,
+    val anywhereRulesJson: String? = null,
     val feedLeftTabKey: String? = null,
     val feedCenterTabKey: String? = null,
     val feedRightTabKey: String? = null,
@@ -468,6 +470,8 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     }
     s.alwaysShowBottomEndBall?.let { put("alwaysShowBottomEndBall", it) }
     s.profileBottomLeftSearch?.let { put("profileBottomLeftSearch", it) }
+    s.anywhereEnabled?.let { put("anywhereEnabled", it) }
+    s.anywhereRulesJson?.let { put("anywhereRulesJson", it) }
     s.feedLeftTabKey?.let { put("feedLeftTabKey", it) }
     s.feedCenterTabKey?.let { put("feedCenterTabKey", it) }
     s.feedRightTabKey?.let { put("feedRightTabKey", it) }
@@ -595,6 +599,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         bottomBarOrderKeys = bottomBarOrderKeys,
         alwaysShowBottomEndBall = optBoolOrNull("alwaysShowBottomEndBall"),
         profileBottomLeftSearch = optBoolOrNull("profileBottomLeftSearch"),
+        anywhereEnabled = optBoolOrNull("anywhereEnabled"),
+        anywhereRulesJson = optStrOrNull("anywhereRulesJson"),
         feedLeftTabKey = optStrOrNull("feedLeftTabKey"),
         feedCenterTabKey = optStrOrNull("feedCenterTabKey"),
         feedRightTabKey = optStrOrNull("feedRightTabKey"),

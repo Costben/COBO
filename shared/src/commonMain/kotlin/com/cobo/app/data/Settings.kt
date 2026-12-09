@@ -157,6 +157,7 @@ enum class BottomLeftAction(val key: String, val label: String) {
     Refresh("refresh", "回到顶部刷新"),
     Search("search", "搜索"),
     Favorites("favorites", "打开收藏夹"),
+    Anywhere("anywhere", "anywhere"),
     ;
 
     companion object {
@@ -639,6 +640,12 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 「我」页左下角快捷搜索融合球：开启后在「我」页显示左下角融合球用于快捷搜索设置项，默认关。 */
     var profileBottomLeftSearch by mutableStateOf(sp.getBoolean("profile_bottom_left_search", false))
+        private set
+
+    var anywhereEnabled by mutableStateOf(sp.getBoolean("anywhere_enabled", false))
+        private set
+
+    var anywhereRules by mutableStateOf(parseAnywhereRules(sp.getString("anywhere_rules", null)))
         private set
 
     /** 看图页默认加载画质：默认（适配屏幕尺寸） / 原图。 */
@@ -1188,6 +1195,17 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("profile_bottom_left_search", value).apply()
     }
 
+    fun applyAnywhereEnabled(value: Boolean) {
+        anywhereEnabled = value
+        sp.edit().putBoolean("anywhere_enabled", value).apply()
+    }
+
+    fun applyAnywhereRules(rules: List<AnywhereRule>) {
+        val normalized = normalizeAnywhereRules(rules)
+        anywhereRules = normalized
+        sp.edit().putString("anywhere_rules", encodeAnywhereRules(normalized)).apply()
+    }
+
     fun applyImageBrowseQuality(value: ImageBrowseQuality) {
         imageBrowseQuality = value
         sp.edit().putString("image_browse_quality", value.key).apply()
@@ -1350,6 +1368,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         bottomBarOrderKeys = bottomBarOrder.map { it.key },
         alwaysShowBottomEndBall = alwaysShowBottomEndBall,
         profileBottomLeftSearch = profileBottomLeftSearch,
+        anywhereEnabled = anywhereEnabled,
+        anywhereRulesJson = encodeAnywhereRules(anywhereRules),
         feedLeftTabKey = feedLeftTab.takeIf { !it.isGroup }?.item?.key,
         feedCenterTabKey = feedCenterTab.takeIf { !it.isGroup }?.item?.key,
         feedRightTabKey = feedRightTab.takeIf { !it.isGroup }?.item?.key,
@@ -1459,6 +1479,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.alwaysShowBottomEndBall?.let(::applyAlwaysShowBottomEndBall)
         backup.profileBottomLeftSearch?.let(::applyProfileBottomLeftSearch)
+        backup.anywhereEnabled?.let(::applyAnywhereEnabled)
+        backup.anywhereRulesJson?.let { raw -> applyAnywhereRules(parseAnywhereRules(raw)) }
         backup.feedLeftTabKey?.let { key ->
             FeedTabItem.entries.firstOrNull { it.key == key && it != FeedTabItem.Group }
                 ?.let { applyFeedLeftTab(FeedTabSelection(it)) }

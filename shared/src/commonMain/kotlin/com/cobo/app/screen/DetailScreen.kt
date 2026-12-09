@@ -119,6 +119,9 @@ import coil3.request.ImageRequest
 import coil3.size.Precision
 import coil3.size.Scale
 import com.cobo.app.App
+import com.cobo.app.data.AnywhereButtonTarget
+import com.cobo.app.data.AnywhereContext
+import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.Comment
 import com.cobo.app.data.CommentBadge
 import com.cobo.app.data.CommentFilterState
@@ -412,6 +415,29 @@ fun DetailScreen(
     // A link may carry a Base62 mblogid or numeric id; once loaded, prefer the canonical numeric id and mid.
     fun effectiveId(): String = status?.id?.takeIf { it.isNotBlank() } ?: id
     fun effectiveMid(): String = status?.mid?.takeIf { it.isNotBlank() } ?: mid
+
+    LaunchedEffect(status) {
+        if (status != null) {
+            AnywhereEngine.activeStatusContext = status
+        }
+    }
+    DisposableEffect(id) {
+        onDispose {
+            val activeId = AnywhereEngine.activeStatusContext?.id
+            if (activeId == effectiveId() || activeId == id) {
+                AnywhereEngine.activeStatusContext = null
+            }
+        }
+    }
+    LaunchedEffect(id, mid) {
+        App.detailComposerEvents.collect { (targetId, isRepost) ->
+            val currentId = effectiveId()
+            val currentMid = effectiveMid()
+            if (targetId == id || targetId == currentId || (currentMid.isNotBlank() && targetId == currentMid)) {
+                if (isRepost) repostDialog = true else commentDialog = true
+            }
+        }
+    }
 
     suspend fun loadReposts(reset: Boolean, force: Boolean = false, waitEnterTransition: Boolean = false) {
         if (loadingReposts) return
@@ -1548,7 +1574,13 @@ fun DetailScreen(
                         icon = CoboIcons.Repost,
                         count = fmtCount(current?.reposts ?: 0),
                         contentDescription = "转发",
-                        onClick = { repostDialog = true },
+                        onClick = {
+                            repostDialog = true
+                            AnywhereEngine.onButtonClick(
+                                AnywhereButtonTarget.RepostStatus,
+                                AnywhereContext(status = current, uid = current?.user?.id, userName = current?.user?.name),
+                            )
+                        },
                         modifier = Modifier.testTag("detail_repost"),
                         enabled = !effectiveReadOnly && !detailBarHidden,
                     )
@@ -1556,7 +1588,13 @@ fun DetailScreen(
                         icon = CoboIcons.Comment,
                         count = fmtCount(current?.comments ?: 0),
                         contentDescription = "评论",
-                        onClick = { commentDialog = true },
+                        onClick = {
+                            commentDialog = true
+                            AnywhereEngine.onButtonClick(
+                                AnywhereButtonTarget.CommentStatus,
+                                AnywhereContext(status = current, uid = current?.user?.id, userName = current?.user?.name),
+                            )
+                        },
                         modifier = Modifier.testTag("detail_comment"),
                         enabled = !effectiveReadOnly && !detailBarHidden,
                     )
@@ -1565,7 +1603,15 @@ fun DetailScreen(
                             icon = favButtonIcon,
                             count = "",
                             contentDescription = if (anySaved) "已收藏" else "收藏",
-                            onClick = { if (current != null) favoriteMenuExpanded = true },
+                            onClick = {
+                                if (current != null) {
+                                    favoriteMenuExpanded = true
+                                    AnywhereEngine.onButtonClick(
+                                        AnywhereButtonTarget.FavoriteStatus,
+                                        AnywhereContext(status = current, uid = current.user?.id, userName = current.user?.name),
+                                    )
+                                }
+                            },
                             modifier = Modifier.testTag("detail_favorite"),
                             active = anySaved,
                             enabled = current != null && !detailBarHidden,
