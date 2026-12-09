@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.asComposeShader
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
+import coil3.BitmapImage
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -237,6 +238,11 @@ actual fun loadAppIconBitmap(darkTheme: Boolean): ImageBitmap? = runCatching {
 actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
     if (bytes.isEmpty()) return null
     Image.makeFromEncoded(bytes).toComposeImageBitmap()
+}.getOrNull()
+
+actual fun coilImageToImageBitmap(image: coil3.Image): ImageBitmap? = runCatching {
+    val bmp = (image as? BitmapImage)?.bitmap ?: return null
+    Image.makeFromBitmap(bmp).toComposeImageBitmap()
 }.getOrNull()
 
 actual fun encodeImageBitmapToPng(bitmap: ImageBitmap): ByteArray? = runCatching {

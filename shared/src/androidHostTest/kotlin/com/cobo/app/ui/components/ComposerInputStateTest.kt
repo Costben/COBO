@@ -1,0 +1,50 @@
+package com.cobo.app.ui.components
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/** C1 */
+class ComposerInputStateTest {
+    @Test
+    fun insertAfterPlatformTextEditPreservesTypedText() {
+        val state = ComposerInputState("")
+        state.updateFromPlatform("这条评论很有意思", 8, 8)
+        state.insert("[doge]")
+
+        assertEquals("这条评论很有意思[doge]", state.text)
+        assertEquals("这条评论很有意思[doge]", state.value.text)
+        assertEquals(14, state.cursor)
+        assertEquals(14, state.value.selection.start)
+        assertEquals(14, state.value.selection.end)
+    }
+
+    @Test
+    fun insertAtMiddleCursorAndSelectionPreservesSurroundingText() {
+        val state = ComposerInputState("")
+        state.updateFromPlatform("hello world", 11, 11)
+        state.updateSelectionFromPlatform(5, 5)
+        state.insert("[微笑]")
+
+        assertEquals("hello[微笑] world", state.text)
+        assertEquals(9, state.cursor)
+
+        state.updateSelectionFromPlatform(10, 15)
+        state.insert("[doge]")
+
+        assertEquals("hello[微笑] [doge]", state.text)
+        assertEquals(16, state.cursor)
+    }
+
+    @Test
+    fun insertWithCursorBackAndStaleValueFallbackPreservesText() {
+        val state = ComposerInputState("")
+        state.text = "先打一段字"
+        state.cursor = 5
+
+        state.insert("##", cursorBack = 1)
+
+        assertEquals("先打一段字##", state.text)
+        assertEquals("先打一段字##", state.value.text)
+        assertEquals(6, state.cursor)
+    }
+}

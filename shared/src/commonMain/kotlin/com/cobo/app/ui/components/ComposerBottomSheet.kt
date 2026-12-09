@@ -151,10 +151,33 @@ class ComposerInputState internal constructor(initialText: String) {
 
     internal var value by mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
 
+    internal fun updateFromPlatform(newText: String, selStart: Int, selEnd: Int) {
+        val clampedStart = selStart.coerceIn(0, newText.length)
+        val clampedEnd = selEnd.coerceIn(0, newText.length)
+        text = newText
+        cursor = clampedEnd
+        value = TextFieldValue(newText, TextRange(clampedStart, clampedEnd))
+    }
+
+    internal fun updateSelectionFromPlatform(selStart: Int, selEnd: Int) {
+        val currentText = text
+        val clampedStart = selStart.coerceIn(0, currentText.length)
+        val clampedEnd = selEnd.coerceIn(0, currentText.length)
+        cursor = clampedEnd
+        if (value.text != currentText || value.selection.start != clampedStart || value.selection.end != clampedEnd) {
+            value = TextFieldValue(currentText, TextRange(clampedStart, clampedEnd))
+        }
+    }
+
     fun insert(code: String, cursorBack: Int = 0) {
-        val current = value.text
-        val start = value.selection.min.coerceIn(0, current.length)
-        val end = value.selection.max.coerceIn(start, current.length)
+        val current = text
+        val selection = if (value.text == current) {
+            value.selection
+        } else {
+            TextRange(cursor.coerceIn(0, current.length))
+        }
+        val start = selection.min.coerceIn(0, current.length)
+        val end = selection.max.coerceIn(start, current.length)
         val next = current.substring(0, start) + code + current.substring(end)
         val nextPos = (start + code.length - cursorBack).coerceIn(0, next.length)
         text = next
@@ -859,6 +882,9 @@ fun WeiboEmojiPanel(
                                     model = emoji.url,
                                     contentDescription = emoji.phrase,
                                     modifier = Modifier.size(30.dp),
+                                    onSuccess = { state ->
+                                        WeiboEmojiBitmaps.cacheFromCoil(emoji.phrase, state.result.image)
+                                    },
                                 )
                             }
                         } else if (isPureUnicode) {

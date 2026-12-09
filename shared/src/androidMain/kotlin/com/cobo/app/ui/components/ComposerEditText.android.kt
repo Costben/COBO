@@ -3,8 +3,12 @@ package com.cobo.app.ui.components
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.text.Editable
 import android.text.InputFilter
+import android.text.Spannable
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextWatcher
 import android.text.style.DynamicDrawableSpan
@@ -26,11 +30,16 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import coil3.imageLoader
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
 import com.cobo.app.App
 import com.cobo.app.data.WeiboEmojiBitmaps
 import com.cobo.app.data.findComposerMentionRanges
@@ -57,6 +66,7 @@ internal actual fun PlatformComposerEditText(
     val fontSizeSp = textStyle.fontSize.let { if (it.type == TextUnitType.Sp) it.value else 16f }
     val emojiSizePx = with(LocalDensity.current) { (fontSizeSp * 1.2f).sp.toPx() }.toInt().coerceAtLeast(16)
     val currentOnFocused by rememberUpdatedState(onFocused)
+    val appContext = LocalContext.current.applicationContext
 
     LaunchedEffect(state.text, emojiSizePx) {
         val codes = androidEmojiPattern.findAll(state.text).map { it.value }.distinct().toList()
@@ -64,13 +74,25 @@ internal actual fun PlatformComposerEditText(
         if (codes.any { !WeiboEmojiBitmaps.hasUrl(it) }) {
             App.repo.emotions()
         }
-        var loadedAny = false
+        var changed = false
         for (code in codes) {
-            if (WeiboEmojiBitmaps.getCached(code) == null && WeiboEmojiBitmaps.ensureLoaded(code)) {
-                loadedAny = true
+            if (WeiboEmojiBitmaps.getCached(code) != null || WeiboEmojiBitmaps.hasFailed(code)) continue
+            val url = WeiboEmojiBitmaps.urlOf(code)
+            val fromCoil = if (url != null) {
+                val request = ImageRequest.Builder(appContext)
+                    .data(url)
+                    .allowHardware(false)
+                    .build()
+                val result = appContext.imageLoader.execute(request) as? SuccessResult
+                result?.image?.let { WeiboEmojiBitmaps.cacheFromCoil(code, it) } ?: false
+            } else {
+                false
+            }
+            if (fromCoil || WeiboEmojiBitmaps.ensureLoaded(code) || WeiboEmojiBitmaps.hasFailed(code)) {
+                changed = true
             }
         }
-        if (loadedAny) {
+        if (changed) {
             editTextRegistry[state]?.reRenderEmoji(emojiSizePx)
         }
     }
@@ -98,20 +120,31 @@ internal actual fun PlatformComposerEditText(
                 isFocusableInTouchMode = true
                 includeFontPadding = false
                 lastMentionColor = mentionColor
-                setText(state.text)
-                setSelection(state.text.length)
-                reRenderSpans(emojiSizePx, mentionColor)
-                onCursorMoved = { pos -> state.cursor = pos }
+                isSyncingFromState = true
+                try {
+                    val selStart = state.value.selection.start.coerceIn(0, state.text.length)
+                    val selEnd = state.value.selection.end.coerceIn(0, state.text.length)
+                    val initialSpannable = buildStyledText(state.text, emojiSizePx, mentionColor, selEnd)
+                    setText(initialSpannable)
+                    setSelection(selStart.coerceAtMost(text.length), selEnd.coerceAtMost(text.length))
+                } finally {
+                    isSyncingFromState = false
+                }
+                onSelectionUpdated = { selStart, selEnd ->
+                    if (!isSyncingFromState && text?.toString() == state.text) {
+                        state.updateSelectionFromPlatform(selStart, selEnd)
+                    }
+                }
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
                     override fun afterTextChanged(s: Editable?) {
-                        if (s == null) return
-                        state.text = s.toString()
-                        val cursor = selectionStart.coerceIn(0, s.length)
-                        state.cursor = cursor
+                        if (s == null || isSyncingFromState) return
+                        val selStart = selectionStart.coerceIn(0, s.length)
+                        val selEnd = selectionEnd.coerceIn(0, s.length)
+                        state.updateFromPlatform(s.toString(), selStart, selEnd)
                         renderEmojiSpans(s, emojiSizePx)
-                        renderMentionSpans(s, lastMentionColor, cursor)
+                        renderMentionSpans(s, lastMentionColor, selEnd)
                     }
                 })
                 setOnFocusChangeListener { _, focused ->
@@ -131,10 +164,22 @@ internal actual fun PlatformComposerEditText(
             val colorChanged = view.lastMentionColor != mentionColor
             view.lastMentionColor = mentionColor
             if (view.text.toString() != state.text) {
-                val caret = state.cursor.coerceIn(0, state.text.length)
-                view.setText(state.text)
-                view.setSelection(caret.coerceAtMost(view.text.length))
-                view.reRenderSpans(emojiSizePx, mentionColor)
+                val selStart = state.value.selection.start.coerceIn(0, state.text.length)
+                val selEnd = state.value.selection.end.coerceIn(0, state.text.length)
+                val styled = view.buildStyledText(state.text, emojiSizePx, mentionColor, selEnd)
+                view.isSyncingFromState = true
+                try {
+                    view.setText(styled)
+                    val maxLen = view.text.length
+                    view.setSelection(selStart.coerceAtMost(maxLen), selEnd.coerceAtMost(maxLen))
+                } finally {
+                    view.isSyncingFromState = false
+                }
+                val actualText = view.text.toString()
+                if (actualText != state.text) {
+                    state.updateFromPlatform(actualText, view.selectionStart, view.selectionEnd)
+                    view.reRenderSpans(emojiSizePx, mentionColor)
+                }
             } else if (colorChanged) {
                 view.reRenderMentions(mentionColor)
             }
@@ -150,20 +195,96 @@ internal actual fun PlatformComposerEditText(
     }
 }
 
-internal fun EditText.renderEmojiSpans(editable: Editable?, sizePx: Int) {
+private class EmojiImageSpan(
+    drawable: Drawable,
+    val phrase: String,
+    val sizePx: Int,
+    val isPlaceholder: Boolean,
+) : ImageSpan(drawable, DynamicDrawableSpan.ALIGN_CENTER)
+
+private data class DesiredEmojiSpan(
+    val start: Int,
+    val end: Int,
+    val phrase: String,
+    val drawable: Drawable,
+    val isPlaceholder: Boolean,
+)
+
+internal fun EditText.buildStyledText(
+    source: String,
+    emojiSizePx: Int,
+    mentionColor: Int,
+    cursor: Int,
+): SpannableStringBuilder = SpannableStringBuilder(source).apply {
+    renderEmojiSpans(this, emojiSizePx)
+    renderMentionSpans(this, mentionColor, cursor)
+}
+
+internal fun EditText.renderEmojiSpans(editable: Spannable?, sizePx: Int) {
     if (editable == null) return
     runCatching {
-        editable.getSpans(0, editable.length, ImageSpan::class.java).forEach(editable::removeSpan)
-        if (editable.isEmpty()) return
+        if (editable.isEmpty()) {
+            editable.getSpans(0, 0, ImageSpan::class.java).forEach(editable::removeSpan)
+            return
+        }
+        val desired = ArrayList<DesiredEmojiSpan>()
         for (match in androidEmojiPattern.findAll(editable)) {
-            val bitmap = WeiboEmojiBitmaps.getCached(match.value)?.asAndroidBitmap() ?: continue
-            val drawable = BitmapDrawable(resources, bitmap).apply {
-                setBounds(0, 0, sizePx, sizePx)
+            val cached = WeiboEmojiBitmaps.getCached(match.value)?.asAndroidBitmap()
+            val (drawable, isPlaceholder) = when {
+                cached != null -> BitmapDrawable(resources, cached).apply {
+                    setBounds(0, 0, sizePx, sizePx)
+                } to false
+                WeiboEmojiBitmaps.hasUrl(match.value) && !WeiboEmojiBitmaps.hasFailed(match.value) ->
+                    ColorDrawable(AndroidColor.TRANSPARENT).apply {
+                        setBounds(0, 0, sizePx, sizePx)
+                    } to true
+                else -> continue
             }
+            desired += DesiredEmojiSpan(
+                start = match.range.first,
+                end = match.range.last + 1,
+                phrase = match.value,
+                drawable = drawable,
+                isPlaceholder = isPlaceholder,
+            )
+        }
+        val existing = editable.getSpans(0, editable.length, ImageSpan::class.java)
+        val existingSorted = existing.sortedBy { editable.getSpanStart(it) }
+        val unchanged = existingSorted.size == desired.size && existingSorted.indices.all { idx ->
+            val span = existingSorted[idx] as? EmojiImageSpan ?: return@all false
+            val target = desired[idx]
+            span.phrase == target.phrase &&
+                span.sizePx == sizePx &&
+                span.isPlaceholder == target.isPlaceholder &&
+                editable.getSpanStart(span) == target.start &&
+                editable.getSpanEnd(span) == target.end
+        }
+        if (unchanged) return
+
+        val reusableByKey = HashMap<Triple<Int, Int, String>, EmojiImageSpan>()
+        for (span in existing) {
+            val emojiSpan = span as? EmojiImageSpan
+            if (emojiSpan != null && emojiSpan.sizePx == sizePx) {
+                val start = editable.getSpanStart(emojiSpan)
+                val end = editable.getSpanEnd(emojiSpan)
+                val key = Triple(start, end, emojiSpan.phrase)
+                val matchTarget = desired.firstOrNull {
+                    it.start == start && it.end == end && it.phrase == emojiSpan.phrase && it.isPlaceholder == emojiSpan.isPlaceholder
+                }
+                if (matchTarget != null && key !in reusableByKey) {
+                    reusableByKey[key] = emojiSpan
+                    continue
+                }
+            }
+            editable.removeSpan(span)
+        }
+        for (target in desired) {
+            val key = Triple(target.start, target.end, target.phrase)
+            if (key in reusableByKey) continue
             editable.setSpan(
-                ImageSpan(drawable, DynamicDrawableSpan.ALIGN_CENTER),
-                match.range.first,
-                match.range.last + 1,
+                EmojiImageSpan(target.drawable, target.phrase, sizePx, target.isPlaceholder),
+                target.start,
+                target.end,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
@@ -172,7 +293,7 @@ internal fun EditText.renderEmojiSpans(editable: Editable?, sizePx: Int) {
 
 private class MentionColorSpan(color: Int) : ForegroundColorSpan(color)
 
-internal fun renderMentionSpans(editable: Editable?, mentionColor: Int, cursor: Int) {
+internal fun renderMentionSpans(editable: Spannable?, mentionColor: Int, cursor: Int) {
     if (editable == null || mentionColor == 0) return
     runCatching {
         val ranges = findComposerMentionRanges(editable.toString(), cursor)
@@ -206,27 +327,28 @@ private fun emojiRangeAt(text: CharSequence, offset: Int): IntRange? {
 }
 
 internal class EmojiSpanEditText(context: Context) : EditText(context) {
-    var onCursorMoved: ((Int) -> Unit)? = null
+    var onSelectionUpdated: ((Int, Int) -> Unit)? = null
     var lastMentionColor: Int = 0
+    var isSyncingFromState: Boolean = false
 
     fun reRenderEmoji(sizePx: Int) {
         renderEmojiSpans(text, sizePx)
     }
 
     fun reRenderMentions(mentionColor: Int) {
-        renderMentionSpans(text, mentionColor, selectionStart.coerceAtLeast(0))
+        renderMentionSpans(text, mentionColor, selectionEnd.coerceAtLeast(0))
     }
 
     fun reRenderSpans(sizePx: Int, mentionColor: Int) {
         renderEmojiSpans(text, sizePx)
-        renderMentionSpans(text, mentionColor, selectionStart.coerceAtLeast(0))
+        renderMentionSpans(text, mentionColor, selectionEnd.coerceAtLeast(0))
     }
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
-        if (selStart >= 0) {
-            onCursorMoved?.invoke(selStart)
-            renderMentionSpans(text, lastMentionColor, selStart)
+        if (!isSyncingFromState && selStart >= 0 && selEnd >= 0) {
+            onSelectionUpdated?.invoke(selStart, selEnd)
+            renderMentionSpans(text, lastMentionColor, selEnd)
         }
     }
 

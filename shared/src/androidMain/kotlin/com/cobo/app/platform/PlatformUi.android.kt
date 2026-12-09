@@ -51,6 +51,8 @@ import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import coil3.BitmapImage
+import coil3.toBitmap
 import com.cobo.app.data.Api
 import com.cobo.app.data.MotionPhotoParser
 import com.google.zxing.BarcodeFormat
@@ -236,6 +238,16 @@ actual fun loadAppIconBitmap(darkTheme: Boolean): ImageBitmap? = runCatching {
 
 actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+}.getOrNull()
+
+actual fun coilImageToImageBitmap(image: coil3.Image): ImageBitmap? = runCatching {
+    val bmp = (image as? BitmapImage)?.bitmap ?: image.toBitmap()
+    val soft = if (bmp.config == Bitmap.Config.HARDWARE) {
+        bmp.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+    } else {
+        bmp
+    }
+    soft.asImageBitmap()
 }.getOrNull()
 
 actual fun encodeImageBitmapToPng(bitmap: ImageBitmap): ByteArray? = runCatching {

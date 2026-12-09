@@ -10,6 +10,7 @@ import com.cobo.app.platform.PlatformHttp
 import com.cobo.app.platform.PlatformPrefs
 import com.cobo.app.platform.SynchronizedMap
 import com.cobo.app.platform.SynchronizedSet
+import com.cobo.app.platform.coilImageToImageBitmap
 import com.cobo.app.platform.decodeImageBitmap
 import com.cobo.app.platform.ioDispatcher
 import com.cobo.app.platform.readBundledAssetText
@@ -83,6 +84,16 @@ object WeiboEmojiBitmaps {
     fun getCached(phrase: String): ImageBitmap? = bitmaps[phrase]
 
     fun hasUrl(phrase: String): Boolean = urls.containsKey(phrase)
+
+    fun hasFailed(phrase: String): Boolean = phrase in failed
+
+    fun cacheFromCoil(phrase: String, image: coil3.Image): Boolean {
+        if (phrase.isBlank() || bitmaps.containsKey(phrase)) return false
+        val decoded = coilImageToImageBitmap(image) ?: return false
+        bitmaps[phrase] = decoded
+        failed.remove(phrase)
+        return true
+    }
 
     suspend fun ensureLoaded(phrase: String): Boolean {
         if (bitmaps.containsKey(phrase) || phrase in failed) return false
