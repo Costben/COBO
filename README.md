@@ -130,6 +130,8 @@ xcodebuild \
 - **正式版**：`https://raw.githubusercontent.com/Costben/COBO/main/apps.json`
 - **预览版（含 `-pre`）**：`https://raw.githubusercontent.com/Costben/COBO/main/apps-pre.json`
 
+> `raw.githubusercontent.com` 存在约 5 分钟的 CDN 缓存；新版本刚发布时若暂未看到更新或短暂提示 404，稍等几分钟再刷新即可。
+
 ## 文档
 
 | 文档 | 内容 |
