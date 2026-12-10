@@ -1,6 +1,7 @@
 package com.cobo.app.data
 
 import com.cobo.app.App
+import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.PlatformHttp
 import com.cobo.app.platform.PlatformHttpResponse
@@ -135,6 +136,28 @@ object Api {
         parseJsonResponse(PlatformHttp.postForm(url, form, headers)).first
     }
 
+    internal fun parseJsonObjectOrArray(text: String): JSONObject? {
+        val trimmed = text.trimStart()
+        return when {
+            trimmed.startsWith("{") -> runCatching { JSONObject(trimmed) }.getOrNull()
+            trimmed.startsWith("[") -> runCatching {
+                JSONObject().put("items", JSONArray(trimmed))
+            }.getOrNull()
+            else -> null
+        }
+    }
+
+    private fun parseWebImResponse(resp: PlatformHttpResponse): JSONObject {
+        val text = resp.bodyText
+        val trimmed = text.trimStart()
+        if (trimmed.startsWith("{")) {
+            runCatching { JSONObject(trimmed) }.getOrNull()?.let { return it }
+        }
+        if (!resp.isSuccessful) throw ApiHttpException(resp.code, text)
+        if (text.isBlank()) throw ApiException("空响应")
+        return parseJsonObjectOrArray(text) ?: throw ApiException("响应不是 JSON")
+    }
+
     suspend fun getWebIm(url: String, cookie: String?): JSONObject =
         withContext(ioDispatcher) {
             val headers = buildMap {
@@ -144,7 +167,7 @@ object Api {
                 put("Origin", "https://api.weibo.com")
                 if (!cookie.isNullOrBlank()) put("Cookie", cookie)
             }
-            parseJsonResponse(PlatformHttp.get(url, headers = headers)).first
+            parseWebImResponse(PlatformHttp.get(url, headers = headers))
         }
 
     suspend fun postWebIm(url: String, form: Map<String, String>, cookie: String?): JSONObject =
@@ -156,7 +179,7 @@ object Api {
                 put("Origin", "https://api.weibo.com")
                 if (!cookie.isNullOrBlank()) put("Cookie", cookie)
             }
-            parseJsonResponse(PlatformHttp.postForm(url, form, headers)).first
+            parseWebImResponse(PlatformHttp.postForm(url, form, headers))
         }
 
     suspend fun uploadDesktopPic(
@@ -365,13 +388,16 @@ object Api {
     private fun parseContainerShare(resp: PlatformHttpResponse): ContainerResponse {
         val text = resp.bodyText
         val xValidator = resp.header("X-Validator")?.takeIf { it.isNotBlank() }
-        if (text.trimStart().startsWith("{")) {
-            val json = runCatching { JSONObject(text) }.getOrNull()
+        val trimmed = text.trimStart()
+        if (trimmed.startsWith("{")) {
+            val json = runCatching { JSONObject(trimmed) }.getOrNull()
             if (json != null) return ContainerResponse(json, resp.setCookies, xValidator)
         }
         if (!resp.isSuccessful) throw ApiHttpException(resp.code, text)
         if (text.isBlank()) throw ApiException("空响应")
-        throw ApiException("响应不是 JSON")
+        val parsed = parseJsonObjectOrArray(text)
+            ?: throw ApiException("响应不是 JSON")
+        return ContainerResponse(parsed, resp.setCookies, xValidator)
     }
 
     suspend fun containerGetShare(

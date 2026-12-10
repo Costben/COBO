@@ -566,6 +566,14 @@ class Store(
         write("chat-seen.json", o)
     }
 
+    fun removeChatSeen(uid: String) {
+        if (uid.isBlank()) return
+        val o = readChatSeen()
+        if (!o.has(uid)) return
+        o.remove(uid)
+        write("chat-seen.json", o)
+    }
+
     private fun readProfileRenameMap(): JSONObject {
         val f = file("profile-rename.json")
         if (!f.exists()) return JSONObject()

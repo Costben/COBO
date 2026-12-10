@@ -2935,7 +2935,16 @@ data class MessageItem(
     val scheme: String,
     /** 群聊会话的 gid；一对一私信为空串。 */
     val gid: String = "",
-)
+) {
+    fun sameConversation(other: MessageItem): Boolean {
+        if (gid.isNotBlank() || other.gid.isNotBlank()) return gid == other.gid
+        val uid = user?.id.orEmpty()
+        val otherUid = other.user?.id.orEmpty()
+        if (uid.isNotBlank() && otherUid.isNotBlank()) return uid == otherUid
+        if (scheme.isNotBlank() && other.scheme.isNotBlank()) return scheme == other.scheme
+        return id.isNotBlank() && id == other.id
+    }
+}
 
 /**
  * 会话 scheme 里的群聊 id。

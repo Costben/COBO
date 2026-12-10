@@ -4431,7 +4431,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     private suspend fun webImRequest(send: suspend (String) -> JSONObject): JSONObject {
-        if (session?.let { !it.loggedIn && it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() } == true) {
+        if (session?.let { it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() } == true &&
+            (session?.loggedIn != true || !desktopCookieOrNull().orEmpty().contains("SUB="))
+        ) {
             ensureClientSession()
         }
         var root = send(desktopCookie())
@@ -4439,9 +4441,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             root = send(desktopCookie())
         }
         val errCode = root.int("error_code", 0)
-        if (errCode != 0) {
-            val msg = root.str("error").ifBlank { "私信请求失败（$errCode）" }
-            throw ApiException(msg, errCode.toString())
+        val errMsg = root.str("error").trim()
+        if (errCode != 0 || errMsg.isNotBlank()) {
+            val msg = errMsg.ifBlank { "私信请求失败（$errCode）" }
+            throw ApiException(msg, errCode.takeIf { it != 0 }?.toString())
         }
         return root
     }
@@ -4589,6 +4592,102 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val root = webImRequest { Api.postWebIm(endpoint, form, it) }
         return ChatMessage.fromClient(root)
+    }
+
+    suspend fun deleteConversation(uid: String, gid: String = "") {
+        val targetUid = uid.trim()
+        val targetGid = gid.trim()
+        val isGroup = targetGid.isNotBlank()
+        if (!isGroup && targetUid.isBlank()) throw ApiException("缺少会话标识")
+
+        if (isClientChannel() && !isGroup) {
+            var containerError: Throwable? = null
+            try {
+                val root = containerPost("direct_messages/destroy_batch", form = mapOf("uid" to targetUid))
+                ensureDirectMessageDeleteOk(root, "删除私信会话失败")
+                App.cache.clear()
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (!shouldFallbackFromContainerDelete(t, ::isAppkeyRejection)) throw t
+                containerError = t
+            }
+            try {
+                deleteConversationViaWebIm(targetUid, targetGid)
+                App.cache.clear()
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (fallbackErr: Throwable) {
+                throw preferredDirectMessageDeleteError(
+                    primary = containerError,
+                    fallback = fallbackErr,
+                    isAppkey = ::isAppkeyRejection,
+                    defaultMessage = "删除私信会话失败",
+                )
+            }
+        }
+
+        deleteConversationViaWebIm(targetUid, targetGid)
+        App.cache.clear()
+    }
+
+    suspend fun deleteChatMessage(messageId: String, uid: String = "", gid: String = "") {
+        val mid = messageId.trim()
+        val targetGid = gid.trim()
+        val isGroup = targetGid.isNotBlank()
+        if (mid.isBlank()) throw ApiException("缺少私信标识")
+
+        if (isClientChannel() && !isGroup) {
+            var containerError: Throwable? = null
+            try {
+                val root = containerPost("direct_messages/destroy_batch", form = mapOf("ids" to mid))
+                ensureDirectMessageDeleteOk(root, "删除私信失败", requireNonEmptyItems = true)
+                App.cache.clear()
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (!shouldFallbackFromContainerDelete(t, ::isAppkeyRejection)) throw t
+                containerError = t
+            }
+            try {
+                deleteChatMessageViaWebIm(mid, targetGid)
+                App.cache.clear()
+                return
+            } catch (c: CancellationException) {
+                throw c
+            } catch (fallbackErr: Throwable) {
+                throw preferredDirectMessageDeleteError(
+                    primary = containerError,
+                    fallback = fallbackErr,
+                    isAppkey = ::isAppkeyRejection,
+                    defaultMessage = "删除私信失败",
+                )
+            }
+        }
+
+        deleteChatMessageViaWebIm(mid, targetGid)
+        App.cache.clear()
+    }
+
+    private suspend fun deleteConversationViaWebIm(uid: String, gid: String) {
+        val (endpoint, form) = buildWebImDeleteConversationRequest(uid = uid, gid = gid)
+        val root = webImRequest { Api.postWebIm(endpoint, form, it) }
+        if (gid.isBlank() && !root.keys().hasNext()) {
+            val (pubEndpoint, pubForm) = buildWebImDeletePublicConversationRequest(uid = uid)
+            val pubRoot = webImRequest { Api.postWebIm(pubEndpoint, pubForm, it) }
+            ensureDirectMessageDeleteOk(pubRoot, "删除私信会话失败")
+            return
+        }
+        ensureDirectMessageDeleteOk(root, "删除私信会话失败")
+    }
+
+    private suspend fun deleteChatMessageViaWebIm(messageId: String, gid: String) {
+        val (endpoint, form) = buildWebImDeleteMessageRequest(messageId = messageId, gid = gid)
+        val root = webImRequest { Api.postWebIm(endpoint, form, it) }
+        ensureDirectMessageDeleteOk(root, "删除私信失败")
     }
 
     /**
@@ -6405,3 +6504,96 @@ internal fun extractHotTimelineNextCursor(root: JSONObject, currentCursor: Strin
     root.str("max_id_str")
         .ifBlank { root.str("max_id") }
         .takeIf { it.isNotBlank() && it != "0" && it != currentCursor }
+
+internal fun buildWebImDeleteConversationRequest(
+    uid: String,
+    gid: String,
+): Pair<String, Map<String, String>> {
+    val cleanGid = gid.trim()
+    val cleanUid = uid.trim()
+    return if (cleanGid.isNotBlank()) {
+        "https://api.weibo.com/webim/groupchat/delete_message.json" to linkedMapOf(
+            "id" to cleanGid,
+            "keep_entrance" to "0",
+            "source" to WEBIM_SOURCE,
+        )
+    } else {
+        "https://api.weibo.com/webim/2/direct_messages/destroy_batch.json" to linkedMapOf(
+            "uid" to cleanUid,
+            "source" to WEBIM_SOURCE,
+        )
+    }
+}
+
+internal fun buildWebImDeletePublicConversationRequest(
+    uid: String,
+): Pair<String, Map<String, String>> =
+    "https://api.weibo.com/webim/2/direct_messages/public/destroy_batch.json" to linkedMapOf(
+        "uid" to uid.trim(),
+        "source" to WEBIM_SOURCE,
+    )
+
+internal fun buildWebImDeleteMessageRequest(
+    messageId: String,
+    gid: String,
+): Pair<String, Map<String, String>> {
+    val cleanMid = messageId.trim()
+    val cleanGid = gid.trim()
+    return if (cleanGid.isNotBlank()) {
+        "https://api.weibo.com/webim/groupchat/delete_message.json" to linkedMapOf(
+            "id" to cleanGid,
+            "mid" to cleanMid,
+            "source" to WEBIM_SOURCE,
+        )
+    } else {
+        "https://api.weibo.com/webim/2/direct_messages/destroy.json" to linkedMapOf(
+            "id" to cleanMid,
+            "source" to WEBIM_SOURCE,
+        )
+    }
+}
+
+internal fun shouldFallbackFromContainerDelete(
+    error: Throwable,
+    isAppkey: (Throwable) -> Boolean,
+): Boolean {
+    if (isAppkey(error)) return true
+    if (error is ApiHttpException && error.code in setOf(404, 405, 501, 502, 503)) return true
+    val errno = (error as? ApiException)?.errno
+    return errno in setOf("10008", "10014", "10020")
+}
+
+internal fun ensureDirectMessageDeleteOk(
+    root: JSONObject,
+    defaultMessage: String,
+    requireNonEmptyItems: Boolean = false,
+) {
+    val errCode = root.int("error_code", 0)
+    val errMsg = root.str("error").trim()
+    if (errCode != 0 || errMsg.isNotBlank()) {
+        throw ApiException(errMsg.ifBlank { "$defaultMessage（$errCode）" }, errCode.takeIf { it != 0 }?.toString())
+    }
+    if (!root.keys().hasNext()) {
+        throw ApiException(defaultMessage)
+    }
+    if (root.has("ok") && root.optInt("ok", 1) != 1) {
+        throw ApiException(root.str("msg").ifBlank { defaultMessage })
+    }
+    if (root.has("result") && !root.optBoolean("result", true)) {
+        throw ApiException(root.str("msg").ifBlank { defaultMessage })
+    }
+    if (requireNonEmptyItems && root.has("items") && root.optJSONArray("items")?.length() == 0) {
+        throw ApiException(defaultMessage)
+    }
+}
+
+internal fun preferredDirectMessageDeleteError(
+    primary: Throwable?,
+    fallback: Throwable,
+    isAppkey: (Throwable) -> Boolean,
+    defaultMessage: String,
+): Throwable {
+    if (fallback is ApiException && !isAppkey(fallback)) return fallback
+    if (primary is ApiException && !isAppkey(primary)) return primary
+    return if (fallback.message?.isNotBlank() == true) fallback else ApiException(defaultMessage)
+}

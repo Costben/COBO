@@ -1,8 +1,11 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.cobo.app.screen
 
 import com.cobo.app.platform.PickedMediaRegistry
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.PlatformUri
+import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.epochDayOfYear
 import com.cobo.app.platform.epochYear
@@ -21,6 +24,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -62,10 +66,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
@@ -95,6 +101,7 @@ import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.CompactSendButton
 import com.cobo.app.ui.components.ComposerEmoteTextField
 import com.cobo.app.ui.components.ComposerToolButton
+import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
@@ -108,8 +115,12 @@ import com.cobo.app.ui.pageContainerColor
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
+import io.github.suqi8.coui.kmp.basic.DropdownImpl
+import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.ListPopupColumn
+import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
@@ -119,7 +130,11 @@ import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Copy
+import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Photos
+import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
+import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
@@ -170,6 +185,8 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
     var draft by remember { mutableStateOf(TextFieldValue("")) }
     var sending by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<ChatMessage?>(null) }
+    var deleting by remember { mutableStateOf(false) }
     // 底栏实测高度（px）：输入框换行会整体往上长，列表底部要按它让位。
     var composerHeightPx by remember { mutableIntStateOf(0) }
     // 输入框要把 [表情] 就地画成图，先备好「标记 -> 图片地址」。
@@ -243,10 +260,10 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
         }
     }
 
-    LaunchedEffect(uid) { load(reset = true, force = true) }
+    LaunchedEffect(uid, gid) { load(reset = true, force = true) }
 
     // 停在聊天页时增量取新消息；滚动在最底部才自动跟到底。
-    LaunchedEffect(uid) {
+    LaunchedEffect(uid, gid) {
         while (true) {
             delay(ChatPollMillis)
             val newest = messages.firstOrNull()?.id ?: continue
@@ -453,6 +470,9 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
                                                 messages.remove(item)
                                             }
                                         },
+                                        onRequestDelete = {
+                                            if (!deleting && !item.pending) pendingDelete = item
+                                        },
                                     )
                                 }
                             }
@@ -598,6 +618,46 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
                 }
             }
         }
+
+        pendingDelete?.let { target ->
+            val isLocalOnly = target.failed || target.id.startsWith("local-")
+            ConfirmDialog(
+                title = "删除私信",
+                message = when {
+                    isLocalOnly -> "确定删除这条未发送成功的私信吗？"
+                    isGroup -> "删除后仅从你的聊天记录中移除，确定删除这条群消息吗？"
+                    else -> "删除后仅从你的聊天记录中移除，对方仍可看到，确定删除吗？"
+                },
+                confirmText = "删除",
+                onDismiss = { pendingDelete = null },
+                onConfirm = {
+                    pendingDelete = null
+                    if (deleting) return@ConfirmDialog
+                    if (isLocalOnly) {
+                        messages.removeAll { it.id == target.id }
+                        App.toast("已删除")
+                        return@ConfirmDialog
+                    }
+                    deleting = true
+                    scope.launch {
+                        runCatching {
+                            App.repo.deleteChatMessage(
+                                messageId = target.id,
+                                uid = uid,
+                                gid = gid,
+                            )
+                        }.onSuccess {
+                            messages.removeAll { it.id == target.id }
+                            App.notifyMessagesChanged()
+                            App.toast("已删除")
+                        }.onFailure {
+                            App.toast(it.message ?: "删除失败")
+                        }
+                        deleting = false
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -735,8 +795,10 @@ private fun ChatBubble(
     avatar: String?,
     senderName: String? = null,
     onRetry: () -> Unit,
+    onRequestDelete: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     if (message.isNotice) {
         Text(
             text = chatPlainText(message.text),
@@ -753,6 +815,10 @@ private fun ChatBubble(
     } else {
         RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp)
     }
+    val plainText = remember(message.text) { chatPlainText(message.text).trim() }
+    val canCopy = !message.isImage && plainText.isNotBlank()
+    var menuMounted by remember(message.id) { mutableStateOf(false) }
+    var menuExpanded by remember(message.id) { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -776,47 +842,126 @@ private fun ChatBubble(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Box(
-                modifier = Modifier
-                    .widthIn(max = 262.dp)
-                    .clip(shape)
-                    .background(if (mine) scheme.primary else scheme.surfaceContainerHigh)
-                    .then(
-                        if (message.failed) Modifier.clickable(onClick = onRetry) else Modifier,
-                    )
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-            ) {
-                when {
-                    message.isImage -> {
-                        // 服务端给了原始宽高，先按比例占好位；加载失败也不会塌成一条细边。
-                        val ratio = if (message.width > 0 && message.height > 0) {
-                            message.width.toFloat() / message.height
-                        } else {
-                            4f / 3f
+            Box {
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 262.dp)
+                        .clip(shape)
+                        .background(if (mine) scheme.primary else scheme.surfaceContainerHigh)
+                        .combinedClickable(
+                            enabled = !message.pending,
+                            onClick = { if (message.failed) onRetry() },
+                            onLongClick = if (!message.pending) {
+                                {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (canCopy) {
+                                        menuMounted = true
+                                        menuExpanded = true
+                                    } else {
+                                        onRequestDelete()
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("chat_bubble_${message.id}"),
+                ) {
+                    when {
+                        message.isImage -> {
+                            // 服务端给了原始宽高，先按比例占好位；加载失败也不会塌成一条细边。
+                            val ratio = if (message.width > 0 && message.height > 0) {
+                                message.width.toFloat() / message.height
+                            } else {
+                                4f / 3f
+                            }
+                            val boxWidth = 180.dp
+                            val boxHeight = (boxWidth / ratio).coerceAtMost(220.dp)
+                            Box(
+                                Modifier
+                                    .size(boxWidth, boxHeight)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(scheme.surfaceContainerHigh),
+                            ) {
+                                AsyncImage(
+                                    model = message.thumbUrl.ifBlank { message.imageUrl },
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
                         }
-                        val boxWidth = 180.dp
-                        val boxHeight = (boxWidth / ratio).coerceAtMost(220.dp)
-                        Box(
-                            Modifier
-                                .size(boxWidth, boxHeight)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(scheme.surfaceContainerHigh),
-                        ) {
-                            AsyncImage(
-                                model = message.thumbUrl.ifBlank { message.imageUrl },
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
+
+                        else -> WeiboRichText(
+                            html = message.text,
+                            color = if (mine) scheme.onPrimary else scheme.onSurface,
+                            // 自己的气泡是主色底，链接/表情文字再用主色就看不清了，跟着正文走。
+                            linkColor = if (mine) scheme.onPrimary else scheme.primary,
+                            selectable = false,
+                        )
+                    }
+                }
+                if (menuMounted) {
+                    OverlayListPopup(
+                        show = menuExpanded,
+                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                        onDismissRequest = { menuExpanded = false },
+                    ) {
+                        val dismiss = LocalDismissState.current
+                        ListPopupColumn {
+                            DropdownImpl(
+                                item = DropdownItem(
+                                    text = "复制",
+                                    icon = { iconModifier ->
+                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = COUIIcons.Copy,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = scheme.onSurfaceContainer,
+                                            )
+                                        }
+                                    },
+                                ),
+                                optionSize = 2,
+                                isSelected = false,
+                                index = 0,
+                                groupKey = "chat_bubble_menu_${message.id}",
+                                onSelectedIndexChange = {
+                                    dismiss?.invoke()
+                                    menuExpanded = false
+                                    copyToClipboard(plainText, "message")
+                                    App.toast("已复制")
+                                },
+                            )
+                            DropdownImpl(
+                                item = DropdownItem(
+                                    text = "删除",
+                                    alert = true,
+                                    icon = { iconModifier ->
+                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = COUIIcons.Delete,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                                tint = scheme.error,
+                                            )
+                                        }
+                                    },
+                                ),
+                                optionSize = 2,
+                                isSelected = false,
+                                index = 1,
+                                groupKey = "chat_bubble_menu_${message.id}",
+                                onSelectedIndexChange = {
+                                    dismiss?.invoke()
+                                    menuExpanded = false
+                                    onRequestDelete()
+                                },
                             )
                         }
                     }
-
-                    else -> WeiboRichText(
-                        html = message.text,
-                        color = if (mine) scheme.onPrimary else scheme.onSurface,
-                        // 自己的气泡是主色底，链接/表情文字再用主色就看不清了，跟着正文走。
-                        linkColor = if (mine) scheme.onPrimary else scheme.primary,
-                    )
                 }
             }
             if (message.pending) {

@@ -1,7 +1,9 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.cobo.app.screen
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +33,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,6 +49,7 @@ import com.cobo.app.ui.NavState
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.components.Avatar
+import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
@@ -81,6 +86,12 @@ class MessagesTabState {
         internal set
     var loaded by mutableStateOf(false)
         internal set
+    var loadedVersion by mutableIntStateOf(-1)
+        internal set
+
+    fun removeConversation(target: MessageItem) {
+        items.removeAll { it.sameConversation(target) }
+    }
 
     // showRefresh 只给用户主动刷新用：进入页面时的静默加载不驱动下拉动画。
     suspend fun load(reset: Boolean, force: Boolean = false, showRefresh: Boolean = false) {
@@ -91,7 +102,10 @@ class MessagesTabState {
         try {
             val nextPage = if (reset) 1 else page
             val list = App.repo.messages(nextPage, force)
-            if (reset) items.clear()
+            if (reset) {
+                items.clear()
+                end = false
+            }
             val known = items.mapTo(HashSet()) { it.id.ifBlank { it.scheme } }
             list.forEach { item ->
                 if (known.add(item.id.ifBlank { item.scheme })) items.add(item)
@@ -99,6 +113,7 @@ class MessagesTabState {
             page = nextPage + 1
             if (list.isEmpty()) end = true
             loaded = true
+            loadedVersion = App.messagesVersion
         } catch (t: Throwable) {
             error = t.message ?: "加载失败"
         } finally {
@@ -140,11 +155,18 @@ fun MessagesListContent(
     val scope = rememberCoroutineScope()
     val items = state.items
     val listState = state.listState
+    var pendingDelete by remember { mutableStateOf<MessageItem?>(null) }
+    var deleting by remember { mutableStateOf(false) }
     BindScrollToTop(listState, enabled = bindScrollToTop)
 
     // 首次进入或未读私信数增长后切回消息页时，静默取最新数据；看完列表后同步清掉私信未读数。
     LaunchedEffect(state) {
         if (!state.loaded || (App.isUnreadReady() && App.unread.state.dmSingle > 0 && !state.loading)) {
+            state.load(true, force = true)
+        }
+    }
+    LaunchedEffect(state, App.messagesVersion) {
+        if (state.loaded && state.loadedVersion != App.messagesVersion && !state.loading) {
             state.load(true, force = true)
         }
     }
@@ -202,11 +224,19 @@ fun MessagesListContent(
                 val uid = item.user?.id.orEmpty()
                 // 群聊没有 uid，已读记录改用 gid 当会话键，否则所有群聊会挤在同一条记录里。
                 val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
+                val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
                 MessageRow(
                     item = item,
                     // 服务端没有已读接口，只能拿「上次点进去时这条会话的预览文字」比：文字变了就是新消息。
                     seen = App.store.chatSeen(chatKey) == item.text,
                     modifier = Modifier.testTag("message_row_$index"),
+                    onLongClick = if (canDelete) {
+                        {
+                            if (!deleting) pendingDelete = item
+                        }
+                    } else {
+                        null
+                    },
                 ) {
                     App.store.markChatSeen(chatKey, item.text)
                     nav.push(
@@ -231,6 +261,47 @@ fun MessagesListContent(
             }
         }
     }
+
+    pendingDelete?.let { target ->
+        val displayName = target.user?.name?.trim().orEmpty()
+        val isGroup = target.gid.isNotBlank()
+        ConfirmDialog(
+            title = if (isGroup) "删除群聊会话" else "删除私信会话",
+            message = when {
+                isGroup && displayName.isNotBlank() ->
+                    "删除「$displayName」的会话记录后将从私信列表移除，不会退出该群，确定删除吗？"
+                isGroup ->
+                    "删除该群聊会话记录后将从私信列表移除，不会退出该群，确定删除吗？"
+                displayName.isNotBlank() ->
+                    "删除与「$displayName」的私信会话后，聊天记录将一并清空，确定删除吗？"
+                else ->
+                    "删除后该私信会话与聊天记录将被清空，确定删除吗？"
+            },
+            confirmText = "删除",
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                if (deleting) return@ConfirmDialog
+                deleting = true
+                scope.launch {
+                    val targetUid = target.user?.id.orEmpty()
+                    val chatKey = if (isGroup) "gid:${target.gid}" else targetUid
+                    runCatching { App.repo.deleteConversation(uid = targetUid, gid = target.gid) }
+                        .onSuccess {
+                            state.removeConversation(target)
+                            App.store.removeChatSeen(chatKey)
+                            App.notifyMessagesChanged()
+                            state.loadedVersion = App.messagesVersion
+                            App.toast("已删除")
+                        }
+                        .onFailure {
+                            App.toast(it.message ?: "删除失败")
+                        }
+                    deleting = false
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -238,14 +309,24 @@ private fun MessageRow(
     item: MessageItem,
     seen: Boolean,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     Row(
         modifier = modifier
             .fillMaxWidth()
             .background(pageContainerColor())
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick?.let { action ->
+                    {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        action()
+                    }
+                },
+            )
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

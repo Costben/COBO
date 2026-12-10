@@ -137,6 +137,13 @@ object App {
     var feedVersion by mutableIntStateOf(0)
         private set
 
+    var messagesVersion by mutableIntStateOf(0)
+        private set
+
+    fun notifyMessagesChanged() {
+        messagesVersion++
+    }
+
     var startRoute: String? = null
 
     var pendingDeepLink by mutableStateOf<String?>(null)
