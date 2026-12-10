@@ -123,6 +123,13 @@ xcodebuild \
 ./scripts/sign-install.sh build/ios-derived/Build/Products/Release-iphoneos/Cobo.app --launch
 ```
 
+## iOS 软件源（SideStore / AltStore）
+
+在 SideStore 或 AltStore 中添加以下源地址即可直接安装与接收更新（IPA 来自本仓库 GitHub Releases）：
+
+- **正式版**：`https://raw.githubusercontent.com/Costben/COBO/main/apps.json`
+- **预览版（含 `-pre`）**：`https://raw.githubusercontent.com/Costben/COBO/main/apps-pre.json`
+
 ## 文档
 
 | 文档 | 内容 |

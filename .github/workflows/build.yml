@@ -7,6 +7,8 @@ on:
       - "README.md"
       - "AGENTS.md"
       - "docs/**"
+      - "apps.json"
+      - "apps-pre.json"
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -150,6 +152,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    outputs:
+      uploaded_release: ${{ steps.attach_ipa.outputs.uploaded }}
     steps:
       - name: Checkout COBO
         uses: actions/checkout@v7
@@ -273,11 +277,13 @@ jobs:
           if-no-files-found: error
 
       - name: Attach IPA to matching GitHub Release
+        id: attach_ipa
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         working-directory: COBO
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          echo "uploaded=false" >> "$GITHUB_OUTPUT"
           git fetch --tags --force origin
           TAGS=$(git tag --points-at "$GITHUB_SHA" --list 'v*' || true)
           if [ -z "$TAGS" ]; then
@@ -298,6 +304,7 @@ jobs:
             OUT_NAME="Cobo-${VERSION_NAME}-unsigned.ipa"
             cp dist/Cobo-ios-unsigned.ipa "dist/${OUT_NAME}"
             gh release upload "$TAG" "dist/${OUT_NAME}"
+            echo "uploaded=true" >> "$GITHUB_OUTPUT"
             echo "Uploaded ${OUT_NAME} to Release ${TAG}"
           done <<< "$TAGS"
 
@@ -309,6 +316,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+    outputs:
+      uploaded_release: ${{ steps.backfill_ipa.outputs.uploaded }}
     steps:
       - name: Checkout COBO
         uses: actions/checkout@v7
@@ -316,10 +325,12 @@ jobs:
           fetch-depth: 0
 
       - name: Attach existing CI IPA artifacts to releases
+        id: backfill_ipa
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BACKFILL_TAGS: ${{ inputs.backfill_tags }}
         run: |
+          echo "uploaded=false" >> "$GITHUB_OUTPUT"
           git fetch --tags --force origin
           IFS=',' read -ra TAG_LIST <<< "$BACKFILL_TAGS"
           for RAW_TAG in "${TAG_LIST[@]}"; do
@@ -352,5 +363,15 @@ jobs:
             OUT_NAME="Cobo-${TAG#v}-unsigned.ipa"
             cp "$IPA_FILE" "tmp_ipa/${OUT_NAME}"
             gh release upload "$TAG" "tmp_ipa/${OUT_NAME}"
+            echo "uploaded=true" >> "$GITHUB_OUTPUT"
             echo "Uploaded ${OUT_NAME} to Release ${TAG}"
           done
+
+  source:
+    name: Update AltStore Source
+    needs: [ios, backfill]
+    if: ${{ always() && (needs.ios.outputs.uploaded_release == 'true' || needs.backfill.outputs.uploaded_release == 'true') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/altstore-source.yml
+    secrets: inherit

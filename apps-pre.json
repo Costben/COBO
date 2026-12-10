@@ -1,0 +1,177 @@
+{
+  "name": "Cobo (Pre-release)",
+  "identifier": "com.cobo.source.pre",
+  "sourceURL": "https://raw.githubusercontent.com/Costben/COBO/main/apps-pre.json",
+  "apps": [
+    {
+      "name": "Cobo",
+      "bundleIdentifier": "com.cobo.app",
+      "developerName": "Costben",
+      "subtitle": "第三方微博多端客户端",
+      "localizedDescription": "第三方微博多端客户端（Android & iOS），基于 Kotlin Multiplatform + Compose Multiplatform 与 COUI 17 设计语言打造。",
+      "iconURL": "https://raw.githubusercontent.com/Costben/COBO/main/iosApp/iosApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "1F6FEB",
+      "screenshotURLs": [
+        "https://raw.githubusercontent.com/Costben/COBO/main/docs/images/feed.jpg",
+        "https://raw.githubusercontent.com/Costben/COBO/main/docs/images/detail.jpg",
+        "https://raw.githubusercontent.com/Costben/COBO/main/docs/images/menu.jpg",
+        "https://raw.githubusercontent.com/Costben/COBO/main/docs/images/viewer.jpg",
+        "https://raw.githubusercontent.com/Costben/COBO/main/docs/images/video.jpg",
+        "https://raw.githubusercontent.com/Costben/COBO/main/docs/images/profile.jpg"
+      ],
+      "versions": [
+        {
+          "version": "1.3.3-pre",
+          "buildVersion": "10162",
+          "date": "2026-12-09T07:43:51Z",
+          "localizedDescription": "- 修复评论输入插入表情后丢失先前文字，并缓存常见表情图片以消除插入瞬间露出原始表情编码的问题 (30a5147, #50)\n- 新增 anywhere 快捷触发与联动设置，支持在「设置 → 显示与交互」开启并在左侧融合球直接触发或绑定页面与按钮动作，同时对重复规则开关、同批动作与同一目标二级页面去重 (babc9d6)\n- 完善 GitHub Actions iOS 产物自动补传与按标签补传 Release 机制，避免预览版发布后遗漏 IPA 附件 (2f8f48a)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.3-pre/Cobo-1.3.3-pre-unsigned.ipa",
+          "size": 23222002,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.3.2-pre",
+          "buildVersion": "10161",
+          "date": "2026-12-08T16:03:08Z",
+          "localizedDescription": "- 修复推荐流刷十余条到底后不再继续加载的问题，补充网页热推流兜底与底部重试恢复 (d56b841)\n- 新增话题页铁粉筛选与超话右上角一键签到，支持按账号与自然日持久化当日已签状态并减少误报验证 (1ffc4cb)\n- 将单个超话页与话题列表页签到按钮统一收口至顶栏右上角并对齐按钮间距规范 (1ffc4cb)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.2-pre/Cobo-1.3.2-pre-unsigned.ipa",
+          "size": 22998992,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.3.1-pre",
+          "buildVersion": "10160",
+          "date": "2026-12-08T09:54:07Z",
+          "localizedDescription": "- 完善热搜分区解析、排名展示与子榜跳转，并支持主榜与子榜下拉刷新 (3ee9461, #45 by @KawaiiHachimi, 094689d)\n- 按 COUI 风格重绘热搜排名数字、置顶与上升图标及状态徽标，并统一右侧热度数值对齐 (8e82a1d, a516e4b)\n- 新增折叠搜索历史、显示热搜热度与显示热搜徽标设置开关，支持点击标题与箭头展开或收起搜索历史 (53fbb3d, d67d4e1)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.1-pre/Cobo-1.3.1-pre-unsigned.ipa",
+          "size": 22909643,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.3.0",
+          "buildVersion": "10159",
+          "date": "2026-12-08T04:03:57Z",
+          "localizedDescription": "- 新增无图浏览模式、点赞收藏与关注震动反馈，支持切换分组自动加载及开关控制，并修复弹出菜单边缘偶发点不中的问题 (b019ace, c9fa5f7, 5fbbafa)\n- 支持视频应用内悬浮小窗、系统画中画、清晰度切换、后台媒体控制与多视频及超九图完整展开 (4dd6f9e, #20 by @Magnoliar, c151e59, 194a547, e06044e, 3c8b4a5, 8a45a8a, #40 by @Magnoliar)\n- 新增微博本地备注与稍后再看、推荐已看过滤、本地关键词及用户屏蔽，以及全量本地备份与覆盖恢复 (8e57c6c, #26 by @Magnoliar, 394ada7, #34 by @Magnoliar, bc1c31c, #22 by @Magnoliar, c70caa1)\n- 重构个人主页、话题超话与浏览历史布局，新增纯图视频相册墙、评论区骨架占位及筛选，并优化平板双栏与图文分享体验 (f19c439, #24 by @Magnoliar, 9439536, #25 by @Magnoliar, ef91c3c, c592121, 6843021, c3b6de0, 1b2eb93)\n- 适配深色模式图标背景与三档极简顶栏样式，支持系统分享及剪贴板链接识别，并在设置页提供更新频道与讨论群入口 (413cf0b, #19 by @Magnoliar, ac8a633, #23 by @Magnoliar, 2aee615, 2db25b6)\n- 修复正式版更新检测、微博收藏与客户端关注异常、长文展开及实况图保存兼容性等体验问题 (db49bee, 0400fa1, 064f9c5, 5d3d560, b33df3d, 33fdf2b)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.0/Cobo-1.3.0-unsigned.ipa",
+          "size": 22830171,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.21-pre",
+          "buildVersion": "10158",
+          "date": "2026-12-06T12:56:23Z",
+          "localizedDescription": "- 重构话题与超话页，支持单行胶囊搜索、列表与九宫格视图切换、骨架占位加载及状态过渡动效 (c592121)\n- 浏览历史改用顶栏横向展开搜索与红色清空按钮，并为搜索历史与浏览历史接入拼音及模糊过滤高亮 (6843021)\n- 顶栏样式支持双行、极简迷你与极简标准三档切换，新增顶栏头像切换与中间栏箭头开关，并优化更新日志及模糊效果 (3176b0e, 3d26f7f, 3be1e05, 950f553, 2aee615)\n- 统一社交与导航图标至 COUI 线性及面性规范，修复部分菜单选中高亮与举报警示配色不一致的问题 (b3be487, b3919c4)\n- 修复预发布版本较多时正式版更新检测失效的问题 (db49bee)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.21-pre/Cobo-1.2.21-pre-unsigned.ipa",
+          "size": 22757052,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.20-pre",
+          "buildVersion": "10157",
+          "date": "2026-12-05T15:30:56Z",
+          "localizedDescription": "- 修复底栏「我」标签未随手指滑动预选点亮、滑向其他标签时未切回线性以及头像模式外圈描边未同步切换的问题 (3b89647)\n- 恢复深色桌面图标背景，并修复全屏与小窗系统画中画回归及重复触发问题 (3c8b4a5, e2e6283, #40 by @Magnoliar)\n- 个人主页支持顶栏关键词搜索，并将按时间过滤收进筛选菜单 (e7017ed)\n- 发布微博补全「谁可以看」全部可见范围与指定分组支持，弹窗支持收回动画并高亮已选 @ (1a34107, 69fbeca)\n- 设置的「其他」页新增 Telegram 更新频道与讨论群入口 (2db25b6)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.20-pre/Cobo-1.2.20-pre-unsigned.ipa",
+          "size": 22763344,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.19-pre",
+          "buildVersion": "10156",
+          "date": "2026-12-03T10:05:40Z",
+          "localizedDescription": "- 修复查看实况图时直接闪退并避免静音播放打断后台音乐 (33fdf2b)\n- 修复关注与取消关注无法操作的问题 (064f9c5)\n- 统一主页、收藏、通知、话题与超话的双行玻璃顶栏并支持主页内容与日期筛选 (19f6128, ef91c3c)\n- 支持长按复制微博正文中的链接 (579f3cd)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.19-pre/Cobo-1.2.19-pre-unsigned.ipa",
+          "size": 22621527,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.18-pre",
+          "buildVersion": "10155",
+          "date": "2026-12-03T01:13:57Z",
+          "localizedDescription": "- 修复看图页在放大状态下直接退出时缺少缩回原缩略图动画的问题 (0fc30a2)\n- 视频播放器支持清晰度切换、重力横竖屏与后台系统媒体控制，并修复直播状态误判与回放播放 (c151e59, 194a547, b8da19a)\n- 适配小米、荣耀、vivo 等主流安卓厂商相册的实况图保存 (b33df3d)\n- 修复长微博正文截断误判、多视频缩略图缺失及「全部展开」下多视频与超九图未铺开的问题 (5d3d560, d63f476, e06044e)\n- 修复内置浏览器白屏并支持网页调起外部应用，优化卡片展开与返回缩放比例 (16a5987, a78c9da)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.18-pre/Cobo-1.2.18-pre-unsigned.ipa",
+          "size": 22380963,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.17-pre",
+          "buildVersion": "10154",
+          "date": "2026-12-01T02:10:54Z",
+          "localizedDescription": "- 修复卡片展开与返回动画把内容横向拉伸的问题，改为等比缩放 (6aef891)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.17-pre/Cobo-1.2.17-pre-unsigned.ipa",
+          "size": 22282879,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.16-pre",
+          "buildVersion": "10153",
+          "date": "2026-12-01T00:40:52Z",
+          "localizedDescription": "- 修复搜索被风控拦截时报 432、整页无结果的问题，改用访客身份继续读取 (540a4d1)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.16-pre/Cobo-1.2.16-pre-unsigned.ipa",
+          "size": 22279532,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.15-pre",
+          "buildVersion": "10152",
+          "date": "2026-11-30T17:29:57Z",
+          "localizedDescription": "### 横屏与宽屏\n- 微博页横屏新增多列瀑布流，列数支持 1–4 列 (ba0a2ba)\n- 瀑布流模式下正文页左右分栏：左侧正文、右侧评论与转发，两侧各自滚动 (ba0a2ba)\n- 横屏布局改为只作用于微博页：微博页可选「瀑布流 / 双栏」，「消息」「我」页宽屏下始终双栏 (ba0a2ba)\n- 双栏右侧可直接打开设置、我的微博、收藏、赞过、个人主页、会话与通知，并能在右栏内继续返回 (ba0a2ba)\n- 右侧未选中内容时按当前页显示对应提示（微博 / 会话通知 / 功能设置） (ba0a2ba)\n- 横屏单列时内容居中并保留左右安全区，避开刘海与侧边手势条 (ba0a2ba)\n- 横屏布局模式与列数随本地备份一起导出导入 (ba0a2ba)\n\n### 交互与显示\n- 卡片展开与返回按落位矩形两轴缩放，不再只缩回上半截、图片不再丢失 (ba0a2ba)\n- 恢复搜索页筛选胶囊的选中高亮背景 (ba0a2ba)\n- 浮动顶栏与底栏适配瀑布流与分栏双列表，滚动隐藏节奏保持一致 (ba0a2ba)\n\n### 流畅度\n- 列表卡片改用轻量圆角绘制，去掉整卡离屏合成，滑动更跟手 (ba0a2ba)\n- 首页「好友圈 / 关注 / 推荐」左右切页不再销毁重建整页 (ba0a2ba)\n- 看图页进场先用缩略图过渡，到位后再解大图，减少进场卡顿 (ba0a2ba)\n- 正文 HTML 解析加入缓存与纯文本快速路径，长文列表滚动更稳 (ba0a2ba)\n\n### 修复\n- 个人主页微博在登录态被拒时改用访客身份读取 (d417399)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.15-pre/Cobo-1.2.15-pre-unsigned.ipa",
+          "size": 22279699,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.14-pre",
+          "buildVersion": "10151",
+          "date": "2026-11-29T14:10:30Z",
+          "localizedDescription": "- 支持前台未读轮询与后台消息通知提醒，消息页可选合并展示通知与私信标签，并扩展底栏常驻球与个人页快捷设置搜索 (b855d43)\n- 修复超九图列表补齐、跨清晰度头像闪灰及历史记录残缺标签解析异常，并优化返回背景模糊过渡 (b855d43)\n- 补齐折叠屏与宽屏设备双栏模式的开栏、切栏、退场与预测性返回过渡动画，随窗口宽度变化即时切换 (b855d43)\n- 非倒序模式下刷新出新内容时改用淡出淡入替换新批次后再收起刷新提示，倒序浏览维持原地增量刷新 (5864827)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.14-pre/Cobo-1.2.14-pre-unsigned.ipa",
+          "size": 22059331,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.13-pre",
+          "buildVersion": "10150",
+          "date": "2026-11-28T12:02:10Z",
+          "localizedDescription": "- 修复微博账号收藏报错与微博收藏列表显示为空的问题，并在收藏或取消收藏后即时同步状态 (0400fa1)\n- 改为原生风格底部轻提示并固定显示位置，修复保存图片无提示、重复弹窗及返回时位置跳动的问题 (0400fa1)\n- 支持自动保存最近 100 条浏览微博的文字与图片快照，在历史与详情页标识已删除微博并支持离线回看 (0400fa1)\n- 补强信息流广告识别并拦截关注流中未关注账号的硬塞推广 (2a7d6a9)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.13-pre/Cobo-1.2.13-pre-unsigned.ipa",
+          "size": 21860122,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.12-pre",
+          "buildVersion": "10149",
+          "date": "2026-11-28T03:16:05Z",
+          "localizedDescription": "## 更新内容\n\n### 新增与体验优化\n- **图文分享优化与完整图像开关**（`33fd9c6`）：将海报离屏录制改为仅在导出保存或系统分享时按需触发，消除 iOS 端上下滑动预览卡顿；新增「完整图像」开关，支持按原比例完整展示长图与超宽图。\n- **单图裁剪为正方形**（`33fd9c6`）：在「设置 → 图片与视频」新增开关，开启后单张配图按四宫格单格尺寸裁剪为正方形显示，并支持本地备份导入导出。\n- **超过 9 张图片显示方式**（`33fd9c6`）：在「设置 → 图片与视频」提供「折叠成 9 张」「覆盖蒙版显示剩余数量（+X）」「全部展开」三种展示方式，并补齐 10–18 图微博的全量图片解析。\n\n### 修复\n- **看图与视频页状态栏联动及即时变色**（`a568736`）：点击看图页隐藏控件时状态栏与底部导航条同步收起并锁定顶栏安全区；下拉拖走、甩走或返回退出看图/视频页时，在动画首帧即同步恢复下层页面状态栏颜色，不再等待退场动画结束。\n- **同步最新 COUI 17 组件库**：修复筛选标签栏切换选中态后背景不提亮与 iOS 顶部分段控件文字消失问题，同时完整保留 Android 原有玻璃材质表现。\n\n## 安装说明\n- **Android**：下载 `Cobo-1.2.12-pre.apk` 直接覆盖安装即可。\n- **iOS**：下载 `Cobo-1.2.12-pre-unsigned.ipa`，使用自签工具签名后安装。",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.12-pre/Cobo-1.2.12-pre-unsigned.ipa",
+          "size": 21854301,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.11-pre",
+          "buildVersion": "10148",
+          "date": "2026-11-27T14:12:04Z",
+          "localizedDescription": "- 重构图文分享为「双联票卡 / 纸墨刊物」双风格海报，支持画幅宽度（DPI）调节、独立底栏开关、微博表情包与全量超链接着色渲染 (6d712fa, 392bab5)\n- 新增点击卡片评论或转发图标直达互动区，将转发入口收进评论区单一下拉菜单并支持数据就绪后再淡出淡入切换，同时优化卡片与评论右上角更多图标对齐 (7d7bc6a, #30 by @Magnoliar, 392bab5)\n- 新增推荐微博本地已看过滤与保留时长设置、预测性返回背景渐清模糊与抗抖动，以及个人主页微博、相册与视频胶囊吸顶与左右滑动切换 (b69f4a1, #34 by @Magnoliar, 1c7d51b, #31 by @Magnoliar, 93b02d9, #32 by @Magnoliar, 392bab5)\n- 修复退出视频未还原系统亮度及悬浮小窗按钮显示不全问题，并固定「我」页右上角更多按钮仅随深浅模式变色 (cfcc4fe, #33 by @Magnoliar, 75dc59e, 392bab5)\n- 优化私信表情面板为贴底内嵌展开并支持全站表情连续输入，同时切换整页下拉刷新为 ColorOS 17 原生跟手旋转与呼吸转圈动效 (392bab5)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.11-pre/Cobo-1.2.11-pre-unsigned.ipa",
+          "size": 21766885,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "1.2.10-pre",
+          "buildVersion": "10147",
+          "date": "2026-11-27T09:49:18Z",
+          "localizedDescription": "- 完成 Android 与 iOS 双端整合，新增设置页拼音实时搜索、底栏顺序与媒体顶栏长按拖动排序，并修复关于页真实应用图标展示与补充参考致谢 (36af2c0, 23da688, bb7f391, e6bf110, f378219, c4097cc)\n- 新增本地屏蔽过滤、剪贴板与系统分享识别、评论仅看博主与仅看带图筛选、用户备注与稍后再看、Wi-Fi 短视频静音自动播放及本地 JSON 备份恢复 (ff57f28, #22 by @Magnoliar, 1916bfe, #23 by @Magnoliar, 86fc8ef, #25 by @Magnoliar, bf38e92, #26 by @Magnoliar, 677726f, #27 by @Magnoliar, 8ef179c, #28 by @Magnoliar)\n- 新增微博右上角图文分享长图导出与转发自身配图按九宫格缩略图压缩显示 (4a42bae, 87ca1e2, 3f20b32)\n- 新增个人主页与收藏夹相册/视频墙，个人主页相册与视频接入官方专用接口并支持分页缓存与三栏淡入淡出切换，同时补齐多视频微博解析与防重复翻页 (d3f3e2e, #24 by @Magnoliar, 3a74481, 51a2b36, c4097cc)\n- 重做搜索栏与双行筛选标签栏毛玻璃质感，并修复安卓实况图起播与松手闪黑、看图页返回黑屏、iOS 信息流视频自动播放白屏及超长转发微博外层正文截断问题 (dc84836, d39b0bc, f56c20e, 02d97c3, 68ac3e8)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.2.10-pre/Cobo-1.2.10-pre-unsigned.ipa",
+          "size": 21588188,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "version": "1.3.3-pre",
+      "buildVersion": "10162",
+      "versionDate": "2026-12-09T07:43:51Z",
+      "versionDescription": "- 修复评论输入插入表情后丢失先前文字，并缓存常见表情图片以消除插入瞬间露出原始表情编码的问题 (30a5147, #50)\n- 新增 anywhere 快捷触发与联动设置，支持在「设置 → 显示与交互」开启并在左侧融合球直接触发或绑定页面与按钮动作，同时对重复规则开关、同批动作与同一目标二级页面去重 (babc9d6)\n- 完善 GitHub Actions iOS 产物自动补传与按标签补传 Release 机制，避免预览版发布后遗漏 IPA 附件 (2f8f48a)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.3-pre/Cobo-1.3.3-pre-unsigned.ipa",
+      "size": 23222002
+    }
+  ],
+  "news": []
+}
