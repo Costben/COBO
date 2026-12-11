@@ -949,6 +949,7 @@ class ProfileTabState {
     var loading by mutableStateOf(false)
     var refreshing by mutableStateOf(false)
     var end by mutableStateOf(false)
+    var filterScanPaused by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var resolvedUid by mutableStateOf<String?>(null)
     var loadedUid by mutableStateOf<String?>(null)
@@ -1345,51 +1346,77 @@ fun ProfileContent(
             return false
         }
         tabState.loading = true
+        tabState.filterScanPaused = false
         if (reset && showRefresh) tabState.refreshing = true
         try {
             val filter = tabState.filter
             if (reset) {
                 tabState.items.clear()
+                tabState.sinceId = null
                 tabState.end = false
             }
             val known = tabState.items.mapTo(HashSet()) { it.id }
             var cursor = if (reset) null else tabState.sinceId
+            val seenCursors = HashSet<String>().apply {
+                if (!cursor.isNullOrBlank()) add(cursor)
+            }
             var added = 0
             var pages = 0
             var ended = false
             while (true) {
+                val beforeId = if (reset) null else tabState.items.lastOrNull()?.id
+                var usedServerSearch = false
                 val page = if (filter.publish.fromLikes) {
                     App.repo.likedStatuses(target, cursor, force = force && pages == 0)
                 } else {
-                    App.repo.userStatuses(
-                        target,
-                        cursor,
-                        force = force && pages == 0,
-                        feature = filter.serverFeature,
-                    )
+                    val serverPage = if (filter.usesProfileSearch && (cursor == null || cursor.startsWith("sp:"))) {
+                        App.repo.searchUserStatuses(target, filter.toSearchQuery(), cursor)
+                    } else {
+                        null
+                    }
+                    if (serverPage != null) {
+                        usedServerSearch = true
+                        serverPage
+                    } else {
+                        App.repo.userStatuses(
+                            target,
+                            cursor,
+                            force = force && pages == 0,
+                            feature = filter.serverFeature,
+                            fallbackBeforeId = beforeId,
+                        )
+                    }
                 }
                 pages++
                 page.items.forEach { status ->
-                    if (!filter.matches(status)) return@forEach
+                    if (!filter.matches(status, matchQuery = !usedServerSearch)) return@forEach
                     if (known.add(status.id)) {
                         tabState.items.add(status)
                         added++
                     }
                 }
-                val pageEnded = page.items.isEmpty() || page.sinceId.isNullOrBlank()
-                cursor = page.sinceId
+                val rawNext = page.sinceId?.takeIf { it.isNotBlank() && it != cursor }
+                val advanced = rawNext != null && seenCursors.add(rawNext)
+                val pageEnded = page.items.isEmpty() || !advanced
+                cursor = if (advanced) rawNext else null
                 if (pageEnded) {
                     ended = true
                     break
                 }
-                // 不筛选时维持原来的「一次滚动拉一页」；筛选条件可能把整页吃空，最多连拉几页补齐。
-                if (!filter.active) break
-                if (added >= 10 || pages >= 4) break
+                // 未筛选或命中服务端搜索时有新增即可结束本轮；仅本地时间线兜底扫描时扩大每轮扫描页数。
+                if ((!filter.active || usedServerSearch) && (added > 0 || pages >= 3)) break
+                if (filter.active && !usedServerSearch && (added >= 10 || pages >= 8)) break
             }
+            val outcome = evaluateProfileLoadBatchOutcome(
+                filterActive = filter.active,
+                ended = ended,
+                added = added,
+                pages = pages,
+                hasNextCursor = cursor != null,
+            )
             tabState.sinceId = cursor
-            tabState.end = ended ||
-                (added == 0 && !filter.active) ||
-                (added == 0 && pages >= 4)
+            tabState.end = outcome.end
+            tabState.filterScanPaused = outcome.filterScanPaused
             tabState.error = null
             tabState.loadedUid = target
             persistProfileCache(target)
@@ -1601,7 +1628,7 @@ fun ProfileContent(
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             val total = info.totalItemsCount
             val readyForMore = when (selectedTab) {
-                ProfileContentTab.Posts -> tabState.items.isNotEmpty() && !tabState.loading && !tabState.end && tabState.error == null
+                ProfileContentTab.Posts -> tabState.items.isNotEmpty() && !tabState.loading && !tabState.end && !tabState.filterScanPaused && tabState.error == null
                 else -> {
                     val wall = mediaWallStateFor(selectedTab)
                     wall.loaded && wall.items.isNotEmpty() && !wall.loading && !wall.end && wall.error == null
@@ -2178,7 +2205,32 @@ private fun ProfileContentPagerPage(
                         tabState.error != null -> ErrorState(tabState.error!!, onRetry = onRefreshStatuses)
                         // 时间筛选只能扫到已翻过的分页，扫不到时要说清是「这个范围没找到」，
                         // 而不是让用户以为这个号没有微博。
-                        tabState.filter.active -> EmptyState("已加载的微博里没有符合筛选条件的内容")
+                        tabState.filter.active && tabState.filterScanPaused -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp, horizontal = 32.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = "已扫描近期微博，暂未找到符合条件的内容",
+                                    fontSize = 14.sp,
+                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    text = "继续查找更早微博",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = COUITheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClick = onLoadMoreStatuses)
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+                        tabState.filter.active -> EmptyState("已筛选全部相关微博，没有找到符合条件的内容")
                         else -> EmptyState("还没有微博")
                     }
                 }
@@ -2230,12 +2282,14 @@ private fun ProfileContentPagerPage(
                     tabState.loading -> MediaWallFooterState.Loading
                     tabState.error != null -> MediaWallFooterState.ErrorRetry
                     tabState.end -> MediaWallFooterState.End
+                    tabState.filterScanPaused -> MediaWallFooterState.ManualLoadMore
                     else -> MediaWallFooterState.Hidden
                 }
                 item(key = "profile_footer_posts") {
                     MediaWallFooter(
                         state = postsFooterMode,
                         loadingText = "正在加载更多…",
+                        loadMoreText = "已扫描近期微博，轻点继续向更早查找",
                         errorText = "加载失败，轻点重试",
                         endText = "没有更多了",
                         onLoadMore = onLoadMoreStatuses,

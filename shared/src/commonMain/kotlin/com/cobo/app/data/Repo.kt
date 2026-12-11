@@ -5731,6 +5731,54 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /**
+     * 主页关键词 / 时间筛选搜索（`https://weibo.com/ajax/statuses/searchProfile`）。
+     * - 需要已登录桌面端 `SUB=` Cookie；当会话不可用、首页被拒绝或返回非 `ok == 1` 时返回 `null`，
+     *   由调用方回退到常规时间线翻页本地扫描。
+     * - 游标一旦进入 `"sp:"` 模式，后续翻页遇到瞬时网络错误会向上抛出，避免静默混用另一套游标。
+     */
+    internal suspend fun searchUserStatuses(
+        uid: String,
+        search: ProfileSearchQuery,
+        cursor: String? = null,
+    ): FeedPage? {
+        val parsedCursor = parseSearchProfileCursor(cursor) ?: return null
+        if (!hasSession()) return null
+        if (isClientLogin()) {
+            ensureClientSession()
+        }
+        if (!hasAuthenticatedDesktopCookie()) return null
+        val referer = "https://weibo.com/u/$uid"
+        suspend fun fetchOne(reqPage: Int, overrideEndSec: Long?): List<Status>? {
+            val url = Api.url(
+                "https://weibo.com/ajax/statuses/searchProfile",
+                buildSearchProfileParams(uid, search, page = reqPage, overrideEndSec = overrideEndSec),
+            )
+            val root = try {
+                desktopGetAuthenticated(url, referer = referer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                if (cursor == null) return null else throw e
+            } catch (e: ApiHttpException) {
+                if (cursor == null) return null else throw e
+            }
+            if (root.optInt("ok", 0) != 1) return null
+            val data = root.optJSONObject("data") ?: return null
+            val list = data.optJSONArray("list") ?: JSONArray()
+            enrichContainerLongTextArray(list)
+            return statusesOf(list)
+        }
+
+        val firstTry = fetchOne(parsedCursor.page, parsedCursor.overrideEndSec) ?: return null
+        return resolveSearchProfilePage(
+            search = search,
+            cursorState = parsedCursor,
+            firstTry = firstTry,
+            fetchWithShrinkEnd = { shrinkEndSec -> fetchOne(reqPage = 1, overrideEndSec = shrinkEndSec) },
+        )
+    }
+
+    /**
      * 个人主页「相册」专用接口：
      * - 优先走官方相册图片墙容器 `107803<uid>_-_photoall`（客户端 `cardlist` / 移动端 `getSecond`，每页 24 张直出，附带原微博与实况图元数据）；
      * - 不可用或无翻页游标时自动补充对比移动端 `getSecond` 与桌面端 `weibo.com/ajax/profile/getImageWall`，避免被单页预览截断。
@@ -6722,4 +6770,139 @@ internal fun shouldOfferLocalConversationDelete(error: Throwable, gid: String): 
     if (gid.trim().isBlank()) return false
     val message = error.message.orEmpty()
     return message.contains("群不存在") || message.contains("群聊不存在")
+}
+
+internal data class ProfileSearchQuery(
+    val query: String = "",
+    val startMillis: Long? = null,
+    val endMillis: Long? = null,
+    val originalOnly: Boolean = false,
+    val serverFeature: Int? = null,
+)
+
+internal data class SearchProfileCursorState(
+    val page: Int = 1,
+    val overrideEndSec: Long? = null,
+    val prevSignature: String = "",
+)
+
+internal fun parseSearchProfileCursor(cursor: String?): SearchProfileCursorState? {
+    if (cursor.isNullOrBlank()) return SearchProfileCursorState()
+    if (!cursor.startsWith("sp:")) return null
+    val parts = cursor.split(':', limit = 4)
+    val page = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(1) ?: return null
+    val endSec = parts.getOrNull(2)?.takeIf { it.isNotBlank() }?.toLongOrNull()
+    val prevSig = parts.getOrNull(3).orEmpty()
+    return SearchProfileCursorState(page = page, overrideEndSec = endSec, prevSignature = prevSig)
+}
+
+internal fun encodeSearchProfileCursor(
+    page: Int,
+    overrideEndSec: Long? = null,
+    prevSignature: String = "",
+): String = "sp:$page:${overrideEndSec?.toString().orEmpty()}:$prevSignature"
+
+internal fun buildSearchProfileParams(
+    uid: String,
+    search: ProfileSearchQuery,
+    page: Int = 1,
+    overrideEndSec: Long? = null,
+): LinkedHashMap<String, String?> {
+    val params = LinkedHashMap<String, String?>()
+    params["uid"] = uid
+    params["page"] = page.coerceAtLeast(1).toString()
+    val keyword = search.query.trim()
+    if (keyword.isNotEmpty()) {
+        params["q"] = keyword
+    }
+    val startSec = search.startMillis?.let { it / 1000L }
+    if (startSec != null) {
+        params["starttime"] = startSec.toString()
+    }
+    val baseEndSec = search.endMillis?.let { (it / 1000L) - 1L }
+    val effectiveEndSec = overrideEndSec ?: baseEndSec
+    if (effectiveEndSec != null) {
+        params["endtime"] = effectiveEndSec.toString()
+    }
+    params["hasori"] = "1"
+    params["hasret"] = if (search.originalOnly) "0" else "1"
+    when (search.serverFeature) {
+        3 -> {
+            params["hastext"] = "0"
+            params["haspic"] = "0"
+            params["hasvideo"] = "1"
+            params["hasmusic"] = "0"
+        }
+        2 -> {
+            params["hastext"] = "0"
+            params["haspic"] = "1"
+            params["hasvideo"] = "0"
+            params["hasmusic"] = "0"
+        }
+        else -> {
+            params["hastext"] = "1"
+            params["haspic"] = "1"
+            params["hasvideo"] = "1"
+            params["hasmusic"] = "1"
+        }
+    }
+    return params
+}
+
+internal fun searchProfilePageSignature(items: List<Status>): String =
+    if (items.isEmpty()) "" else "${items.first().id}_${items.last().id}"
+
+internal fun oldestStatusEpochSec(items: List<Status>): Long? =
+    items.asSequence()
+        .mapNotNull { status ->
+            parseWeiboTimeMillis(status.createdAt).takeIf { it > 0L }?.div(1000L)
+        }
+        .minOrNull()
+
+internal suspend fun resolveSearchProfilePage(
+    search: ProfileSearchQuery,
+    cursorState: SearchProfileCursorState,
+    firstTry: List<Status>,
+    fetchWithShrinkEnd: suspend (Long) -> List<Status>?,
+): FeedPage? {
+    if (firstTry.isEmpty()) return FeedPage(emptyList(), null)
+    val startSec = search.startMillis?.div(1000L)
+    val sig = searchProfilePageSignature(firstTry)
+    val repeatedPage = cursorState.page > 1 &&
+        cursorState.overrideEndSec == null &&
+        cursorState.prevSignature.isNotBlank() &&
+        sig == cursorState.prevSignature
+    if (repeatedPage) {
+        val baseEndSec = search.endMillis?.let { (it / 1000L) - 1L }
+        val oldestMinusOne = oldestStatusEpochSec(firstTry)?.minus(1L)
+            ?: return FeedPage(emptyList(), null)
+        val shrinkEndSec = if (baseEndSec != null) minOf(oldestMinusOne, baseEndSec) else oldestMinusOne
+        if (startSec != null && shrinkEndSec < startSec) {
+            return FeedPage(emptyList(), null)
+        }
+        val retried = fetchWithShrinkEnd(shrinkEndSec) ?: return null
+        if (retried.isEmpty()) return FeedPage(emptyList(), null)
+        val retriedSig = searchProfilePageSignature(retried)
+        if (retriedSig == sig) return FeedPage(emptyList(), null)
+        val nextShrink = oldestStatusEpochSec(retried)?.minus(1L)?.let { minOf(it, shrinkEndSec - 1L) }
+        val nextCursor = if (nextShrink != null && (startSec == null || nextShrink >= startSec)) {
+            encodeSearchProfileCursor(page = 1, overrideEndSec = nextShrink, prevSignature = retriedSig)
+        } else {
+            null
+        }
+        return FeedPage(retried, nextCursor)
+    }
+
+    val nextCursor = if (cursorState.overrideEndSec != null) {
+        val nextShrink = oldestStatusEpochSec(firstTry)?.minus(1L)
+            ?.let { minOf(it, cursorState.overrideEndSec - 1L) }
+        if (nextShrink != null && (startSec == null || nextShrink >= startSec)) {
+            encodeSearchProfileCursor(page = 1, overrideEndSec = nextShrink, prevSignature = sig)
+        } else {
+            null
+        }
+    } else {
+        encodeSearchProfileCursor(page = cursorState.page + 1, overrideEndSec = null, prevSignature = sig)
+    }
+    return FeedPage(firstTry, nextCursor)
 }

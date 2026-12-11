@@ -173,6 +173,23 @@ class ProfileFilterState {
     val serverFeature: Int?
         get() = if (publish.fromLikes) null else content.feature ?: publish.feature
 
+    /** 需要通过桌面端 `searchProfile` 直查服务端的复合条件：关键词、日期区间，或“原创 + 图片/视频”组合。 */
+    val usesProfileSearch: Boolean
+        get() = !publish.fromLikes && (
+            query.isNotBlank() ||
+                date.active ||
+                (publish == ProfilePublishFilter.Original && content != ProfileContentFilter.All)
+            )
+
+    internal fun toSearchQuery(): com.cobo.app.data.ProfileSearchQuery =
+        com.cobo.app.data.ProfileSearchQuery(
+            query = query,
+            startMillis = date.startMillis,
+            endMillis = date.endMillis,
+            originalOnly = publish == ProfilePublishFilter.Original,
+            serverFeature = content.feature ?: publish.feature,
+        )
+
     fun update(
         publish: ProfilePublishFilter = this.publish,
         content: ProfileContentFilter = this.content,
@@ -200,15 +217,32 @@ class ProfileFilterState {
     fun clearSheetFilters() = update(content = ProfileContentFilter.All, date = ProfileDateFilter())
 }
 
-internal fun ProfileFilterState.matches(status: Status): Boolean {
+internal fun ProfileFilterState.matches(status: Status, matchQuery: Boolean = true): Boolean {
     if (!matchesContent(status, content)) return false
     if (!matchesPublish(status, publish)) return false
     if (date.active) {
         val millis = parseWeiboTimeMillis(status.createdAt)
         if (!date.contains(millis)) return false
     }
-    if (query.isNotEmpty() && !matchesQuery(status, query)) return false
+    if (matchQuery && query.isNotEmpty() && !matchesQuery(status, query)) return false
     return true
+}
+
+internal data class ProfileLoadBatchOutcome(
+    val end: Boolean,
+    val filterScanPaused: Boolean,
+)
+
+internal fun evaluateProfileLoadBatchOutcome(
+    filterActive: Boolean,
+    ended: Boolean,
+    added: Int,
+    pages: Int,
+    hasNextCursor: Boolean,
+): ProfileLoadBatchOutcome {
+    val end = ended || (added == 0 && !filterActive && pages >= 3)
+    val scanPaused = !end && filterActive && added == 0 && hasNextCursor
+    return ProfileLoadBatchOutcome(end = end, filterScanPaused = scanPaused)
 }
 
 private fun matchesContent(status: Status, content: ProfileContentFilter): Boolean = when (content) {
