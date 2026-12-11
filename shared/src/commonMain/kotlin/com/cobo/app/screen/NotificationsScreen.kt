@@ -189,13 +189,14 @@ fun NotificationsScreen(
     nav: NavState,
     initialTab: NotificationTab = NotificationTab.AtWeibo,
     embeddedInMainBar: Boolean = false,
+    includeDirectMessage: Boolean = false,
     messagesState: MessagesTabState? = null,
     onActiveListStateChange: ((LazyListState) -> Unit)? = null,
     onActiveTabChange: ((NotificationTab) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
-    val tabs = remember(embeddedInMainBar) {
-        if (embeddedInMainBar) NotificationTab.embeddedTabs else NotificationTab.standardTabs
+    val tabs = remember(embeddedInMainBar, includeDirectMessage) {
+        if (embeddedInMainBar || includeDirectMessage) NotificationTab.embeddedTabs else NotificationTab.standardTabs
     }
     val unread = if (App.isUnreadReady()) App.unread.state else UnreadState()
     val chipTabs = remember(tabs, unread) {

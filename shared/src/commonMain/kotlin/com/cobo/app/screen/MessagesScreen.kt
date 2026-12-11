@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -43,12 +45,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
 import com.cobo.app.data.MessageItem
+import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.chatPlainText
 import com.cobo.app.data.formatWeiboTime
+import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.NavState
-import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.Avatar
+import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
@@ -56,12 +62,25 @@ import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.navBottomPadding
+import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.topBarOverscroll
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
+import io.github.suqi8.coui.kmp.basic.SearchBarActionButton
+import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
-import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.blur.LocalBackdrop
+import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
@@ -135,6 +154,92 @@ fun MessagesScreen(
         state = state,
         modifier = Modifier.fillMaxSize(),
     )
+}
+
+/**
+ * 独立二级路由形态的「消息」页面：当底栏移除「消息」入口后，从「我」页或通知跳转打开。
+ */
+@Composable
+fun MessagesRouteScreen(
+    nav: NavState,
+    initialTab: NotificationTab = NotificationTab.AtWeibo,
+) {
+    val guest = App.repo.guest
+    if (!guest && App.settings.messagesShowNotifications) {
+        NotificationsScreen(
+            nav = nav,
+            initialTab = initialTab,
+            embeddedInMainBar = false,
+            includeDirectMessage = true,
+        )
+        return
+    }
+    val blur = blurEffectsEnabled()
+    val pageColor = pageContainerColor()
+    val backdrop = rememberLayerBackdrop()
+    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    val state = remember { MessagesTabState() }
+    val topBarOverscroll = rememberTopBarOverscrollTracker(state.listState)
+
+    Box(Modifier.fillMaxSize().background(pageColor).testTag("messages_route_page")) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blur, backdrop)
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
+        ) {
+            if (guest) {
+                LocalMessagesPlaceholder(nav, topInset = topBarHeight)
+            } else {
+                MessagesListContent(
+                    nav = nav,
+                    topInset = topBarHeight,
+                    state = state,
+                    modifier = Modifier.fillMaxSize(),
+                    listTopPadding = glassBarContentTop(topBarHeight, 8.dp),
+                    bottomPadding = 16.dp + navBottomPadding(),
+                    collectTopEvents = false,
+                )
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blur) backdrop else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                AppBarSurface(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = if (guest) ({ 0f }) else rememberListScrollFraction(state.listState, topBarOverscroll),
+                ) {
+                    SmallTopAppBar(
+                        title = "消息",
+                        color = Color.Transparent,
+                        showDivider = false,
+                        gradientGlass = false,
+                        navigationIcon = { BackIconButton { nav.pop() } },
+                        actions = {
+                            if (!guest) {
+                                val notifCount = if (App.isUnreadReady()) App.unread.state.notificationTotal else 0
+                                val badgeLabel = when {
+                                    notifCount <= 0 -> "通知"
+                                    notifCount > 99 -> "通知 99+"
+                                    else -> "通知 $notifCount"
+                                }
+                                SearchBarActionButton(
+                                    text = badgeLabel,
+                                    onClick = { nav.push(Route.Notifications()) },
+                                    modifier = Modifier.testTag("top_notice"),
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 /**

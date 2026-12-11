@@ -7,6 +7,7 @@ import com.cobo.app.screen.CachedProfileStatuses
 import com.cobo.app.screen.ProfileStatusesCache
 import com.cobo.app.ui.BottomBarAccessorySpec
 import com.cobo.app.ui.BottomLeftBallMode
+import com.cobo.app.ui.bottomBarItemIcon
 import com.cobo.app.ui.components.ImageGridDisplaySpec
 import com.cobo.app.ui.components.ImageGridLayout
 import com.cobo.app.ui.components.ShareWidthMaxDp
@@ -37,13 +38,48 @@ class BottomBarAndShareTest {
             listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile, BottomBarItem.Publish),
             BottomBarItem.parse(null),
         )
+        // 少于 3 项时从默认顺序补满 3 项，并自动去重/忽略未知键
         assertEquals(
-            listOf(BottomBarItem.Feed, BottomBarItem.Publish, BottomBarItem.Messages, BottomBarItem.Profile),
+            listOf(BottomBarItem.Feed, BottomBarItem.Publish, BottomBarItem.Messages),
             BottomBarItem.parse("feed,publish,feed,unknown"),
         )
-        val custom = listOf(BottomBarItem.Publish, BottomBarItem.Profile, BottomBarItem.Feed, BottomBarItem.Messages)
+        // 恰好 3 项（例如移除「消息」后）应保持 3 项，不得强制补回第 4 项
+        val threeItems = listOf(BottomBarItem.Feed, BottomBarItem.Profile, BottomBarItem.Publish)
+        assertEquals(threeItems, BottomBarItem.parse(BottomBarItem.encode(threeItems)))
+        assertEquals("微博 · 我 · 发微博", BottomBarItem.summary(threeItems))
+
+        // 允许 4~10 项（前 3 项在主栏，后面最多 7 项收进右下角融合球长按菜单）
+        val tenItems = listOf(
+            BottomBarItem.Feed,
+            BottomBarItem.Profile,
+            BottomBarItem.Publish,
+            BottomBarItem.Search,
+            BottomBarItem.Favorites,
+            BottomBarItem.ReadLater,
+            BottomBarItem.History,
+            BottomBarItem.MyLikes,
+            BottomBarItem.Drafts,
+            BottomBarItem.HotSearch,
+        )
+        assertEquals(tenItems, BottomBarItem.parse(BottomBarItem.encode(tenItems)))
+        assertEquals(10, BottomBarItem.normalize(tenItems + BottomBarItem.Settings).size)
+        assertEquals(tenItems, BottomBarItem.normalize(tenItems + BottomBarItem.Settings))
+
+        val custom = listOf(BottomBarItem.Search, BottomBarItem.Favorites, BottomBarItem.ReadLater, BottomBarItem.Profile)
         assertEquals(custom, BottomBarItem.parse(BottomBarItem.encode(custom)))
-        assertEquals("发微博 · 我 · 微博 · 消息", BottomBarItem.summary(custom))
+        assertEquals("搜索 · 收藏夹 · 稍后再看 · 我", BottomBarItem.summary(custom))
+    }
+
+    @Test
+    fun allBottomBarItemsHaveUniqueKeysAndValidIcons() {
+        val keys = BottomBarItem.entries.map { it.key }
+        assertEquals(BottomBarItem.entries.size, keys.distinct().size)
+        BottomBarItem.entries.forEach { item ->
+            assertTrue(item.label.isNotBlank())
+            assertTrue(item.description.isNotBlank())
+            assertTrue(bottomBarItemIcon(item, selected = false).name.isNotBlank())
+            assertTrue(bottomBarItemIcon(item, selected = true).name.isNotBlank())
+        }
     }
 
     @Test
@@ -397,6 +433,65 @@ class BottomBarAndShareTest {
                 itemOrder = defaultOrder,
                 alwaysShowEndBall = true,
             ).showEndAccessory,
+        )
+
+        // 移除「消息」后仅保留 3 项时：主栏展示 3 项，右侧独立圆钮自动隐藏（即使开启 alwaysShowEndBall）
+        val threeWithoutMessages = listOf(BottomBarItem.Feed, BottomBarItem.Favorites, BottomBarItem.Profile)
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = threeWithoutMessages,
+                trailingItem = null,
+                trailingItems = emptyList(),
+                leftMode = BottomLeftBallMode.PinnedAction,
+                showStartAccessory = true,
+                showEndAccessory = false,
+            ),
+            resolveBottomBarAccessories(
+                tab = 0,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = threeWithoutMessages,
+                alwaysShowEndBall = true,
+            ),
+        )
+
+        // 选择超过 4 项（最多 10 项）时：前 3 项在主栏，后面最多 7 项全部进入右下角融合球且即使在「我」页也不自动收起
+        val sevenTrailingOrder = listOf(
+            BottomBarItem.Feed,
+            BottomBarItem.Favorites,
+            BottomBarItem.Profile,
+            BottomBarItem.Publish,
+            BottomBarItem.Search,
+            BottomBarItem.ReadLater,
+            BottomBarItem.History,
+            BottomBarItem.HotSearch,
+            BottomBarItem.Topic,
+            BottomBarItem.Settings,
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Feed, BottomBarItem.Favorites, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                trailingItems = listOf(
+                    BottomBarItem.Publish,
+                    BottomBarItem.Search,
+                    BottomBarItem.ReadLater,
+                    BottomBarItem.History,
+                    BottomBarItem.HotSearch,
+                    BottomBarItem.Topic,
+                    BottomBarItem.Settings,
+                ),
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(
+                tab = 2,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = sevenTrailingOrder,
+                alwaysShowEndBall = false,
+            ),
         )
     }
 

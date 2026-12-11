@@ -167,35 +167,73 @@ enum class BottomLeftAction(val key: String, val label: String) {
     }
 }
 
+/** 底栏定制页面的分组标签。 */
+enum class BottomBarCategory(val label: String) {
+    Core("核心与创作"),
+    Discovery("常用与发现"),
+    Library("我的内容库"),
+    Tools("设置与工具"),
+}
+
 /**
- * 悬浮底栏可调顺序的 4 个槽位项（前 3 项位于主胶囊内，第 4 项位于右侧独立圆钮；左下角融合球固定不调）。
+ * 悬浮底栏可自由组合的栏位项目：前 3 项位于主胶囊内，第 4~10 项收进右下角融合球
+ * （第 4 项为融合球单击直达，第 4~10 项均可通过长按右下角融合球选择；至少 3 项，最多 10 项；左下角融合球固定不调）。
  */
-enum class BottomBarItem(val key: String, val label: String) {
-    Messages("messages", "消息"),
-    Feed("feed", "微博"),
-    Profile("profile", "我"),
-    Publish("publish", "发微博"),
+enum class BottomBarItem(
+    val key: String,
+    val label: String,
+    val category: BottomBarCategory,
+    val description: String,
+) {
+    Messages("messages", "消息", BottomBarCategory.Core, "打开消息与私信页面"),
+    Feed("feed", "微博", BottomBarCategory.Core, "切换至首页微博信息流"),
+    Profile("profile", "我", BottomBarCategory.Core, "切换至「我」页面"),
+    Publish("publish", "发微博", BottomBarCategory.Core, "打开发布新微博编辑器"),
+    Search("search", "搜索", BottomBarCategory.Discovery, "展开首页微博与用户搜索"),
+    Notifications("notifications", "通知", BottomBarCategory.Discovery, "跳转 @我、评论与赞通知页"),
+    HotSearch("hot_search", "热搜榜", BottomBarCategory.Discovery, "跳转微博实时热搜榜"),
+    Topic("topic", "超话", BottomBarCategory.Discovery, "跳转超话广场"),
+    Nearby("nearby", "附近", BottomBarCategory.Discovery, "跳转附近微博"),
+    Favorites("favorites", "收藏夹", BottomBarCategory.Library, "跳转微博与本地收藏夹"),
+    ReadLater("read_later", "稍后再看", BottomBarCategory.Library, "跳转稍后再看离线列表"),
+    History("history", "浏览历史", BottomBarCategory.Library, "跳转最近浏览历史"),
+    MyLikes("my_likes", "我赞过的", BottomBarCategory.Library, "跳转我赞过的微博列表"),
+    Drafts("drafts", "草稿箱", BottomBarCategory.Library, "跳转未发送的微博草稿箱"),
+    MyStatuses("my_statuses", "我的微博", BottomBarCategory.Library, "直达个人微博主页"),
+    Accounts("accounts", "账号管理", BottomBarCategory.Tools, "跳转账号切换与管理页"),
+    Settings("settings", "设置", BottomBarCategory.Tools, "跳转应用设置主页"),
+    SettingsSearch("settings_search", "设置搜索", BottomBarCategory.Tools, "直接搜索应用设置项"),
+    AnywhereSettings("anywhere", "anywhere", BottomBarCategory.Tools, "跳转 anywhere 快捷规则页"),
+    ContentFilter("content_filter", "内容过滤", BottomBarCategory.Tools, "跳转屏蔽词与内容过滤设置"),
+    About("about", "关于", BottomBarCategory.Tools, "跳转关于 Cobo 页面"),
+    Changelog("changelog", "更新日志", BottomBarCategory.Tools, "跳转版本更新日志"),
     ;
 
     companion object {
+        const val MinCount: Int = 3
+        const val MaxCount: Int = 10
+
         val DefaultOrder: List<BottomBarItem> = listOf(Messages, Feed, Profile, Publish)
 
         fun fromKey(key: String?): BottomBarItem? =
             entries.firstOrNull { it.key == key }
 
-        /** 始终保证 4 项去重且齐全：缺失项按默认顺序补齐，防止任意底栏入口丢失。 */
-        fun normalize(items: List<BottomBarItem>): List<BottomBarItem> = buildList(DefaultOrder.size) {
+        /** 始终保证去重、至少保留 [MinCount] 项且不超过 [MaxCount] 项。 */
+        fun normalize(items: List<BottomBarItem>): List<BottomBarItem> = buildList(MaxCount) {
             items.forEach { item ->
-                if (item !in this) add(item)
+                if (item !in this && size < MaxCount) add(item)
             }
-            DefaultOrder.forEach { item ->
-                if (item !in this) add(item)
+            if (size < MinCount) {
+                DefaultOrder.forEach { item ->
+                    if (item !in this && size < MinCount) add(item)
+                }
             }
         }
 
         fun parse(raw: String?): List<BottomBarItem> {
             if (raw.isNullOrBlank()) return DefaultOrder
             val parsed = raw.split(',').mapNotNull { fromKey(it.trim()) }
+            if (parsed.isEmpty()) return DefaultOrder
             return normalize(parsed)
         }
 

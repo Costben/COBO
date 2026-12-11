@@ -758,6 +758,7 @@ internal fun isSameLogicalRoute(
     is Route.Publish -> b is Route.Publish && a.draft == b.draft
     is Route.EditStatus -> b is Route.EditStatus && a.id == b.id
     is Route.Chat -> b is Route.Chat && a.uid == b.uid && a.gid == b.gid
+    is Route.Messages -> b is Route.Messages
     is Route.Notifications -> b is Route.Notifications
     is Route.Web -> b is Route.Web && normalizedWebUrl(a.url) == normalizedWebUrl(b.url)
     is Route.Container -> when (b) {
@@ -1369,7 +1370,11 @@ object AnywhereEngine {
                     pushRouteUnique(nav, Route.Chat(uid = uid, name = context.userName ?: uid))
                 } else {
                     nav.reset(Route.Main)
-                    nav.setTab(1)
+                    if (BottomBarItem.Messages in App.settings.bottomBarOrder) {
+                        nav.setTab(1)
+                    } else {
+                        nav.push(Route.Messages(NotificationTab.DirectMessage))
+                    }
                 }
             }
             AnywherePageTarget.Notifications -> pushRouteUnique(nav, Route.Notifications())

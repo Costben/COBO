@@ -347,6 +347,17 @@ internal fun resolveFeedTabSpecs(
 fun MainShell(nav: NavState) {
     TrackRecomposeCount("main")
     val tab = nav.mainTab
+    val bottomBarOrder = App.settings.bottomBarOrder
+    LaunchedEffect(tab, bottomBarOrder) {
+        if (tab == 1 && BottomBarItem.Messages !in bottomBarOrder) {
+            val fallbackTab = when {
+                BottomBarItem.Feed in bottomBarOrder -> 0
+                BottomBarItem.Profile in bottomBarOrder -> 2
+                else -> 0
+            }
+            nav.setTab(fallbackTab)
+        }
+    }
     val holder = rememberSaveableStateHolder()
     val backdrop = rememberLayerBackdrop()
     val searchBackdrop = rememberLayerBackdrop()
@@ -1034,28 +1045,30 @@ fun MainShell(nav: NavState) {
         else -> profileTabState.activeListStateOrNull() ?: profileListState
     }
     val mainTopSafeZone = if (tab == 0) FeedTitleRowHeight + 8.dp else 16.dp
-    val mainBarScroll = if (tab == 0 && isWaterfall) {
-        rememberFloatingBarScrollController(
-            enabled = autoHideFloatingBars,
-            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen || topAvatarMenuOpen,
-            hasScrollTarget = true,
-            isNearTop = { topSafeZonePx ->
+    val waterfallMode = tab == 0 && isWaterfall
+    val mainBarScroll = rememberFloatingBarScrollController(
+        enabled = autoHideFloatingBars,
+        forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen || topAvatarMenuOpen,
+        hasScrollTarget = waterfallMode || activeMainListState != null,
+        isNearTop = { topSafeZonePx ->
+            if (waterfallMode) {
                 timelineScrollHolder.isNearTopFor(activeFeedSlotKey, waterfall = true, topSafeZonePx = topSafeZonePx)
-            },
-            isScrollInProgress = {
+            } else {
+                activeMainListState == null ||
+                    (activeMainListState.firstVisibleItemIndex == 0 &&
+                        activeMainListState.firstVisibleItemScrollOffset <= topSafeZonePx)
+            }
+        },
+        isScrollInProgress = {
+            if (waterfallMode) {
                 timelineScrollHolder.isScrollInProgressFor(activeFeedSlotKey, waterfall = true)
-            },
-            stateKey = Triple(tab, activeFeedSlotKey, true),
-            topSafeZone = mainTopSafeZone,
-        )
-    } else {
-        rememberFloatingBarScrollController(
-            enabled = autoHideFloatingBars,
-            forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen || topAvatarMenuOpen,
-            listState = activeMainListState,
-            topSafeZone = mainTopSafeZone,
-        )
-    }
+            } else {
+                activeMainListState?.isScrollInProgress == true
+            }
+        },
+        stateKey = if (waterfallMode) Triple(tab, activeFeedSlotKey, true) else activeMainListState,
+        topSafeZone = mainTopSafeZone,
+    )
     LaunchedEffect(tab, feedPager.currentPage) { mainBarScroll.show() }
     val mainBarHideProgress = mainBarScroll.hideProgress
     LaunchedEffect(mainBarHideProgress) {
@@ -1378,6 +1391,7 @@ fun MainShell(nav: NavState) {
                 ) {
                     val unreadState = if (!guest && App.isUnreadReady()) App.unread.state else UnreadState()
                     val messagesUnread = unreadState.messagesBadgeTotal
+                    val notificationsUnread = unreadState.notificationTotal
                     val openMessages = {
                         val unreadTab = if (!guest && App.isUnreadReady()) {
                             unreadState.firstUnreadTab()
@@ -1398,10 +1412,11 @@ fun MainShell(nav: NavState) {
                         tab = tab,
                         guest = guest,
                         messagesAsNotifications = messagesAsNotifications,
-                        itemOrder = App.settings.bottomBarOrder,
+                        itemOrder = bottomBarOrder,
                         alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
                         profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
                         messagesUnread = messagesUnread,
+                        notificationsUnread = notificationsUnread,
                         unreadState = unreadState,
                         currentNotificationTab = if (messagesAsNotifications) embeddedNotifTab else null,
                         onSelectNotificationTab = { targetTab ->
@@ -1430,6 +1445,9 @@ fun MainShell(nav: NavState) {
                         onOpenSettings = {
                             if (bottomBarActive) nav.push(Route.Settings)
                         },
+                        onOpenBottomBarSettings = {
+                            if (bottomBarActive) nav.push(Route.BottomBarOrderSettings)
+                        },
                         onOpenSettingsSearch = {
                             if (bottomBarActive) nav.push(Route.SettingsSearch)
                         },
@@ -1446,6 +1464,59 @@ fun MainShell(nav: NavState) {
                                 if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
                                     nav.push(Route.Publish())
                                     AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
+                                }
+                            }
+                        },
+                        onItemAction = { item ->
+                            if (bottomBarActive) {
+                                when (item) {
+                                    BottomBarItem.Messages -> openMessages()
+                                    BottomBarItem.Feed -> nav.setTab(0)
+                                    BottomBarItem.Profile -> nav.setTab(2)
+                                    BottomBarItem.Publish -> {
+                                        if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
+                                            nav.push(Route.Publish())
+                                            AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
+                                        }
+                                    }
+                                    BottomBarItem.Search -> {
+                                        if (tab != 0) nav.setTab(0)
+                                        openFeedSearch()
+                                    }
+                                    BottomBarItem.Notifications -> {
+                                        if (guest) App.toast("纯本地模式没有消息通知，登录后可用")
+                                        else nav.push(Route.Notifications())
+                                    }
+                                    BottomBarItem.HotSearch -> nav.push(
+                                        Route.Container(
+                                            "106003type=25&t=3&disable_hot=1&filter_type=realtimehot",
+                                            "热搜榜",
+                                        ),
+                                    )
+                                    BottomBarItem.Topic -> nav.push(Route.Topic())
+                                    BottomBarItem.Nearby -> {
+                                        if (guest) App.toast("纯本地模式不能查看附近微博，登录后可用")
+                                        else nav.push(Route.Nearby)
+                                    }
+                                    BottomBarItem.Favorites -> nav.push(Route.Favorites)
+                                    BottomBarItem.ReadLater -> nav.push(Route.ReadLater)
+                                    BottomBarItem.History -> nav.push(Route.History)
+                                    BottomBarItem.MyLikes -> {
+                                        if (guest) App.toast("纯本地模式不能查看赞过的微博，登录后可用")
+                                        else nav.push(Route.MyLikes)
+                                    }
+                                    BottomBarItem.Drafts -> nav.push(Route.Drafts)
+                                    BottomBarItem.MyStatuses -> {
+                                        if (guest) App.toast("纯本地模式没有个人主页，登录后可用")
+                                        else nav.push(Route.Profile(null))
+                                    }
+                                    BottomBarItem.Accounts -> nav.push(Route.Accounts)
+                                    BottomBarItem.Settings -> nav.push(Route.Settings)
+                                    BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
+                                    BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
+                                    BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
+                                    BottomBarItem.About -> nav.push(Route.About)
+                                    BottomBarItem.Changelog -> nav.push(Route.Changelog)
                                 }
                             }
                         },
@@ -2321,11 +2392,29 @@ private fun MainTitleRow(
                                         }
                                     }
                                 }
+                                val meMessagesUnread = if (App.isUnreadReady()) App.unread.state.messagesBadgeTotal else 0
                                 OverlayCascadingListPopup(
                                     show = meMenuExpanded,
                                     entries = listOf(
                                         DropdownEntry(
                                             items = listOf(
+                                                DropdownItem(
+                                                    text = "消息",
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(
+                                                                imageVector = CoboIcons.MessagesOutline,
+                                                                contentDescription = null,
+                                                                modifier = Modifier.size(18.dp),
+                                                                tint = menuScheme.onSurfaceContainer,
+                                                            )
+                                                        }
+                                                    },
+                                                    hint = meMessagesUnread.takeIf { it > 0 }?.let { count ->
+                                                        { Badge(count = count.coerceAtMost(99)) }
+                                                    },
+                                                    onClick = { nav.push(Route.Messages()) },
+                                                ),
                                                 DropdownItem(
                                                     text = "设置",
                                                     icon = { iconModifier ->
@@ -3153,7 +3242,8 @@ internal enum class BottomLeftBallMode {
 
 internal data class BottomBarAccessorySpec(
     val primaryItems: List<BottomBarItem>,
-    val trailingItem: BottomBarItem,
+    val trailingItem: BottomBarItem?,
+    val trailingItems: List<BottomBarItem> = listOfNotNull(trailingItem),
     val leftMode: BottomLeftBallMode,
     val showStartAccessory: Boolean,
     val showEndAccessory: Boolean,
@@ -3168,30 +3258,34 @@ internal fun resolveBottomBarAccessories(
     profileBottomLeftSearch: Boolean = false,
 ): BottomBarAccessorySpec {
     val normalized = BottomBarItem.normalize(itemOrder)
-    val basePrimary = normalized.take(3)
-    val trailing = normalized[3]
-    val collapseEndPublish = !alwaysShowEndBall && trailing == BottomBarItem.Publish
+    val basePrimary = normalized.take(BottomBarItem.MinCount)
+    val trailingItems = normalized.drop(BottomBarItem.MinCount)
+    val trailing = trailingItems.firstOrNull()
+    val collapseEndPublish = !alwaysShowEndBall && trailingItems.size == 1 && trailing == BottomBarItem.Publish
     return when {
         tab == 2 -> BottomBarAccessorySpec(
             primaryItems = basePrimary,
             trailingItem = trailing,
+            trailingItems = trailingItems,
             leftMode = if (profileBottomLeftSearch) BottomLeftBallMode.SettingsSearch else BottomLeftBallMode.Hidden,
             showStartAccessory = profileBottomLeftSearch,
-            showEndAccessory = !collapseEndPublish,
+            showEndAccessory = trailing != null && !collapseEndPublish,
         )
         tab == 1 && !guest -> BottomBarAccessorySpec(
             primaryItems = basePrimary,
             trailingItem = trailing,
+            trailingItems = trailingItems,
             leftMode = BottomLeftBallMode.NotificationsMoreMenu,
             showStartAccessory = true,
-            showEndAccessory = !(messagesAsNotifications && collapseEndPublish),
+            showEndAccessory = trailing != null && !(messagesAsNotifications && collapseEndPublish),
         )
         else -> BottomBarAccessorySpec(
             primaryItems = basePrimary,
             trailingItem = trailing,
+            trailingItems = trailingItems,
             leftMode = BottomLeftBallMode.PinnedAction,
             showStartAccessory = true,
-            showEndAccessory = true,
+            showEndAccessory = trailing != null,
         )
     }
 }
@@ -3203,6 +3297,7 @@ private fun FloatingBottomBar(
     alwaysShowEndBall: Boolean = false,
     profileBottomLeftSearch: Boolean = false,
     messagesUnread: Int = 0,
+    notificationsUnread: Int = 0,
     guest: Boolean = false,
     messagesAsNotifications: Boolean = false,
     unreadState: UnreadState = UnreadState(),
@@ -3215,10 +3310,12 @@ private fun FloatingBottomBar(
     onBottomLeftActionTrigger: (BottomLeftAction) -> Unit,
     onBottomLeftPinSelect: (BottomLeftAction) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenBottomBarSettings: () -> Unit = {},
     onOpenSettingsSearch: () -> Unit = {},
     menuEnabled: Boolean,
     onFeedAction: (FeedTopAction) -> Unit,
     onPublish: () -> Unit,
+    onItemAction: (BottomBarItem) -> Unit = {},
     onMenuExpandedChange: (Boolean) -> Unit = {},
     profileAvatarUrl: String? = null,
     profileOverflowMenu: (@Composable () -> Unit)? = null,
@@ -3243,6 +3340,7 @@ private fun FloatingBottomBar(
     }
     val primaryItems = accessorySpec.primaryItems
     val trailingItem = accessorySpec.trailingItem
+    val trailingItems = accessorySpec.trailingItems
     var renderedLeftMode by remember {
         mutableStateOf(
             if (accessorySpec.leftMode == BottomLeftBallMode.Hidden) BottomLeftBallMode.PinnedAction else accessorySpec.leftMode,
@@ -3250,6 +3348,12 @@ private fun FloatingBottomBar(
     }
     if (accessorySpec.leftMode != BottomLeftBallMode.Hidden) {
         renderedLeftMode = accessorySpec.leftMode
+    }
+    var renderedTrailingItem by remember {
+        mutableStateOf(trailingItem ?: BottomBarItem.Publish)
+    }
+    if (trailingItem != null) {
+        renderedTrailingItem = trailingItem
     }
     val tapScope = rememberCoroutineScope()
     var lastFeedTapAt by remember { mutableLongStateOf(0L) }
@@ -3294,14 +3398,17 @@ private fun FloatingBottomBar(
     var leftMenuExpanded by remember { mutableStateOf(false) }
     var messagesMoreMenuExpanded by remember { mutableStateOf(false) }
     var profileMenuExpanded by remember { mutableStateOf(false) }
-    LaunchedEffect(leftMenuExpanded, messagesMoreMenuExpanded, profileMenuExpanded) {
-        onMenuExpandedChange(leftMenuExpanded || messagesMoreMenuExpanded || profileMenuExpanded)
+    var endMoreMenuExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(leftMenuExpanded, messagesMoreMenuExpanded, profileMenuExpanded, endMoreMenuExpanded) {
+        onMenuExpandedChange(leftMenuExpanded || messagesMoreMenuExpanded || profileMenuExpanded || endMoreMenuExpanded)
     }
-    LaunchedEffect(tab, messagesAsNotifications, menuEnabled) {
+    LaunchedEffect(tab, messagesAsNotifications, menuEnabled, trailingItems.size) {
         leftMenuExpanded = false
         messagesMoreMenuExpanded = false
+        if (!menuEnabled || trailingItems.size <= 1) endMoreMenuExpanded = false
     }
-    val leftPopupPositionProvider = remember { bottomLeftPopupPositionProvider() }
+    val leftPopupPositionProvider = remember { bottomAccessoryPopupPositionProvider(alignEnd = false) }
+    val rightPopupPositionProvider = remember { bottomAccessoryPopupPositionProvider(alignEnd = true) }
     Box(
         modifier
             .fillMaxWidth()
@@ -3519,124 +3626,164 @@ private fun FloatingBottomBar(
                 endAccessory = {
                     val scheme = COUITheme.colorScheme
                     val endInteractive = accessorySpec.showEndAccessory
-                    when (trailingItem) {
-                        BottomBarItem.Publish -> {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("bottom_publish")
-                                    .clickable(
-                                        enabled = endInteractive,
-                                        interactionSource = null,
-                                        indication = null,
-                                        role = Role.Button,
-                                        onClick = onPublish,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
+                    val endItem = renderedTrailingItem
+                    val hasTrailingMenu = trailingItems.size > 1
+                    val unreadForEndItem: (BottomBarItem) -> Int = { item ->
+                        when (item) {
+                            BottomBarItem.Messages -> messagesUnread
+                            BottomBarItem.Notifications -> notificationsUnread
+                            else -> 0
+                        }
+                    }
+                    val showEndRedDot = trailingItems.any { unreadForEndItem(it) > 0 }
+                    val endSelected = when (endItem) {
+                        BottomBarItem.Messages -> tab == 1
+                        BottomBarItem.Feed -> tab == 0
+                        BottomBarItem.Profile -> tab == 2
+                        else -> false
+                    }
+                    val endTestTag = when (endItem) {
+                        BottomBarItem.Publish -> "bottom_publish"
+                        BottomBarItem.Messages -> "bottom_tab_messages"
+                        BottomBarItem.Feed -> "bottom_tab_feed"
+                        BottomBarItem.Profile -> "bottom_tab_profile"
+                        else -> "bottom_item_${endItem.key}"
+                    }
+                    val endOnClick: () -> Unit = {
+                        when (endItem) {
+                            BottomBarItem.Publish -> onPublish()
+                            BottomBarItem.Messages -> onTab(1)
+                            BottomBarItem.Feed -> onFeedTap()
+                            BottomBarItem.Profile -> onTab(2)
+                            else -> onItemAction(endItem)
+                        }
+                    }
+                    val endOnLongClick: (() -> Unit)? = when {
+                        hasTrailingMenu && menuEnabled && endInteractive -> {
+                            { endMoreMenuExpanded = true }
+                        }
+                        endItem == BottomBarItem.Profile && profileOverflowMenu != null && endInteractive -> {
+                            { profileMenuExpanded = true }
+                        }
+                        else -> null
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag(endTestTag)
+                            .combinedClickable(
+                                enabled = endInteractive,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = if (endItem == BottomBarItem.Messages || endItem == BottomBarItem.Feed || endItem == BottomBarItem.Profile) {
+                                    Role.Tab
+                                } else {
+                                    Role.Button
+                                },
+                                onClick = endOnClick,
+                                onLongClick = endOnLongClick,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box {
+                            if (endItem == BottomBarItem.Profile && !profileAvatarUrl.isNullOrBlank()) {
+                                Avatar(
+                                    url = profileAvatarUrl,
+                                    size = BottomFloatingNavigationBarDefaults.IconSize,
+                                )
+                            } else {
                                 Icon(
-                                    COUIIcons.Add,
-                                    "发微博",
-                                    tint = scheme.onSurface,
+                                    imageVector = bottomBarItemIcon(endItem, selected = endSelected),
+                                    contentDescription = endItem.label,
+                                    tint = if (endSelected) scheme.primary else scheme.onSurface,
+                                )
+                            }
+                            if (showEndRedDot) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(scheme.error),
                                 )
                             }
                         }
-                        BottomBarItem.Messages -> {
-                            val selected = tab == 1
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("bottom_tab_messages")
-                                    .clickable(
-                                        enabled = endInteractive,
-                                        interactionSource = null,
-                                        indication = null,
-                                        role = Role.Tab,
-                                        onClick = { onTab(1) },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box {
-                                    Icon(
-                                        imageVector = if (selected) CoboIcons.MessagesFilled else CoboIcons.MessagesOutline,
-                                        contentDescription = "消息",
-                                        tint = if (selected) scheme.primary else scheme.onSurface,
-                                    )
-                                    if (messagesUnread > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(scheme.error),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        BottomBarItem.Feed -> {
-                            val selected = tab == 0
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("bottom_tab_feed")
-                                    .clickable(
-                                        enabled = endInteractive,
-                                        interactionSource = null,
-                                        indication = null,
-                                        role = Role.Tab,
-                                        onClick = { onFeedTap() },
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (selected) CoboIcons.FeedFilled else CoboIcons.FeedOutline,
-                                    contentDescription = "微博",
-                                    tint = if (selected) scheme.primary else scheme.onSurface,
-                                )
-                            }
-                        }
-                        BottomBarItem.Profile -> {
-                            val selected = tab == 2
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("bottom_tab_profile")
-                                    .combinedClickable(
-                                        enabled = endInteractive,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Tab,
-                                        onClick = { onTab(2) },
-                                        onLongClick = if (profileOverflowMenu != null && endInteractive) {
-                                            { profileMenuExpanded = true }
-                                        } else {
-                                            null
+                        if (hasTrailingMenu && menuEnabled) {
+                            val iconTint = scheme.onSurfaceContainer
+                            val selectedIconTint = scheme.primary
+                            OverlayCascadingListPopup(
+                                show = endMoreMenuExpanded,
+                                entries = listOf(
+                                    DropdownEntry(
+                                        items = trailingItems.map { option ->
+                                            val optionSelected = when (option) {
+                                                BottomBarItem.Messages -> tab == 1
+                                                BottomBarItem.Feed -> tab == 0
+                                                BottomBarItem.Profile -> tab == 2
+                                                else -> false
+                                            }
+                                            val optionUnread = unreadForEndItem(option)
+                                            DropdownItem(
+                                                text = option.label,
+                                                selected = optionSelected,
+                                                icon = { iconModifier ->
+                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = bottomBarItemIcon(option, selected = optionSelected),
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(20.dp),
+                                                            tint = if (optionSelected) selectedIconTint else iconTint,
+                                                        )
+                                                    }
+                                                },
+                                                hint = optionUnread.takeIf { it > 0 }?.let { count ->
+                                                    { Badge(count = count.coerceAtMost(99)) }
+                                                },
+                                                onClick = {
+                                                    when (option) {
+                                                        BottomBarItem.Publish -> onPublish()
+                                                        BottomBarItem.Messages -> onTab(1)
+                                                        BottomBarItem.Feed -> onFeedTap()
+                                                        BottomBarItem.Profile -> onTab(2)
+                                                        else -> onItemAction(option)
+                                                    }
+                                                },
+                                            )
                                         },
                                     ),
-                                contentAlignment = Alignment.Center,
+                                    DropdownEntry(
+                                        items = listOf(
+                                            DropdownItem(
+                                                text = "底栏自定义",
+                                                icon = { iconModifier ->
+                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                        Icon(
+                                                            imageVector = COUIIcons.Settings,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(20.dp),
+                                                            tint = iconTint,
+                                                        )
+                                                    }
+                                                },
+                                                onClick = onOpenBottomBarSettings,
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                                onDismissRequest = { endMoreMenuExpanded = false },
+                                popupPositionProvider = rightPopupPositionProvider,
+                                alignment = PopupPositionProvider.Align.BottomEnd,
+                                maxHeight = null,
+                                minWidth = NavigationPopupMenuDefaults.MinWidth,
+                                collapseOnSelection = true,
+                            )
+                        } else if (endItem == BottomBarItem.Profile && profileOverflowMenu != null) {
+                            OverlayListPopup(
+                                show = profileMenuExpanded,
+                                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                onDismissRequest = { profileMenuExpanded = false },
                             ) {
-                                if (!profileAvatarUrl.isNullOrBlank()) {
-                                    Avatar(
-                                        url = profileAvatarUrl,
-                                        size = BottomFloatingNavigationBarDefaults.IconSize,
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (selected) CoboIcons.ProfileFilled else CoboIcons.ProfileOutline,
-                                        contentDescription = "我",
-                                        tint = if (selected) scheme.primary else scheme.onSurface,
-                                    )
-                                }
-                                if (profileOverflowMenu != null) {
-                                    OverlayListPopup(
-                                        show = profileMenuExpanded,
-                                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                        onDismissRequest = { profileMenuExpanded = false },
-                                    ) {
-                                        profileOverflowMenu()
-                                    }
-                                }
+                                profileOverflowMenu()
                             }
                         }
                     }
@@ -3679,6 +3826,18 @@ private fun FloatingBottomBar(
                             label = "发微博",
                             modifier = Modifier.testTag("bottom_publish"),
                         )
+                        else -> {
+                            val badge = if (slot == BottomBarItem.Notifications) notificationsUnread else 0
+                            BottomFloatingNavigationBarItem(
+                                selected = false,
+                                onClick = { onItemAction(slot) },
+                                icon = bottomBarItemIcon(slot, selected = false),
+                                selectedIcon = bottomBarItemIcon(slot, selected = true),
+                                label = slot.label,
+                                redDot = if (badge > 0) BottomFloatingRedDot.Count(badge.coerceAtMost(99)) else null,
+                                modifier = Modifier.testTag("bottom_item_${slot.key}"),
+                            )
+                        }
                     }
                 }
             }
@@ -3904,7 +4063,7 @@ private fun bottomLeftActionIcon(action: BottomLeftAction): ImageVector = when (
     BottomLeftAction.Anywhere -> CoboIcons.Anywhere
 }
 
-private fun bottomLeftPopupPositionProvider(): PopupPositionProvider =
+private fun bottomAccessoryPopupPositionProvider(alignEnd: Boolean): PopupPositionProvider =
     object : PopupPositionProvider {
         private val margins = PaddingValues(
             horizontal = NavigationPopupMenuDefaults.HorizontalMargin,
@@ -3927,8 +4086,9 @@ private fun bottomLeftPopupPositionProvider(): PopupPositionProvider =
                 .coerceAtLeast(minY)
             val offsetY = (anchorBounds.top - popupContentSize.height - popupMargin.bottom)
                 .coerceIn(minY, maxY)
+            val desiredX = if (alignEnd) anchorBounds.right - popupContentSize.width else anchorBounds.left
             return IntOffset(
-                x = anchorBounds.left.coerceIn(minX, maxX),
+                x = desiredX.coerceIn(minX, maxX),
                 y = offsetY,
             )
         }

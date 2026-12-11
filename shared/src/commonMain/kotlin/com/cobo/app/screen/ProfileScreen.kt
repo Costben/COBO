@@ -2421,6 +2421,7 @@ fun ProfileHubContent(
                     val currentUser = state.user
                     val targetUid = currentUser?.id ?: state.resolvedUid
                     val unread = if (!guest && App.isUnreadReady()) App.unread.state else com.cobo.app.data.UnreadState()
+                    val messagesBadge = unread.messagesBadgeTotal.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
                     val likesBadge = unread.attitude.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
                     val commentsBadge = unread.comment.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() }
                     Card(
@@ -2439,6 +2440,22 @@ fun ProfileHubContent(
                             modifier = Modifier.testTag("hub_my_statuses"),
                             onClick = {
                                 if (!targetUid.isNullOrBlank()) nav.push(Route.Profile(targetUid))
+                            },
+                        )
+                        ArrowPreference(
+                            title = "消息",
+                            startAction = { HubRowIcon(MeIcons.Messages, MeIconTint.Green) },
+                            centerStartAction = true,
+                            cardListPosition = CardListPosition.Middle,
+                            statusText = messagesBadge,
+                            modifier = Modifier.testTag("hub_messages"),
+                            onClick = {
+                                val targetTab = if (App.settings.messagesShowNotifications) {
+                                    unread.firstUnreadTab() ?: NotificationTab.AtWeibo
+                                } else {
+                                    NotificationTab.AtWeibo
+                                }
+                                nav.push(Route.Messages(targetTab))
                             },
                         )
                         ArrowPreference(

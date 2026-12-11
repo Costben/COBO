@@ -76,6 +76,7 @@ import com.cobo.app.App
 import com.cobo.app.data.AnywhereButtonTarget
 import com.cobo.app.data.AnywhereContext
 import com.cobo.app.data.AnywhereEngine
+import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.DetectedWeiboLink
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
@@ -107,6 +108,7 @@ import com.cobo.app.screen.HistoryScreen
 import com.cobo.app.screen.HotSearchScreen
 import com.cobo.app.screen.ImageViewerScreen
 import com.cobo.app.screen.LoginScreen
+import com.cobo.app.screen.MessagesRouteScreen
 import com.cobo.app.screen.MyLikesScreen
 import com.cobo.app.screen.NearbyScreen
 import com.cobo.app.screen.NotificationsScreen
@@ -1383,6 +1385,7 @@ private fun RouteContent(route: Route, nav: NavState) {
         is Route.Publish -> PublishScreen(nav, route.draft, initialMediaUris = route.initialMediaUris)
         is Route.EditStatus -> PublishScreen(nav, draft = "", editStatusId = route.id, editStatusMid = route.mid)
         is Route.Chat -> ChatScreen(nav, route.uid, route.name, route.gid)
+        is Route.Messages -> MessagesRouteScreen(nav, route.initialTab)
         is Route.Notifications -> NotificationsScreen(nav, route.initialTab)
         is Route.Web -> WebScreen(nav, route.url, route.title)
         is Route.Container -> when {
@@ -1553,9 +1556,13 @@ private fun rememberLinkHandler(
         when {
             raw.startsWith("cobo://messages", ignoreCase = true) -> {
                 nav.reset(Route.Main)
-                nav.setTab(1)
-                if (App.settings.messagesShowNotifications) {
-                    App.requestMessagesNotificationTab(NotificationTab.DirectMessage)
+                if (BottomBarItem.Messages in App.settings.bottomBarOrder) {
+                    nav.setTab(1)
+                    if (App.settings.messagesShowNotifications) {
+                        App.requestMessagesNotificationTab(NotificationTab.DirectMessage)
+                    }
+                } else {
+                    nav.push(Route.Messages(NotificationTab.DirectMessage))
                 }
             }
             raw.startsWith("cobo://notifications", ignoreCase = true) -> {
@@ -1563,13 +1570,22 @@ private fun rememberLinkHandler(
                 val targetTab = NotificationTab.entries.firstOrNull {
                     it.name.equals(tabName, ignoreCase = true)
                 } ?: NotificationTab.AtWeibo
+                val messagesInBar = BottomBarItem.Messages in App.settings.bottomBarOrder
                 if (App.settings.messagesShowNotifications) {
                     nav.reset(Route.Main)
-                    nav.setTab(1)
-                    App.requestMessagesNotificationTab(targetTab)
+                    if (messagesInBar) {
+                        nav.setTab(1)
+                        App.requestMessagesNotificationTab(targetTab)
+                    } else {
+                        nav.push(Route.Messages(targetTab))
+                    }
                 } else if (targetTab == NotificationTab.DirectMessage) {
                     nav.reset(Route.Main)
-                    nav.setTab(1)
+                    if (messagesInBar) {
+                        nav.setTab(1)
+                    } else {
+                        nav.push(Route.Messages(NotificationTab.DirectMessage))
+                    }
                 } else {
                     if (current is Route.Notifications) {
                         nav.popImmediate()

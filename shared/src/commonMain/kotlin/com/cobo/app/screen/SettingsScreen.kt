@@ -76,6 +76,7 @@ import androidx.compose.ui.zIndex
 import coil3.SingletonImageLoader
 import com.cobo.app.App
 import com.cobo.app.data.Account
+import com.cobo.app.data.BottomBarCategory
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.ContentFilters
@@ -134,6 +135,7 @@ import com.cobo.app.ui.AccentHueCycle
 import com.cobo.app.ui.AccentPresets
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.bottomBarItemIcon
 import com.cobo.app.ui.DefaultAccentSwatchColor
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
@@ -162,6 +164,7 @@ import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
 import io.github.suqi8.coui.kmp.basic.Checkbox
+import io.github.suqi8.coui.kmp.basic.cardListPositionOf
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
@@ -185,6 +188,7 @@ import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Add
+import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.icon.extended.Undo
@@ -1167,12 +1171,12 @@ private fun displayBarsSubEntries(
     return listOf(
         SettingsEntry(
             id = "bottom_bar_order",
-            title = "底栏顺序",
+            title = "底栏自定义",
             summary = bottomOrderSummary,
-            keywords = "底栏 顺序 导航 调整 排序 交换 消息 微博 我 发微博 加号 bottom bar order",
+            keywords = "底栏 顺序 内容 自定义 定制 设置 导航 调整 排序 交换 消息 微博 我 发微博 加号 搜索 收藏夹 稍后再看 历史 赞过 草稿 通知 热搜 超话 附近 账号 bottom bar order",
         ) { pos ->
             SettingsArrowRow(
-                title = "底栏顺序",
+                title = "底栏自定义",
                 modifier = Modifier.testTag("settings_bottom_bar_order"),
                 summary = bottomOrderSummary,
                 cardListPosition = pos,
@@ -4497,7 +4501,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
             ) {
                 item {
                     Text(
-                        text = "长按下方项目并上下拖动，即可交换底栏中「消息、微博、我、发微博（+）」的顺序；左下角融合球位置固定。",
+                        text = "自由选择底栏中放置的导航项或二级页面快捷入口（至少 ${BottomBarItem.MinCount} 项，最多 ${BottomBarItem.MaxCount} 项）：前 3 项显示在主底栏，第 4 项作为右下角融合球单击功能，第 4～10 项均可通过长按右下角融合球选择；左下角融合球固定。长按已选项目并上下拖动即可调整顺序。",
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         color = COUITheme.colorScheme.onSurfaceSecondary,
@@ -4517,7 +4521,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                 }
 
                 item {
-                    SectionTitle("排列顺序（从左到右）")
+                    SectionTitle("已放在底栏（${previewOrder.size} / ${BottomBarItem.MaxCount}，至少 ${BottomBarItem.MinCount} 项）")
                 }
 
                 item {
@@ -4528,8 +4532,76 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                             previewOrder = it
                             App.settings.applyBottomBarOrder(it)
                         },
+                        onRemove = { item ->
+                            if (savedOrder.size <= BottomBarItem.MinCount) {
+                                App.toast("底栏至少保留 ${BottomBarItem.MinCount} 个项目")
+                            } else {
+                                val next = savedOrder.filter { it != item }
+                                previewOrder = next
+                                App.settings.applyBottomBarOrder(next)
+                            }
+                        },
                         onDraggingChange = { draggingAny = it },
                     )
+                }
+
+                BottomBarCategory.entries.forEach { category ->
+                    val categoryItems = BottomBarItem.entries.filter { it.category == category }
+                    if (categoryItems.isNotEmpty()) {
+                        item(key = "header_${category.name}") {
+                            SectionTitle("可选项目 · ${category.label}")
+                        }
+                        item(key = "card_${category.name}") {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = CardDefaults.GroupCornerRadius,
+                                insideMargin = PaddingValues(0.dp),
+                                weight = CardDefaults.GroupWeight,
+                            ) {
+                                categoryItems.forEachIndexed { idx, option ->
+                                    val selected = option in savedOrder
+                                    SwitchPreference(
+                                        checked = selected,
+                                        onCheckedChange = { enable ->
+                                            if (enable) {
+                                                if (option !in savedOrder) {
+                                                    if (savedOrder.size >= BottomBarItem.MaxCount) {
+                                                        App.toast("底栏最多放置 ${BottomBarItem.MaxCount} 项（主栏 ${BottomBarItem.MinCount} 项 + 右下角融合球 ${BottomBarItem.MaxCount - BottomBarItem.MinCount} 项），请先移出 1 项")
+                                                    } else {
+                                                        val next = savedOrder + option
+                                                        previewOrder = next
+                                                        App.settings.applyBottomBarOrder(next)
+                                                    }
+                                                }
+                                            } else {
+                                                if (option in savedOrder) {
+                                                    if (savedOrder.size <= BottomBarItem.MinCount) {
+                                                        App.toast("底栏至少保留 ${BottomBarItem.MinCount} 个项目")
+                                                    } else {
+                                                        val next = savedOrder.filter { it != option }
+                                                        previewOrder = next
+                                                        App.settings.applyBottomBarOrder(next)
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        title = option.label,
+                                        summary = option.description,
+                                        startAction = {
+                                            Icon(
+                                                imageVector = bottomBarPreviewIcon(option),
+                                                contentDescription = null,
+                                                tint = if (selected) COUITheme.colorScheme.primary else COUITheme.colorScheme.onSurfaceSecondary,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("bottom_bar_option_${option.key}"),
+                                        cardListPosition = cardListPositionOf(idx, categoryItems.size),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 item {
@@ -4575,7 +4647,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
-                        title = "底栏顺序",
+                        title = "底栏自定义",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
@@ -4596,12 +4668,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
     }
 }
 
-private fun bottomBarPreviewIcon(item: BottomBarItem) = when (item) {
-    BottomBarItem.Messages -> CoboIcons.MessagesOutline
-    BottomBarItem.Feed -> CoboIcons.FeedOutline
-    BottomBarItem.Profile -> CoboIcons.ProfileOutline
-    BottomBarItem.Publish -> COUIIcons.Add
-}
+private fun bottomBarPreviewIcon(item: BottomBarItem) = bottomBarItemIcon(item)
 
 private fun bottomLeftPreviewIcon(action: BottomLeftAction) = when (action) {
     BottomLeftAction.Refresh -> COUIIcons.Refresh
@@ -4645,6 +4712,8 @@ private fun BottomBarOrderPreviewCard(
             }
 
             // 中间主胶囊（前 3 项）
+            val primaryItems = normalized.take(BottomBarItem.MinCount)
+            val highlightedItem = primaryItems.firstOrNull { it == BottomBarItem.Feed } ?: primaryItems.firstOrNull()
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -4654,7 +4723,8 @@ private fun BottomBarOrderPreviewCard(
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                normalized.take(3).forEach { item ->
+                primaryItems.forEach { item ->
+                    val highlighted = item == highlightedItem
                     Column(
                         modifier = Modifier.weight(1f),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -4663,36 +4733,63 @@ private fun BottomBarOrderPreviewCard(
                         Icon(
                             imageVector = bottomBarPreviewIcon(item),
                             contentDescription = item.label,
-                            tint = if (item == BottomBarItem.Feed) scheme.primary else scheme.onSurface,
+                            tint = if (highlighted) scheme.primary else scheme.onSurface,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             text = item.label,
                             fontSize = 10.sp,
-                            fontWeight = if (item == BottomBarItem.Feed) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (item == BottomBarItem.Feed) scheme.primary else scheme.onSurfaceSecondary,
+                            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (highlighted) scheme.primary else scheme.onSurfaceSecondary,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
 
-            // 右侧独立圆钮（第 4 项）
-            val trailing = normalized[3]
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(pillBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = bottomBarPreviewIcon(trailing),
-                    contentDescription = trailing.label,
-                    tint = scheme.onSurface,
-                    modifier = Modifier.size(20.dp),
-                )
+            // 右侧独立圆钮（第 4 项单击；第 4~10 项长按展开）
+            val trailing = normalized.getOrNull(BottomBarItem.MinCount)
+            val extraTrailingCount = (normalized.size - BottomBarItem.MinCount - 1).coerceAtLeast(0)
+            if (trailing != null) {
+                Box(
+                    modifier = Modifier.size(46.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(pillBg),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = bottomBarPreviewIcon(trailing),
+                            contentDescription = trailing.label,
+                            tint = scheme.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    if (extraTrailingCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(CircleShape)
+                                .background(scheme.primary)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "+$extraTrailingCount",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -4703,6 +4800,7 @@ private fun BottomBarOrderEditorCard(
     order: List<BottomBarItem>,
     onPreviewChange: (List<BottomBarItem>) -> Unit,
     onCommit: (List<BottomBarItem>) -> Unit,
+    onRemove: (BottomBarItem) -> Unit,
     onDraggingChange: (Boolean) -> Unit = {},
 ) {
     val scheme = COUITheme.colorScheme
@@ -4718,6 +4816,7 @@ private fun BottomBarOrderEditorCard(
     val rowHeights = remember { mutableStateMapOf<BottomBarItem, Float>() }
 
     val displayOrder = dragOrder ?: currentOrder
+    val canRemove = currentOrder.size > BottomBarItem.MinCount
 
     fun finishDrag(commit: Boolean) {
         val result = dragOrder
@@ -4743,7 +4842,8 @@ private fun BottomBarOrderEditorCard(
                     0 -> "主栏第 1 位"
                     1 -> "主栏第 2 位"
                     2 -> "主栏第 3 位"
-                    else -> "右侧独立圆钮"
+                    3 -> if (currentOrder.size > 4) "右下角融合球（单击直达 · 长按第 1 项）" else "右下角独立圆钮"
+                    else -> "长按右下角融合球 · 第 ${index - 2} 项"
                 }
                 Row(
                     modifier = Modifier
@@ -4840,6 +4940,22 @@ private fun BottomBarOrderEditorCard(
                             color = scheme.onSurfaceSecondary,
                         )
                     }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = { onRemove(item) })
+                            .testTag("bottom_bar_remove_${item.key}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = COUIIcons.Close,
+                            contentDescription = "移出底栏",
+                            tint = scheme.onSurfaceSecondary.copy(alpha = if (canRemove) 0.85f else 0.3f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
                     DragHandleIndicator(active = isDragging)
                 }
             }

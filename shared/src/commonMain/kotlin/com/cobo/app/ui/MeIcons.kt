@@ -110,6 +110,23 @@ internal object MeIcons {
         )
     }
 
+    /** 消息：柔透对话气泡 + 居中三点实心提示，与收到的评论区分。 */
+    val Messages: ImageVector by lazy {
+        val dots = circlePath(8.1f, 11.1f, 1.25f) +
+            circlePath(12.0f, 11.1f, 1.25f) +
+            circlePath(15.9f, 11.1f, 1.25f)
+        val bubble = "M6.6,3.4H17.4C20.0,3.4 21.4,4.8 21.4,7.4V14.2C21.4,16.8 20.0,18.2 17.4,18.2" +
+            "H10.2C9.1,18.2 8.5,18.38 7.6,19.02L4.65,21.12C3.5,21.94 2.6,21.32 2.6,19.92" +
+            "V7.4C2.6,4.8 4.0,3.4 6.6,3.4Z"
+        dualToneVector(
+            name = "MeMessages",
+            layers = listOf(
+                MeLayer(path = bubble + dots, alpha = SECONDARY_ALPHA, evenOdd = true),
+                MeLayer(path = dots),
+            ),
+        )
+    }
+
     /** 收到的评论：半透明气泡 + 实心双条纹。 */
     val ReceivedComments: ImageVector by lazy {
         val barTop = roundedRectPath(6.8f, 7.9f, 10.4f, 1.95f, 0.975f)

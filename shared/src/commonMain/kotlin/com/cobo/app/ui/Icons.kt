@@ -7,9 +7,17 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.unit.dp
+import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.NotificationTab
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Add
+import io.github.suqi8.coui.kmp.icon.extended.Contacts
 import io.github.suqi8.coui.kmp.icon.extended.Email
+import io.github.suqi8.coui.kmp.icon.extended.Filter
+import io.github.suqi8.coui.kmp.icon.extended.Info
+import io.github.suqi8.coui.kmp.icon.extended.Notes
+import io.github.suqi8.coui.kmp.icon.extended.Search
+import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.line.ArrowDown
 import io.github.suqi8.coui.kmp.icon.line.ArrowUp
 import io.github.suqi8.coui.kmp.icon.line.At
@@ -44,6 +52,7 @@ import io.github.suqi8.coui.kmp.icon.line.Update
 import io.github.suqi8.coui.kmp.icon.line.VideoCamera
 import io.github.suqi8.coui.kmp.icon.line.VolumeOff
 import io.github.suqi8.coui.kmp.icon.line.VolumeOn
+import io.github.suqi8.coui.kmp.icon.line.WatchLater
 import io.github.suqi8.coui.kmp.icon.line.Weibo
 import io.github.suqi8.coui.kmp.icon.line.WriteComment
 import io.github.suqi8.coui.kmp.icon.solid.BookmarkFill
@@ -138,6 +147,24 @@ object CoboIcons {
     val Cloud: ImageVector get() = COUIIcons.Line.Cloud
     val CloudFill: ImageVector get() = COUIIcons.Solid.CloudFill
     val BookmarkFill: ImageVector get() = COUIIcons.Solid.BookmarkFill
+    val WatchLater: ImageVector get() = COUIIcons.Line.WatchLater
+
+    /** 通知铃铛：底栏通知入口图标。 */
+    val Bell: ImageVector by lazy {
+        outlineVector(
+            name = "CoboBell",
+            1.8f to "M18.0,15.5 H6.0 C7.1,14.2 7.5,12.8 7.5,10.2 A4.5,4.5 0 1,1 16.5,10.2 C16.5,12.8 16.9,14.2 18.0,15.5 Z",
+            1.8f to "M10.2,18.2 A2.0,2.0 0 0,0 13.8,18.2",
+        )
+    }
+
+    /** 热搜火焰：底栏热搜榜入口图标。 */
+    val HotFlame: ImageVector by lazy {
+        outlineVector(
+            name = "CoboHotFlame",
+            1.8f to "M12.3,3.2 C12.7,6.2 15.8,7.4 16.9,10.6 C17.6,12.6 17.5,15.1 16.2,17.0 C15.1,18.7 13.6,19.8 11.8,19.8 C8.8,19.8 6.5,17.3 6.5,14.2 C6.5,11.6 8.2,9.7 9.4,8.2 C9.6,9.5 10.3,10.4 11.2,10.8 C10.6,8.2 11.1,5.3 12.3,3.2 Z",
+        )
+    }
 
     /** anywhere：四角星形快捷指令触发图标。 */
     val Anywhere: ImageVector by lazy {
@@ -157,6 +184,32 @@ fun notificationTabIcon(tab: NotificationTab): ImageVector = when (tab) {
     NotificationTab.SentComment -> CoboIcons.SentComment
     NotificationTab.Like -> CoboIcons.ThumbUp
     NotificationTab.DirectMessage -> COUIIcons.Email
+}
+
+/** 底栏及底栏设置预览共用的图标映射。 */
+fun bottomBarItemIcon(item: BottomBarItem, selected: Boolean = false): ImageVector = when (item) {
+    BottomBarItem.Messages -> if (selected) CoboIcons.MessagesFilled else CoboIcons.MessagesOutline
+    BottomBarItem.Feed -> if (selected) CoboIcons.FeedFilled else CoboIcons.FeedOutline
+    BottomBarItem.Profile -> if (selected) CoboIcons.ProfileFilled else CoboIcons.ProfileOutline
+    BottomBarItem.Publish -> COUIIcons.Add
+    BottomBarItem.Search -> COUIIcons.Search
+    BottomBarItem.Notifications -> CoboIcons.Bell
+    BottomBarItem.HotSearch -> CoboIcons.HotFlame
+    BottomBarItem.Topic -> CoboIcons.SuperTopic
+    BottomBarItem.Nearby -> CoboIcons.LocationOutline
+    BottomBarItem.Favorites -> if (selected) CoboIcons.StarFill else CoboIcons.Star
+    BottomBarItem.ReadLater -> CoboIcons.WatchLater
+    BottomBarItem.History -> CoboIcons.History
+    BottomBarItem.MyLikes -> if (selected) CoboIcons.HeartFill else CoboIcons.Heart
+    BottomBarItem.Drafts -> COUIIcons.Notes
+    BottomBarItem.MyStatuses -> CoboIcons.Weibo
+    BottomBarItem.Accounts -> COUIIcons.Contacts
+    BottomBarItem.Settings -> COUIIcons.Settings
+    BottomBarItem.SettingsSearch -> CoboIcons.TuneOutline
+    BottomBarItem.AnywhereSettings -> CoboIcons.Anywhere
+    BottomBarItem.ContentFilter -> COUIIcons.Filter
+    BottomBarItem.About -> COUIIcons.Info
+    BottomBarItem.Changelog -> CoboIcons.UpdateOutline
 }
 
 private fun outlineVector(name: String, vararg strokes: Pair<Float, String>): ImageVector =
