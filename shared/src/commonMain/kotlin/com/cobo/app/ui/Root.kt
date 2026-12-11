@@ -104,6 +104,7 @@ import com.cobo.app.screen.DraftsScreen
 import com.cobo.app.screen.EditHistoryScreen
 import com.cobo.app.screen.FavoritesScreen
 import com.cobo.app.screen.HistoryScreen
+import com.cobo.app.screen.HotSearchScreen
 import com.cobo.app.screen.ImageViewerScreen
 import com.cobo.app.screen.LoginScreen
 import com.cobo.app.screen.MyLikesScreen
@@ -1384,10 +1385,10 @@ private fun RouteContent(route: Route, nav: NavState) {
         is Route.Chat -> ChatScreen(nav, route.uid, route.name, route.gid)
         is Route.Notifications -> NotificationsScreen(nav, route.initialTab)
         is Route.Web -> WebScreen(nav, route.url, route.title)
-        is Route.Container -> if (route.cid == "230267") {
-            FavoritesScreen(nav)
-        } else {
-            ContainerScreen(nav, route.cid, route.title)
+        is Route.Container -> when {
+            route.cid == "230267" -> FavoritesScreen(nav)
+            route.cid.startsWith("106003") -> HotSearchScreen(nav, route.cid, route.title)
+            else -> ContainerScreen(nav, route.cid, route.title)
         }
         is Route.SuperTopic -> SuperTopicScreen(nav, route.containerId, route.fallbackUrl)
         Route.Drafts -> DraftsScreen(nav)

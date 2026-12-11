@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.cobo.app.App
 import com.cobo.app.data.ContentFilterRules
+import com.cobo.app.data.ContentFilters
+import com.cobo.app.data.HotBoard
 import com.cobo.app.data.HotItem
 import com.cobo.app.data.HotLink
 import com.cobo.app.data.HotLocationAction
@@ -57,21 +59,58 @@ import com.cobo.app.data.HotSection
 import com.cobo.app.data.hotArtworkFilename
 import com.cobo.app.data.parseCount
 import com.cobo.app.data.shouldFilterHotItem
+import com.cobo.app.platform.PlatformBackHandler
+import com.cobo.app.platform.hasLocationPermission
 import com.cobo.app.platform.parseUrlQueryParam
+import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.NavState
+import com.cobo.app.ui.PinnedBarDensity
+import com.cobo.app.ui.Route
+import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
+import com.cobo.app.ui.components.ErrorState
+import com.cobo.app.ui.components.LoadingState
+import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.components.withMinimumRefreshDuration
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
+import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.components.fmtCount
+import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.resolveWeiboLink
+import com.cobo.app.ui.topBarOverscroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.platform.testTag
+import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
+import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
+import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.TabRowDefaults
+import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.TagView
 import io.github.suqi8.coui.kmp.basic.TagViewDefaults
+import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.blur.LocalBackdrop
+import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.utils.overScrollVertical
+import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -113,7 +152,7 @@ internal class HotListContent(private val fetch: suspend (force: Boolean) -> Lis
     }
 }
 
-class HotListPage private constructor(val cid: String, val extparam: String, val title: String) {
+class HotListPage internal constructor(val cid: String, val extparam: String, val title: String) {
     val scroll = LazyListState()
     internal val content = HotListContent { force -> App.repo.hotSections(cid, extparam, force) }
 
@@ -501,4 +540,186 @@ private fun HotBadge(item: HotItem) {
         modifier = Modifier.size(24.dp),
         imageModifier = Modifier.padding(hotBadgeImageInset(item.badgeUrl)),
     ) {}
+}
+
+/**
+ * 独立二级路由「热搜榜」页面：使用 [App.repo.hotSections] 解析 `106003` 热搜容器，
+ * 避免落入通用微博流 [ContainerScreen] 报错。
+ */
+@Composable
+fun HotSearchScreen(
+    nav: NavState,
+    cid: String,
+    title: String = "热搜榜",
+) {
+    val scope = rememberCoroutineScope()
+    val blur = blurEffectsEnabled()
+    val pageColor = pageContainerColor()
+    val backdrop = rememberLayerBackdrop()
+    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+
+    val requestedFilterType = remember(cid) {
+        parseUrlQueryParam("?$cid", "filter_type")
+    }
+    val initialBoard = remember(requestedFilterType) {
+        HotBoard.entries.firstOrNull { it.filterType == requestedFilterType } ?: HotBoard.Realtime
+    }
+    val startsInCustomSubPage = remember(cid, requestedFilterType) {
+        !requestedFilterType.isNullOrBlank() &&
+            HotBoard.entries.none { it.filterType == requestedFilterType }
+    }
+
+    val boards = HotBoard.entries
+    var selectedBoard by remember(initialBoard) { mutableStateOf(initialBoard) }
+    val boardContents = remember {
+        boards.associateWith { board ->
+            HotListContent { force -> App.repo.hotSections(board, force) }
+        }
+    }
+    val boardScrolls = remember {
+        boards.associateWith { LazyListState() }
+    }
+    val subPages = remember(cid, title) {
+        mutableStateListOf<HotListPage>().apply {
+            if (startsInCustomSubPage) {
+                add(HotListPage(cid, "", title.ifBlank { "热搜榜" }))
+            }
+        }
+    }
+    val activePage = subPages.lastOrNull()
+    val activeContent = activePage?.content ?: boardContents.getValue(selectedBoard)
+    val listState = activePage?.scroll ?: boardScrolls.getValue(selectedBoard)
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
+    BindScrollToTop(listState)
+
+    LaunchedEffect(activeContent) {
+        activeContent.load()
+    }
+    val locationGranted = remember(nav.current) { hasLocationPermission() }
+    val filterRules = ContentFilters.rules
+
+    PlatformBackHandler(enabled = subPages.isNotEmpty() && !(startsInCustomSubPage && subPages.size == 1)) {
+        subPages.removeAt(subPages.lastIndex)
+    }
+
+    Box(Modifier.fillMaxSize().background(pageColor).testTag("hot_search_screen")) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blur, backdrop)
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
+        ) {
+            CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
+                HotListRefreshContainer(
+                    target = activeContent,
+                    topInset = topBarHeight,
+                ) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                        contentPadding = PaddingValues(
+                            top = glassBarContentTop(topBarHeight, 8.dp),
+                            bottom = 16.dp + navBottomPadding(),
+                        ),
+                    ) {
+                        if (activePage == null) {
+                            item(key = "hot_board_tabs") {
+                                TabRowWithContour(
+                                    tabs = boards.map { it.label },
+                                    selectedTabIndex = boards.indexOf(selectedBoard).coerceAtLeast(0),
+                                    onTabSelected = { index -> selectedBoard = boards[index] },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = searchHorizontalPadding(), vertical = 8.dp),
+                                    height = TabRowDefaults.TabRowWithContourTinyHeight,
+                                    cornerRadius = TabRowDefaults.TabRowWithContourTinyCornerRadius,
+                                    contourPadding = TabRowDefaults.TabRowWithContourTinyPadding,
+                                    segmentPadding = 4.dp,
+                                )
+                            }
+                        } else if (!(startsInCustomSubPage && subPages.size == 1)) {
+                            item(key = "hot_subpage_header") {
+                                HotPageHeader(activePage.title) {
+                                    subPages.removeAt(subPages.lastIndex)
+                                }
+                            }
+                        }
+
+                        val sections = activeContent.sections
+                        if (sections == null || (sections.isEmpty() && activeContent.error != null)) {
+                            item(key = "hot_search_state") {
+                                val error = activeContent.error
+                                if (error == null) {
+                                    LoadingState()
+                                } else {
+                                    ErrorState(error) {
+                                        scope.launch { activeContent.refresh() }
+                                    }
+                                }
+                            }
+                        } else {
+                            hotSectionItems(
+                                sections = sections,
+                                rules = filterRules,
+                                locationGranted = locationGranted,
+                                onSearch = { keyword -> nav.push(Route.TopicFeed(keyword)) },
+                                onLink = openLink@{ link ->
+                                    if (link.scheme == HotLocationAction) {
+                                        nav.push(Route.Nearby)
+                                        return@openLink
+                                    }
+                                    val next = HotListPage.from(link)
+                                    if (next != null) {
+                                        if (subPages.lastOrNull()?.cid != next.cid || subPages.lastOrNull()?.extparam != next.extparam) {
+                                            subPages.add(next)
+                                        }
+                                    } else {
+                                        resolveWeiboLink(link.scheme)?.let { nav.push(Route.Web(it, link.title)) }
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blur) backdrop else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                AppBarSurface(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
+                ) {
+                    SmallTopAppBar(
+                        title = activePage?.title ?: title.ifBlank { "热搜榜" },
+                        color = Color.Transparent,
+                        showDivider = false,
+                        gradientGlass = false,
+                        navigationIcon = {
+                            BackIconButton {
+                                if (subPages.isNotEmpty() && !(startsInCustomSubPage && subPages.size == 1)) {
+                                    subPages.removeAt(subPages.lastIndex)
+                                } else {
+                                    nav.pop()
+                                }
+                            }
+                        },
+                        actions = {
+                            HighlightedIconButton(
+                                onClick = { scope.launch { activeContent.refresh() } },
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("hot_search_refresh"),
+                            ) {
+                                Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
