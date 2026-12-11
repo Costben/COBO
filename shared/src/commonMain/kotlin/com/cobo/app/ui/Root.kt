@@ -17,6 +17,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.navigationevent.NavigationEventDispatcher
+import androidx.navigationevent.NavigationEventDispatcherOwner
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1144,6 +1147,16 @@ private fun RouteLayer(
         @Composable { RouteContent(entry.route, routeNav) }
     }
 
+    val parentDispatcherOwner = LocalNavigationEventDispatcherOwner.current
+    val entryDispatcherOwner = if (parentDispatcherOwner != null) {
+        rememberRouteNavigationEventDispatcherOwner(
+            enabled = isActiveTop,
+            parent = parentDispatcherOwner,
+        )
+    } else {
+        null
+    }
+
     CompositionLocalProvider(
         LocalRouteTransition provides transition,
         LocalCurrentNavEntry provides entry,
@@ -1152,22 +1165,67 @@ private fun RouteLayer(
         LocalInDetailPane provides isRightPaneEntry,
         LocalLinkHandler provides routeLinkHandler,
     ) {
-        Box(layer) {
-            if (entry.expand) {
-                ExpandLayer(entry, screenCorner, progress, { entry.fade.value }, { entry.offset.value }) {
+        ProvideRouteBackDispatcherScope(entryDispatcherOwner) {
+            Box(layer) {
+                if (entry.expand) {
+                    ExpandLayer(entry, screenCorner, progress, { entry.fade.value }, { entry.offset.value }) {
+                        ExitSnapshotHost(
+                            exiting = freezeSnapshot,
+                            hasNativeView = hasActiveNativeSurface,
+                            content = stableContent,
+                        )
+                    }
+                } else {
                     ExitSnapshotHost(
                         exiting = freezeSnapshot,
                         hasNativeView = hasActiveNativeSurface,
                         content = stableContent,
                     )
                 }
-            } else {
-                ExitSnapshotHost(
-                    exiting = freezeSnapshot,
-                    hasNativeView = hasActiveNativeSurface,
-                    content = stableContent,
-                )
             }
+        }
+    }
+}
+
+@Composable
+private fun ProvideRouteBackDispatcherScope(
+    owner: NavigationEventDispatcherOwner?,
+    content: @Composable () -> Unit,
+) {
+    if (owner != null) {
+        CompositionLocalProvider(LocalNavigationEventDispatcherOwner provides owner, content = content)
+    } else {
+        content()
+    }
+}
+
+@Composable
+private fun rememberRouteNavigationEventDispatcherOwner(
+    enabled: Boolean,
+    parent: NavigationEventDispatcherOwner,
+): NavigationEventDispatcherOwner {
+    val dispatcher = remember(parent) {
+        NavigationEventDispatcher(parent = parent.navigationEventDispatcher).also { it.isEnabled = enabled }
+    }
+    SideEffect {
+        try {
+            dispatcher.isEnabled = enabled
+        } catch (_: IllegalStateException) {
+            // 祖先 dispatcher 已级联释放时忽略迟到的状态同步。
+        }
+    }
+    DisposableEffect(dispatcher) {
+        onDispose {
+            try {
+                dispatcher.dispose()
+            } catch (_: IllegalStateException) {
+                // 祖先节点级联 dispose 后保持幂等。
+            }
+        }
+    }
+    return remember(dispatcher) {
+        object : NavigationEventDispatcherOwner {
+            override val navigationEventDispatcher: NavigationEventDispatcher = dispatcher
         }
     }
 }
