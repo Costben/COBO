@@ -99,11 +99,11 @@ fun stripHtml(html: String?): String {
 /** 私信正文里的 emoji 是 `<img alt="[可爱]">`，[stripHtml] 会把它变成 U+FFFC 方块，这里换成 alt 文本。 */
 fun chatPlainText(html: String?): String {
     if (html.isNullOrBlank()) return ""
-    val withAlt = html.replace(Regex("<img[^>]*alt=\"([^\"]*)\"[^>]*>")) { it.groupValues[1] }
+    val withAlt = html.replace(Regex("<(?:img|image)[^>]*alt=\"([^\"]*)\"[^>]*>", RegexOption.IGNORE_CASE)) { it.groupValues[1] }
     return stripHtml(withAlt).replace("\uFFFC", "").trim()
 }
 
-private val EditableImgAltRegex = Regex("""<img[^>]*\balt\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>""", RegexOption.IGNORE_CASE)
+private val EditableImgAltRegex = Regex("""<(?:img|image)[^>]*\balt\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>""", RegexOption.IGNORE_CASE)
 private val EditableShortLinkRegex = Regex(
     """<a\b[^>]*\bhref\s*=\s*(?:"(https?://t\.cn/[A-Za-z0-9]+)"|'(https?://t\.cn/[A-Za-z0-9]+)')[^>]*>(.*?)</a>""",
     setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
@@ -1426,6 +1426,11 @@ private val HtmlHrefAttrRegex = Regex(
 
 private val EmailDomainSuffixRegex = Regex("""^\.[A-Za-z]{2,}""")
 
+private val ContainerInlineImageTagRegex = Regex(
+    """<image\b[^>]*>""",
+    RegexOption.IGNORE_CASE,
+)
+
 private fun mergeJsonArrays(primary: JSONArray?, secondary: JSONArray?): JSONArray? {
     if (primary == null || primary.length() == 0) return secondary
     if (secondary == null || secondary.length() == 0) return primary
@@ -1714,73 +1719,88 @@ internal fun formatContainerTextToHtml(
     }
 
     val out = StringBuilder(raw.length + 64)
-    var cursor = 0
-    for (match in ContainerRichTokenRegex.findAll(raw)) {
-        if (match.range.first < cursor) continue
-        if (match.range.first > cursor) {
-            out.append(escapeHtmlText(raw.substring(cursor, match.range.first)))
-        }
-        val token = match.value
-        when {
-            match.groups[1] != null -> {
-                val (urlToken, trailing) = splitUrlAndTrailingPunctuation(token, shortUrls)
-                val mapped = lookupShortUrl(shortUrls, urlToken)
-                val target = mapped?.second ?: urlToken
-                val label = mapped?.first?.takeIf { it.isNotBlank() } ?: urlToken
-                out.append("<a href=\"")
-                    .append(escapeHtmlAttr(target))
-                    .append("\">")
-                    .append(escapeHtmlText(label))
-                    .append("</a>")
-                if (trailing.isNotEmpty()) out.append(escapeHtmlText(trailing))
+    fun appendFormattedSegment(segment: String) {
+        if (segment.isEmpty()) return
+        var cursor = 0
+        for (match in ContainerRichTokenRegex.findAll(segment)) {
+            if (match.range.first < cursor) continue
+            if (match.range.first > cursor) {
+                out.append(escapeHtmlText(segment.substring(cursor, match.range.first)))
             }
-
-            match.groups[2] != null -> {
-                val inner = token.substring(1, token.length - 1)
-                if (inner.endsWith("[超话]")) {
-                    val name = inner.removeSuffix("[超话]").trim()
-                    val encoded = runCatching { urlEncode(name) }.getOrDefault(name)
-                    val target = superTopicUrls[name]
-                        ?: superTopicUrls["${name}超话"]
-                        ?: "https://m.weibo.cn/k/$encoded"
+            val token = match.value
+            when {
+                match.groups[1] != null -> {
+                    val (urlToken, trailing) = splitUrlAndTrailingPunctuation(token, shortUrls)
+                    val mapped = lookupShortUrl(shortUrls, urlToken)
+                    val target = mapped?.second ?: urlToken
+                    val label = mapped?.first?.takeIf { it.isNotBlank() } ?: urlToken
                     out.append("<a href=\"")
                         .append(escapeHtmlAttr(target))
                         .append("\">")
-                        .append(escapeHtmlText(name))
+                        .append(escapeHtmlText(label))
                         .append("</a>")
-                } else {
-                    val encoded = runCatching { urlEncode(inner) }.getOrDefault(inner)
-                    val target = topicUrls[inner] ?: "https://m.weibo.cn/k/$encoded"
-                    out.append("<a href=\"")
-                        .append(escapeHtmlAttr(target))
-                        .append("\">#")
-                        .append(escapeHtmlText(inner))
-                        .append("#</a>")
+                    if (trailing.isNotEmpty()) out.append(escapeHtmlText(trailing))
                 }
-            }
 
-            match.groups[3] != null -> {
-                val prevChar = raw.getOrNull(match.range.first - 1)
-                val looksLikeEmail = prevChar != null &&
-                    isAsciiEmailLocalChar(prevChar) &&
-                    EmailDomainSuffixRegex.containsMatchIn(raw.substring(match.range.last + 1))
-                if (looksLikeEmail) {
-                    out.append(escapeHtmlText(token))
-                } else {
-                    val name = token.substring(1)
-                    val encoded = runCatching { urlEncode(name) }.getOrDefault(name)
-                    out.append("<a href=\"/n/")
-                        .append(escapeHtmlAttr(encoded))
-                        .append("\">@")
-                        .append(escapeHtmlText(name))
-                        .append("</a>")
+                match.groups[2] != null -> {
+                    val inner = token.substring(1, token.length - 1)
+                    if (inner.endsWith("[超话]")) {
+                        val name = inner.removeSuffix("[超话]").trim()
+                        val encoded = runCatching { urlEncode(name) }.getOrDefault(name)
+                        val target = superTopicUrls[name]
+                            ?: superTopicUrls["${name}超话"]
+                            ?: "https://m.weibo.cn/k/$encoded"
+                        out.append("<a href=\"")
+                            .append(escapeHtmlAttr(target))
+                            .append("\">")
+                            .append(escapeHtmlText(name))
+                            .append("</a>")
+                    } else {
+                        val encoded = runCatching { urlEncode(inner) }.getOrDefault(inner)
+                        val target = topicUrls[inner] ?: "https://m.weibo.cn/k/$encoded"
+                        out.append("<a href=\"")
+                            .append(escapeHtmlAttr(target))
+                            .append("\">#")
+                            .append(escapeHtmlText(inner))
+                            .append("#</a>")
+                    }
+                }
+
+                match.groups[3] != null -> {
+                    val prevChar = segment.getOrNull(match.range.first - 1)
+                    val looksLikeEmail = prevChar != null &&
+                        isAsciiEmailLocalChar(prevChar) &&
+                        EmailDomainSuffixRegex.containsMatchIn(segment.substring(match.range.last + 1))
+                    if (looksLikeEmail) {
+                        out.append(escapeHtmlText(token))
+                    } else {
+                        val name = token.substring(1)
+                        val encoded = runCatching { urlEncode(name) }.getOrDefault(name)
+                        out.append("<a href=\"/n/")
+                            .append(escapeHtmlAttr(encoded))
+                            .append("\">@")
+                            .append(escapeHtmlText(name))
+                            .append("</a>")
+                    }
                 }
             }
+            cursor = match.range.last + 1
         }
-        cursor = match.range.last + 1
+        if (cursor < segment.length) {
+            out.append(escapeHtmlText(segment.substring(cursor)))
+        }
     }
-    if (cursor < raw.length) {
-        out.append(escapeHtmlText(raw.substring(cursor)))
+
+    var tagCursor = 0
+    for (tagMatch in ContainerInlineImageTagRegex.findAll(raw)) {
+        if (tagMatch.range.first > tagCursor) {
+            appendFormattedSegment(raw.substring(tagCursor, tagMatch.range.first))
+        }
+        out.append(tagMatch.value)
+        tagCursor = tagMatch.range.last + 1
+    }
+    if (tagCursor < raw.length) {
+        appendFormattedSegment(raw.substring(tagCursor))
     }
     return out.toString()
 }
@@ -1799,7 +1819,7 @@ private val FoldEmojiRegex = Regex("""\[[^\[\]\s]{1,8}\]""")
 private val FoldHtmlEntityRegex = Regex("""&(?:#\d+|#x[0-9a-fA-F]+|[A-Za-z][A-Za-z0-9]+);""")
 private val FoldHtmlTagNameRegex = Regex("""^<\s*(/?)\s*([A-Za-z][A-Za-z0-9]*)""")
 private val FoldTrailingBrRegex = Regex("""(?:<br\s*/?>|\s)+$""", RegexOption.IGNORE_CASE)
-private val FoldVoidTags = setOf("br", "img", "hr", "input", "meta", "link", "wbr")
+private val FoldVoidTags = setOf("br", "img", "image", "hr", "input", "meta", "link", "wbr")
 private const val FoldUrlTrailing = ".,;:!?)]}）】》〉」』\"'"
 
 private val TrailingFullTextLinkRegex = Regex(

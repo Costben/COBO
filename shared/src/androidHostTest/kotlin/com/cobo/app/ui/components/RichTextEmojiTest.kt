@@ -2,6 +2,7 @@ package com.cobo.app.ui.components
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RichTextEmojiTest {
@@ -69,5 +70,24 @@ class RichTextEmojiTest {
         assertEquals(LinkGlyph.Image, glyphFor("https://m.weibo.cn/status/123", "查看图片"))
         assertEquals(LinkGlyph.Weibo, glyphFor("https://m.weibo.cn/detail/123", "微博正文"))
         assertNull(glyphFor("https://example.com", "网页链接"))
+    }
+
+    @Test
+    fun splitsAiAssistantImageTagAsBadgeWithoutBreakingUrlIcons() {
+        val html = "回复<a href=\"/n/test\">@韦德不打球</a>" +
+            "<image src=\"https://h5.sinaimg.cn/upload/100/1968/2024/08/07/zhuli11.png\" class=\"cmt-ai-assistant-icon\" />" +
+            ":一百三十斤的狗啊"
+        val segments = splitInlineMedia(html, ::urlOf)
+        assertEquals(3, segments.size)
+        assertNull(segments[0].url)
+        assertEquals("https://h5.sinaimg.cn/upload/100/1968/2024/08/07/zhuli11.png", segments[1].url)
+        assertTrue(segments[1].isBadgeIcon)
+        assertEquals(123f / 42f, segments[1].defaultAspectRatio, 0.01f)
+        assertEquals(":一百三十斤的狗啊", segments[2].text)
+
+        val linkWithUrlIcon = "<a href=\"https://example.com\"><span class=\"url-icon\"><img src=\"https://h5.sinaimg.cn/web.png\"></span>网页链接</a>"
+        val linkSegments = splitInlineMedia(linkWithUrlIcon, ::urlOf)
+        assertEquals(1, linkSegments.size)
+        assertNull(linkSegments[0].url)
     }
 }

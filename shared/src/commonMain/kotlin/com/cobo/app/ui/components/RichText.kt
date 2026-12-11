@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -58,6 +59,7 @@ import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.LocalLinkHandler
 import com.cobo.app.ui.resolveWeiboLink
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -387,8 +389,20 @@ fun WeiboText(
     }
     // 表情表加载完后，正文里的 [表情] 要重新拆一遍，否则会一直停在方括号文字上。
     val emojiVersion = WeiboEmojiBitmaps.version
-    val (text, inline) = remember(html, guardedLinkHandler, linkColor, emojiVersion) {
-        buildWeiboAnnotated(html, onLink = guardedLinkHandler, linkColor = linkColor)
+    var inlineAspectRatios by remember(html) { mutableStateOf<Map<String, Float>>(emptyMap()) }
+    val (text, inline) = remember(html, guardedLinkHandler, linkColor, emojiVersion, inlineAspectRatios) {
+        buildWeiboAnnotated(
+            html = html,
+            onLink = guardedLinkHandler,
+            linkColor = linkColor,
+            inlineAspectRatios = inlineAspectRatios,
+            onImageAspectRatio = { url, measured ->
+                val current = inlineAspectRatios[url]
+                if (current == null || abs(current - measured) > 0.05f) {
+                    inlineAspectRatios = inlineAspectRatios + (url to measured)
+                }
+            },
+        )
     }
     val expandAction by rememberUpdatedState(onExpand)
     val display = if (expandLabel != null && onExpand != null) {
@@ -585,82 +599,158 @@ fun FoldableIntroText(
     )
 }
 
+private const val AiAssistantAspectRatio = 123f / 42f
+
+internal data class InlineMediaSegment(
+    val url: String?,
+    val text: String,
+    val isBadgeIcon: Boolean = false,
+    val defaultAspectRatio: Float = 1.0f,
+)
+
+private fun inlineMediaTextContent(
+    url: String,
+    label: String,
+    heightEm: Float,
+    isBadgeIcon: Boolean,
+    aspectRatio: Float,
+    onImageAspectRatio: ((String, Float) -> Unit)? = null,
+): InlineTextContent {
+    val safeRatio = if (isBadgeIcon) aspectRatio.coerceIn(0.8f, 5.0f) else 1.0f
+    return InlineTextContent(
+        Placeholder((heightEm * safeRatio).em, heightEm.em, PlaceholderVerticalAlign.Center),
+    ) {
+        if (isBadgeIcon) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 1.5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = url,
+                    contentDescription = label,
+                    contentScale = ContentScale.Fit,
+                    onSuccess = { state ->
+                        val s = state.painter.intrinsicSize
+                        if (s.width > 0f && s.height > 0f) {
+                            val measured = (s.width / s.height).coerceIn(0.8f, 5.0f)
+                            if (abs(safeRatio - measured) > 0.05f) {
+                                onImageAspectRatio?.invoke(url, measured)
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        } else {
+            AsyncImage(
+                model = url,
+                contentDescription = label,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}
+
 /**
  * 把微博 HTML 变成一段带内联内容的文本。
  *
  * 链接、超话、视频图标走 [appendParsedWeibo]；`<img>` 表情按 1.0em 内联成图片，
- * 占位一旦高过字体自身的行盒，带表情的那一行就会被撑高，同列的卡片会因此比邻居高一截。
+ * `<image>` / 评论内联徽标（如 AI 小助理）按纵横比等高内联展示，避免撑高行盒或被误提为大图附件。
  */
 private fun buildWeiboAnnotated(
     html: String,
     onLink: (String) -> Unit,
     linkColor: Color,
+    inlineAspectRatios: Map<String, Float> = emptyMap(),
+    onImageAspectRatio: ((String, Float) -> Unit)? = null,
 ): Pair<AnnotatedString, Map<String, InlineTextContent>> {
     val inlineContent = LinkedHashMap<String, InlineTextContent>()
     val builder = AnnotatedString.Builder()
-    splitEmoji(html, WeiboEmojiBitmaps::urlOf).forEachIndexed { index, (url, segment) ->
+    splitInlineMedia(html, WeiboEmojiBitmaps::urlOf).forEachIndexed { index, segment ->
+        val url = segment.url
         if (url == null) {
             appendParsedWeibo(
                 builder = builder,
                 inlineContent = inlineContent,
-                parsed = parseWeiboContent(segment),
+                parsed = parseWeiboContent(segment.text),
                 onLink = onLink,
                 linkColor = linkColor,
                 inlineIdPrefix = "seg_${index}_",
             )
         } else {
-            val value = segment
             val id = "emoji_$index"
-            builder.appendInlineContent(id, value)
-            inlineContent[id] = InlineTextContent(
-                Placeholder(1.0.em, 1.0.em, PlaceholderVerticalAlign.Center),
-            ) {
-                AsyncImage(
-                    model = url,
-                    contentDescription = value,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            builder.appendInlineContent(id, segment.text)
+            inlineContent[id] = inlineMediaTextContent(
+                url = url,
+                label = segment.text,
+                heightEm = if (segment.isBadgeIcon) 1.05f else 1.0f,
+                isBadgeIcon = segment.isBadgeIcon,
+                aspectRatio = inlineAspectRatios[url] ?: segment.defaultAspectRatio,
+                onImageAspectRatio = onImageAspectRatio,
+            )
         }
     }
     return builder.toAnnotatedString() to inlineContent
 }
 
-private val ImgTag = Regex("<img\\b[^>]*>", RegexOption.IGNORE_CASE)
+private val ImgTag = Regex("<(img|image)\\b[^>]*>", RegexOption.IGNORE_CASE)
 private val ImgAttr = Regex("([A-Za-z-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')")
 
 /**
- * 把正文切成「文本 / 表情图」两类片段。
+ * 把正文切成「文本 / 表情与内联图标」片段。
  *
- * 微博的 emoji 是 `<img alt="[可爱]" src="...">`，交给 Html.fromHtml 只会剩一个 U+FFFC 占位符，
- * [parseWeiboContent] 又把它删掉 —— 纯表情正文就成了空白。这里先把 src 抽出来内联成图片，
- * 其余片段仍走 [appendParsedWeibo]，链接和图标照旧。
- *
- * 属性顺序在不同接口里并不固定，地址也可能是 `//host/...` 这种省略协议的写法，
- * 所以逐个属性解析，而不是拿一条写死顺序的正则去匹配。
+ * - `<img alt="[可爱]" src="...">`：常规表情图（保持要求 `alt` 非空，以免拆断 `<a>` 内的 `<span class="url-icon"><img></span>`）。
+ * - `<image src="..." class="cmt-ai-assistant-icon" />` 或显式评论徽标类（非 `url-icon`）：即使没有 `alt` 也识别为行内图标。
  */
-internal fun splitEmoji(html: String, urlOf: (String) -> String?): List<Pair<String?, String>> {
+internal fun splitInlineMedia(html: String, urlOf: (String) -> String?): List<InlineMediaSegment> {
     if (!html.contains('<') && !html.contains('[')) {
-        return listOf(null to html)
+        return listOf(InlineMediaSegment(url = null, text = html))
     }
-    val out = ArrayList<Pair<String?, String>>()
+    val out = ArrayList<InlineMediaSegment>()
     var cursor = 0
     if (html.contains('<')) {
         ImgTag.findAll(html).forEach { match ->
+            val tagName = match.groupValues[1].lowercase()
             val attrs = ImgAttr.findAll(match.value).associate {
                 it.groupValues[1].lowercase() to (it.groupValues[2].ifEmpty { it.groupValues[3] })
             }
             val alt = attrs["alt"].orEmpty()
             val src = attrs["src"].orEmpty()
-            if (alt.isBlank() || src.isBlank()) return@forEach
+            val cls = attrs["class"].orEmpty()
+            if (src.isBlank()) return@forEach
+            val isExplicitBadgeClass =
+                cls.contains("assistant", ignoreCase = true) || cls.contains("cmt-", ignoreCase = true)
+            val isBadgeIcon = tagName == "image" || isExplicitBadgeClass
+            if (tagName == "img" && alt.isBlank() && !isExplicitBadgeClass) return@forEach
             if (match.range.first > cursor) appendPlain(out, html.substring(cursor, match.range.first), urlOf)
-            out.add(normalizeImageUrl(src) to alt)
+            val normalizedSrc = normalizeImageUrl(src)
+            val isAiAssistant =
+                cls.contains("assistant", ignoreCase = true) || normalizedSrc.contains("zhuli", ignoreCase = true)
+            val resolvedAlt = alt.ifBlank { if (isAiAssistant) "[AI小助理]" else "[图标]" }
+            val defaultRatio = when {
+                isAiAssistant -> AiAssistantAspectRatio
+                isBadgeIcon -> 2.6f
+                else -> 1.0f
+            }
+            out.add(
+                InlineMediaSegment(
+                    url = normalizedSrc,
+                    text = resolvedAlt,
+                    isBadgeIcon = isBadgeIcon,
+                    defaultAspectRatio = defaultRatio,
+                ),
+            )
             cursor = match.range.last + 1
         }
     }
     if (cursor < html.length) appendPlain(out, html.substring(cursor), urlOf)
     return out
 }
+
+internal fun splitEmoji(html: String, urlOf: (String) -> String?): List<Pair<String?, String>> =
+    splitInlineMedia(html, urlOf).map { it.url to it.text }
 
 private val EmojiPhrase = Regex("\\[[^\\[\\]\\n]{1,12}\\]")
 
@@ -671,18 +761,18 @@ private val EmojiPhrase = Regex("\\[[^\\[\\]\\n]{1,12}\\]")
  * 这样的文字，正文就成了一串方括号。这里按表情表把认得的换成图，不认识的照旧当文字留着。
  */
 private fun appendPlain(
-    out: MutableList<Pair<String?, String>>,
+    out: MutableList<InlineMediaSegment>,
     text: String,
     urlOf: (String) -> String?,
 ) {
     var cursor = 0
     EmojiPhrase.findAll(text).forEach { match ->
         val url = urlOf(match.value) ?: return@forEach
-        if (match.range.first > cursor) out.add(null to text.substring(cursor, match.range.first))
-        out.add(url to match.value)
+        if (match.range.first > cursor) out.add(InlineMediaSegment(url = null, text = text.substring(cursor, match.range.first)))
+        out.add(InlineMediaSegment(url = url, text = match.value))
         cursor = match.range.last + 1
     }
-    if (cursor < text.length) out.add(null to text.substring(cursor))
+    if (cursor < text.length) out.add(InlineMediaSegment(url = null, text = text.substring(cursor)))
 }
 
 /** 微博图床允许 https；省略协议和 http 的地址统一补成 https，免得被明文策略挡掉。 */
@@ -770,9 +860,10 @@ internal fun buildShareWeiboAnnotated(
         }
     }
 
-    splitEmoji(normalizedHtml, emojiUrlOf).forEachIndexed { index, (url, segment) ->
+    splitInlineMedia(normalizedHtml, emojiUrlOf).forEachIndexed { index, segment ->
+        val url = segment.url
         if (url == null) {
-            val parsed = parseWeiboContent(segment)
+            val parsed = parseWeiboContent(segment.text)
             val plain = parsed.plain
             var cursor = 0
             var inlineIndex = 0
@@ -803,16 +894,14 @@ internal fun buildShareWeiboAnnotated(
             }
         } else {
             val id = "share_emoji_$index"
-            builder.appendInlineContent(id, segment)
-            inlineContent[id] = InlineTextContent(
-                Placeholder(1.05.em, 1.05.em, PlaceholderVerticalAlign.Center),
-            ) {
-                AsyncImage(
-                    model = url,
-                    contentDescription = segment,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            builder.appendInlineContent(id, segment.text)
+            inlineContent[id] = inlineMediaTextContent(
+                url = url,
+                label = segment.text,
+                heightEm = 1.05f,
+                isBadgeIcon = segment.isBadgeIcon,
+                aspectRatio = segment.defaultAspectRatio,
+            )
         }
     }
     return builder.toAnnotatedString() to inlineContent

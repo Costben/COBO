@@ -282,4 +282,28 @@ class ContainerParseTest {
         val signed = "https://tvax3.sinaimg.cn/crop.0.0.1080.1080.180/6a80b4ee.jpg?KID=imgbed,tva&Expires=1795365627&ssig=abc"
         assertEquals(signed, com.cobo.app.ui.components.originalSize(signed))
     }
+
+    @Test
+    fun preservesAiAssistantInlineImageTagWithoutExtractingAsCommentPhoto() {
+        val commentObj = JSONObject(
+            """
+            {
+              "idstr": "9901",
+              "text": "回复@韦德不打球<image src=\"https://h5.sinaimg.cn/upload/100/1968/2024/08/07/zhuli11.png\" class=\"cmt-ai-assistant-icon\" />:一百三十斤的狗啊",
+              "created_at": "Wed Dec 09 12:00:00 +0800 2026",
+              "user": {"id": "101", "screen_name": "用嘴修车黄胖子"}
+            }
+            """.trimIndent(),
+        )
+        val comment = Comment.from(commentObj)!!
+        val encodedName = java.net.URLEncoder.encode("韦德不打球", "UTF-8")
+        assertTrue(comment.textHtml.contains("回复<a href=\"/n/$encodedName\">@韦德不打球</a>"))
+        assertTrue(
+            comment.textHtml.contains(
+                "<image src=\"https://h5.sinaimg.cn/upload/100/1968/2024/08/07/zhuli11.png\" class=\"cmt-ai-assistant-icon\" />:一百三十斤的狗啊",
+            ),
+        )
+        assertTrue(comment.pics.isEmpty())
+        assertEquals("回复@韦德不打球:一百三十斤的狗啊", stripHtml(comment.textHtml))
+    }
 }
