@@ -318,7 +318,7 @@ private fun extractCheckInRequestUrl(root: JSONObject, superTopicId: String): St
         ?: fallback
 }
 
-/** 解析桌面端 `weibo.com/p/aj/general/button` 超话签到响应。 */
+/** 解析桌面端超话签到响应（`/ajax_proxy/chaohua/page/checkin` 与 `weibo.com/p/aj/general/button`）。 */
 internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInResult {
     val code = root.str("code").ifBlank { root.opt("code")?.toString().orEmpty() }.trim()
     val ok = root.int("ok", 1)
@@ -327,6 +327,8 @@ internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInR
     val detailMsg = listOf(
         dataObj?.str("alert_title").orEmpty(),
         dataObj?.str("tipMessage").orEmpty(),
+        dataObj?.str("toast_msg").orEmpty(),
+        dataObj?.str("tip_msg").orEmpty(),
         msg,
     ).firstOrNull { it.isNotBlank() }.orEmpty()
     val scheme = root.str("scheme").ifBlank { dataObj?.str("scheme").orEmpty() }.trim()
@@ -351,6 +353,9 @@ internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInR
             message = detailMsg.replace('\n', ' ').trim().ifBlank { "签到成功" },
             alreadyCheckedIn = false,
         )
+    }
+    if (code == "382006") {
+        return SuperTopicCheckInResult.Failure(detailMsg.ifBlank { "权限错误（382006）" })
     }
     if (scheme.isNotBlank()) {
         return SuperTopicCheckInResult.Failure(
@@ -575,8 +580,28 @@ internal suspend fun Repo.setSuperTopicFollow(containerId: String, follow: Boole
     }
 }
 
+internal fun isSuperTopicPermissionFailure(result: SuperTopicCheckInResult?): Boolean {
+    val failure = result as? SuperTopicCheckInResult.Failure ?: return false
+    return failure.message.contains("382006") || failure.message.contains("权限错误")
+}
+
+internal fun pickSuperTopicFailure(
+    clientOutcome: SuperTopicCheckInResult.Failure?,
+    desktopProxyOutcome: SuperTopicCheckInResult.Failure?,
+    desktopLegacyOutcome: SuperTopicCheckInResult.Failure?,
+): SuperTopicCheckInResult.Failure {
+    val candidates = listOfNotNull(clientOutcome, desktopProxyOutcome, desktopLegacyOutcome)
+    return candidates.firstOrNull { !it.authExpired && !isSuperTopicPermissionFailure(it) }
+        ?: candidates.firstOrNull { !it.authExpired }
+        ?: desktopProxyOutcome
+        ?: clientOutcome
+        ?: desktopLegacyOutcome
+        ?: SuperTopicCheckInResult.Failure("签到失败")
+}
+
 /**
- * 签到单个超话。优先走客户端 `page/button`（客户端登录时），遇到风控/appkey 限制或网页登录时走桌面端 `p/aj/general/button`。
+ * 签到单个超话。客户端登录优先走 `page/button`，随后依次尝试桌面端新版 `/ajax_proxy/chaohua/page/checkin`
+ * 与旧版 `p/aj/general/button`，并在触发风控/权限错误（如 382006）时先预热页面状态与真实签到链接后重试。
  */
 internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicCheckInResult {
     val id = superTopicId(containerId) ?: return SuperTopicCheckInResult.Failure("无效的超话地址")
@@ -605,37 +630,15 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
             SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
         }
 
+        val superPageReferer = "https://weibo.com/page/$id"
         val superIndexReferer = "https://weibo.com/p/$id/super_index"
-        var clientOutcome: SuperTopicCheckInResult? = null
-        if (isClientChannel()) {
-            val requestUrl = "http://i.huati.weibo.com/mobile/super/active_checkin?pageid=$id"
-            clientOutcome = runClientCheckIn(requestUrl)
-            if (clientOutcome is SuperTopicCheckInResult.Success) {
-                withContext(Dispatchers.Main.immediate) {
-                    recordSuperTopicCheckIn(id, clientOutcome.message)
-                }
-                return clientOutcome
-            }
-        }
 
-        val url = Api.url(
-            "https://weibo.com/p/aj/general/button",
-            linkedMapOf(
-                "ajwvr" to "6",
-                "api" to "http://i.huati.weibo.com/aj/super/checkin",
-                "texta" to "签到",
-                "textb" to "已签到",
-                "status" to "0",
-                "id" to id,
-                "location" to "page_100808_super_index",
-                "timezone" to "GMT 0800",
-                "lang" to "zh-cn",
-                "plat" to "Win32",
-                "__rnd" to currentTimeMillis().toString(),
-            ),
-        )
-        val desktopOutcome = try {
-            val root = desktopGetAuthenticated(url, referer = superIndexReferer)
+        suspend fun runDesktopProxyCheckIn(): SuperTopicCheckInResult = try {
+            val root = desktopPostFormAuthenticated(
+                path = "/ajax_proxy/chaohua/page/checkin",
+                form = mapOf("page_id" to id),
+                referer = superPageReferer,
+            )
             parseDesktopSuperTopicCheckIn(root)
         } catch (e: CancellationException) {
             throw e
@@ -651,34 +654,91 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
         } catch (e: Throwable) {
             SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
         }
-        if (desktopOutcome is SuperTopicCheckInResult.Success) {
-            withContext(Dispatchers.Main.immediate) {
-                recordSuperTopicCheckIn(id, desktopOutcome.message)
+
+        suspend fun runDesktopLegacyCheckIn(): SuperTopicCheckInResult {
+            val url = Api.url(
+                "https://weibo.com/p/aj/general/button",
+                linkedMapOf(
+                    "ajwvr" to "6",
+                    "api" to "http://i.huati.weibo.com/aj/super/checkin",
+                    "texta" to "签到",
+                    "textb" to "已签到",
+                    "status" to "0",
+                    "id" to id,
+                    "location" to "page_100808_super_index",
+                    "timezone" to "GMT 0800",
+                    "lang" to "zh-cn",
+                    "plat" to "Win32",
+                    "__rnd" to currentTimeMillis().toString(),
+                ),
+            )
+            return try {
+                val root = desktopGetAuthenticated(url, referer = superIndexReferer)
+                parseDesktopSuperTopicCheckIn(root)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiException) {
+                val auth = e.errno in setOf("-100", "401", "403", "432")
+                SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
+            } catch (e: ApiHttpException) {
+                val auth = e.code in setOf(401, 403, 432)
+                SuperTopicCheckInResult.Failure(
+                    if (auth) "登录态已失效，请重新登录（HTTP ${e.code}）" else "签到失败（HTTP ${e.code}）",
+                    authExpired = auth,
+                )
+            } catch (e: Throwable) {
+                SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
             }
-            return desktopOutcome
         }
 
-        // 若直接签到触发安全验证或风控，模拟「进入超话页」查询 extend / 拉取超话首页后再试一次。
-        val needsWarmupRetry =
-            (clientOutcome as? SuperTopicCheckInResult.Failure)?.requiresVerify == true ||
-                (desktopOutcome as? SuperTopicCheckInResult.Failure)?.requiresVerify == true
+        suspend fun recordSuccess(outcome: SuperTopicCheckInResult.Success): SuperTopicCheckInResult.Success {
+            withContext(Dispatchers.Main.immediate) {
+                recordSuperTopicCheckIn(id, outcome.message)
+            }
+            return outcome
+        }
+
+        var clientOutcome: SuperTopicCheckInResult? = null
+        if (isClientChannel()) {
+            val requestUrl = "http://i.huati.weibo.com/mobile/super/active_checkin?pageid=$id"
+            clientOutcome = runClientCheckIn(requestUrl)
+            if (clientOutcome is SuperTopicCheckInResult.Success) {
+                return recordSuccess(clientOutcome)
+            }
+        }
+
+        var desktopProxyOutcome = runDesktopProxyCheckIn()
+        if (desktopProxyOutcome is SuperTopicCheckInResult.Success) {
+            return recordSuccess(desktopProxyOutcome)
+        }
+
+        var desktopLegacyOutcome: SuperTopicCheckInResult? = null
+        val proxyFailure = desktopProxyOutcome as? SuperTopicCheckInResult.Failure
+        if (proxyFailure != null && !proxyFailure.authExpired && !proxyFailure.requiresVerify) {
+            desktopLegacyOutcome = runDesktopLegacyCheckIn()
+            if (desktopLegacyOutcome is SuperTopicCheckInResult.Success) {
+                return recordSuccess(desktopLegacyOutcome)
+            }
+        }
+
+        // 若直接签到触发安全验证或权限/风控错误（如 382006），模拟「进入超话页」查询 extend / 拉取超话首页后再试一次。
+        val needsWarmupRetry = listOfNotNull(clientOutcome, desktopProxyOutcome, desktopLegacyOutcome).any { outcome ->
+            val failure = outcome as? SuperTopicCheckInResult.Failure
+            failure != null && (failure.requiresVerify || isSuperTopicPermissionFailure(failure))
+        }
         if (needsWarmupRetry) {
             val extendChecked = runCatching {
                 val extendUrl = Api.url(
                     "https://weibo.com/ajax_proxy/chaohua/page/extend",
                     mapOf("page_id" to id),
                 )
-                val extendRoot = desktopGetAuthenticated(extendUrl, referer = superIndexReferer)
+                val extendRoot = desktopGetAuthenticated(extendUrl, referer = superPageReferer)
                 extendRoot.int("is_sign", -1) == 1 ||
                     extendRoot.int("sign_status", -1) == 1 ||
-                    extendRoot.str("sign_btn_text").trim() == "已签到"
+                    isAlreadyCheckedInText(extendRoot.str("sign_btn_text"))
             }.getOrDefault(false)
             if (extendChecked) {
-                val already = SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true)
-                withContext(Dispatchers.Main.immediate) {
-                    recordSuperTopicCheckIn(id, already.message)
-                }
-                return already
+                return recordSuccess(SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true))
             }
             if (isClientChannel()) {
                 val pageRoot = try {
@@ -688,28 +748,32 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
                 } catch (_: Throwable) {
                     null
                 }
-                val retryUrl = pageRoot?.let { extractCheckInRequestUrl(it, id) }
-                    ?: "http://i.huati.weibo.com/mobile/super/active_checkin?pageid=$id"
-                val retried = runClientCheckIn(retryUrl)
-                if (retried is SuperTopicCheckInResult.Success) {
-                    withContext(Dispatchers.Main.immediate) {
-                        recordSuperTopicCheckIn(id, retried.message)
-                    }
-                    return retried
+                if (pageRoot != null && extractCheckedInFromPageInfo(pageRoot)) {
+                    return recordSuccess(SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true))
                 }
-                clientOutcome = retried
+                val retryUrl = pageRoot?.let { extractCheckInRequestUrl(it, id) }
+                if (!retryUrl.isNullOrBlank()) {
+                    val retried = runClientCheckIn(retryUrl)
+                    if (retried is SuperTopicCheckInResult.Success) {
+                        return recordSuccess(retried)
+                    }
+                    clientOutcome = retried
+                }
+            }
+            if (proxyFailure?.authExpired != true) {
+                val retriedDesktop = runDesktopProxyCheckIn()
+                if (retriedDesktop is SuperTopicCheckInResult.Success) {
+                    return recordSuccess(retriedDesktop)
+                }
+                desktopProxyOutcome = retriedDesktop
             }
         }
 
-        return if (clientOutcome is SuperTopicCheckInResult.Failure &&
-            desktopOutcome is SuperTopicCheckInResult.Failure &&
-            desktopOutcome.authExpired &&
-            !clientOutcome.authExpired
-        ) {
-            clientOutcome
-        } else {
-            desktopOutcome
-        }
+        return pickSuperTopicFailure(
+            clientOutcome = clientOutcome as? SuperTopicCheckInResult.Failure,
+            desktopProxyOutcome = desktopProxyOutcome as? SuperTopicCheckInResult.Failure,
+            desktopLegacyOutcome = desktopLegacyOutcome as? SuperTopicCheckInResult.Failure,
+        )
     } finally {
         superTopicCheckInInFlight.remove(id)
     }

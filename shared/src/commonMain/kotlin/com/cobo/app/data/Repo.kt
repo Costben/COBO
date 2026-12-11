@@ -4996,7 +4996,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      * 需要登录态的桌面端表单 POST：
      * 复用 [desktopPost] 的 XSRF 自动刷新，并补齐客户端登录（`LOGIN_TYPE_CLIENT`）下的会话续签与重试。
      */
-    internal suspend fun desktopPostFormAuthenticated(path: String, form: Map<String, String>): JSONObject {
+    internal suspend fun desktopPostFormAuthenticated(
+        path: String,
+        form: Map<String, String>,
+        referer: String = "https://weibo.com/",
+    ): JSONObject {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, "-100")
         if (isClientLogin()) {
             val active = session
@@ -5007,11 +5011,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
         var root = try {
-            desktopPost(path, form = form)
+            desktopPost(path, form = form, referer = referer)
         } catch (e: ApiHttpException) {
             if (isClientLogin() && (e.code == 403 || e.code == 418 || e.code == 432) && refreshClientSession(force = true)) {
                 refreshDesktopAuth()
-                desktopPost(path, form = form)
+                desktopPost(path, form = form, referer = referer)
             } else {
                 throw e
             }
@@ -5021,7 +5025,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             refreshClientSession(force = true)
         ) {
             refreshDesktopAuth()
-            root = desktopPost(path, form = form)
+            root = desktopPost(path, form = form, referer = referer)
         }
         return root
     }
@@ -5048,6 +5052,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         path: String,
         form: Map<String, String>? = null,
         json: String? = null,
+        referer: String = "https://weibo.com/",
     ): JSONObject {
         if (session?.let { !it.loggedIn && it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() } == true) {
             ensureClientSession()
@@ -5059,7 +5064,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             return if (json != null) {
                 Api.postDesktopJson(url, json, cookie, token)
             } else {
-                Api.postDesktopForm(url, form.orEmpty(), cookie, token)
+                Api.postDesktopForm(url, form.orEmpty(), cookie, token, referer = referer)
             }
         }
         if (desktopXsrf().isNullOrBlank()) {

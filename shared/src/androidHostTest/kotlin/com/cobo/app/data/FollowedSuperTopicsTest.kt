@@ -351,4 +351,29 @@ class FollowedSuperTopicsTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun parsesPermissionError382006AndPicksInformativeFailure() {
+        val perm = parseDesktopSuperTopicCheckIn(
+            JSONObject().put("code", 382006).put("msg", "权限错误（382006）"),
+        ) as SuperTopicCheckInResult.Failure
+        assertFalse(perm.authExpired)
+        assertFalse(perm.requiresVerify)
+        assertTrue(isSuperTopicPermissionFailure(perm))
+
+        val proxySuccess = parseDesktopSuperTopicCheckIn(
+            JSONObject()
+                .put("code", "100000")
+                .put("data", JSONObject().put("toast_msg", "签到成功 经验+8")),
+        )
+        assertEquals(SuperTopicCheckInResult.Success("签到成功 经验+8", alreadyCheckedIn = false), proxySuccess)
+
+        val picked = pickSuperTopicFailure(
+            clientOutcome = SuperTopicCheckInResult.Failure("需要安全验证", requiresVerify = true),
+            desktopProxyOutcome = SuperTopicCheckInResult.Failure("权限错误（382006）"),
+            desktopLegacyOutcome = SuperTopicCheckInResult.Failure("权限错误（382006）"),
+        )
+        assertTrue(picked.requiresVerify)
+        assertEquals("需要安全验证", picked.message)
+    }
 }

@@ -123,11 +123,12 @@ object Api {
         form: Map<String, String>,
         cookie: String?,
         xsrfToken: String?,
+        referer: String = "https://weibo.com/",
     ): JSONObject = withContext(ioDispatcher) {
         val headers = buildMap {
             put("User-Agent", DESKTOP_UA)
             put("Accept", "application/json, text/plain, */*")
-            put("Referer", "https://weibo.com/")
+            put("Referer", referer)
             put("Origin", "https://weibo.com")
             put("X-Requested-With", "XMLHttpRequest")
             if (!cookie.isNullOrBlank()) put("Cookie", cookie)
