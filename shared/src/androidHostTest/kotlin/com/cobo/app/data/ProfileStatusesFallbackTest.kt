@@ -163,4 +163,41 @@ class ProfileStatusesFallbackTest {
         assertTrue(thrown is CancellationException)
         assertTrue(!fallbackCalled)
     }
+
+    @Test
+    fun continuationFallsBackToDesktopWhenMobileOrClientReturnsEmpty() = runBlocking {
+        var desktopCalled = 0
+        val page = resolveUserStatusesWithFallback(
+            uid = "2803301701",
+            sinceId = "5100000000000000",
+            isClientChannel = false,
+            preferDesktopForClient = false,
+            allowDesktopFallbackOnContinuation = true,
+            fetchClient = { error("not used") },
+            fetchMobile = { FeedPage(emptyList(), null) },
+            fetchDesktop = {
+                desktopCalled++
+                FeedPage(listOf(statusOf("5099999999999999")), "wb:2:5099999999999999")
+            },
+        )
+
+        assertEquals(1, desktopCalled)
+        assertEquals(listOf("5099999999999999"), page.items.map { it.id })
+        assertEquals("wb:2:5099999999999999", page.sinceId)
+    }
+
+    @Test
+    fun containerPageFallbackCursorIgnoresZeroAndFallsBackToPageNumber() {
+        val zeroSinceWithPage = com.cobo.app.json.JSONObject(
+            """{"cardlistInfo":{"since_id":"0","page":2}}""",
+        )
+        assertEquals("pg:2", extractContainerPageFallbackCursor(zeroSinceWithPage, currentPage = 1, hasItems = true))
+        assertEquals(null, extractContainerPageFallbackCursor(zeroSinceWithPage, currentPage = 2, hasItems = true))
+        assertEquals(null, extractContainerPageFallbackCursor(zeroSinceWithPage, currentPage = 1, hasItems = false))
+
+        val validSince = com.cobo.app.json.JSONObject(
+            """{"data":{"cardlistInfo":{"since_id":"5123456789","page":2}}}""",
+        )
+        assertEquals("5123456789", extractContainerPageFallbackCursor(validSince, currentPage = 1, hasItems = true))
+    }
 }

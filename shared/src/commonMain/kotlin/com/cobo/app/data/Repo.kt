@@ -5540,49 +5540,151 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         sinceId: String? = null,
         force: Boolean = false,
         feature: Int? = null,
-    ): FeedPage =
-        resolveUserStatusesWithFallback(
+        fallbackBeforeId: String? = null,
+    ): FeedPage {
+        val currentPage = sinceId
+            ?.takeIf { it.startsWith("pg:") }
+            ?.removePrefix("pg:")
+            ?.toIntOrNull()
+            ?.coerceAtLeast(1)
+            ?: 1
+        fun applyContainerPageFallback(parsed: FeedPage, root: JSONObject?): FeedPage {
+            if (parsed.sinceId != null) return parsed
+            val fallbackCursor = extractContainerPageFallbackCursor(root, currentPage, parsed.items.isNotEmpty())
+            return if (fallbackCursor != null) parsed.copy(sinceId = fallbackCursor) else parsed
+        }
+        return resolveUserStatusesWithFallback(
             uid = uid,
             sinceId = sinceId,
             isClientChannel = isClientChannel(),
             preferDesktopForClient = session?.loginType == LOGIN_TYPE_CLIENT,
+            allowDesktopFallbackOnContinuation = hasAuthenticatedDesktopCookie(),
             fetchClient = {
                 val params = LinkedHashMap<String, String?>()
                 params["containerid"] = "107603$uid"
                 params["count"] = "20"
                 params["isGetLongText"] = "1"
                 if (feature != null) params["feature"] = feature.toString()
-                if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
+                if (sinceId?.startsWith("pg:") == true) {
+                    params["page"] = currentPage.toString()
+                } else if (!sinceId.isNullOrBlank()) {
+                    params["since_id"] = sinceId
+                }
                 val root = containerGet("profile/statuses", params)
                 enrichContainerLongTextCardsRoot(root)
-                val parsed = parseContainerCards(root)
+                val cardParsed = applyContainerPageFallback(parseContainerCards(root), root)
+                val parsed = if (cardParsed.items.isNotEmpty() || root.optJSONArray("cards") != null) {
+                    cardParsed
+                } else {
+                    val arr = root.optJSONArray("statuses")
+                    enrichContainerLongTextArray(arr)
+                    if (arr != null) {
+                        val next = root.str("max_id")
+                            .ifBlank { root.str("since_id") }
+                            .ifBlank { root.str("next_cursor") }
+                            .takeIf { it.isNotBlank() && it != "0" }
+                        FeedPage(statusesOf(arr), next)
+                    } else {
+                        cardParsed
+                    }
+                }
                 parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
             },
             fetchMobile = {
-                val extra = if (feature != null) mapOf("feature" to feature.toString()) else emptyMap()
-                container("107603$uid", sinceId, extra = extra, force = force, allowClientChannel = false)
+                val extra = LinkedHashMap<String, String>()
+                if (feature != null) extra["feature"] = feature.toString()
+                if (sinceId?.startsWith("pg:") == true) {
+                    extra["page"] = currentPage.toString()
+                }
+                val cursorArg = if (sinceId?.startsWith("pg:") == true) null else sinceId
+                container("107603$uid", cursorArg, extra = extra, force = force, allowClientChannel = false)
             },
             fetchDesktop = {
-                desktopUserStatusesWithVisitorFallback(uid, sinceId, feature)
+                if (sinceId == null || sinceId.startsWith("wb:")) {
+                    desktopUserStatusesWithVisitorFallback(uid, sinceId, feature)
+                } else {
+                    desktopUserStatusesAfterCutoff(
+                        uid = uid,
+                        cutoffId = fallbackBeforeId?.toLongOrNull() ?: sinceId.toLongOrNull(),
+                        feature = feature,
+                    )
+                }
             },
         )
+    }
 
-    private suspend fun desktopUserStatusesWithVisitorFallback(
+    private fun hasAuthenticatedDesktopCookie(): Boolean {
+        val active = session ?: return false
+        val desk = CookieVault.desktopAuthHeader(active.cookies, CookieVault.WEIBO_COM)
+            .ifBlank { active.cookie }
+        return desk.contains("SUB=")
+    }
+
+    private suspend fun desktopUserStatusesAfterCutoff(
+        uid: String,
+        cutoffId: Long?,
+        feature: Int? = null,
+    ): FeedPage? {
+        if (!hasAuthenticatedDesktopCookie()) return null
+        var cursor: String? = null
+        val collected = ArrayList<Status>()
+        val seenIds = HashSet<String>()
+        var lastNextCursor: String? = null
+        for (attempt in 0 until 5) {
+            val page = desktopUserStatusesAuthed(uid, cursor, feature) ?: break
+            page.items.forEach { status ->
+                val idNum = status.id.toLongOrNull()
+                val olderThanCutoff = cutoffId == null || idNum == null || idNum < cutoffId
+                if (olderThanCutoff && seenIds.add(status.id)) {
+                    collected.add(status)
+                }
+            }
+            lastNextCursor = page.sinceId
+            if (collected.isNotEmpty() || lastNextCursor.isNullOrBlank() || lastNextCursor == cursor) break
+            cursor = lastNextCursor
+        }
+        if (collected.isEmpty()) return null
+        return FeedPage(collected, lastNextCursor)
+    }
+
+    private suspend fun desktopUserStatusesAuthed(
         uid: String,
         cursor: String?,
         feature: Int? = null,
     ): FeedPage? {
-        val primary = desktopCookieOrNull()
+        if (isClientLogin()) {
+            ensureClientSession()
+        }
+        val primary = desktopCookieOrNull()?.takeIf { session != null && it.contains("SUB=") }
         if (!primary.isNullOrBlank()) {
             val authed = runCatching { desktopUserStatuses(uid, cursor, primary, feature) }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             if (authed != null) return authed
         }
+        if (isClientLogin() && refreshClientSession(force = true)) {
+            val refreshed = desktopCookieOrNull()?.takeIf { it.contains("SUB=") }
+            if (!refreshed.isNullOrBlank()) {
+                val retried = runCatching { desktopUserStatuses(uid, cursor, refreshed, feature) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+                if (retried != null) return retried
+            }
+        }
+        return null
+    }
+
+    private suspend fun desktopUserStatusesWithVisitorFallback(
+        uid: String,
+        cursor: String?,
+        feature: Int? = null,
+    ): FeedPage? {
+        desktopUserStatusesAuthed(uid, cursor, feature)?.let { return it }
+        if (session != null && cursor != null) return null
         val visitor = runCatching { visitorFor(null) }
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
-        if (!visitor.isNullOrBlank() && visitor != primary) {
+        if (!visitor.isNullOrBlank()) {
             val guestPage = runCatching { desktopUserStatuses(uid, cursor, visitor, feature) }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
@@ -6448,6 +6550,7 @@ internal suspend fun resolveUserStatusesWithFallback(
     sinceId: String?,
     isClientChannel: Boolean,
     preferDesktopForClient: Boolean,
+    allowDesktopFallbackOnContinuation: Boolean = false,
     fetchClient: suspend () -> FeedPage,
     fetchMobile: suspend () -> FeedPage,
     fetchDesktop: suspend () -> FeedPage?,
@@ -6456,12 +6559,18 @@ internal suspend fun resolveUserStatusesWithFallback(
         val page = fetchDesktop() ?: throw ApiException("加载失败")
         return filterUserStatusesPage(uid, page)
     }
+    val canTryDesktop = sinceId == null || allowDesktopFallbackOnContinuation
     if (isClientChannel) {
-        val primaryError = try {
-            return filterUserStatusesPage(uid, fetchClient())
+        var primaryError: Throwable? = null
+        val clientPage = try {
+            filterUserStatusesPage(uid, fetchClient())
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
-            e
+            primaryError = e
+            null
+        }
+        if (clientPage != null && (clientPage.items.isNotEmpty() || sinceId == null)) {
+            return clientPage
         }
         val mobileFallback = runCatching { filterUserStatusesPage(uid, fetchMobile()) }
             .onFailure { if (it is CancellationException) throw it }
@@ -6469,7 +6578,7 @@ internal suspend fun resolveUserStatusesWithFallback(
         if (mobileFallback != null && mobileFallback.items.isNotEmpty()) {
             return mobileFallback
         }
-        if (sinceId == null) {
+        if (canTryDesktop) {
             val desktopFallback = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
@@ -6477,8 +6586,9 @@ internal suspend fun resolveUserStatusesWithFallback(
                 return desktopFallback
             }
         }
+        if (clientPage != null) return clientPage
         if (mobileFallback != null) return mobileFallback
-        throw primaryError
+        throw primaryError ?: ApiException("加载失败")
     }
     if (preferDesktopForClient && sinceId == null) {
         val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
@@ -6488,7 +6598,7 @@ internal suspend fun resolveUserStatusesWithFallback(
     }
     return try {
         val mobilePage = filterUserStatusesPage(uid, fetchMobile())
-        if (sinceId == null && mobilePage.items.isEmpty()) {
+        if (canTryDesktop && mobilePage.items.isEmpty()) {
             val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
@@ -6497,7 +6607,7 @@ internal suspend fun resolveUserStatusesWithFallback(
         mobilePage
     } catch (e: Throwable) {
         if (e is CancellationException) throw e
-        if (sinceId == null) {
+        if (canTryDesktop) {
             val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()

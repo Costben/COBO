@@ -3377,8 +3377,27 @@ private fun parseCardsFromData(data: JSONObject?): FeedPage {
             }
         }
     }
-    val since = data?.optJSONObject("cardlistInfo")?.str("since_id")?.ifBlank { null }
+    val cardlistInfo = data?.optJSONObject("cardlistInfo")
+    val since = cardlistInfo?.str("since_id")
+        ?.trim()
+        ?.takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
     return FeedPage(items, since, recommended.values.toList(), featured.values.toList())
+}
+
+internal fun extractContainerPageFallbackCursor(
+    root: JSONObject?,
+    currentPage: Int,
+    hasItems: Boolean,
+): String? {
+    if (!hasItems || root == null) return null
+    val data = root.optJSONObject("data") ?: root
+    val info = data.optJSONObject("cardlistInfo") ?: return null
+    val since = info.str("since_id").trim()
+    if (since.isNotBlank() && since != "0" && !since.equals("null", ignoreCase = true)) {
+        return since
+    }
+    val nextPage = info.int("page", 0)
+    return if (nextPage > currentPage) "pg:$nextPage" else null
 }
 
 /**
