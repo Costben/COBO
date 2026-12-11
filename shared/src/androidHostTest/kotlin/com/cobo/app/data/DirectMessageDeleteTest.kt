@@ -2,6 +2,9 @@ package com.cobo.app.data
 
 import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
+import com.cobo.app.platform.PlatformContext
+import com.cobo.app.platform.PlatformFile
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -161,5 +164,81 @@ class DirectMessageDeleteTest {
         assertFalse(alice1.sameConversation(group1))
         assertTrue(group1.sameConversation(group1.copy(id = "g99")))
         assertFalse(group1.sameConversation(group2))
+    }
+
+    @Test
+    fun offersLocalDeleteOnlyWhenGroupMissing() {
+        assertTrue(
+            shouldOfferLocalConversationDelete(
+                ApiException("群不存在，有疑问请咨询微博客服"),
+                gid = "9001",
+            ),
+        )
+        assertTrue(
+            shouldOfferLocalConversationDelete(
+                ApiException("群聊不存在"),
+                gid = "9001",
+            ),
+        )
+        assertFalse(
+            shouldOfferLocalConversationDelete(
+                ApiException("登录已失效", "21301"),
+                gid = "9001",
+            ),
+        )
+        assertFalse(
+            shouldOfferLocalConversationDelete(
+                ApiException("群不存在，有疑问请咨询微博客服"),
+                gid = "",
+            ),
+        )
+    }
+
+    @Test
+    fun persistsAndFiltersHiddenConversationsPerAccount() {
+        val dir = Files.createTempDirectory("cobo-hidden-dm").toFile()
+        try {
+            val baseDir = PlatformFile(dir.absolutePath)
+            val alice = MessageItem(
+                id = "m1",
+                text = "hi",
+                createdAt = "",
+                user = User(id = "100", name = "Alice", avatar = ""),
+                unread = 0,
+                scheme = "/message/chat?uid=100",
+            )
+            val deadGroup = MessageItem(
+                id = "g1",
+                text = "group",
+                createdAt = "",
+                user = User(id = "100", name = "Dead Group", avatar = ""),
+                unread = 0,
+                scheme = "/message/chat?gid=9001",
+                gid = "9001",
+            )
+            val liveGroup = deadGroup.copy(id = "g2", scheme = "/message/chat?gid=9002", gid = "9002")
+
+            val store1 = Store(PlatformContext(), baseDir)
+            store1.hideConversation(deadGroup, accountUid = "1001")
+
+            val reopened = Store(PlatformContext(), baseDir)
+            assertEquals(setOf("gid:9001"), reopened.hiddenConversationKeys("1001"))
+            assertEquals(emptySet<String>(), reopened.hiddenConversationKeys("1002"))
+
+            val visibleFor1001 = filterVisibleConversations(
+                listOf(alice, deadGroup, liveGroup),
+                reopened.hiddenConversationKeys("1001"),
+            )
+            assertEquals(listOf(alice, liveGroup), visibleFor1001)
+            assertEquals(
+                listOf(alice, deadGroup, liveGroup),
+                filterVisibleConversations(
+                    listOf(alice, deadGroup, liveGroup),
+                    reopened.hiddenConversationKeys("1002"),
+                ),
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

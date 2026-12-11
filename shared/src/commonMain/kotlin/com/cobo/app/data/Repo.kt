@@ -4281,6 +4281,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     suspend fun messages(page: Int, force: Boolean = false): List<MessageItem> {
+        val raw = fetchMessages(page, force)
+        return filterVisibleConversations(raw, store.hiddenConversationKeys())
+    }
+
+    private suspend fun fetchMessages(page: Int, force: Boolean): List<MessageItem> {
         if (isClientChannel()) {
             val cursor = if (page <= 1) {
                 clientMessagesNextCursor = "0"
@@ -6596,4 +6601,10 @@ internal fun preferredDirectMessageDeleteError(
     if (fallback is ApiException && !isAppkey(fallback)) return fallback
     if (primary is ApiException && !isAppkey(primary)) return primary
     return if (fallback.message?.isNotBlank() == true) fallback else ApiException(defaultMessage)
+}
+
+internal fun shouldOfferLocalConversationDelete(error: Throwable, gid: String): Boolean {
+    if (gid.trim().isBlank()) return false
+    val message = error.message.orEmpty()
+    return message.contains("群不存在") || message.contains("群聊不存在")
 }

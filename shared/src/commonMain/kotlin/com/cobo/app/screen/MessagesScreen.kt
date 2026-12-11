@@ -48,6 +48,7 @@ import com.cobo.app.data.MessageItem
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.chatPlainText
 import com.cobo.app.data.formatWeiboTime
+import com.cobo.app.data.shouldOfferLocalConversationDelete
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
@@ -261,6 +262,7 @@ fun MessagesListContent(
     val items = state.items
     val listState = state.listState
     var pendingDelete by remember { mutableStateOf<MessageItem?>(null) }
+    var pendingLocalDelete by remember { mutableStateOf<Pair<MessageItem, String>?>(null) }
     var deleting by remember { mutableStateOf(false) }
     BindScrollToTop(listState, enabled = bindScrollToTop)
 
@@ -399,11 +401,35 @@ fun MessagesListContent(
                             state.loadedVersion = App.messagesVersion
                             App.toast("已删除")
                         }
-                        .onFailure {
-                            App.toast(it.message ?: "删除失败")
+                        .onFailure { err ->
+                            if (shouldOfferLocalConversationDelete(err, target.gid)) {
+                                pendingLocalDelete = target to (err.message?.trim().orEmpty().ifBlank { "群不存在" })
+                            } else {
+                                App.toast(err.message ?: "删除失败")
+                            }
                         }
                     deleting = false
                 }
+            },
+        )
+    }
+
+    pendingLocalDelete?.let { (target, reason) ->
+        ConfirmDialog(
+            title = "群聊已不存在",
+            message = "服务端提示「$reason」，无法从云端删除该会话。是否改为本地删除，使其不再显示在私信列表中？",
+            confirmText = "本地删除",
+            onDismiss = { pendingLocalDelete = null },
+            onConfirm = {
+                pendingLocalDelete = null
+                val chatKey = if (target.gid.isNotBlank()) "gid:${target.gid}" else target.user?.id.orEmpty()
+                App.store.hideConversation(target)
+                App.cache.clear()
+                state.removeConversation(target)
+                App.store.removeChatSeen(chatKey)
+                App.notifyMessagesChanged()
+                state.loadedVersion = App.messagesVersion
+                App.toast("已从本地删除")
             },
         )
     }

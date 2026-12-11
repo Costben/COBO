@@ -2961,6 +2961,26 @@ internal fun chatGidOf(scheme: String): String =
         ?.takeIf { it.isNotBlank() }
         .orEmpty()
 
+internal fun conversationStorageKey(item: MessageItem): String {
+    val gid = item.gid.trim()
+    if (gid.isNotBlank()) return "gid:$gid"
+    val uid = item.user?.id?.trim().orEmpty()
+    if (uid.isNotBlank()) return "uid:$uid"
+    val scheme = item.scheme.trim()
+    if (scheme.isNotBlank()) return "scheme:$scheme"
+    val id = item.id.trim()
+    if (id.isNotBlank()) return "id:$id"
+    return ""
+}
+
+internal fun filterVisibleConversations(
+    items: List<MessageItem>,
+    hiddenKeys: Set<String>,
+): List<MessageItem> {
+    if (hiddenKeys.isEmpty()) return items
+    return items.filter { conversationStorageKey(it) !in hiddenKeys }
+}
+
 /**
  * 一条私信。
  *
