@@ -4958,7 +4958,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      * - 客户端登录（`LOGIN_TYPE_CLIENT`）先确保会话有效；缺 `SUB` 或遇 403/418/432/`ok:-100` 时强制续签并重试一次。
      * - 严格校验 `SUB=`，绝不回落到访客 Cookie，避免私有列表误判为空。
      */
-    internal suspend fun desktopGetAuthenticated(url: String, referer: String = "https://weibo.com/"): JSONObject {
+    internal suspend fun desktopGetAuthenticated(
+        url: String,
+        referer: String = "https://weibo.com/",
+        includeXsrf: Boolean = false,
+    ): JSONObject {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, "-100")
         if (isClientLogin()) {
             val active = session
@@ -4975,18 +4979,30 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (!header.contains("SUB=")) {
                 throw ApiException("当前账号没有可用的微博网页登录态", "-100")
             }
-            return Api.getDesktop(url, header, referer = referer)
+            return Api.getDesktop(
+                url = url,
+                cookie = header,
+                referer = referer,
+                xsrfToken = if (includeXsrf) desktopXsrf() else null,
+            )
         }
         var root = try {
             send()
         } catch (e: ApiHttpException) {
-            if (isClientLogin() && (e.code == 403 || e.code == 418 || e.code == 432) && refreshClientSession(force = true)) {
-                send()
-            } else {
-                throw e
+            when {
+                isClientLogin() && (e.code == 403 || e.code == 418 || e.code == 432) && refreshClientSession(force = true) -> {
+                    if (includeXsrf) refreshDesktopAuth()
+                    send()
+                }
+                includeXsrf && (e.code == 400 || e.code == 403) -> {
+                    refreshDesktopAuth()
+                    send()
+                }
+                else -> throw e
             }
         }
         if (root.int("ok", 1) == -100 && isClientLogin() && refreshClientSession(force = true)) {
+            if (includeXsrf) refreshDesktopAuth()
             root = send()
         }
         return root
@@ -5013,7 +5029,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         var root = try {
             desktopPost(path, form = form, referer = referer)
         } catch (e: ApiHttpException) {
-            if (isClientLogin() && (e.code == 403 || e.code == 418 || e.code == 432) && refreshClientSession(force = true)) {
+            val shouldRefreshClient = isClientLogin() && (
+                e.code == 403 || e.code == 418 || e.code == 432 ||
+                    (e.code == 400 && (e.body.contains("100003") || e.body.contains("-100") || e.body.contains("请先登录")))
+                )
+            if (shouldRefreshClient && refreshClientSession(force = true)) {
                 refreshDesktopAuth()
                 desktopPost(path, form = form, referer = referer)
             } else {

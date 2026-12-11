@@ -376,4 +376,44 @@ class FollowedSuperTopicsTest {
         assertTrue(picked.requiresVerify)
         assertEquals("需要安全验证", picked.message)
     }
+
+    @Test
+    fun buildsOfficialDesktopCheckInFormAndParsesHttp400BodyAndExtendState() {
+        val form = buildDesktopSuperTopicCheckInForm(first, userAgent = "TestUA")
+        assertEquals("pc_checkin", form["scene_id"])
+        assertEquals(first, form["page_id"])
+        assertEquals("Asia/Shanghai", form["timezone"])
+        assertEquals("zh-cn", form["lang"])
+        assertEquals("MacIntel", form["plat"])
+        assertEquals("TestUA", form["ua"])
+
+        assertTrue(isExtendCheckedIn(JSONObject().put("is_checked", true)))
+        assertTrue(isExtendCheckedIn(JSONObject().put("data", JSONObject().put("is_checked", 1))))
+        assertFalse(isExtendCheckedIn(JSONObject().put("is_checked", false)))
+
+        val titleOk = parseDesktopSuperTopicCheckIn(
+            JSONObject().put("code", 100000).put("title", "签到成功").put("sub_title", "经验+6"),
+        )
+        assertEquals(SuperTopicCheckInResult.Success("签到成功 经验+6", alreadyCheckedIn = false), titleOk)
+
+        val http400WithMsg = parseDesktopHttpCheckInResult(
+            400,
+            """{"code":100001,"msg":"缺少必要参数"}""",
+        ) as SuperTopicCheckInResult.Failure
+        assertFalse(http400WithMsg.authExpired)
+        assertEquals("缺少必要参数（HTTP 400）", http400WithMsg.message)
+
+        val http400AlreadySigned = parseDesktopHttpCheckInResult(
+            400,
+            """{"code":382004,"msg":"今日已签到"}""",
+        )
+        assertEquals(SuperTopicCheckInResult.Success("今日已签到", alreadyCheckedIn = true), http400AlreadySigned)
+
+        val pickedOverBare400 = pickSuperTopicFailure(
+            clientOutcome = SuperTopicCheckInResult.Failure("权限错误（382006）"),
+            desktopProxyOutcome = SuperTopicCheckInResult.Failure("签到失败（HTTP 400）"),
+            desktopLegacyOutcome = SuperTopicCheckInResult.Failure("签到失败（HTTP 400）"),
+        )
+        assertEquals("权限错误（382006）", pickedOverBare400.message)
+    }
 }

@@ -294,7 +294,6 @@ private fun isVerificationScheme(scheme: String): Boolean {
 
 private fun extractCheckInRequestUrl(root: JSONObject, superTopicId: String): String {
     val fallback = "http://i.huati.weibo.com/mobile/super/active_checkin?pageid=$superTopicId"
-    val pageInfo = root.optJSONObject("pageInfo") ?: return fallback
     fun findInButtons(arr: JSONArray?): String? {
         if (arr == null) return null
         for (i in 0 until arr.length()) {
@@ -313,22 +312,62 @@ private fun extractCheckInRequestUrl(root: JSONObject, superTopicId: String): St
         }
         return null
     }
-    return findInButtons(pageInfo.optJSONArray("buttons"))
-        ?: findInButtons(pageInfo.optJSONArray("toolbar_menus"))
+    fun findInCards(cards: JSONArray?): String? {
+        if (cards == null) return null
+        for (i in 0 until cards.length()) {
+            val card = cards.optJSONObject(i) ?: continue
+            findInButtons(card.optJSONArray("buttons"))?.let { return it }
+            findInCards(card.optJSONArray("card_group"))?.let { return it }
+        }
+        return null
+    }
+    val pageInfo = root.optJSONObject("pageInfo")
+    return findInButtons(pageInfo?.optJSONArray("buttons"))
+        ?: findInButtons(pageInfo?.optJSONArray("toolbar_menus"))
+        ?: findInCards(root.optJSONArray("cards"))
         ?: fallback
+}
+
+/** 组装桌面端 `/ajax_proxy/chaohua/page/checkin` 所需表单，与官网网页版保持一致。 */
+internal fun buildDesktopSuperTopicCheckInForm(
+    pageId: String,
+    userAgent: String = Api.DESKTOP_UA,
+): Map<String, String> = linkedMapOf(
+    "scene_id" to "pc_checkin",
+    "page_id" to pageId,
+    "timezone" to "Asia/Shanghai",
+    "lang" to "zh-cn",
+    "plat" to "MacIntel",
+    "ua" to userAgent,
+)
+
+/** 解析桌面端超话 `page/extend` 响应里的今日是否已签到标记。 */
+internal fun isExtendCheckedIn(root: JSONObject): Boolean {
+    fun checkedInObject(obj: JSONObject?): Boolean {
+        if (obj == null) return false
+        if (obj.optBoolean("is_checked", false) || obj.int("is_checked", 0) == 1) return true
+        if (obj.int("is_sign", -1) == 1 || obj.int("sign_status", -1) == 1) return true
+        return isAlreadyCheckedInText(obj.str("sign_btn_text"))
+    }
+    return checkedInObject(root) || checkedInObject(root.optJSONObject("data"))
 }
 
 /** 解析桌面端超话签到响应（`/ajax_proxy/chaohua/page/checkin` 与 `weibo.com/p/aj/general/button`）。 */
 internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInResult {
     val code = root.str("code").ifBlank { root.opt("code")?.toString().orEmpty() }.trim()
     val ok = root.int("ok", 1)
-    val msg = root.str("msg").ifBlank { root.str("message") }.trim()
+    val msg = root.str("msg").ifBlank { root.str("errmsg") }.ifBlank { root.str("message") }.trim()
     val dataObj = root.optJSONObject("data")
+    val titleMsg = listOf(
+        root.str("title"),
+        root.str("sub_title"),
+    ).filter { it.isNotBlank() }.joinToString(" ").trim()
     val detailMsg = listOf(
         dataObj?.str("alert_title").orEmpty(),
         dataObj?.str("tipMessage").orEmpty(),
         dataObj?.str("toast_msg").orEmpty(),
         dataObj?.str("tip_msg").orEmpty(),
+        titleMsg,
         msg,
     ).firstOrNull { it.isNotBlank() }.orEmpty()
     val scheme = root.str("scheme").ifBlank { dataObj?.str("scheme").orEmpty() }.trim()
@@ -364,6 +403,41 @@ internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInR
         )
     }
     return SuperTopicCheckInResult.Failure(detailMsg.ifBlank { "签到失败" })
+}
+
+/** 保留桌面端非 2xx HTTP 响应体中的真实错误提示或状态分类，避免只展示盲码（如 HTTP 400）。 */
+internal fun parseDesktopHttpCheckInResult(httpCode: Int, body: String): SuperTopicCheckInResult {
+    val trimmed = body.trim()
+    val authHttp = httpCode in setOf(401, 403, 432)
+    if (trimmed.startsWith("{")) {
+        val root = runCatching { JSONObject(trimmed) }.getOrNull()
+        if (root != null) {
+            val parsed = parseDesktopSuperTopicCheckIn(root)
+            if (parsed is SuperTopicCheckInResult.Success) return parsed
+            val failure = parsed as SuperTopicCheckInResult.Failure
+            if (failure.authExpired || authHttp) {
+                val base = failure.message.takeIf { it != "签到失败" } ?: "登录态已失效，请重新登录"
+                return SuperTopicCheckInResult.Failure("$base（HTTP $httpCode）", authExpired = true)
+            }
+            if (failure.requiresVerify) return failure
+            val detail = failure.message
+            return if (detail.isNotBlank() && detail != "签到失败") {
+                SuperTopicCheckInResult.Failure("$detail（HTTP $httpCode）")
+            } else {
+                SuperTopicCheckInResult.Failure("签到失败（HTTP $httpCode）")
+            }
+        }
+    }
+    if (authHttp) {
+        return SuperTopicCheckInResult.Failure("登录态已失效，请重新登录（HTTP $httpCode）", authExpired = true)
+    }
+    val snippet = trimmed
+        .takeIf { it.isNotEmpty() && !it.startsWith("<") }
+        ?.replace(Regex("""\s+"""), " ")
+        ?.take(60)
+    return SuperTopicCheckInResult.Failure(
+        if (!snippet.isNullOrBlank()) "签到失败（HTTP $httpCode：$snippet）" else "签到失败（HTTP $httpCode）",
+    )
 }
 
 /** 解析客户端 `api.weibo.cn/2/page/button` 超话签到响应。 */
@@ -541,9 +615,7 @@ internal suspend fun Repo.superTopicFollowState(containerId: String): Boolean {
         throw ApiException("查询超话关注状态失败（HTTP ${e.code}）")
     }
     val followed = parseSuperTopicFollowState(root)
-    val checkedIn = root.int("is_sign", -1) == 1 ||
-        root.int("sign_status", -1) == 1 ||
-        isAlreadyCheckedInText(root.str("sign_btn_text"))
+    val checkedIn = isExtendCheckedIn(root)
     withContext(Dispatchers.Main.immediate) {
         recordSuperTopicFollowState(id, followed, bumpVersion = false)
         if (checkedIn) recordSuperTopicCheckIn(id, "今天已签到")
@@ -585,13 +657,17 @@ internal fun isSuperTopicPermissionFailure(result: SuperTopicCheckInResult?): Bo
     return failure.message.contains("382006") || failure.message.contains("权限错误")
 }
 
+private fun isBareHttpFailure(failure: SuperTopicCheckInResult.Failure): Boolean =
+    failure.message.startsWith("签到失败（HTTP ") && !failure.message.contains("：")
+
 internal fun pickSuperTopicFailure(
     clientOutcome: SuperTopicCheckInResult.Failure?,
     desktopProxyOutcome: SuperTopicCheckInResult.Failure?,
     desktopLegacyOutcome: SuperTopicCheckInResult.Failure?,
 ): SuperTopicCheckInResult.Failure {
     val candidates = listOfNotNull(clientOutcome, desktopProxyOutcome, desktopLegacyOutcome)
-    return candidates.firstOrNull { !it.authExpired && !isSuperTopicPermissionFailure(it) }
+    return candidates.firstOrNull { !it.authExpired && !isSuperTopicPermissionFailure(it) && !isBareHttpFailure(it) }
+        ?: candidates.firstOrNull { !it.authExpired && !isBareHttpFailure(it) }
         ?: candidates.firstOrNull { !it.authExpired }
         ?: desktopProxyOutcome
         ?: clientOutcome
@@ -636,7 +712,7 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
         suspend fun runDesktopProxyCheckIn(): SuperTopicCheckInResult = try {
             val root = desktopPostFormAuthenticated(
                 path = "/ajax_proxy/chaohua/page/checkin",
-                form = mapOf("page_id" to id),
+                form = buildDesktopSuperTopicCheckInForm(id),
                 referer = superPageReferer,
             )
             parseDesktopSuperTopicCheckIn(root)
@@ -646,11 +722,7 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
             val auth = e.errno in setOf("-100", "401", "403", "432")
             SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
         } catch (e: ApiHttpException) {
-            val auth = e.code in setOf(401, 403, 432)
-            SuperTopicCheckInResult.Failure(
-                if (auth) "登录态已失效，请重新登录（HTTP ${e.code}）" else "签到失败（HTTP ${e.code}）",
-                authExpired = auth,
-            )
+            parseDesktopHttpCheckInResult(e.code, e.body)
         } catch (e: Throwable) {
             SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
         }
@@ -681,11 +753,7 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
                 val auth = e.errno in setOf("-100", "401", "403", "432")
                 SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
             } catch (e: ApiHttpException) {
-                val auth = e.code in setOf(401, 403, 432)
-                SuperTopicCheckInResult.Failure(
-                    if (auth) "登录态已失效，请重新登录（HTTP ${e.code}）" else "签到失败（HTTP ${e.code}）",
-                    authExpired = auth,
-                )
+                parseDesktopHttpCheckInResult(e.code, e.body)
             } catch (e: Throwable) {
                 SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
             }
@@ -721,21 +789,21 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
             }
         }
 
-        // 若直接签到触发安全验证或权限/风控错误（如 382006），模拟「进入超话页」查询 extend / 拉取超话首页后再试一次。
+        // 若直接签到触发安全验证、权限错误（如 382006）或 HTTP 4xx，先按官网顺序预热 page/extend 与首页状态后再试一次。
         val needsWarmupRetry = listOfNotNull(clientOutcome, desktopProxyOutcome, desktopLegacyOutcome).any { outcome ->
             val failure = outcome as? SuperTopicCheckInResult.Failure
-            failure != null && (failure.requiresVerify || isSuperTopicPermissionFailure(failure))
+            failure != null && (failure.requiresVerify || isSuperTopicPermissionFailure(failure) || failure.message.contains("HTTP 4"))
         }
         if (needsWarmupRetry) {
+            var extendSucceeded = false
             val extendChecked = runCatching {
                 val extendUrl = Api.url(
                     "https://weibo.com/ajax_proxy/chaohua/page/extend",
-                    mapOf("page_id" to id),
+                    mapOf("page_id" to id, "show_recommend" to "1"),
                 )
-                val extendRoot = desktopGetAuthenticated(extendUrl, referer = superPageReferer)
-                extendRoot.int("is_sign", -1) == 1 ||
-                    extendRoot.int("sign_status", -1) == 1 ||
-                    isAlreadyCheckedInText(extendRoot.str("sign_btn_text"))
+                val extendRoot = desktopGetAuthenticated(extendUrl, referer = superPageReferer, includeXsrf = true)
+                extendSucceeded = true
+                isExtendCheckedIn(extendRoot)
             }.getOrDefault(false)
             if (extendChecked) {
                 return recordSuccess(SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true))
@@ -760,7 +828,7 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
                     clientOutcome = retried
                 }
             }
-            if (proxyFailure?.authExpired != true) {
+            if (proxyFailure?.authExpired != true || extendSucceeded) {
                 val retriedDesktop = runDesktopProxyCheckIn()
                 if (retriedDesktop is SuperTopicCheckInResult.Success) {
                     return recordSuccess(retriedDesktop)

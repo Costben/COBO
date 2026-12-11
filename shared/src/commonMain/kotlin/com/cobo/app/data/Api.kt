@@ -88,7 +88,12 @@ object Api {
             parseJsonResponse(PlatformHttp.get(url, headers = weiboHeaders(cookie, st))).first
         }
 
-    suspend fun getDesktop(url: String, cookie: String?, referer: String = "https://weibo.com/"): JSONObject =
+    suspend fun getDesktop(
+        url: String,
+        cookie: String?,
+        referer: String = "https://weibo.com/",
+        xsrfToken: String? = null,
+    ): JSONObject =
         withContext(ioDispatcher) {
             val headers = buildMap {
                 put("User-Agent", DESKTOP_UA)
@@ -96,6 +101,7 @@ object Api {
                 put("Referer", referer)
                 put("X-Requested-With", "XMLHttpRequest")
                 if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+                if (!xsrfToken.isNullOrBlank()) put("X-XSRF-TOKEN", xsrfToken)
             }
             parseJsonResponse(PlatformHttp.get(url, headers = headers)).first
         }
