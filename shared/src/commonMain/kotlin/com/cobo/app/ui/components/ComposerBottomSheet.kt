@@ -139,17 +139,22 @@ import kotlinx.coroutines.launch
 private val emojiCodePattern = Regex("\\[[^\\]]+\\]")
 
 @Stable
-class ComposerInputState internal constructor(initialText: String) {
+class ComposerInputState internal constructor(
+    initialText: String,
+    initialCursor: Int = initialText.length,
+) {
     internal val focusRequester = FocusRequester()
     internal var clearFocusAction: (() -> Unit)? = null
+
+    private val clampedInitialCursor = initialCursor.coerceIn(0, initialText.length)
 
     var text by mutableStateOf(initialText)
         internal set
 
-    var cursor by mutableIntStateOf(initialText.length)
+    var cursor by mutableIntStateOf(clampedInitialCursor)
         internal set
 
-    internal var value by mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
+    internal var value by mutableStateOf(TextFieldValue(initialText, TextRange(clampedInitialCursor)))
 
     internal fun updateFromPlatform(newText: String, selStart: Int, selEnd: Int) {
         val clampedStart = selStart.coerceIn(0, newText.length)
@@ -202,8 +207,11 @@ class ComposerInputState internal constructor(initialText: String) {
 }
 
 @Composable
-fun rememberComposerInputState(initialText: String = ""): ComposerInputState =
-    remember { ComposerInputState(initialText) }
+fun rememberComposerInputState(
+    initialText: String = "",
+    initialCursor: Int = initialText.length,
+): ComposerInputState =
+    remember { ComposerInputState(initialText, initialCursor) }
 
 @Composable
 fun ComposerBottomSheet(
@@ -211,6 +219,7 @@ fun ComposerBottomSheet(
     hint: String,
     submitText: String = "发布",
     initialText: String = "",
+    initialCursor: Int? = null,
     allowEmpty: Boolean = false,
     showVisibility: Boolean = false,
     maxLength: Int = 500,
@@ -220,7 +229,7 @@ fun ComposerBottomSheet(
 ) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val input = rememberComposerInputState(initialText)
+    val input = rememberComposerInputState(initialText, initialCursor ?: initialText.length)
     var images by remember { mutableStateOf<List<PlatformUri>>(emptyList()) }
     var emojiPanel by remember { mutableStateOf(false) }
     var visibility by remember { mutableStateOf<WeiboVisibility>(WeiboVisibility.Public) }

@@ -695,6 +695,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     @Volatile
     private var clientMobileRejectedAt: Long = 0L
 
+    @Volatile
+    private var likeTabForceContainerUid: String? = null
+
     private fun subFingerprint(cookie: String?): String =
         cookie.orEmpty()
             .split(';')
@@ -4768,6 +4771,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     suspend fun notifications(tab: NotificationTab, maxId: String? = null): NotificationPage {
         if (tab == NotificationTab.DirectMessage) return NotificationPage(emptyList())
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
+        if (tab == NotificationTab.Like) {
+            return likeNotifications(maxId)
+        }
         if (isClientChannel()) {
             val path = when (tab) {
                 NotificationTab.AtWeibo -> "statuses/mentions"
@@ -4801,6 +4807,58 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 throw e
             }
         }
+    }
+
+    /**
+     * 收到的赞优先走桌面端 `ajax/message/attitudes`：客户端容器 `like/to_me` 只回微博被赞，
+     * 会漏掉未读数里已经统计的评论被赞 (C4)。仅在客户端通道首屏桌面请求受阻时回退 `like/to_me`，
+     * 并固定同一分页链条不混用游标。
+     */
+    private suspend fun likeNotifications(maxId: String?): NotificationPage {
+        val isFirstPage = maxId.isNullOrBlank() || maxId == "0"
+        val activeUid = currentUidOrNull().orEmpty()
+        if (isFirstPage) {
+            likeTabForceContainerUid = null
+        }
+        val useContainerFallback = isClientChannel() &&
+            !isFirstPage &&
+            likeTabForceContainerUid != null &&
+            likeTabForceContainerUid == activeUid
+        if (!useContainerFallback) {
+            val desktopParams = LinkedHashMap<String, String?>()
+            if (!isFirstPage) desktopParams["max_id"] = maxId
+            val desktopUrl = Api.url("https://weibo.com${NotificationTab.Like.path}", desktopParams)
+            try {
+                if (desktopXsrf().isNullOrBlank()) {
+                    refreshDesktopAuth()
+                }
+                var root = desktopGetAuthenticated(
+                    url = desktopUrl,
+                    referer = "https://weibo.com/like/inbox",
+                    includeXsrf = true,
+                )
+                if (root.optInt("ok", 0) != 1 && root.optJSONObject("data") == null) {
+                    refreshDesktopAuth()
+                    root = desktopGetAuthenticated(
+                        url = desktopUrl,
+                        referer = "https://weibo.com/like/inbox",
+                        includeXsrf = true,
+                    )
+                }
+                return parseDesktopNotifications(root, NotificationTab.Like)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (!isClientChannel() || !isFirstPage) {
+                    throw t
+                }
+                likeTabForceContainerUid = activeUid
+            }
+        }
+        val containerParams = LinkedHashMap<String, String?>()
+        containerParams["count"] = "20"
+        if (!isFirstPage) containerParams["max_id"] = maxId
+        return parseContainerNotifications(containerGet("like/to_me", containerParams), NotificationTab.Like)
     }
 
     suspend fun unreadCount(): UnreadState {

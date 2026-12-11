@@ -89,7 +89,8 @@ fun parseContainerNotifications(root: JSONObject, tab: NotificationTab): Notific
     parseNotificationPayload(root, tab)
 
 private fun parseNotificationPayload(container: JSONObject, tab: NotificationTab): NotificationPage {
-    val nextCursor = container.str("next_cursor")
+    val nextCursor = container.str("next_cursor_str")
+        .ifBlank { container.str("next_cursor") }
         .ifBlank { container.str("max_id") }
         .takeIf { it.isNotBlank() && it != "0" }
     val arr: JSONArray? = container.optJSONArray(tab.listKey)
@@ -110,21 +111,36 @@ private fun parseNotificationPayload(container: JSONObject, tab: NotificationTab
         val o = arr.optJSONObject(i) ?: continue
         val user = User.from(o.optJSONObject("user"))
         val createdAt = o.str("created_at")
-        val id = o.str("idstr").ifBlank { o.str("id") }.ifBlank { "${tab.name}-$i-$createdAt" }
+        val id = o.str("idstr")
+            .ifBlank { o.str("idStr") }
+            .ifBlank { o.str("id") }
+            .ifBlank { "${tab.name}-$i-$createdAt" }
         if (tab == NotificationTab.Like) {
+            // 桌面端 ajax/message/attitudes 同时返回 status 赞与 comment 赞 (C4)。
             val likedComment = o.optJSONObject("comment")
             val statusObj = likedComment?.optJSONObject("status") ?: o.optJSONObject("status")
             val targetStatus = Status.from(statusObj)
             val actionLabel = if (likedComment != null) "赞了你的评论" else "赞了你的微博"
             val rawReplyText = likedComment?.str("text").orEmpty()
                 .ifBlank { likedComment?.str("text_raw").orEmpty() }
-            val replyTextHtml = formatContainerTextToHtml(
+            val formattedReplyText = formatContainerTextToHtml(
                 rawReplyText,
                 likedComment?.optJSONArray("url_struct"),
                 likedComment?.optJSONArray("topic_struct"),
             )
+            val hasCommentPic = likedComment?.let { c ->
+                c.optJSONObject("pic") != null || (c.optJSONArray("pics")?.length() ?: 0) > 0
+            } == true
+            val replyTextHtml = when {
+                formattedReplyText.isNotBlank() -> formattedReplyText
+                hasCommentPic -> "[图片]"
+                likedComment?.optBoolean("deleted", false) == true -> "（评论已删除）"
+                else -> ""
+            }
             val replyUserName = User.from(likedComment?.optJSONObject("user"))?.name.orEmpty()
-            val commentId = likedComment?.str("idstr").orEmpty().ifBlank { likedComment?.str("id").orEmpty() }
+            val commentId = likedComment?.str("idstr").orEmpty()
+                .ifBlank { likedComment?.str("idStr").orEmpty() }
+                .ifBlank { likedComment?.str("id").orEmpty() }
             if (user == null && targetStatus == null && replyTextHtml.isBlank()) continue
             out.add(
                 NotificationItem(

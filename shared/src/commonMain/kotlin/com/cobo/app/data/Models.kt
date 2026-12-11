@@ -141,6 +141,37 @@ fun editableStatusText(html: String?): String {
     return plain.trim()
 }
 
+/**
+ * 组装转发输入栏的预填链条 (C5)：转发他人的转发微博时，服务端只挂载被转发原博，
+ * 因此必须在发布文案右侧带上上游转发人与转发文本（`//@用户名:内容`），
+ * 转发评论时亦同步保留该微博上游的转发链。
+ */
+internal fun buildRepostInitialText(
+    status: Status?,
+    quotingComment: Comment? = null,
+): String {
+    val commentSegment = quotingComment?.let { comment ->
+        val author = comment.user?.name.orEmpty().trim()
+        if (author.isBlank()) {
+            ""
+        } else {
+            "//@$author:${editableStatusText(stripTrailingFullTextMarker(comment.textHtml))}"
+        }
+    }.orEmpty()
+    val statusSegment = status?.takeIf { it.retweeted != null }?.let { reposted ->
+        val author = reposted.user?.name.orEmpty().trim()
+        if (author.isBlank()) {
+            ""
+        } else {
+            "//@$author:${editableStatusText(stripTrailingFullTextMarker(reposted.textHtml))}"
+        }
+    }.orEmpty()
+    return buildString {
+        append(commentSegment)
+        append(statusSegment)
+    }
+}
+
 internal fun extractPicIdFromUrl(url: String): String {
     if (url.isBlank()) return ""
     val fileName = url.substringBefore('?').substringBefore('#').substringAfterLast('/')

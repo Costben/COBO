@@ -129,4 +129,59 @@ class NotificationsParseTest {
         assertEquals("4003", page.notifications[1].targetStatus?.id)
         assertEquals("12345", page.nextCursor)
     }
+
+    @Test
+    fun parsesCommentLikeWithImageOrDeletedFallbackAndStringCursor() {
+        // C4: 收到的赞需覆盖桌面端 ajax/message/attitudes 中的评论被赞（含仅配图/已删除评论）与字符串游标。
+        val root = JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "next_cursor": 9007199254740993,
+                "next_cursor_str": "9007199254740993",
+                "attitudes": [
+                  {
+                    "idStr": "8101",
+                    "created_at": "Wed Nov 19 19:04:00 +0800 2026",
+                    "user": {"id": 205, "screen_name": "周七"},
+                    "comment": {
+                      "idStr": "7101",
+                      "text": "",
+                      "pic": {"url": "https://wx1.sinaimg.cn/orj360/abc.jpg"},
+                      "user": {"id": 100, "screen_name": "我自己"},
+                      "status": {
+                        "idstr": "4101",
+                        "mid": "4101",
+                        "text": "原微博"
+                      }
+                    }
+                  },
+                  {
+                    "idstr": "8102",
+                    "created_at": "Wed Nov 19 19:05:00 +0800 2026",
+                    "user": {"id": 206, "screen_name": "吴八"},
+                    "comment": {
+                      "idstr": "7102",
+                      "text": "",
+                      "deleted": true,
+                      "user": {"id": 100, "screen_name": "我自己"}
+                    }
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+
+        val page = parseDesktopNotifications(root, NotificationTab.Like)
+        assertEquals(2, page.notifications.size)
+        assertEquals("8101", page.notifications[0].id)
+        assertEquals("7101", page.notifications[0].commentId)
+        assertEquals("赞了你的评论", page.notifications[0].actionLabel)
+        assertEquals("[图片]", page.notifications[0].replyTextHtml)
+        assertEquals("4101", page.notifications[0].targetStatus?.id)
+        assertEquals("（评论已删除）", page.notifications[1].replyTextHtml)
+        assertEquals("9007199254740993", page.nextCursor)
+    }
 }

@@ -112,4 +112,51 @@ class ComposerModelsTest {
         val repostText = "//@小红：看看 @小明 怎么样"
         assertEquals(listOf(2..4, 9..11), findComposerMentionRanges(repostText, cursor = repostText.length))
     }
+
+    @Test
+    fun buildsRepostInitialTextPreservingUpstreamRepostChain() {
+        // C5: 转发他人转发时必须保留上游 `//@用户名:内容`，转发原博不预填，转发评论同步保留两级引用。
+        val original = Status(
+            id = "100",
+            mid = "100",
+            textHtml = "原博正文",
+            user = User(id = "1", name = "原博主", avatar = ""),
+            createdAt = "",
+            source = "",
+            reposts = 0,
+            comments = 0,
+            attitudes = 0,
+        )
+        assertEquals("", buildRepostInitialText(original))
+
+        val reposted = Status(
+            id = "200",
+            mid = "200",
+            textHtml = "笑死<img alt=\"[doge]\">//@路人甲:确实<a href=\"https://m.weibo.cn/status/200\">全文</a>",
+            user = User(id = "2", name = "转发者B", avatar = ""),
+            createdAt = "",
+            source = "",
+            reposts = 0,
+            comments = 0,
+            attitudes = 0,
+            retweeted = original,
+        )
+        assertEquals("//@转发者B:笑死[doge]//@路人甲:确实", buildRepostInitialText(reposted))
+
+        val silentRepost = reposted.copy(textHtml = "转发微博")
+        assertEquals("//@转发者B:转发微博", buildRepostInitialText(silentRepost))
+
+        val comment = Comment(
+            id = "300",
+            textHtml = "说得好<img alt=\"[赞]\">",
+            user = User(id = "3", name = "评论者C", avatar = ""),
+            createdAt = "",
+            likes = 0,
+        )
+        assertEquals("//@评论者C:说得好[赞]", buildRepostInitialText(original, comment))
+        assertEquals(
+            "//@评论者C:说得好[赞]//@转发者B:笑死[doge]//@路人甲:确实",
+            buildRepostInitialText(reposted, comment),
+        )
+    }
 }

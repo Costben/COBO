@@ -142,6 +142,7 @@ import com.cobo.app.data.StatusMemory
 import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.VerifiedKind
+import com.cobo.app.data.buildRepostInitialText
 import com.cobo.app.data.commentFilterEmptyMessage
 import com.cobo.app.data.commentFilterTriggerLabel
 import com.cobo.app.data.computeDetailSectionFillerHeightPx
@@ -1582,7 +1583,7 @@ fun DetailScreen(
                             )
                         },
                         modifier = Modifier.testTag("detail_repost"),
-                        enabled = !effectiveReadOnly && !detailBarHidden,
+                        enabled = current != null && !effectiveReadOnly && !detailBarHidden,
                     )
                     DetailFloatingToolbarItem(
                         icon = CoboIcons.Comment,
@@ -1772,15 +1773,17 @@ fun DetailScreen(
         CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {
             if (repostDialog || repostComment != null) {
                 val quoting = repostComment
+                val initialRepostText = buildRepostInitialText(status, quoting)
+                val initialRepostCursor = if (initialRepostText.isNotEmpty()) 0 else initialRepostText.length
                 ComposerBottomSheet(
                     title = "转发",
                     hint = "说点什么",
                     submitText = "转发",
                     allowEmpty = true,
-                    // 评论的「转发」= 转发这条微博并把该评论引用在正文里，跟官方客户端一致。
-                    initialText = quoting?.let {
-                        "//@${it.user?.name.orEmpty()}：${stripHtml(it.textHtml)}"
-                    }.orEmpty(),
+                    // 转发他人转发或评论时预填 `//@` 链条，光标落在最前面方便在左侧输入自己的转发语 (C5)。
+                    initialText = initialRepostText,
+                    initialCursor = initialRepostCursor,
+                    maxLength = maxOf(500, initialRepostText.length + 200),
                     showVisibility = true,
                     maxImages = 1,
                     onDismiss = {
@@ -1791,7 +1794,7 @@ fun DetailScreen(
                         try {
                             val picIds = images.map { App.repo.uploadImage(it) }
                             App.repo.repost(
-                                id = id,
+                                id = effectiveId(),
                                 mid = effectiveMid(),
                                 text = text,
                                 visible = visibility.code,

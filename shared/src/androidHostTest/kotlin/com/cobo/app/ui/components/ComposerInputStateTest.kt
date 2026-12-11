@@ -47,4 +47,17 @@ class ComposerInputStateTest {
         assertEquals("先打一段字##", state.value.text)
         assertEquals(6, state.cursor)
     }
+
+    @Test
+    fun initialCursorZeroPlacesInputBeforePrefilledRepostChain() {
+        // C5: 转发链预填在右侧时，初始光标停在开头，先输入或插表情都会落到最左侧。
+        val state = ComposerInputState("//@转发者B:内容", initialCursor = 0)
+        assertEquals(0, state.cursor)
+        assertEquals(0, state.value.selection.start)
+        assertEquals(0, state.value.selection.end)
+
+        state.insert("哈哈")
+        assertEquals("哈哈//@转发者B:内容", state.text)
+        assertEquals(2, state.cursor)
+    }
 }
