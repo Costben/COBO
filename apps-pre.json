@@ -21,6 +21,15 @@
       ],
       "versions": [
         {
+          "version": "1.3.6-pre",
+          "buildVersion": "10165",
+          "date": "2026-12-12T01:38:04Z",
+          "localizedDescription": "- 修复超话签到与一键签到的错误处理，恢复正常签到流程 (7d02b4d)\n- 收到的赞列表同时展示微博被赞与评论被赞 (a15b0a5)\n- 转发他人的转发微博时保留上游转发人与转发内容 (a15b0a5)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.6-pre/Cobo-1.3.6-pre-unsigned.ipa",
+          "size": 23360174,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.3.5-pre",
           "buildVersion": "10164",
           "date": "2026-12-11T07:15:02Z",
@@ -183,12 +192,12 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.3.5-pre",
-      "buildVersion": "10164",
-      "versionDate": "2026-12-11T07:15:02Z",
-      "versionDescription": "- 修复超话单条签到与一键签到偶发权限错误（382006）的问题 (8ad48b5)\n- 修复个人主页翻阅他人历史微博提前中断及关键词/日期筛选提前见底的问题，并支持主页关键词搜索 (ac790b3, 2ed0295)\n- 修复从个人主页搜索结果打开微博正文后按系统返回或侧滑无法直接退回搜索结果的问题 (d776d29)\n- 修复评论区出现 AI 小助理标识时图标显示异常并误呈现在正文与大图列表中的问题 (4190432)",
-      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.5-pre/Cobo-1.3.5-pre-unsigned.ipa",
-      "size": 23354861
+      "version": "1.3.6-pre",
+      "buildVersion": "10165",
+      "versionDate": "2026-12-12T01:38:04Z",
+      "versionDescription": "- 修复超话签到与一键签到的错误处理，恢复正常签到流程 (7d02b4d)\n- 收到的赞列表同时展示微博被赞与评论被赞 (a15b0a5)\n- 转发他人的转发微博时保留上游转发人与转发内容 (a15b0a5)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.6-pre/Cobo-1.3.6-pre-unsigned.ipa",
+      "size": 23360174
     }
   ],
   "news": []
