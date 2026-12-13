@@ -3014,6 +3014,7 @@ private fun otherSettingsEntries(
                         appCacheDir().child("live").deleteRecursively()
                     }
                     App.cache.clear()
+                    if (App.isNotificationCacheReady()) App.notificationCache.clear()
                     state.message = "已清理图片与内容缓存"
                 },
             )

@@ -47,10 +47,13 @@ import com.cobo.app.data.DetailInitialSection
 import com.cobo.app.data.Membership
 import com.cobo.app.data.NotificationItem
 import com.cobo.app.data.NotificationTab
+import com.cobo.app.data.NotificationTabSnapshot
 import com.cobo.app.data.Status
 import com.cobo.app.data.UnreadState
 import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.formatWeiboTime
+import com.cobo.app.data.mergeNotificationItems
+import com.cobo.app.data.mergeNotificationStatuses
 import com.cobo.app.ui.FeedTitleRowHeight
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
@@ -111,23 +114,158 @@ private class NotificationTabState(private val tab: NotificationTab) {
     var loaded by mutableStateOf(false)
     var loading by mutableStateOf(false)
     var refreshing by mutableStateOf(false)
+    var silentRefreshing by mutableStateOf(false)
+    var cacheChecked by mutableStateOf(false)
     var end by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
     var moreError by mutableStateOf<String?>(null)
 
     private val seenCursors = HashSet<String>()
+    private var restoredOwner: String = currentOwner()
+    private var silentRefreshedOnce = false
 
-    suspend fun loadInitial() {
-        if (loaded || loading) return
-        load(reset = true, showRefresh = false)
+    init {
+        // C6: 内存里已有缓存时同步首帧填回，不等协程恢复，避免进入通知页先闪白或转圈。
+        restoreFromMemoryIfAttached(restoredOwner)
+    }
+
+    private fun currentOwner(): String =
+        if (App.isRepoReady()) App.repo.currentUidOrNull().orEmpty() else ""
+
+    private fun restoreFromMemoryIfAttached(owner: String) {
+        if (owner.isBlank()) {
+            cacheChecked = true
+            return
+        }
+        if (!App.isNotificationCacheReady()) return
+        val cache = App.notificationCache
+        if (!cache.isAttached(owner)) return
+        applySnapshot(cache.peekTab(owner, tab))
+        cacheChecked = true
+    }
+
+    private fun applySnapshot(snapshot: NotificationTabSnapshot?) {
+        if (snapshot == null) return
+        statuses.clear()
+        items.clear()
+        seenCursors.clear()
+        if (tab == NotificationTab.AtWeibo) {
+            statuses.addAll(snapshot.statuses)
+        } else {
+            items.addAll(snapshot.notifications)
+        }
+        nextCursor = snapshot.nextCursor
+        end = snapshot.end
+        error = null
+        moreError = null
+        loaded = true
+    }
+
+    private fun persistCache(owner: String) {
+        if (owner.isBlank() || !loaded || !App.isNotificationCacheReady()) return
+        App.notificationCache.putTab(
+            owner = owner,
+            tab = tab,
+            snapshot = NotificationTabSnapshot(
+                statuses = if (tab == NotificationTab.AtWeibo) statuses.toList() else emptyList(),
+                notifications = if (tab == NotificationTab.AtWeibo) emptyList() else items.toList(),
+                nextCursor = nextCursor,
+                end = end,
+            ),
+        )
+    }
+
+    suspend fun ensureLoadedForOwner(owner: String) {
+        if (owner != restoredOwner) {
+            statuses.clear()
+            items.clear()
+            seenCursors.clear()
+            nextCursor = null
+            loaded = false
+            loading = false
+            refreshing = false
+            silentRefreshing = false
+            cacheChecked = false
+            end = false
+            error = null
+            moreError = null
+            silentRefreshedOnce = false
+            restoredOwner = owner
+            restoreFromMemoryIfAttached(owner)
+        }
+        if (!cacheChecked) {
+            if (owner.isNotBlank() && App.isNotificationCacheReady()) {
+                App.notificationCache.attachAsync(owner)
+                applySnapshot(App.notificationCache.peekTab(owner, tab))
+            }
+            cacheChecked = true
+        }
+        if (!loaded) {
+            if (!loading) load(reset = true, showRefresh = false)
+            return
+        }
+        if (!silentRefreshedOnce) {
+            silentRefreshedOnce = true
+            silentRefresh()
+        }
     }
 
     suspend fun refresh() {
+        silentRefreshedOnce = true
         load(reset = true, showRefresh = true)
     }
 
+    private suspend fun silentRefresh() {
+        if (loading || refreshing || silentRefreshing) return
+        val owner = currentOwner()
+        silentRefreshing = true
+        try {
+            val page = App.repo.notifications(tab, null)
+            seenCursors.clear()
+            if (tab == NotificationTab.AtWeibo) {
+                val merged = mergeNotificationStatuses(
+                    old = statuses.toList(),
+                    oldNextCursor = nextCursor,
+                    oldEnd = end,
+                    fresh = page.statuses,
+                    freshNextCursor = page.nextCursor,
+                )
+                if (merged.items != statuses.toList()) {
+                    statuses.clear()
+                    statuses.addAll(merged.items)
+                }
+                nextCursor = merged.nextCursor
+                end = merged.end
+            } else {
+                val merged = mergeNotificationItems(
+                    old = items.toList(),
+                    oldNextCursor = nextCursor,
+                    oldEnd = end,
+                    fresh = page.notifications,
+                    freshNextCursor = page.nextCursor,
+                )
+                if (merged.items != items.toList()) {
+                    items.clear()
+                    items.addAll(merged.items)
+                }
+                nextCursor = merged.nextCursor
+                end = merged.end
+            }
+            error = null
+            moreError = null
+            loaded = true
+            persistCache(owner)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // C6: 已有缓存兜底展示时后台静默刷新失败不打断当前列表。
+        } finally {
+            silentRefreshing = false
+        }
+    }
+
     suspend fun loadMore() {
-        if (loading || end) return
+        if (loading || refreshing || end) return
         val cursor = nextCursor ?: return
         if (!seenCursors.add(cursor)) {
             end = true
@@ -142,12 +280,15 @@ private class NotificationTabState(private val tab: NotificationTab) {
         val realIdx = statuses.indexOfFirst { it.id == current.id }
         if (realIdx >= 0) {
             statuses[realIdx] = updated
+            persistCache(currentOwner())
         }
     }
 
     private suspend fun load(reset: Boolean, showRefresh: Boolean, cursor: String? = null) {
         if (loading) return
+        val owner = currentOwner()
         loading = true
+        if (reset) error = null
         if (reset && showRefresh) refreshing = true
         try {
             val page = App.repo.notifications(tab, cursor)
@@ -171,6 +312,7 @@ private class NotificationTabState(private val tab: NotificationTab) {
                 end = true
             }
             loaded = true
+            persistCache(owner)
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
@@ -195,6 +337,10 @@ fun NotificationsScreen(
     onActiveTabChange: ((NotificationTab) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
+    val sessionVersion = App.sessionVersion
+    val activeOwner = remember(sessionVersion) {
+        if (App.isRepoReady()) App.repo.currentUidOrNull().orEmpty() else ""
+    }
     val tabs = remember(embeddedInMainBar, includeDirectMessage) {
         if (embeddedInMainBar || includeDirectMessage) NotificationTab.embeddedTabs else NotificationTab.standardTabs
     }
@@ -284,7 +430,11 @@ fun NotificationsScreen(
     val settledTab = tabs[pagerState.settledPage.coerceIn(0, tabs.lastIndex)]
     val settledState = if (settledTab == NotificationTab.DirectMessage) null else stateFor(settledTab)
     val settledLoaded = if (settledTab == NotificationTab.DirectMessage) dmState.loaded else settledState!!.loaded
-    val settledLoading = if (settledTab == NotificationTab.DirectMessage) dmState.loading else settledState!!.loading
+    val settledLoading = if (settledTab == NotificationTab.DirectMessage) {
+        dmState.loading || dmState.silentRefreshing
+    } else {
+        settledState!!.loading || settledState.silentRefreshing
+    }
     val settledError = if (settledTab == NotificationTab.DirectMessage) dmState.error else settledState!!.error
     LaunchedEffect(settledTab, settledLoaded, settledLoading, settledError) {
         if (settledLoaded && !settledLoading && settledError == null && App.isUnreadReady()) {
@@ -337,8 +487,8 @@ fun NotificationsScreen(
                         }
 
                         SyncLikedStatuses(state.statuses)
-                        LaunchedEffect(state) {
-                            state.loadInitial()
+                        LaunchedEffect(state, activeOwner) {
+                            state.ensureLoadedForOwner(activeOwner)
                         }
                         LaunchedEffect(listState, state.statuses.size, state.items.size) {
                             snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
@@ -350,6 +500,17 @@ fun NotificationsScreen(
                                 }
                         }
 
+                        val listTopPad = glassBarContentTop(topBarHeight, 8.dp)
+                        val isEmpty = if (tab == NotificationTab.AtWeibo) {
+                            state.statuses.isEmpty()
+                        } else {
+                            state.items.isEmpty()
+                        }
+                        // C6: 仅在无缓存可展示且首次拉取或重试等待时显示对应骨架图；已有缓存直接展示列表。
+                        val showSkeleton = isEmpty &&
+                            state.error == null &&
+                            (state.loading || state.refreshing || (state.cacheChecked && !state.loaded))
+
                         CoboFullPagePullToRefresh(
                             isRefreshing = state.refreshing,
                             onRefresh = { scope.launch { state.refresh() } },
@@ -360,33 +521,39 @@ fun NotificationsScreen(
                             refreshTexts = FullPageRefreshTexts,
                             completeHoldDurationMillis = FullPageRefreshHoldMillis,
                         ) {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                                contentPadding = PaddingValues(
-                                    start = 12.dp,
-                                    top = glassBarContentTop(topBarHeight, 8.dp),
-                                    end = 12.dp,
-                                    bottom = listBottomPadding,
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            NotificationSkeletonContainer(
+                                showSkeleton = showSkeleton,
+                                resetKey = "${tab.name}-$activeOwner",
+                                modifier = Modifier.fillMaxSize(),
+                                skeleton = {
+                                    if (tab == NotificationTab.AtWeibo) {
+                                        AtWeiboSkeletonList(topPadding = listTopPad, bottomPadding = listBottomPadding)
+                                    } else {
+                                        NotificationRowSkeletonList(topPadding = listTopPad, bottomPadding = listBottomPadding)
+                                    }
+                                },
                             ) {
-                                val isEmpty = if (tab == NotificationTab.AtWeibo) {
-                                    state.statuses.isEmpty()
-                                } else {
-                                    state.items.isEmpty()
-                                }
-                                if (isEmpty) {
-                                    item(key = "state") {
-                                        when {
-                                            state.refreshing || (!state.loaded && state.error == null) -> LoadingState()
-                                            state.error != null -> ErrorState(state.error!!) {
-                                                scope.launch { state.refresh() }
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                                    contentPadding = PaddingValues(
+                                        start = 12.dp,
+                                        top = listTopPad,
+                                        end = 12.dp,
+                                        bottom = listBottomPadding,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (isEmpty && !showSkeleton) {
+                                        item(key = "state") {
+                                            when {
+                                                state.error != null -> ErrorState(state.error!!) {
+                                                    scope.launch { state.refresh() }
+                                                }
+                                                state.loaded -> EmptyState("暂时没有${tab.label}")
                                             }
-                                            else -> EmptyState("暂时没有${tab.label}")
                                         }
                                     }
-                                }
                                 if (tab == NotificationTab.AtWeibo) {
                                     itemsIndexed(state.statuses, key = { _, status -> status.id }) { index, status ->
                                         val origin = rememberExpandOrigin()
@@ -435,20 +602,21 @@ fun NotificationsScreen(
                                         )
                                     }
                                 }
-                                if (!isEmpty) {
-                                    item(key = "footer") {
-                                        when {
-                                            state.loading && !state.refreshing -> LoadingState()
-                                            state.moreError != null -> TextButton(
-                                                text = "加载失败，点此重试",
-                                                onClick = { scope.launch { state.loadMore() } },
-                                            )
-                                            state.end -> Text(
-                                                "没有更多了",
-                                                fontSize = 12.sp,
-                                                color = COUITheme.colorScheme.onSurfaceSecondary,
-                                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                                            )
+                                    if (isEmpty.not()) {
+                                        item(key = "footer") {
+                                            when {
+                                                state.loading && !state.refreshing -> LoadingState()
+                                                state.moreError != null -> TextButton(
+                                                    text = "加载失败，点此重试",
+                                                    onClick = { scope.launch { state.loadMore() } },
+                                                )
+                                                state.end -> Text(
+                                                    "没有更多了",
+                                                    fontSize = 12.sp,
+                                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }

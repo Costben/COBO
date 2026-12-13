@@ -901,6 +901,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         App.cache.clear()
         if (clearSnapshotsAndScrolls) {
             App.snapshots.clear()
+            if (App.isNotificationCacheReady()) App.notificationCache.clear()
             App.settings.clearFeedScrolls()
         } else {
             App.settings.clearLegacyFeedScrolls()

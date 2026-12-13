@@ -164,7 +164,7 @@ private fun gapFromSnapshot(o: JSONObject?): FeedGap? {
     )
 }
 
-private fun userToSnapshot(u: User): JSONObject = JSONObject().apply {
+internal fun userToSnapshot(u: User): JSONObject = JSONObject().apply {
     put("id", u.id)
     put("name", u.name)
     put("avatar", u.avatar)
@@ -182,7 +182,7 @@ private fun userToSnapshot(u: User): JSONObject = JSONObject().apply {
     put("vvip", u.vvip)
 }
 
-private fun userFromSnapshot(o: JSONObject): User? {
+internal fun userFromSnapshot(o: JSONObject): User? {
     val id = o.str("id")
     if (id.isBlank()) return null
     return User(

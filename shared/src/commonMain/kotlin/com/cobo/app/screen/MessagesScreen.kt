@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
+import com.cobo.app.data.DirectMessageSnapshot
 import com.cobo.app.data.MessageItem
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.chatPlainText
@@ -85,6 +86,7 @@ import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -100,6 +102,10 @@ class MessagesTabState {
         internal set
     var refreshing by mutableStateOf(false)
         internal set
+    var silentRefreshing by mutableStateOf(false)
+        internal set
+    var cacheChecked by mutableStateOf(false)
+        internal set
     var end by mutableStateOf(false)
         internal set
     var error by mutableStateOf<String?>(null)
@@ -109,36 +115,147 @@ class MessagesTabState {
     var loadedVersion by mutableIntStateOf(-1)
         internal set
 
-    fun removeConversation(target: MessageItem) {
-        items.removeAll { it.sameConversation(target) }
+    private var restoredOwner: String = currentOwner()
+
+    init {
+        // C6: 若通知缓存已就绪，首帧即同步回填私信会话列表。
+        restoreFromMemoryIfAttached(restoredOwner)
     }
 
-    // showRefresh 只给用户主动刷新用：进入页面时的静默加载不驱动下拉动画。
-    suspend fun load(reset: Boolean, force: Boolean = false, showRefresh: Boolean = false) {
-        if (loading) return
-        loading = true
-        if (reset && showRefresh) refreshing = true
+    private fun currentOwner(): String =
+        if (App.isRepoReady()) App.repo.currentUidOrNull().orEmpty() else ""
+
+    private fun restoreFromMemoryIfAttached(owner: String) {
+        if (owner.isBlank()) {
+            cacheChecked = true
+            return
+        }
+        if (!App.isNotificationCacheReady()) return
+        val cache = App.notificationCache
+        if (!cache.isAttached(owner)) return
+        applySnapshot(cache.peekMessages(owner))
+        cacheChecked = true
+    }
+
+    private fun applySnapshot(snapshot: DirectMessageSnapshot?) {
+        if (snapshot == null) return
+        items.clear()
+        items.addAll(snapshot.items)
+        page = snapshot.nextPage
+        end = snapshot.end
         error = null
+        loaded = true
+    }
+
+    private fun persistCache(owner: String) {
+        if (owner.isBlank() || !loaded || !App.isNotificationCacheReady()) return
+        App.notificationCache.putMessages(
+            owner = owner,
+            snapshot = DirectMessageSnapshot(
+                items = items.toList(),
+                nextPage = page.coerceAtLeast(2),
+                end = end,
+            ),
+        )
+    }
+
+    fun removeConversation(target: MessageItem) {
+        items.removeAll { it.sameConversation(target) }
+        persistCache(currentOwner())
+    }
+
+    suspend fun ensureLoadedForOwner(owner: String, hasUnreadDm: Boolean) {
+        if (owner != restoredOwner) {
+            items.clear()
+            page = 1
+            loading = false
+            refreshing = false
+            silentRefreshing = false
+            cacheChecked = false
+            end = false
+            error = null
+            loaded = false
+            restoredOwner = owner
+            restoreFromMemoryIfAttached(owner)
+        }
+        if (!cacheChecked) {
+            if (owner.isNotBlank() && App.isNotificationCacheReady()) {
+                App.notificationCache.attachAsync(owner)
+                applySnapshot(App.notificationCache.peekMessages(owner))
+            }
+            cacheChecked = true
+        }
+        if (!loaded) {
+            load(true, force = true, showRefresh = false)
+            return
+        }
+        if (!silentRefreshing && !loading && (!hasUnreadDm || items.isNotEmpty())) {
+            load(true, force = true, showRefresh = false, silent = true)
+        }
+    }
+
+    // showRefresh 只给用户主动刷新用：进入页面时的静默加载不驱动下拉动画，有缓存时也不清掉现有列表。
+    suspend fun load(
+        reset: Boolean,
+        force: Boolean = false,
+        showRefresh: Boolean = false,
+        silent: Boolean = false,
+    ) {
+        if (loading || (silent && silentRefreshing)) return
+        val owner = currentOwner()
+        if (silent) {
+            silentRefreshing = true
+        } else {
+            loading = true
+            if (reset) error = null
+            if (reset && showRefresh) refreshing = true
+        }
         try {
             val nextPage = if (reset) 1 else page
             val list = App.repo.messages(nextPage, force)
-            if (reset) {
-                items.clear()
-                end = false
+            if (silent) {
+                val freshKeys = list.mapTo(HashSet()) { it.id.ifBlank { it.scheme } }
+                val existingTail = items.filter { (it.id.ifBlank { it.scheme }) !in freshKeys }
+                val merged = if (items.isEmpty() || !items.any { (it.id.ifBlank { it.scheme }) in freshKeys }) {
+                    list
+                } else {
+                    list + existingTail
+                }
+                if (merged != items.toList()) {
+                    items.clear()
+                    items.addAll(merged)
+                }
+                if (page <= 1) page = 2
+                if (list.isEmpty() && items.isEmpty()) end = true
+                error = null
+                loaded = true
+                loadedVersion = App.messagesVersion
+                persistCache(owner)
+            } else {
+                if (reset) {
+                    items.clear()
+                    end = false
+                }
+                val known = items.mapTo(HashSet()) { it.id.ifBlank { it.scheme } }
+                list.forEach { item ->
+                    if (known.add(item.id.ifBlank { item.scheme })) items.add(item)
+                }
+                page = nextPage + 1
+                if (list.isEmpty()) end = true
+                loaded = true
+                loadedVersion = App.messagesVersion
+                persistCache(owner)
             }
-            val known = items.mapTo(HashSet()) { it.id.ifBlank { it.scheme } }
-            list.forEach { item ->
-                if (known.add(item.id.ifBlank { item.scheme })) items.add(item)
-            }
-            page = nextPage + 1
-            if (list.isEmpty()) end = true
-            loaded = true
-            loadedVersion = App.messagesVersion
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
-            error = t.message ?: "加载失败"
+            if (!silent || items.isEmpty()) {
+                error = t.message ?: "加载失败"
+            }
         } finally {
             loading = false
             refreshing = false
+            silentRefreshing = false
         }
     }
 }
@@ -259,6 +376,10 @@ fun MessagesListContent(
     bindScrollToTop: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
+    val sessionVersion = App.sessionVersion
+    val activeOwner = remember(sessionVersion) {
+        if (App.isRepoReady()) App.repo.currentUidOrNull().orEmpty() else ""
+    }
     val items = state.items
     val listState = state.listState
     var pendingDelete by remember { mutableStateOf<MessageItem?>(null) }
@@ -266,19 +387,23 @@ fun MessagesListContent(
     var deleting by remember { mutableStateOf(false) }
     BindScrollToTop(listState, enabled = bindScrollToTop)
 
-    // 首次进入或未读私信数增长后切回消息页时，静默取最新数据；看完列表后同步清掉私信未读数。
-    LaunchedEffect(state) {
-        if (!state.loaded || (App.isUnreadReady() && App.unread.state.dmSingle > 0 && !state.loading)) {
-            state.load(true, force = true)
+    // 首次进入或未读私信数增长后切回消息页时，先还原缓存再静默取最新数据；看完列表后同步清掉私信未读数。
+    val hasUnreadDm = App.isUnreadReady() && App.unread.state.dmSingle > 0
+    LaunchedEffect(state, activeOwner) {
+        state.ensureLoadedForOwner(activeOwner, hasUnreadDm = hasUnreadDm)
+    }
+    LaunchedEffect(state, hasUnreadDm) {
+        if (state.loaded && hasUnreadDm && !state.loading && !state.silentRefreshing) {
+            state.load(true, force = true, showRefresh = false, silent = true)
         }
     }
     LaunchedEffect(state, App.messagesVersion) {
-        if (state.loaded && state.loadedVersion != App.messagesVersion && !state.loading) {
-            state.load(true, force = true)
+        if (state.loaded && state.loadedVersion != App.messagesVersion && !state.loading && !state.silentRefreshing) {
+            state.load(true, force = true, showRefresh = false, silent = state.items.isNotEmpty())
         }
     }
-    LaunchedEffect(state.loaded, state.loading, state.error) {
-        if (state.loaded && !state.loading && state.error == null && App.isUnreadReady()) {
+    LaunchedEffect(state.loaded, state.loading, state.silentRefreshing, state.error) {
+        if (state.loaded && !state.loading && !state.silentRefreshing && state.error == null && App.isUnreadReady()) {
             App.unread.markDmReadIfNeeded()
         }
     }
@@ -297,6 +422,10 @@ fun MessagesListContent(
             }
     }
 
+    val showSkeleton = items.isEmpty() &&
+        state.error == null &&
+        (state.loading || state.refreshing || (state.cacheChecked && !state.loaded))
+
     CoboFullPagePullToRefresh(
         isRefreshing = state.refreshing,
         onRefresh = { scope.launch { state.load(true, force = true, showRefresh = true) } },
@@ -307,63 +436,74 @@ fun MessagesListContent(
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-            contentPadding = PaddingValues(
-                top = listTopPadding,
-                bottom = bottomPadding,
-            ),
-            verticalArrangement = Arrangement.spacedBy(1.dp),
+        NotificationSkeletonContainer(
+            showSkeleton = showSkeleton,
+            resetKey = "dm-$activeOwner",
+            modifier = Modifier.fillMaxSize(),
+            skeleton = {
+                DirectMessageSkeletonList(
+                    topPadding = listTopPadding,
+                    bottomPadding = bottomPadding,
+                )
+            },
         ) {
-            if (items.isEmpty()) {
-                item {
-                    when {
-                        state.loading || state.refreshing -> LoadingState()
-                        state.error != null -> ErrorState(state.error!!) {
-                            scope.launch { state.load(true, force = true, showRefresh = true) }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                contentPadding = PaddingValues(
+                    top = listTopPadding,
+                    bottom = bottomPadding,
+                ),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
+            ) {
+                if (items.isEmpty() && !showSkeleton) {
+                    item {
+                        when {
+                            state.error != null -> ErrorState(state.error!!) {
+                                scope.launch { state.load(true, force = true, showRefresh = true) }
+                            }
+                            state.loaded -> EmptyState("还没有私信")
                         }
-                        else -> EmptyState("还没有私信")
                     }
                 }
-            }
-            itemsIndexed(items, key = { index, item -> "${item.id.ifBlank { item.scheme }}#$index" }) { index, item ->
-                val uid = item.user?.id.orEmpty()
-                // 群聊没有 uid，已读记录改用 gid 当会话键，否则所有群聊会挤在同一条记录里。
-                val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
-                val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
-                MessageRow(
-                    item = item,
-                    // 服务端没有已读接口，只能拿「上次点进去时这条会话的预览文字」比：文字变了就是新消息。
-                    seen = App.store.chatSeen(chatKey) == item.text,
-                    modifier = Modifier.testTag("message_row_$index"),
-                    onLongClick = if (canDelete) {
-                        {
-                            if (!deleting) pendingDelete = item
-                        }
-                    } else {
-                        null
-                    },
-                ) {
-                    App.store.markChatSeen(chatKey, item.text)
-                    nav.push(
-                        Route.Chat(
-                            uid = uid,
-                            name = item.user?.name.orEmpty(),
-                            gid = item.gid,
-                        ),
-                    )
+                itemsIndexed(items, key = { index, item -> "${item.id.ifBlank { item.scheme }}#$index" }) { index, item ->
+                    val uid = item.user?.id.orEmpty()
+                    // 群聊没有 uid，已读记录改用 gid 当会话键，否则所有群聊会挤在同一条记录里。
+                    val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
+                    val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
+                    MessageRow(
+                        item = item,
+                        // 服务端没有已读接口，只能拿「上次点进去时这条会话的预览文字」比：文字变了就是新消息。
+                        seen = App.store.chatSeen(chatKey) == item.text,
+                        modifier = Modifier.testTag("message_row_$index"),
+                        onLongClick = if (canDelete) {
+                            {
+                                if (!deleting) pendingDelete = item
+                            }
+                        } else {
+                            null
+                        },
+                    ) {
+                        App.store.markChatSeen(chatKey, item.text)
+                        nav.push(
+                            Route.Chat(
+                                uid = uid,
+                                name = item.user?.name.orEmpty(),
+                                gid = item.gid,
+                            ),
+                        )
+                    }
                 }
-            }
-            if (items.isNotEmpty()) {
-                item {
-                    if (state.loading) LoadingState()
-                    else if (state.end) Text(
-                        "没有更多了",
-                        fontSize = 12.sp,
-                        color = COUITheme.colorScheme.onSurfaceSecondary,
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    )
+                if (items.isNotEmpty()) {
+                    item {
+                        if (state.loading) LoadingState()
+                        else if (state.end) Text(
+                            "没有更多了",
+                            fontSize = 12.sp,
+                            color = COUITheme.colorScheme.onSurfaceSecondary,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        )
+                    }
                 }
             }
         }

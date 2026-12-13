@@ -16,6 +16,7 @@ import com.cobo.app.data.DetectedWeiboLink
 import com.cobo.app.data.FeedSnapshotStore
 import com.cobo.app.data.FollowTags
 import com.cobo.app.data.IncomingShare
+import com.cobo.app.data.NotificationCacheStore
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.RecommendSeenStore
@@ -84,6 +85,8 @@ object App {
         private set
     lateinit var snapshots: FeedSnapshotStore
         private set
+    lateinit var notificationCache: NotificationCacheStore
+        private set
     lateinit var recommendSeen: RecommendSeenStore
         private set
     lateinit var unread: UnreadCenter
@@ -95,6 +98,8 @@ object App {
 
     fun isRecommendSeenReady(): Boolean = ::recommendSeen.isInitialized
 
+    fun isNotificationCacheReady(): Boolean = ::notificationCache.isInitialized
+
     fun isUnreadReady(): Boolean = ::unread.isInitialized
 
     var sessionVersion by mutableIntStateOf(0)
@@ -104,6 +109,9 @@ object App {
         sessionVersion++
         if (isUnreadReady()) {
             unread.hydrateCurrentAccount()
+        }
+        if (isNotificationCacheReady() && isRepoReady()) {
+            notificationCache.preloadAsync(repo.currentUidOrNull().orEmpty())
         }
     }
 
@@ -376,10 +384,12 @@ object App {
         ReadLater.attach(store)
         cache = CacheStore(this.context)
         snapshots = FeedSnapshotStore(this.context)
+        notificationCache = NotificationCacheStore(this.context)
         recommendSeen = RecommendSeenStore(this.context)
         repo = Repo(this.context, store)
         unread = UnreadCenter(store, repo)
         unread.hydrateCurrentAccount()
+        notificationCache.preloadAsync(repo.currentUidOrNull().orEmpty())
         settings = Settings(this.context)
         WeiboEmojiBitmaps.attach(this.context)
         PlatformHttp.installCoilImageLoader { host -> imageHeadersForHost(host) }
