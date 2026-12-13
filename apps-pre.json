@@ -21,6 +21,15 @@
       ],
       "versions": [
         {
+          "version": "1.3.8-pre",
+          "buildVersion": "10167",
+          "date": "2026-12-13T13:55:57Z",
+          "localizedDescription": "- 重构竖横屏视频播放控件排布，适配屏幕四角同心圆及挖孔/灵动岛避让，支持无缝横竖屏与 180 度翻转动画并新增“横屏切换时带着控件一起旋转”开关 (1516b6f)\n- 修复转发列表在客户端或移动端接口返回 HTTP 432 时无法加载的问题，自动回落可用通道 (70ec029)\n- 优化页面退回至卡片或缩略图的连续圆角与手势打断体验，并在看图页首帧直接加载高分辨率缓存 (d1f89b6)\n- 优化通知与私信页缓存及骨架图展示，并在设置中新增“隐藏转发微博”开关 (8ac5b2f, dfd2c2d)\n- 降低 iOS 模糊过渡掉帧并提升平板双栏正文同时滚动的流畅度 (c8eb9b4, f50df45)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.8-pre/Cobo-1.3.8-pre-unsigned.ipa",
+          "size": 23644761,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.3.7-pre",
           "buildVersion": "10166",
           "date": "2026-12-13T01:58:44Z",
@@ -201,12 +210,12 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.3.7-pre",
-      "buildVersion": "10166",
-      "versionDate": "2026-12-13T01:58:44Z",
-      "versionDescription": "- 触发下拉刷新或点击融合球/底栏刷新时立即并行拉取内容，待回顶与下拉动画落位后直接呈现 (21393f3)\n- 取消信息流首屏返回前对长文扩展与多视频封面的串行阻塞，大幅缩短关注与推荐流刷新耗时 (21393f3)\n- 缩短刷新完成后的驻留与换批等待，并将列表快照写盘改为后台异步执行 (21393f3)",
-      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.7-pre/Cobo-1.3.7-pre-unsigned.ipa",
-      "size": 23369510
+      "version": "1.3.8-pre",
+      "buildVersion": "10167",
+      "versionDate": "2026-12-13T13:55:57Z",
+      "versionDescription": "- 重构竖横屏视频播放控件排布，适配屏幕四角同心圆及挖孔/灵动岛避让，支持无缝横竖屏与 180 度翻转动画并新增“横屏切换时带着控件一起旋转”开关 (1516b6f)\n- 修复转发列表在客户端或移动端接口返回 HTTP 432 时无法加载的问题，自动回落可用通道 (70ec029)\n- 优化页面退回至卡片或缩略图的连续圆角与手势打断体验，并在看图页首帧直接加载高分辨率缓存 (d1f89b6)\n- 优化通知与私信页缓存及骨架图展示，并在设置中新增“隐藏转发微博”开关 (8ac5b2f, dfd2c2d)\n- 降低 iOS 模糊过渡掉帧并提升平板双栏正文同时滚动的流畅度 (c8eb9b4, f50df45)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.8-pre/Cobo-1.3.8-pre-unsigned.ipa",
+      "size": 23644761
     }
   ],
   "news": []
