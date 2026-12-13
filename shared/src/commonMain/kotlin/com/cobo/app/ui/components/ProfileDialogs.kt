@@ -103,6 +103,43 @@ private val GroupEase = CubicBezierEasing(0.22f, 0.9f, 0.24f, 1f)
 /** 底部按钮栏的四种形态，切换时交叉淡入。 */
 private enum class GroupBar { Select, Manage, Create, Rename }
 
+/** 托管一次 [ProfileGroupDialog] 的完整建组/改名/删组/排序与提交闭环，供主页菜单与关注后自动弹窗复用。 */
+@Composable
+fun ProfileGroupDialogHost(
+    uid: String,
+    selection: ProfileGroupSelection,
+    onClose: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var deletedGroupIds by remember(uid, selection) { mutableStateOf<Set<String>>(emptySet()) }
+    ProfileGroupDialog(
+        selection = selection,
+        onCreate = { App.repo.createProfileGroup(it) },
+        onRename = { group, name -> App.repo.renameProfileGroup(group.gid, name) },
+        onDelete = { group ->
+            App.repo.deleteProfileGroup(group.gid)
+            deletedGroupIds = deletedGroupIds + group.gid
+        },
+        onReorder = { App.repo.reorderProfileGroups(it) },
+        onDismiss = onClose,
+        onConfirm = { selected ->
+            val deleted = deletedGroupIds
+            onClose()
+            val effectiveOrigin = selection.assigned.filterNot { it in deleted }.toSet()
+            val effectiveSelected = selected.filterNot { it in deleted }.toSet()
+            if (effectiveSelected != effectiveOrigin) {
+                scope.launch {
+                    runCatching {
+                        App.repo.setProfileGroups(uid, effectiveSelected.toList(), effectiveOrigin.toList(), deleted)
+                    }
+                        .onSuccess { App.toast("已更新关注分组") }
+                        .onFailure { App.toast(it.message ?: "设置分组失败") }
+                }
+            }
+        },
+    )
+}
+
 /**
  * 「关注分组」对话框。
  *

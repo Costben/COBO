@@ -319,6 +319,7 @@ fun StatusCard(
                             if (applied) {
                                 App.notifyFollowChanged()
                                 App.toast(if (targetFollow) "已关注" else "已取消关注")
+                                if (targetFollow) App.maybePromptFollowGroup(authorId)
                             }
                         }
                         .onFailure { App.toast(it.message ?: "操作失败") }

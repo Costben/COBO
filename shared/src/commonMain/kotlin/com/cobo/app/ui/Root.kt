@@ -93,6 +93,7 @@ import com.cobo.app.data.DetectedWeiboLink
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
+import com.cobo.app.data.ProfileGroupSelection
 import com.cobo.app.data.ShareAction
 import com.cobo.app.data.StatusMemory
 import com.cobo.app.data.Updater
@@ -145,6 +146,7 @@ import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ImageSaver
 import com.cobo.app.ui.components.LocalImageSaver
+import com.cobo.app.ui.components.ProfileGroupDialogHost
 import com.cobo.app.ui.components.SaveImageItem
 import com.cobo.app.ui.components.SaveImagesMenu
 import com.cobo.app.ui.components.UpdateDialog
@@ -182,6 +184,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -791,6 +794,8 @@ fun CoboRoot(
                     )
                     // 点赞前确认也挂在根节点：任何页面的爱心都走 App.confirmLike，由这里统一问一句。
                     LikeConfirmPrompt()
+                    // 关注博主后按设置开关自动弹出关注分组编辑框，统一挂在根节点以覆盖主页、卡片与搜索。
+                    FollowGroupPrompt()
                     // anywhere 多条融合球规则匹配时在根节点弹出原生选择器。
                     AnywhereQuickPickerDialog()
                     // 混合分享（含文案与微博链接）在此询问是打开链接还是作为发微博草稿。
@@ -950,6 +955,35 @@ private fun LikeConfirmPrompt() {
             centered = true,
             onDismiss = { App.answerLikeConfirm(false) },
             onConfirm = { App.answerLikeConfirm(true) },
+        )
+    }
+}
+
+@Composable
+private fun FollowGroupPrompt() {
+    var activePrompt by remember { mutableStateOf<Pair<String, ProfileGroupSelection>?>(null) }
+
+    LaunchedEffect(Unit) {
+        App.followGroupPromptEvents.collectLatest { uid ->
+            try {
+                val loaded = App.repo.profileGroups(uid)
+                if (!App.repo.guest) {
+                    activePrompt = uid to loaded
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                App.toast(t.message ?: "分组加载失败")
+            }
+        }
+    }
+
+    val prompt = activePrompt ?: return
+    key(prompt) {
+        ProfileGroupDialogHost(
+            uid = prompt.first,
+            selection = prompt.second,
+            onClose = { activePrompt = null },
         )
     }
 }

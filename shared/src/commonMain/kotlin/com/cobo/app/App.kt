@@ -257,6 +257,7 @@ object App {
     val detailRefreshEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val detailComposerEvents = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 4)
     val followEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val followGroupPromptEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val profileUpdatedEvents = MutableSharedFlow<User>(extraBufferCapacity = 4)
     var profileRenameVersion by mutableIntStateOf(0)
         private set
@@ -265,6 +266,13 @@ object App {
 
     fun notifyFollowChanged() {
         followEvents.tryEmit(Unit)
+    }
+
+    fun maybePromptFollowGroup(uid: String) {
+        val targetUid = uid.trim()
+        if (targetUid.isEmpty() || !isRepoReady() || !isSettingsReady()) return
+        if (repo.guest || !settings.autoPromptFollowGroup) return
+        followGroupPromptEvents.tryEmit(targetUid)
     }
 
     fun notifyProfileUpdated(user: User) {

@@ -750,6 +750,7 @@ fun LazyListScope.searchResultsItems(
                                                     }
                                                     App.notifyFollowChanged()
                                                     App.toast(if (targetFollow) "已关注" else "已取消关注")
+                                                    if (targetFollow) App.maybePromptFollowGroup(target.id)
                                                 }
                                             }
                                             .onFailure { App.toast(it.message ?: "操作失败") }

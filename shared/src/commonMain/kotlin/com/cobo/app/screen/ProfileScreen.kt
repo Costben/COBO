@@ -161,7 +161,7 @@ import com.cobo.app.ui.components.FollowTagBadge
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.MemberBadge
 import com.cobo.app.ui.components.ProfileEditDialog
-import com.cobo.app.ui.components.ProfileGroupDialog
+import com.cobo.app.ui.components.ProfileGroupDialogHost
 import com.cobo.app.ui.components.ProfileInfoDialog
 import com.cobo.app.ui.components.ProfileQrDialog
 import com.cobo.app.ui.components.StatusCard
@@ -719,37 +719,11 @@ private fun ProfileMoreAction(
         )
     }
 
-    var deletedGroupIds by remember(uid) { mutableStateOf<Set<String>>(emptySet()) }
     groupSelection?.let { selection ->
-        ProfileGroupDialog(
+        ProfileGroupDialogHost(
+            uid = uid,
             selection = selection,
-            onCreate = { App.repo.createProfileGroup(it) },
-            onRename = { group, name -> App.repo.renameProfileGroup(group.gid, name) },
-            onDelete = { group ->
-                App.repo.deleteProfileGroup(group.gid)
-                deletedGroupIds = deletedGroupIds + group.gid
-            },
-            onReorder = { App.repo.reorderProfileGroups(it) },
-            onDismiss = {
-                groupSelection = null
-                deletedGroupIds = emptySet()
-            },
-            onConfirm = { selected ->
-                val deleted = deletedGroupIds
-                groupSelection = null
-                deletedGroupIds = emptySet()
-                val effectiveOrigin = selection.assigned.filterNot { it in deleted }.toSet()
-                val effectiveSelected = selected.filterNot { it in deleted }.toSet()
-                if (effectiveSelected != effectiveOrigin) {
-                    scope.launch {
-                        runCatching {
-                            App.repo.setProfileGroups(uid, effectiveSelected.toList(), effectiveOrigin.toList(), deleted)
-                        }
-                            .onSuccess { App.toast("已更新关注分组") }
-                            .onFailure { App.toast(it.message ?: "设置分组失败") }
-                    }
-                }
-            },
+            onClose = { groupSelection = null },
         )
     }
 
@@ -2125,6 +2099,7 @@ fun ProfileContent(
                                                         )
                                                         App.notifyFollowChanged()
                                                         App.toast(if (targetFollow) "已关注" else "已取消关注")
+                                                        if (targetFollow) App.maybePromptFollowGroup(target.id)
                                                     }
                                                 }
                                                 .onFailure { App.toast(it.message ?: "操作失败") }

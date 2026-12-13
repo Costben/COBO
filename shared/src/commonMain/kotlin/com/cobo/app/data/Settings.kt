@@ -513,6 +513,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var confirmLike by mutableStateOf(sp.getBoolean("confirm_like", false))
         private set
 
+    /** 自动弹出关注分组编辑菜单：关注博主后自动弹出分组编辑框以便勾选分组。默认关。 */
+    var autoPromptFollowGroup by mutableStateOf(sp.getBoolean("auto_prompt_follow_group", false))
+        private set
+
     /** 使用内置浏览器打开外部网页：开启后在应用内 WebView 打开，关闭后直接跳转系统浏览器。默认开。 */
     var inAppBrowser by mutableStateOf(sp.getBoolean("in_app_browser", true))
         private set
@@ -1037,6 +1041,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("confirm_like", value).apply()
     }
 
+    fun applyAutoPromptFollowGroup(value: Boolean) {
+        autoPromptFollowGroup = value
+        sp.edit().putBoolean("auto_prompt_follow_group", value).apply()
+    }
+
     fun applyInAppBrowser(value: Boolean) {
         inAppBrowser = value
         sp.edit().putBoolean("in_app_browser", value).apply()
@@ -1450,6 +1459,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         showFanLevel = showFanLevel,
         showVerifiedBadge = showVerifiedBadge,
         confirmLike = confirmLike,
+        autoPromptFollowGroup = autoPromptFollowGroup,
         inAppBrowser = inAppBrowser,
         messagesShowNotifications = messagesShowNotifications,
         foregroundUnreadPolling = foregroundUnreadPolling,
@@ -1582,6 +1592,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.showFanLevel?.let(::applyShowFanLevel)
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)
         backup.confirmLike?.let(::applyConfirmLike)
+        backup.autoPromptFollowGroup?.let(::applyAutoPromptFollowGroup)
         backup.inAppBrowser?.let(::applyInAppBrowser)
         backup.messagesShowNotifications?.let(::applyMessagesShowNotifications)
         backup.foregroundUnreadPolling?.let(::applyForegroundUnreadPolling)

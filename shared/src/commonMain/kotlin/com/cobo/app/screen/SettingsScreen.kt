@@ -255,6 +255,7 @@ private class SettingsUiState(context: PlatformContext) {
     var landscapeFeedColumns by mutableIntStateOf(App.settings.landscapeFeedColumns)
     var searchPanelAnimation by mutableStateOf(App.settings.searchPanelAnimation)
     var confirmLike by mutableStateOf(App.settings.confirmLike)
+    var autoPromptFollowGroup by mutableStateOf(App.settings.autoPromptFollowGroup)
     var inAppBrowser by mutableStateOf(App.settings.inAppBrowser)
     var clipboardLinkDetect by mutableStateOf(App.settings.clipboardLinkDetect)
     var messagesShowNotifications by mutableStateOf(App.settings.messagesShowNotifications)
@@ -335,6 +336,7 @@ private class SettingsUiState(context: PlatformContext) {
         landscapeFeedColumns = App.settings.landscapeFeedColumns
         searchPanelAnimation = App.settings.searchPanelAnimation
         confirmLike = App.settings.confirmLike
+        autoPromptFollowGroup = App.settings.autoPromptFollowGroup
         inAppBrowser = App.settings.inAppBrowser
         clipboardLinkDetect = App.settings.clipboardLinkDetect
         messagesShowNotifications = App.settings.messagesShowNotifications
@@ -2122,6 +2124,24 @@ private fun feedGeneralEntries(
                 title = "倒序浏览",
                 summary = "刷新不回顶，从当前位置往上补看新微博",
                 modifier = Modifier.testTag("settings_reverse_browse"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "auto_prompt_follow_group",
+            title = "自动弹出关注分组编辑菜单",
+            summary = "关注博主后自动弹出关注分组编辑菜单，方便直接选择分组",
+            keywords = "关注 分组 弹窗 弹框 自动 弹出 编辑 菜单 follow group",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.autoPromptFollowGroup,
+                onCheckedChange = {
+                    state.autoPromptFollowGroup = it
+                    App.settings.applyAutoPromptFollowGroup(it)
+                },
+                title = "自动弹出关注分组编辑菜单",
+                summary = "关注博主后自动弹出关注分组编辑菜单，方便直接选择分组",
+                modifier = Modifier.testTag("settings_auto_prompt_follow_group"),
                 cardListPosition = pos,
             )
         },
