@@ -221,6 +221,7 @@ import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
+import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBar
@@ -874,6 +875,20 @@ fun MainShell(nav: NavState) {
                     delay(150L)
                     PerfBenchHooks.smoothSwipe(feedListNow, -1600f, 900)
                     delay(400L)
+                    if (detailList != null) {
+                        com.cobo.app.platform.logDebug("PerfBench", "step=4b_dual_simultaneous_scroll start")
+                        RenderProbe.beginPhase("dual_simultaneous_scroll")
+                        kotlinx.coroutines.coroutineScope {
+                            launch { PerfBenchHooks.smoothSwipe(feedListNow, 1800f, 1000) }
+                            launch { PerfBenchHooks.smoothSwipe(detailList, 1800f, 1000) }
+                        }
+                        delay(150L)
+                        kotlinx.coroutines.coroutineScope {
+                            launch { PerfBenchHooks.smoothSwipe(feedListNow, -1400f, 900) }
+                            launch { PerfBenchHooks.smoothSwipe(detailList, -1400f, 900) }
+                        }
+                        delay(400L)
+                    }
                 }
             }
             com.cobo.app.platform.logDebug("PerfBench", "step=5_open_search_with_detail_in_comments start")
@@ -1256,16 +1271,33 @@ fun MainShell(nav: NavState) {
             }
         }
 
+        val useRecordedTopBarLayer = platformUsesNativeOffscreenLayerCache
         val feedTopBarLayer = rememberLayerBackdrop(upstream = backdrop)
-        val feedTopBarBackdrop = rememberLayeredBackdrop(
-            parent = backdrop,
-            overlay = feedTopBarLayer,
-        )
+        val feedTopBarBackdrop = if (useRecordedTopBarLayer) {
+            rememberLayeredBackdrop(
+                parent = backdrop,
+                overlay = feedTopBarLayer,
+            )
+        } else {
+            rememberAppBarVeiledBackdrop(
+                scrollFraction = feedScrollAlpha,
+                containerColor = pageContainerColor(),
+                backdrop = backdrop,
+            ) ?: backdrop
+        }
         val meTopBarLayer = rememberLayerBackdrop(upstream = backdrop)
-        val meTopBarBackdrop = rememberLayeredBackdrop(
-            parent = backdrop,
-            overlay = meTopBarLayer,
-        )
+        val meTopBarBackdrop = if (useRecordedTopBarLayer) {
+            rememberLayeredBackdrop(
+                parent = backdrop,
+                overlay = meTopBarLayer,
+            )
+        } else {
+            rememberAppBarVeiledBackdrop(
+                scrollFraction = profileScrollAlpha,
+                containerColor = pageContainerColor(),
+                backdrop = backdrop,
+            ) ?: backdrop
+        }
 
         // Layer 2: 顶栏模糊材质层 + 首页分段标签行（在搜索面板之下，展开时会被面板盖住）。
         CompositionLocalProvider(
@@ -1289,8 +1321,8 @@ fun MainShell(nav: NavState) {
                     filterMenuExpanded = feedFilterMenuExpanded,
                     onFilterMenuExpandedChange = { feedFilterMenuExpanded = it },
                     feedScrollAlpha = feedScrollAlpha,
-                    feedTopBarLayer = if (blur && !hideMainBehindSearch) feedTopBarLayer else null,
-                    meTopBarLayer = if (blur && !hideMainBehindSearch) meTopBarLayer else null,
+                    feedTopBarLayer = if (useRecordedTopBarLayer && blur && !hideMainBehindSearch) feedTopBarLayer else null,
+                    meTopBarLayer = if (useRecordedTopBarLayer && blur && !hideMainBehindSearch) meTopBarLayer else null,
                     messagesState = messagesState,
                     profileTabState = profileTabState,
                     meWeight = meWeight,

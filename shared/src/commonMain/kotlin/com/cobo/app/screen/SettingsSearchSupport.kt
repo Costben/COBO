@@ -57,6 +57,7 @@ import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
+import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.SearchFilterResultsContainer
 import io.github.suqi8.coui.kmp.basic.SearchResultGroupCard
 import io.github.suqi8.coui.kmp.basic.SearchResultGroupCardDefaults
@@ -475,15 +476,20 @@ internal fun SettingsSearchTopBar(
         val blur = com.cobo.app.ui.blurEffectsEnabled()
         val upstream = LocalBackdrop.current
         val upstreamLayer = upstream as? LayerBackdrop
-        val barLayer = if (blur && upstream != null) {
+        val useRecordedTopBarLayer = com.cobo.app.ui.platformUsesNativeOffscreenLayerCache
+        val barLayer = if (useRecordedTopBarLayer && blur && upstream != null) {
             if (upstreamLayer != null) rememberLayerBackdrop(upstream = upstreamLayer) else rememberLayerBackdrop()
         } else {
             null
         }
-        val searchBarBackdrop = if (blur && upstream != null && barLayer != null) {
+        val searchBarBackdrop = if (useRecordedTopBarLayer && blur && upstream != null && barLayer != null) {
             rememberLayeredBackdrop(parent = upstream, overlay = barLayer)
-        } else if (blur) {
-            upstream
+        } else if (blur && upstream != null) {
+            rememberAppBarVeiledBackdrop(
+                scrollFraction = scrollFraction,
+                containerColor = pageColor,
+                backdrop = upstream,
+            ) ?: upstream
         } else {
             null
         }

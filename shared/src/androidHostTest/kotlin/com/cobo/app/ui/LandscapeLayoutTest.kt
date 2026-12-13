@@ -300,5 +300,32 @@ class LandscapeLayoutTest {
                 rightScrolling = false,
             ),
         )
+        // 右侧换页动画期间且左侧静止时冻结左侧；触碰抑制后当帧解除冻结。
+        assertTrue(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = false,
+                isTop = true,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = false,
+                rightScrolling = false,
+                rightPaneAnimating = true,
+            ),
+        )
+        assertFalse(
+            shouldFreezeDualPane(
+                inPane = true,
+                isRightPaneEntry = true,
+                isTop = true,
+                animating = false,
+                exiting = false,
+                previewing = false,
+                leftScrolling = true,
+                rightScrolling = false,
+                suppressFreeze = true,
+            ),
+        )
     }
 }

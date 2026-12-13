@@ -19,7 +19,10 @@ import androidx.compose.runtime.withFrameNanos
 import com.cobo.app.platform.logDebug
 import com.cobo.app.platform.platformPerfBenchEnabled
 import com.cobo.app.platform.platformPerfBenchMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 import kotlin.time.TimeMark
@@ -28,17 +31,111 @@ import kotlin.time.TimeSource
 /**
  * 双栏联动滚动协调器：当一侧分栏正在被手指拖拽或惯性滑动时，另一侧静止分栏可通过
  * `ExitSnapshotHost` 复用静态离屏 GPU 纹理，避免两侧多层模糊与复杂卡片同时在 Skia/Metal 中重绘。
+ *
+ * - 支持 `ReportPaneScrolling` 计数与容器级 `nestedScroll` 脉冲双通道上报；
+ * - 滚动结束后保留短暂宽限期（320ms），避免连续多次轻扫反复重新光栅化对侧分栏；
+ * - 一旦手指触碰被冻结分栏，当帧立刻解除该侧冻结，保证点击与滑动零延迟响应。
  */
 internal object DualPaneScrollCoordinator {
+    private const val ReleaseGraceMillis = 320L
+
     var leftScrollingCount by mutableIntStateOf(0)
     var rightScrollingCount by mutableIntStateOf(0)
-    val isLeftScrolling: Boolean get() = leftScrollingCount > 0
-    val isRightScrolling: Boolean get() = rightScrollingCount > 0
+    private var leftPulseActive by mutableStateOf(false)
+    private var rightPulseActive by mutableStateOf(false)
+    private var leftTouching by mutableStateOf(false)
+    private var rightTouching by mutableStateOf(false)
+    private var leftReleaseJob: Job? = null
+    private var rightReleaseJob: Job? = null
+
+    val isLeftScrolling: Boolean
+        get() = leftScrollingCount > 0 || leftPulseActive
+
+    val isRightScrolling: Boolean
+        get() = rightScrollingCount > 0 || rightPulseActive
+
+    val isLeftFreezeSuppressed: Boolean
+        get() = leftTouching
+
+    val isRightFreezeSuppressed: Boolean
+        get() = rightTouching
+
+    fun pulseScroll(inDetailPane: Boolean, scope: CoroutineScope) {
+        if (inDetailPane) {
+            rightPulseActive = true
+            rightReleaseJob?.cancel()
+            rightReleaseJob = scope.launch {
+                delay(ReleaseGraceMillis)
+                rightPulseActive = false
+            }
+        } else {
+            leftPulseActive = true
+            leftReleaseJob?.cancel()
+            leftReleaseJob = scope.launch {
+                delay(ReleaseGraceMillis)
+                leftPulseActive = false
+            }
+        }
+    }
+
+    fun setPaneTouching(inDetailPane: Boolean, touching: Boolean) {
+        if (inDetailPane) {
+            if (rightTouching == touching) return
+            rightTouching = touching
+            if (touching) {
+                // 仅在手指刚落到右侧时清理左侧遗留的宽限脉冲，不干扰左侧正在进行的真实触控/滑动。
+                leftReleaseJob?.cancel()
+                leftPulseActive = false
+            }
+        } else {
+            if (leftTouching == touching) return
+            leftTouching = touching
+            if (touching) {
+                rightReleaseJob?.cancel()
+                rightPulseActive = false
+            }
+        }
+    }
+
+    fun beginReportScrolling(inDetailPane: Boolean) {
+        if (inDetailPane) {
+            rightScrollingCount++
+        } else {
+            leftScrollingCount++
+        }
+    }
+
+    fun endReportScrolling(inDetailPane: Boolean, scope: CoroutineScope?) {
+        if (inDetailPane) {
+            rightScrollingCount = (rightScrollingCount - 1).coerceAtLeast(0)
+            if (rightScrollingCount == 0 && scope != null && !leftTouching) {
+                pulseScroll(inDetailPane = true, scope = scope)
+            }
+        } else {
+            leftScrollingCount = (leftScrollingCount - 1).coerceAtLeast(0)
+            if (leftScrollingCount == 0 && scope != null && !rightTouching) {
+                pulseScroll(inDetailPane = false, scope = scope)
+            }
+        }
+    }
+
+    internal fun resetForTest() {
+        leftReleaseJob?.cancel()
+        rightReleaseJob?.cancel()
+        leftReleaseJob = null
+        rightReleaseJob = null
+        leftScrollingCount = 0
+        rightScrollingCount = 0
+        leftPulseActive = false
+        rightPulseActive = false
+        leftTouching = false
+        rightTouching = false
+    }
 }
 
 /**
- * 双栏模式下单侧滚动时是否冻结当前分栏为静态 GPU 纹理（C1, C2）：
- * 仅在双栏稳定展示（无进退场/侧滑动画）且对侧正在滚动、本侧静止时冻结。
+ * 双栏模式下单侧滚动或右侧分栏换页动画期间，是否冻结当前分栏为静态 GPU 纹理（C1, C2）：
+ * 仅在双栏稳定展示（本侧无进退场/侧滑动画）且对侧正在滚动或右侧正在换页动画、本侧静止时冻结。
  */
 internal fun shouldFreezeDualPane(
     inPane: Boolean,
@@ -49,12 +146,14 @@ internal fun shouldFreezeDualPane(
     previewing: Boolean,
     leftScrolling: Boolean,
     rightScrolling: Boolean,
+    rightPaneAnimating: Boolean = false,
+    suppressFreeze: Boolean = false,
 ): Boolean {
-    if (!inPane || animating || exiting || previewing) return false
+    if (!inPane || animating || exiting || previewing || suppressFreeze) return false
     return if (isRightPaneEntry) {
         isTop && leftScrolling && !rightScrolling
     } else {
-        rightScrolling && !leftScrolling
+        (rightScrolling || rightPaneAnimating) && !leftScrolling
     }
 }
 
@@ -63,23 +162,14 @@ internal fun ReportPaneScrolling(
     inDetailPane: Boolean,
     active: Boolean,
 ) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     DisposableEffect(inDetailPane, active) {
         if (!active) {
             onDispose {}
         } else {
-            if (inDetailPane) {
-                DualPaneScrollCoordinator.rightScrollingCount++
-            } else {
-                DualPaneScrollCoordinator.leftScrollingCount++
-            }
+            DualPaneScrollCoordinator.beginReportScrolling(inDetailPane)
             onDispose {
-                if (inDetailPane) {
-                    DualPaneScrollCoordinator.rightScrollingCount =
-                        (DualPaneScrollCoordinator.rightScrollingCount - 1).coerceAtLeast(0)
-                } else {
-                    DualPaneScrollCoordinator.leftScrollingCount =
-                        (DualPaneScrollCoordinator.leftScrollingCount - 1).coerceAtLeast(0)
-                }
+                DualPaneScrollCoordinator.endReportScrolling(inDetailPane, scope)
             }
         }
     }

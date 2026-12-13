@@ -66,6 +66,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -181,6 +184,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
@@ -529,12 +533,14 @@ fun CoboRoot(
                 if (dualPaneLayout) {
                     val mainEntry = nav.stack[0]
                     val hasFullscreenOverlay = firstFullscreenIndex < nav.stack.size
+                    val rightPaneAnimating = !hasFullscreenOverlay && paneEntries.any { it.animating || it.exiting }
                     key(mainEntry.id) {
                         Box(
                             Modifier
                                 .align(Alignment.CenterStart)
                                 .width(listPaneWidth)
                                 .fillMaxHeight()
+                                .dualPaneScrollAndTouchObserver(inDetailPane = false, scope = scope)
                                 .zIndex(1f),
                         ) {
                             RouteLayer(
@@ -549,6 +555,8 @@ fun CoboRoot(
                                 mainPaneNav = mainPaneNav,
                                 mainLinkHandler = mainLinkHandler,
                                 firstFullscreenIndex = firstFullscreenIndex,
+                                dualPaneFreezeEnabled = !hasFullscreenOverlay && paneEntries.isNotEmpty(),
+                                rightPaneAnimating = rightPaneAnimating,
                             )
                         }
                     }
@@ -569,6 +577,7 @@ fun CoboRoot(
                             .width(detailPaneWidth)
                             .fillMaxHeight()
                             .clipToBounds()
+                            .dualPaneScrollAndTouchObserver(inDetailPane = true, scope = scope)
                             .zIndex(1.5f),
                     ) {
                         Box(
@@ -631,6 +640,7 @@ fun CoboRoot(
                                         mainPaneNav = mainPaneNav,
                                         mainLinkHandler = mainLinkHandler,
                                         firstFullscreenIndex = firstFullscreenIndex,
+                                        dualPaneFreezeEnabled = !hasFullscreenOverlay,
                                     )
                                 }
                             }
@@ -977,6 +987,8 @@ private fun RouteLayer(
     mainLinkHandler: (String) -> Unit,
     firstFullscreenIndex: Int,
     dualPaneOverlay: Boolean = false,
+    dualPaneFreezeEnabled: Boolean = false,
+    rightPaneAnimating: Boolean = false,
 ) {
     // Read in layer and draw blocks only, so a running gesture invalidates the layer
     // instead of recomposing the whole route.
@@ -1241,8 +1253,15 @@ private fun RouteLayer(
             Box(layer) {
                 if (entry.expand) {
                     ExpandLayer(entry, screenCorner, progress, { entry.fade.value }, { entry.offset.value }) {
-                        ExitSnapshotHost(
-                            exiting = freezeSnapshot,
+                        DualPaneFreezeHost(
+                            dualPaneFreezeEnabled = dualPaneFreezeEnabled,
+                            isRightPaneEntry = isRightPaneEntry,
+                            isTop = isTop,
+                            animating = entry.animating,
+                            exiting = entry.exiting,
+                            previewing = entry.previewing,
+                            rightPaneAnimating = rightPaneAnimating,
+                            baseFreeze = freezeSnapshot,
                             hasNativeView = hasActiveNativeSurface,
                             allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
                             collapsedState = frozenContentCollapsed,
@@ -1251,8 +1270,15 @@ private fun RouteLayer(
                         )
                     }
                 } else {
-                    ExitSnapshotHost(
-                        exiting = freezeSnapshot,
+                    DualPaneFreezeHost(
+                        dualPaneFreezeEnabled = dualPaneFreezeEnabled,
+                        isRightPaneEntry = isRightPaneEntry,
+                        isTop = isTop,
+                        animating = entry.animating,
+                        exiting = entry.exiting,
+                        previewing = entry.previewing,
+                        rightPaneAnimating = rightPaneAnimating,
+                        baseFreeze = freezeSnapshot,
                         hasNativeView = hasActiveNativeSurface,
                         allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
                         collapsedState = frozenContentCollapsed,
@@ -1278,6 +1304,97 @@ private fun RouteLayer(
             }
         }
     }
+}
+
+@Composable
+private fun DualPaneFreezeHost(
+    dualPaneFreezeEnabled: Boolean,
+    isRightPaneEntry: Boolean,
+    isTop: Boolean,
+    animating: Boolean,
+    exiting: Boolean,
+    previewing: Boolean,
+    rightPaneAnimating: Boolean,
+    baseFreeze: Boolean,
+    hasNativeView: Boolean,
+    allowPointerThroughWhenFrozen: Boolean,
+    collapsedState: androidx.compose.runtime.MutableState<Boolean>?,
+    capturedBitmapOut: Array<ImageBitmap?>?,
+    content: @Composable () -> Unit,
+) {
+    val dualFreeze = if (dualPaneFreezeEnabled) {
+        shouldFreezeDualPane(
+            inPane = true,
+            isRightPaneEntry = isRightPaneEntry,
+            isTop = isTop,
+            animating = animating,
+            exiting = exiting,
+            previewing = previewing,
+            leftScrolling = DualPaneScrollCoordinator.isLeftScrolling,
+            rightScrolling = DualPaneScrollCoordinator.isRightScrolling,
+            rightPaneAnimating = rightPaneAnimating,
+            suppressFreeze = if (isRightPaneEntry) {
+                DualPaneScrollCoordinator.isRightFreezeSuppressed
+            } else {
+                DualPaneScrollCoordinator.isLeftFreezeSuppressed
+            },
+        )
+    } else {
+        false
+    }
+    ExitSnapshotHost(
+        exiting = baseFreeze || dualFreeze,
+        hasNativeView = hasNativeView,
+        allowPointerThroughWhenFrozen = if (baseFreeze) allowPointerThroughWhenFrozen else false,
+        collapsedState = collapsedState,
+        capturedBitmapOut = capturedBitmapOut,
+        content = content,
+    )
+}
+
+@Composable
+private fun Modifier.dualPaneScrollAndTouchObserver(
+    inDetailPane: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope,
+): Modifier {
+    val connection = remember(inDetailPane, scope) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (abs(available.x) > 0.5f || abs(available.y) > 0.5f) {
+                    DualPaneScrollCoordinator.pulseScroll(inDetailPane, scope)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset {
+                if (abs(consumed.x) > 0.5f || abs(consumed.y) > 0.5f) {
+                    DualPaneScrollCoordinator.pulseScroll(inDetailPane, scope)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    return this
+        .pointerInput(inDetailPane) {
+            try {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        DualPaneScrollCoordinator.setPaneTouching(
+                            inDetailPane = inDetailPane,
+                            touching = event.changes.any { it.pressed },
+                        )
+                    }
+                }
+            } finally {
+                DualPaneScrollCoordinator.setPaneTouching(inDetailPane = inDetailPane, touching = false)
+            }
+        }
+        .nestedScroll(connection)
 }
 
 @Composable

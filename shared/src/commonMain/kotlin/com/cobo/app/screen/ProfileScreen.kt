@@ -242,6 +242,7 @@ import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.MaterialShadowEdgeDefaults
 import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
+import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.materialShadowEdge
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.scrollToTopOnTap
@@ -404,9 +405,18 @@ fun ProfileScreen(nav: NavState, uid: String?) {
 
         // 双行连续玻璃顶栏材质（单行 -> 双行零下凹渐进过渡），位于 layerBackdrop 之外，
         // 第二行置空 Spacer 且关闭顶栏默认滚动回顶手势，确保未吸顶时下层封面/关注按钮完全可点。
+        val useRecordedTopBarLayer = com.cobo.app.ui.platformUsesNativeOffscreenLayerCache
         val topBarLayer = rememberLayerBackdrop(upstream = backdrop)
-        val topBarBackdrop = rememberLayeredBackdrop(parent = backdrop, overlay = topBarLayer)
-        ProvideAppBarMaterialRecorder(if (blur) topBarLayer else null) {
+        val topBarBackdrop = if (useRecordedTopBarLayer) {
+            rememberLayeredBackdrop(parent = backdrop, overlay = topBarLayer)
+        } else {
+            rememberAppBarVeiledBackdrop(
+                scrollFraction = scrollAlpha,
+                containerColor = pageContainerColor(),
+                backdrop = backdrop,
+            ) ?: backdrop
+        }
+        ProvideAppBarMaterialRecorder(if (useRecordedTopBarLayer && blur) topBarLayer else null) {
             ProfileTwoRowBarUnderlay(
                 tabState = tabState,
                 firstRowHeight = firstRowHeight,
