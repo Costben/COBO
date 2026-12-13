@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -269,17 +271,28 @@ internal fun GraphicsLayer.setOffscreenCaching(enabled: Boolean) {
 internal fun ExitSnapshotHost(
     exiting: Boolean,
     hasNativeView: Boolean = false,
+    allowPointerThroughWhenFrozen: Boolean = false,
+    collapsedState: MutableState<Boolean>? = null,
     content: @Composable () -> Unit,
 ) {
     val exitLayer = rememberGraphicsLayer()
     val recordedRef = remember { BooleanArray(1) }
     val recordedSizeRef = remember { IntArray(2) }
+    var snapshotCaptured by remember { mutableStateOf(false) }
     val active = exiting && !hasNativeView
     if (!active) {
         recordedRef[0] = false
         recordedSizeRef[0] = 0
         recordedSizeRef[1] = 0
+        if (snapshotCaptured) {
+            snapshotCaptured = false
+        }
         exitLayer.setOffscreenCaching(false)
+    }
+    // C7: 退场静态快照一旦捕获就折叠子布局，视觉继续画 exitLayer 但释放滚动与点击命中给下层页面。
+    val isContentCollapsed = active && allowPointerThroughWhenFrozen && snapshotCaptured
+    SideEffect {
+        collapsedState?.value = isContentCollapsed
     }
     Box(
         Modifier
@@ -295,6 +308,9 @@ internal fun ExitSnapshotHost(
                             recordedRef[0] = true
                             recordedSizeRef[0] = w
                             recordedSizeRef[1] = h
+                            if (!snapshotCaptured) {
+                                snapshotCaptured = true
+                            }
                         }
                         drawLayer(exitLayer)
                     }
@@ -303,7 +319,20 @@ internal fun ExitSnapshotHost(
                 },
             ),
     ) {
-        content()
+        Box(
+            Modifier.layout { measurable, constraints ->
+                if (isContentCollapsed) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        placeable.place(0, 0)
+                    }
+                }
+            },
+        ) {
+            content()
+        }
     }
 }
 

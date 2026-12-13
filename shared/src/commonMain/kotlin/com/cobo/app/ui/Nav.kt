@@ -44,6 +44,7 @@ import com.cobo.app.platform.logDebug
 import com.cobo.app.screen.SettingsGroup
 import com.cobo.app.screen.SettingsSubPage
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
+import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -51,15 +52,22 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToInt
 
 val ExpandEasing = CubicBezierEasing(0.3f, 0f, 0.1f, 1f)
 val ExpandInEasing = CubicBezierEasing(0.32f, 0.08f, 0.18f, 1f)
 const val ExpandEnterMillis = 420
-const val ExpandExitMillis = 300
+const val ExpandExitMillis = 320
 const val RouteSlideMillis = 320
 const val PaneSwapFadeMillis = 180
 const val RouteParallaxDivisor = 4f
+
+internal val ExpandReturnSpringSpec: SpringSpec<Float> = spring(
+    dampingRatio = 0.78f,
+    stiffness = 160f,
+    visibilityThreshold = 0.001f,
+)
 
 internal val ExpandCancelSpringSpec: SpringSpec<Float> = spring(
     dampingRatio = 0.88f,
@@ -96,7 +104,9 @@ val LocalRouteTransition = staticCompositionLocalOf<RouteTransition?> { null }
 @Stable
 class ExpandOrigin(
     val layer: GraphicsLayer,
-    val cornerRadius: Dp = 24.dp,
+    val cornerRadius: Dp = CardDefaults.GroupCornerRadius,
+    val cornerWeight: Float = CardDefaults.GroupWeight,
+    val squircle: Boolean = true,
 ) {
     var bounds by mutableStateOf<Rect?>(null)
 
@@ -156,13 +166,17 @@ class ExpandOrigin(
 }
 
 @Composable
-fun rememberExpandOrigin(cornerRadius: Dp = 24.dp): ExpandOrigin {
+fun rememberExpandOrigin(
+    cornerRadius: Dp = CardDefaults.GroupCornerRadius,
+    cornerWeight: Float = CardDefaults.GroupWeight,
+    squircle: Boolean = true,
+): ExpandOrigin {
     val layer = rememberGraphicsLayer()
     val density = LocalDensity.current
     val clearance = with(density) { AppBarBlurOverlayDefaults.ExtraHeight.toPx() }
     val bottomClearance = with(density) { 8.dp.toPx() }
-    return remember(layer, cornerRadius, clearance, bottomClearance) {
-        ExpandOrigin(layer, cornerRadius).apply {
+    return remember(layer, cornerRadius, cornerWeight, squircle, clearance, bottomClearance) {
+        ExpandOrigin(layer, cornerRadius, cornerWeight, squircle).apply {
             clearancePx = clearance
             bottomClearancePx = bottomClearance
         }
@@ -376,6 +390,9 @@ class NavEntry(
     /** True once the page beneath this route is safe to freeze as a single static GPU snapshot. */
     var belowFrozen by mutableStateOf(false)
 
+    /** True once touching the underlying route during exit animation has released belowFrozen. */
+    var belowFreezeReleasedByTouch by mutableStateOf(false)
+
     /** Active push/pop/swap transition job so a newer navigation cleanly cancels any previous one. */
     internal var transitionJob: Job? = null
 
@@ -510,6 +527,24 @@ class NavState private constructor(
         core.host = scope
     }
 
+    /** C7: 退场途中用户一旦触碰下方目标页，立即解除底层静态快照冻结，恢复即时滑动与点击响应。 */
+    fun releaseFrozenBelowOnTouch() {
+        var dirty = false
+        for (item in stack) {
+            if (item.exiting && !item.belowFreezeReleasedByTouch) {
+                item.belowFreezeReleasedByTouch = true
+                dirty = true
+            }
+            if (item.belowFrozen) {
+                item.belowFrozen = false
+                dirty = true
+            }
+        }
+        if (dirty) {
+            PerfDiag.logNav("release_frozen_below_on_touch", this)
+        }
+    }
+
     fun setTab(index: Int) {
         mainTab = index
         App.settings.applyMainTab(index)
@@ -633,6 +668,30 @@ class NavState private constructor(
             0f
         }
         val opensInPane = inSplitBase
+        if (!opensInPane) {
+            // 若旧全屏退场动画尚未播完用户就点开了新页面，立即中断并清理旧退场页，避免压在新页面下层或错乱栈序。
+            val staleExiting = stack.filter { it.exiting }
+            if (staleExiting.isNotEmpty()) {
+                staleExiting.forEach { stale ->
+                    stale.transitionJob?.cancel()
+                    stale.animating = false
+                    stale.belowFrozen = false
+                    stale.origin?.recording = false
+                }
+                stack.removeAll(staleExiting)
+            }
+        } else if (!resumingExitingPane) {
+            val stalePaneExiting = paneEntries.filter { it.exiting }
+            if (stalePaneExiting.isNotEmpty()) {
+                stalePaneExiting.forEach { stale ->
+                    stale.transitionJob?.cancel()
+                    stale.animating = false
+                    stale.belowFrozen = false
+                    stale.origin?.recording = false
+                }
+                stack.removeAll(stalePaneExiting)
+            }
+        }
         val effectiveOrigin = if (opensInPane) null else origin
         val scope = core.host
         val entry = NavEntry(
@@ -669,6 +728,7 @@ class NavState private constructor(
             val enterEasing = if (expand) ExpandInEasing else ExpandEasing
             entry.animating = true
             entry.belowFrozen = !opensInPane
+            val job = coroutineContext[Job]
             try {
                 coroutineScope {
                     launch {
@@ -687,9 +747,11 @@ class NavState private constructor(
                     }
                 }
             } finally {
-                entry.animating = false
-                entry.belowFrozen = false
-                entry.origin?.recording = false
+                if (entry.transitionJob === job) {
+                    entry.animating = false
+                    entry.belowFrozen = false
+                    entry.origin?.recording = false
+                }
             }
             // The opening page covers the list by now, so moving the row out from under the bar
             // cannot be seen, and the row is already clear when the page shrinks back into it.
@@ -763,6 +825,7 @@ class NavState private constructor(
         val wasPreviewing = entry.previewing
         entry.exiting = true
         entry.previewing = false
+        entry.belowFreezeReleasedByTouch = false
         entry.origin?.let {
             it.recording = true
             if (!it.preRecorded) it.refreshKey++
@@ -795,8 +858,9 @@ class NavState private constructor(
                 entry.growsFromImage && hasFlingOffset -> maxOf(baseRemaining, PredictiveBackMotionDefaults.MIN_IMAGE_FLING_EXIT_MILLIS)
                 else -> baseRemaining
             }
+            val job = coroutineContext[Job]
             entry.animating = true
-            entry.belowFrozen = !inPane
+            entry.belowFrozen = !inPane && !entry.belowFreezeReleasedByTouch
             // 非侧滑跟手起手（例如点击左上角返回按钮）时，先让底层页面唤醒并完成首帧快照与卡片录制，
             // 再启动动画时钟，避免首帧纹理上传吃掉动画开头 30~50ms 导致起手顿挫。
             if (!wasPreviewing) {
@@ -810,19 +874,22 @@ class NavState private constructor(
             try {
                 coroutineScope {
                     launch {
+                        // C7: 迁移 BiliCO 卡片退回弹性曲线，让进度按弹簧自然落位并微幅回弹。
+                        val spec = if (expand) {
+                            ExpandReturnSpringSpec
+                        } else {
+                            tween(millis, easing = ExpandEasing)
+                        }
                         entry.progress.animateTo(
                             targetValue = 0f,
-                            animationSpec = tween(
-                                millis,
-                                easing = if (expand) LinearEasing else ExpandEasing,
-                            ),
+                            animationSpec = spec,
                         )
                     }
                     if (expand) {
                         launch {
                             entry.fade.animateTo(
                                 targetValue = 0f,
-                                animationSpec = tween(millis, easing = LinearEasing),
+                                animationSpec = tween(millis, easing = ExpandEasing),
                             )
                         }
                     }
@@ -844,9 +911,11 @@ class NavState private constructor(
                     }
                 }
             } finally {
-                entry.animating = false
-                entry.belowFrozen = false
-                entry.origin?.recording = false
+                if (entry.transitionJob === job) {
+                    entry.animating = false
+                    entry.belowFrozen = false
+                    entry.origin?.recording = false
+                }
             }
             stack.remove(entry)
             PerfDiag.logNav("pop_done", this@NavState, "removed=#${entry.id}")

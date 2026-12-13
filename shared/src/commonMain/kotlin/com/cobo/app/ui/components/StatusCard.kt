@@ -152,6 +152,7 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
+import io.github.suqi8.coui.kmp.squircle.SquircleDefaults
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -2184,7 +2185,12 @@ fun RetweetBlock(
     remember(status) { StatusMemory.remember(status) }
     // The quoted post is a page of its own: it opens from the block it is drawn in and comes back
     // into it, so the block carries the same expand origin a whole card does.
-    val quotedOrigin = rememberExpandOrigin(cornerRadius = 10.dp)
+    val squircleEnabled = isSquircleEnabled()
+    val quotedOrigin = rememberExpandOrigin(
+        cornerRadius = 10.dp,
+        cornerWeight = SquircleDefaults.Weight,
+        squircle = squircleEnabled,
+    )
     SideEffect {
         quotedOrigin.originKey = "quoted:$parentStatusId:${status.id}"
     }
@@ -2192,7 +2198,7 @@ fun RetweetBlock(
         modifier = Modifier
             .fillMaxWidth()
             .expandOrigin(quotedOrigin)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(SquircleShape(10.dp, squircleEnabled = squircleEnabled, weight = SquircleDefaults.Weight))
             .background(nestedBlockTone(onCard))
             .clickable {
                 if (onOpenQuoted != null) onOpenQuoted(status, quotedOrigin) else onOpen()

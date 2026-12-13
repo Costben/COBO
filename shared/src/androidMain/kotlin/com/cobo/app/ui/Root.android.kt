@@ -69,9 +69,10 @@ actual fun CoboPredictiveBackHandler(nav: NavState) {
             return@PredictiveBackHandler
         }
 
+        val cardCollapse = entry.expand
         val trackFinger = when {
             entry.growsFromImage -> App.settings.predictiveBackImageFling
-            entry.expand -> App.settings.predictiveBackCardFling
+            cardCollapse -> App.settings.predictiveBackCardFling
             else -> false
         }
         val dragTracker = if (trackFinger) PredictiveBackDragTracker() else null
@@ -83,7 +84,12 @@ actual fun CoboPredictiveBackHandler(nav: NavState) {
         entry.followFlingActive = trackFinger
         try {
             events.collect { event ->
-                val value = (1f - event.progress).coerceIn(0f, 1f)
+                val raw = event.progress
+                val value = if (cardCollapse) {
+                    (1f - raw / (1f - LandedProgress)).coerceIn(0f, 1f)
+                } else {
+                    (1f - raw).coerceIn(0f, 1f)
+                }
                 // 看图页预测返回结束时系统常补发 progress = 1 的终止事件，忽略 <= 0.02f 的终值，
                 // 避免进度被直接打到 0 而跳过缩回原缩略图的收尾动画。
                 if (!entry.growsFromImage || value > 0.02f) {
@@ -97,15 +103,16 @@ actual fun CoboPredictiveBackHandler(nav: NavState) {
                 }
             }
             val commitVelocity = dragTracker?.velocityPxPerSec(maxFlingSpeedPx) ?: Offset.Zero
-            if (lastProgress <= 0.02f && moved && entry.offset.value == Offset.Zero && commitVelocity == Offset.Zero) {
+            if (!cardCollapse && lastProgress <= 0.02f && moved && entry.offset.value == Offset.Zero && commitVelocity == Offset.Zero) {
                 nav.completePredictivePop(entry)
             } else {
                 nav.pop(initialVelocity = commitVelocity)
             }
         } catch (cancelled: CancellationException) {
-            if (lastProgress <= LandedProgress && moved) {
+            val landed = if (cardCollapse) lastProgress <= 0.05f else lastProgress <= LandedProgress
+            if (landed && moved) {
                 val cancelVelocity = dragTracker?.velocityPxPerSec(maxFlingSpeedPx) ?: Offset.Zero
-                if (entry.offset.value == Offset.Zero && cancelVelocity == Offset.Zero) {
+                if (!cardCollapse && entry.offset.value == Offset.Zero && cancelVelocity == Offset.Zero) {
                     nav.completePredictivePop(entry)
                 } else {
                     nav.pop(initialVelocity = cancelVelocity)
@@ -115,16 +122,16 @@ actual fun CoboPredictiveBackHandler(nav: NavState) {
             withContext(NonCancellable) {
                 coroutineScope {
                     launch {
-                        entry.progress.animateTo(1f, tween(180, easing = ExpandEasing))
+                        entry.progress.animateTo(1f, ExpandCancelSpringSpec)
                     }
                     if (entry.expand) {
                         launch {
-                            entry.fade.animateTo(1f, tween(180, easing = LinearEasing))
+                            entry.fade.animateTo(1f, tween(200, easing = LinearEasing))
                         }
                     }
                     if (entry.offset.value != Offset.Zero) {
                         launch {
-                            entry.offset.animateTo(Offset.Zero, tween(180, easing = ExpandEasing))
+                            entry.returnFlingOffset()
                         }
                     }
                 }

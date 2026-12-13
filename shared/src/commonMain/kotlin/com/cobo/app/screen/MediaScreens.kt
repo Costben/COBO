@@ -93,6 +93,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
@@ -237,6 +238,8 @@ import io.github.suqi8.coui.kmp.icon.extended.RotateLeft
 import io.github.suqi8.coui.kmp.icon.extended.Share
 import io.github.suqi8.coui.kmp.overlay.OverlayCascadingListPopup
 import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
+import io.github.suqi8.coui.kmp.squircle.SquircleDefaults
+import io.github.suqi8.coui.kmp.squircle.addSquircleRect
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.LocalContentColor
@@ -706,7 +709,7 @@ fun ImageViewerScreen(
             state = pagerState,
             pageSpacing = 16.dp,
             beyondViewportPageCount = if (enterSettled) 1 else 0,
-            userScrollEnabled = urls.size > 1 && !frame.dismiss.active && !frame.dismiss.exiting,
+            userScrollEnabled = urls.size > 1 && !frame.dismiss.active && !frame.dismiss.exiting && !transitionExiting,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             Box(
@@ -723,7 +726,6 @@ fun ImageViewerScreen(
                     thumbCacheKey = origins.cacheKeyOf(urls[page]),
                     original = original,
                     preserveUrl = pagePic.preserveUrl,
-                    enterSettled = enterSettled,
                     isCurrent = pagerState.currentPage == page,
                     isSettledElsewhere = pagerState.settledPage != page,
                     pageIndex = page,
@@ -1141,7 +1143,6 @@ private fun ZoomableImage(
     thumbCacheKey: MemoryCache.Key?,
     original: Boolean,
     preserveUrl: Boolean,
-    enterSettled: Boolean,
     isCurrent: Boolean,
     isSettledElsewhere: Boolean,
     pageIndex: Int,
@@ -1181,10 +1182,11 @@ private fun ZoomableImage(
     var loadedTargetUrl by remember(url) { mutableStateOf<String?>(null) }
     var settledPainter by remember(url) { mutableStateOf<Painter?>(null) }
     var lastCacheKey by remember(url) { mutableStateOf<MemoryCache.Key?>(null) }
-    val syncThumbPainter = remember(url, thumbCacheKey, platformContext) {
-        thumbCacheKey?.let { key ->
-            SingletonImageLoader.get(platformContext).memoryCache?.get(key)?.image?.asPainter(platformContext)
-        }
+    val highResCacheKey = origins.highResCacheKeyOf(targetUrl)
+    val syncThumbPainter = remember(url, targetUrl, highResCacheKey, thumbCacheKey, platformContext) {
+        val memCache = SingletonImageLoader.get(platformContext).memoryCache
+        val fullPainter = highResCacheKey?.let { key -> memCache?.get(key)?.image?.asPainter(platformContext) }
+        fullPainter ?: thumbCacheKey?.let { key -> memCache?.get(key)?.image?.asPainter(platformContext) }
     }
     var reveal by remember(url) { mutableFloatStateOf(if (syncThumbPainter != null) 0f else 1f) }
     var skipNextFade by remember(url) { mutableStateOf(false) }
@@ -1281,11 +1283,11 @@ private fun ZoomableImage(
     }
 
     val effectiveAspect = frame.aspects[url] ?: origins.aspectOf(url)
-    val model: Any = remember(url, targetUrl, original, platformContext, thumbCacheKey, lastCacheKey) {
+    val model: Any = remember(url, targetUrl, original, platformContext, thumbCacheKey, highResCacheKey, lastCacheKey) {
         ImageRequest.Builder(platformContext)
             .data(targetUrl)
             .apply {
-                (lastCacheKey ?: thumbCacheKey)?.let { placeholderMemoryCacheKey(it) }
+                (lastCacheKey ?: highResCacheKey ?: thumbCacheKey)?.let { placeholderMemoryCacheKey(it) }
                 if (original) size(coil3.size.Size.ORIGINAL)
             }
             .build()
@@ -1405,6 +1407,7 @@ private fun ZoomableImage(
         }
     }
 
+    val squircleEnabled = isSquircleEnabled()
     Box(Modifier.fillMaxSize()) {
         // 视觉层独立做进场与拖拽退出变换；手势层留在原位不跟着移动，保证拖拽距离与甩出速度采样不失真。
         Box(
@@ -1421,7 +1424,7 @@ private fun ZoomableImage(
                     }
                     val d = frame.dismiss
                     when {
-                        d.exiting -> applyDismissExit(d)
+                        d.exiting -> applyDismissExit(d, squircleEnabled = squircleEnabled)
                         d.active -> applyDismissDrag(d)
                         else -> {
                             val p = progress()
@@ -1454,6 +1457,7 @@ private fun ZoomableImage(
                                         thumb = thumb,
                                         aspect = frame.aspects[url] ?: origins.aspectOf(url) ?: thumb?.aspect,
                                         needsScroll = needsScroll,
+                                        squircleEnabled = squircleEnabled,
                                     )
                                 }
                                 translationX += off.x
@@ -1531,7 +1535,6 @@ private fun ZoomableImage(
                 Box(Modifier.align(Alignment.Center).then(resting)) {
                     val thumbScale = if (rest.height > box.height + 0.5f) ContentScale.FillWidth else ContentScale.Fit
                     val thumbAlign = if (rest.height > box.height + 0.5f) Alignment.TopCenter else Alignment.Center
-                    val hasThumbFallback = syncThumbPainter != null || thumbModel != null
                     val currentTargetLoaded = loaded && loadedTargetUrl == targetUrl
                     if (!currentTargetLoaded || reveal < 1f) {
                         if (syncThumbPainter != null) {
@@ -1560,33 +1563,35 @@ private fun ZoomableImage(
                             )
                         }
                     }
-                    if (enterSettled || !hasThumbFallback) {
-                        AsyncImage(
-                            model = model,
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .then(if (reveal < 1f) Modifier.graphicsLayer { alpha = reveal } else Modifier),
-                            onSuccess = { state ->
-                                if (!loaded && (state.result.dataSource == DataSource.MEMORY_CACHE ||
-                                        state.result.dataSource == DataSource.MEMORY)) {
-                                    skipNextFade = true
-                                }
-                                settledPainter = state.painter
-                                loadedTargetUrl = targetUrl
-                                lastCacheKey = state.result.memoryCacheKey
-                                loaded = true
-                                if (live.isNotBlank()) {
-                                    livePlayer?.setStillImage(state.result.image)
-                                }
-                                val picture = state.painter.intrinsicSize
-                                if (picture.width > 0f && picture.height > 0f) {
-                                    frame.aspects[url] = picture.width / picture.height
-                                }
-                            },
-                        )
-                    }
+                    // 点开看图第 0 帧即同步挂载大图请求（参考 BiliCO），不再等 440ms 入场动画结束才开始加载或读取高清缓存。
+                    AsyncImage(
+                        model = model,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .then(if (reveal < 1f) Modifier.graphicsLayer { alpha = reveal } else Modifier),
+                        onSuccess = { state ->
+                            if (!loaded && (state.result.dataSource == DataSource.MEMORY_CACHE ||
+                                    state.result.dataSource == DataSource.MEMORY)) {
+                                skipNextFade = true
+                            }
+                            settledPainter = state.painter
+                            loadedTargetUrl = targetUrl
+                            state.result.memoryCacheKey?.let { key ->
+                                lastCacheKey = key
+                                origins.putHighResCacheKey(targetUrl, key)
+                            }
+                            loaded = true
+                            if (live.isNotBlank()) {
+                                livePlayer?.setStillImage(state.result.image)
+                            }
+                            val picture = state.painter.intrinsicSize
+                            if (picture.width > 0f && picture.height > 0f) {
+                                frame.aspects[url] = picture.width / picture.height
+                            }
+                        },
+                    )
                     if (isCurrent && !frame.dismiss.active && !frame.dismiss.exiting && live.isBlank() && videoUrl.isBlank()) {
                         PlatformTiledLongImageOverlay(
                             url = targetUrl,
@@ -1648,143 +1653,151 @@ private fun ZoomableImage(
             }
         }
 
-        // 未变换的全屏手势层：保证任意方向拖拽、甩出速度和双击缩放落点在屏幕坐标系下完全准确。
+        val viewerInteractive = !frame.dismiss.exiting && transition?.exiting?.invoke() != true
+        // 未变换的全屏手势层：保证任意方向拖拽、甩出速度和双击缩放落点在屏幕坐标系下完全准确；退场中释放触控避免阻塞下方页面。
         Box(
             Modifier
                 .fillMaxSize()
-                .pointerInput(live, videoUrl) {
-                    val isExitingNow = {
-                        frame.dismiss.active || frame.dismiss.exiting || transition?.exiting?.invoke() == true
-                    }
-                    if (live.isBlank()) {
-                        detectTapGestures(
-                            onTap = {
-                                if (!isExitingNow()) {
-                                    currentOnTap()
+                .then(
+                    if (viewerInteractive) {
+                        Modifier
+                            .pointerInput(live, videoUrl) {
+                                val isExitingNow = {
+                                    frame.dismiss.active || frame.dismiss.exiting || transition?.exiting?.invoke() == true
                                 }
-                            },
-                            onDoubleTap = { pos ->
-                                if (!isExitingNow() && videoUrl.isBlank()) {
-                                    toggleZoom(pos)
-                                }
-                            },
-                            onLongPress = {
-                                if (!isExitingNow()) {
-                                    currentOnLongPress()
-                                }
-                            },
-                        )
-                    } else {
-                        detectLivePress(
-                            onTap = {
-                                if (!isExitingNow()) {
-                                    currentOnTap()
-                                }
-                            },
-                            onDoubleTap = { pos ->
-                                if (!isExitingNow()) {
-                                    toggleZoom(pos)
-                                }
-                            },
-                            onPlay = {
-                                if (!isExitingNow()) {
-                                    playback.onLongPressStart()
-                                }
-                            },
-                            onStop = { playback.onLongPressEnd() },
-                        )
-                    }
-                }
-                .pointerInput(Unit) {
-                    var mode = GestureMode.UNDECIDED
-                    detectZoomAndPan(
-                        onStart = {
-                            mode = GestureMode.UNDECIDED
-                            glide.value?.cancel()
-                            playback.onLongPressEnd()
-                            if (frame.dismiss.active && !frame.dismiss.exiting) {
-                                frame.dismiss.animJob?.cancel()
-                            }
-                        },
-                        onRelease = { velocity, taken ->
-                            if (mode == GestureMode.DISMISS || (frame.dismiss.active && !frame.dismiss.exiting)) {
-                                frame.dismiss.pendingImageOffset = offset
-                                currentOnDismissRelease(velocity)
-                            } else if (scale < 1f - ZoomEpsilon) {
-                                rebound()
-                            } else if (taken) {
-                                flingBy(velocity.y)
-                            }
-                        },
-                    ) { focus, pan, direction, zoom, pointers ->
-                        if (mode == GestureMode.UNDECIDED) {
-                            if (frame.dismiss.exiting || transition?.exiting?.invoke() == true) {
-                                mode = GestureMode.PAGER
-                                return@detectZoomAndPan false
-                            }
-                            playback.onInterrupted()
-                            if (frame.dismiss.active) {
-                                mode = GestureMode.DISMISS
-                                frame.dismiss.reanchor(focus)
-                                frame.dismiss.dragging = true
-                            } else if (pointers >= 2 || scale > 1f + ZoomEpsilon) {
-                                mode = GestureMode.ZOOM_PAN
-                            } else {
-                                val moved = clamp(zoomedOffset(offset, 1f, focus) + pan, scale)
-                                val longStripScrolls = abs(direction.y) > abs(direction.x) && moved.y != offset.y
-                                val canPage = currentPageCount > 1
-                                val pagerCanConsumeHorizontal = canPage && (
-                                    currentIsPagerScrolling() ||
-                                        (abs(direction.x) > abs(direction.y) * 1.25f &&
-                                            !((currentPageIndex == 0 && direction.x > 0f) ||
-                                                (currentPageIndex == currentPageCount - 1 && direction.x < 0f)))
+                                if (live.isBlank()) {
+                                    detectTapGestures(
+                                        onTap = {
+                                            if (!isExitingNow()) {
+                                                currentOnTap()
+                                            }
+                                        },
+                                        onDoubleTap = { pos ->
+                                            if (!isExitingNow() && videoUrl.isBlank()) {
+                                                toggleZoom(pos)
+                                            }
+                                        },
+                                        onLongPress = {
+                                            if (!isExitingNow()) {
+                                                currentOnLongPress()
+                                            }
+                                        },
                                     )
-                                if (longStripScrolls) {
-                                    mode = GestureMode.ZOOM_PAN
-                                } else if (pagerCanConsumeHorizontal) {
-                                    mode = GestureMode.PAGER
-                                    return@detectZoomAndPan false
-                                } else if (currentCanStartDismiss()) {
-                                    mode = GestureMode.DISMISS
-                                    playback.onInterrupted()
-                                    frame.dismiss.startDrag(focus)
                                 } else {
-                                    mode = GestureMode.PAGER
-                                    return@detectZoomAndPan false
+                                    detectLivePress(
+                                        onTap = {
+                                            if (!isExitingNow()) {
+                                                currentOnTap()
+                                            }
+                                        },
+                                        onDoubleTap = { pos ->
+                                            if (!isExitingNow()) {
+                                                toggleZoom(pos)
+                                            }
+                                        },
+                                        onPlay = {
+                                            if (!isExitingNow()) {
+                                                playback.onLongPressStart()
+                                            }
+                                        },
+                                        onStop = { playback.onLongPressEnd() },
+                                    )
                                 }
                             }
-                        }
+                            .pointerInput(Unit) {
+                                var mode = GestureMode.UNDECIDED
+                                detectZoomAndPan(
+                                    onStart = {
+                                        mode = GestureMode.UNDECIDED
+                                        glide.value?.cancel()
+                                        playback.onLongPressEnd()
+                                        if (frame.dismiss.active && !frame.dismiss.exiting) {
+                                            frame.dismiss.animJob?.cancel()
+                                        }
+                                    },
+                                    onRelease = { velocity, taken ->
+                                        if (mode == GestureMode.DISMISS || (frame.dismiss.active && !frame.dismiss.exiting)) {
+                                            frame.dismiss.pendingImageOffset = offset
+                                            currentOnDismissRelease(velocity)
+                                        } else if (scale < 1f - ZoomEpsilon) {
+                                            rebound()
+                                        } else if (taken) {
+                                            flingBy(velocity.y)
+                                        }
+                                    },
+                                ) { focus, pan, direction, zoom, pointers ->
+                                    if (mode == GestureMode.UNDECIDED) {
+                                        if (frame.dismiss.exiting || transition?.exiting?.invoke() == true) {
+                                            mode = GestureMode.PAGER
+                                            return@detectZoomAndPan false
+                                        }
+                                        playback.onInterrupted()
+                                        if (frame.dismiss.active) {
+                                            mode = GestureMode.DISMISS
+                                            frame.dismiss.reanchor(focus)
+                                            frame.dismiss.dragging = true
+                                        } else if (pointers >= 2 || scale > 1f + ZoomEpsilon) {
+                                            mode = GestureMode.ZOOM_PAN
+                                        } else {
+                                            val moved = clamp(zoomedOffset(offset, 1f, focus) + pan, scale)
+                                            val longStripScrolls = abs(direction.y) > abs(direction.x) && moved.y != offset.y
+                                            val canPage = currentPageCount > 1
+                                            val pagerCanConsumeHorizontal = canPage && (
+                                                currentIsPagerScrolling() ||
+                                                    (abs(direction.x) > abs(direction.y) * 1.25f &&
+                                                        !((currentPageIndex == 0 && direction.x > 0f) ||
+                                                            (currentPageIndex == currentPageCount - 1 && direction.x < 0f)))
+                                                )
+                                            if (longStripScrolls) {
+                                                mode = GestureMode.ZOOM_PAN
+                                            } else if (pagerCanConsumeHorizontal) {
+                                                mode = GestureMode.PAGER
+                                                return@detectZoomAndPan false
+                                            } else if (currentCanStartDismiss()) {
+                                                mode = GestureMode.DISMISS
+                                                playback.onInterrupted()
+                                                frame.dismiss.startDrag(focus)
+                                            } else {
+                                                mode = GestureMode.PAGER
+                                                return@detectZoomAndPan false
+                                            }
+                                        }
+                                    }
 
-                        when (mode) {
-                            GestureMode.PAGER -> false
-                            GestureMode.DISMISS -> {
-                                if (pointers == 1) {
-                                    frame.dismiss.dragOffset += pan
+                                    when (mode) {
+                                        GestureMode.PAGER -> false
+                                        GestureMode.DISMISS -> {
+                                            if (pointers == 1) {
+                                                frame.dismiss.dragOffset += pan
+                                            }
+                                            true
+                                        }
+                                        GestureMode.ZOOM_PAN -> {
+                                            val current = scale
+                                            val target = (current * zoom).coerceIn(MinZoom, MaxZoom)
+                                            val next = if (target < current && current <= 1f) {
+                                                current + (target - current) * ReboundResistance
+                                            } else {
+                                                target
+                                            }
+                                            val moved = clamp(zoomedOffset(offset, next / current, focus) + pan, next)
+                                            if (pointers == 1) {
+                                                val across = abs(pan.x) >= abs(pan.y)
+                                                val travels = if (across) moved.x != offset.x else moved.y != offset.y
+                                                if (!travels) return@detectZoomAndPan false
+                                            }
+                                            scale = next
+                                            offset = moved
+                                            true
+                                        }
+                                        GestureMode.UNDECIDED -> false
+                                    }
                                 }
-                                true
                             }
-                            GestureMode.ZOOM_PAN -> {
-                                val current = scale
-                                val target = (current * zoom).coerceIn(MinZoom, MaxZoom)
-                                val next = if (target < current && current <= 1f) {
-                                    current + (target - current) * ReboundResistance
-                                } else {
-                                    target
-                                }
-                                val moved = clamp(zoomedOffset(offset, next / current, focus) + pan, next)
-                                if (pointers == 1) {
-                                    val across = abs(pan.x) >= abs(pan.y)
-                                    val travels = if (across) moved.x != offset.x else moved.y != offset.y
-                                    if (!travels) return@detectZoomAndPan false
-                                }
-                                scale = next
-                                offset = moved
-                                true
-                            }
-                            GestureMode.UNDECIDED -> false
-                        }
-                    }
-                },
+                    } else {
+                        Modifier
+                    },
+                ),
         )
     }
 }
@@ -2222,7 +2235,7 @@ private fun GraphicsLayerScope.applyDismissDrag(d: DragDismissState) {
     clip = true
 }
 
-private fun GraphicsLayerScope.applyDismissExit(d: DragDismissState) {
+private fun GraphicsLayerScope.applyDismissExit(d: DragDismissState, squircleEnabled: Boolean) {
     val p = d.exitProgress.value
     if (!d.exitHasThumb || size.width <= 0f || size.height <= 0f) {
         val curScale = lerp(d.exitStartScale, d.exitStartScale * 0.78f, p)
@@ -2251,6 +2264,7 @@ private fun GraphicsLayerScope.applyDismissExit(d: DragDismissState) {
         startScale = d.exitStartScale,
         trans = d.exitTranslation.value,
         shrink = shrink,
+        squircleEnabled = squircleEnabled,
     )
 }
 
@@ -2278,6 +2292,7 @@ private fun GraphicsLayerScope.openFrame(
     thumb: ThumbBounds?,
     aspect: Float?,
     needsScroll: Boolean = false,
+    squircleEnabled: Boolean = true,
 ) {
     if (size.width <= 0f || size.height <= 0f) {
         settle()
@@ -2305,6 +2320,7 @@ private fun GraphicsLayerScope.openFrame(
         startScale = 1f,
         trans = trans,
         shrink = shrink,
+        squircleEnabled = squircleEnabled,
     )
 }
 
@@ -2315,6 +2331,7 @@ private fun GraphicsLayerScope.applyThumbReturnFrame(
     startScale: Float,
     trans: Offset,
     shrink: Float,
+    squircleEnabled: Boolean,
 ) {
     val cover = max(source.width / rest.width, source.height / rest.height)
     val curScale = lerp(startScale, cover, shrink).coerceAtLeast(0.001f)
@@ -2333,7 +2350,7 @@ private fun GraphicsLayerScope.applyThumbReturnFrame(
         scaleY = curScale
         translationX = destLeft - curScale * winLeft
         translationY = destTop
-        shape = TopWindow(winLeft, winW, winH, radius)
+        shape = TopWindow(winLeft, winW, winH, radius, squircleEnabled)
     } else {
         transformOrigin = TransformOrigin.Center
         scaleX = curScale
@@ -2344,6 +2361,7 @@ private fun GraphicsLayerScope.applyThumbReturnFrame(
             width = destW / curScale,
             height = destH / curScale,
             radius = radius,
+            squircleEnabled = squircleEnabled,
         )
     }
     clip = true
@@ -2354,20 +2372,20 @@ private class TopWindow(
     private val width: Float,
     private val height: Float,
     private val radius: Float,
+    private val squircleEnabled: Boolean,
 ) : Shape {
     override fun createOutline(
         size: ComposeSize,
         layoutDirection: LayoutDirection,
         density: Density,
-    ): Outline = Outline.Rounded(
-        RoundRect(left, 0f, left + width, height, CornerRadius(radius)),
-    )
+    ): Outline = squircleWindowOutline(left = left, top = 0f, width = width, height = height, radius = radius, squircleEnabled = squircleEnabled)
 }
 
 private class CenteredWindow(
     private val width: Float,
     private val height: Float,
     private val radius: Float,
+    private val squircleEnabled: Boolean,
 ) : Shape {
     override fun createOutline(
         size: ComposeSize,
@@ -2376,8 +2394,37 @@ private class CenteredWindow(
     ): Outline {
         val left = (size.width - width) / 2f
         val top = (size.height - height) / 2f
-        return Outline.Rounded(RoundRect(left, top, left + width, top + height, CornerRadius(radius)))
+        return squircleWindowOutline(left = left, top = top, width = width, height = height, radius = radius, squircleEnabled = squircleEnabled)
     }
+}
+
+private fun squircleWindowOutline(
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    radius: Float,
+    squircleEnabled: Boolean,
+): Outline {
+    val w = width.coerceAtLeast(0f)
+    val h = height.coerceAtLeast(0f)
+    if (w <= 0f || h <= 0f) return Outline.Rectangle(Rect.Zero)
+    if (radius <= 0.5f) return Outline.Rectangle(Rect(left, top, left + w, top + h))
+    // C7: 看图退回缩略图使用连续曲率圆角，与九宫格缩略图 Squircle 形状无缝衔接。
+    val path = Path().apply {
+        addSquircleRect(
+            width = w,
+            height = h,
+            cornerRadius = radius,
+            squircleEnabled = squircleEnabled,
+            capsuleCircleBlend = true,
+            weight = SquircleDefaults.Weight,
+        )
+        if (left != 0f || top != 0f) {
+            translate(Offset(left, top))
+        }
+    }
+    return Outline.Generic(path)
 }
 
 private fun fitSize(boxWidth: Float, boxHeight: Float, aspect: Float): ComposeSize =

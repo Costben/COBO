@@ -59,6 +59,7 @@ class ImageOrigins {
     // 顶层页面退场注销自己的槽位后，下层页面原有缩略图位置会自动恢复生效。
     private val slots = HashMap<String, MutableList<ThumbSlot>>()
     private val cacheKeys = HashMap<String, MemoryCache.Key>()
+    private val highResCacheKeys = HashMap<String, MemoryCache.Key>()
     private var viewingOwner: Any? = null
 
     /**
@@ -101,6 +102,14 @@ class ImageOrigins {
             slots[url]?.forEach { slot -> slot.cacheKey = key }
         }
     }
+
+    internal fun putHighResCacheKey(targetUrl: String, key: MemoryCache.Key?) {
+        if (key != null) {
+            highResCacheKeys[targetUrl] = key
+        }
+    }
+
+    internal fun highResCacheKeyOf(targetUrl: String): MemoryCache.Key? = highResCacheKeys[targetUrl]
 
     internal fun remove(url: String, slot: ThumbSlot) {
         val list = slots[url] ?: return

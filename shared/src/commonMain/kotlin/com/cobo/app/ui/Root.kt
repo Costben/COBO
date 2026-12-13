@@ -45,6 +45,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -52,7 +54,9 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -61,6 +65,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
@@ -153,13 +158,17 @@ import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
+import io.github.suqi8.coui.kmp.squircle.SquircleDefaults
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
+import io.github.suqi8.coui.kmp.squircle.addSquircleRect
+import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.COUIPopupUtils.Companion.COUIPopupHost
+import io.github.suqi8.coui.kmp.utils.CardExpandBackdropStyle
 import io.github.suqi8.coui.kmp.utils.PredictiveBackDragTracker
 import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
 import io.github.suqi8.coui.kmp.utils.CardExpandTransitionDefaults
-import io.github.suqi8.coui.kmp.utils.cardExpandBackdrop
+import io.github.suqi8.coui.kmp.utils.isPredictiveBackBlurSupported
 import io.github.suqi8.coui.kmp.utils.predictiveBackBackgroundScrim
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -171,6 +180,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
 
@@ -480,6 +490,7 @@ fun CoboRoot(
             val gpuWarmup = rememberLayerPipelineWarmup(nav)
             val cornerPx = with(LocalDensity.current) { screenCorner.toPx() }
             val warmupExitLayer = rememberGraphicsLayer()
+            val rootSquircleEnabled = isSquircleEnabled()
 
             CompositionLocalProvider(LocalScreenConfig provides screenConfig) {
             Box(
@@ -488,7 +499,7 @@ fun CoboRoot(
                     .graphicsLayer {
                         val warming = gpuWarmup.active && size.height > 0f
                         clip = warming
-                        shape = if (warming) ExpandShape(size.height, cornerPx) else RectangleShape
+                        shape = if (warming) ExpandShape(size.height, cornerPx, squircleEnabled = rootSquircleEnabled) else RectangleShape
                     },
             ) {
             Box(
@@ -645,25 +656,20 @@ fun CoboRoot(
                 for (index in firstFullscreenIndex until nav.stack.size) {
                     val entry = nav.stack[index]
                     key(entry.id) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .zIndex(if (index == nav.stack.lastIndex) 4f else 3f),
-                        ) {
-                            RouteLayer(
-                                entry = entry,
-                                index = index,
-                                lastIndex = nav.stack.lastIndex,
-                                inPane = false,
-                                isRightPaneEntry = false,
-                                widthPx = widthPx,
-                                screenCorner = screenCorner,
-                                nav = nav,
-                                mainPaneNav = mainPaneNav,
-                                mainLinkHandler = mainLinkHandler,
-                                firstFullscreenIndex = nav.stack.size,
-                            )
-                        }
+                        RouteLayer(
+                            entry = entry,
+                            index = index,
+                            lastIndex = nav.stack.lastIndex,
+                            inPane = false,
+                            isRightPaneEntry = false,
+                            widthPx = widthPx,
+                            screenCorner = screenCorner,
+                            nav = nav,
+                            mainPaneNav = mainPaneNav,
+                            mainLinkHandler = mainLinkHandler,
+                            firstFullscreenIndex = nav.stack.size,
+                            dualPaneOverlay = dualPaneLayout,
+                        )
                     }
                 }
                 val cornerMaskCache = remember(cornerShape) {
@@ -969,6 +975,7 @@ private fun RouteLayer(
     mainPaneNav: NavState,
     mainLinkHandler: (String) -> Unit,
     firstFullscreenIndex: Int,
+    dualPaneOverlay: Boolean = false,
 ) {
     // Read in layer and draw blocks only, so a running gesture invalidates the layer
     // instead of recomposing the whole route.
@@ -994,9 +1001,19 @@ private fun RouteLayer(
     val activeTop = nav.stack.lastOrNull { !it.exiting }
     val isTop = index == lastIndex
     val isActiveTop = entry === activeTop
-    val belowTop = index == lastIndex - 1
     val top = nav.stack.lastOrNull()
-    val topProgress: () -> Float = { top?.progress?.value ?: 1f }
+    val slideDriver = if (inPane) {
+        top
+    } else {
+        nav.stack.lastOrNull { it.animating || it.previewing || it.exiting } ?: activeTop
+    }
+    val driver = slideDriver ?: top
+    val belowTop = if (inPane) {
+        index == lastIndex - 1
+    } else {
+        driver != null && driver !== entry && !entry.exiting && (entry === activeTop || index == lastIndex - 1)
+    }
+    val topProgress: () -> Float = { driver?.progress?.value ?: 1f }
     // The viewer draws its own growth out of the thumbnail, so the host must leave it in place
     // instead of sliding it in from the right. In split-pane mode, the pane container handles slide/fade.
     val slide = !inPane && top != null && !top.expand && !top.growsFromImage
@@ -1035,39 +1052,101 @@ private fun RouteLayer(
         }
     }
 
+    // 进场展开 / 退场 / 侧滑预览期间，前景页与底层页均冻结为单张静态 GPU 纹理，
+    // 消除转场期间底层 Feed + 顶栏模糊 + 底部熔球玻璃与前景详情页同时逐帧重绘造成的掉帧。
+    // 看图页（growsFromImage）由页面自身驱动黑幕淡出与缩回动画，绝不可冻结成静态黑屏快照。
+    val feedAutoPlay = LocalFeedVideoAutoPlay.current
+    val freezeSelf = !entry.growsFromImage && ((entry.expand && entry.animating) || entry.exiting || entry.previewing)
+    val freezeBelow = belowTop && !inPane && driver != null && driver.belowFrozen
+    val freezeSnapshot = freezeSelf || freezeBelow
+    val hasActiveNativeSurface = entry.hasNativeInteropView ||
+        entry.growsFromImage ||
+        (entry.route is Route.Main && feedAutoPlay?.activeKey != null)
+    val allowPointerThroughWhenFrozen = entry.exiting && !entry.previewing && !hasActiveNativeSurface
+    // C7: 退场首帧快照尚未折叠或看图页正在自身缩回期间，将实体树压到下方页面 zIndex 之下并把画面镜像到顶层，
+    // 让用户的滑动和点击直接落入下方目标页、立刻打断退场而不吞触控。
+    val frozenContentCollapsed = remember(entry) { mutableStateOf(false) }
+    val mirrorToOverlay = !inPane &&
+        entry.exiting &&
+        !entry.previewing &&
+        !entry.hasNativeInteropView &&
+        !frozenContentCollapsed.value
     val decision: () -> RouteBackdropDecision = {
-        val currentTop = top
-        if (currentTop == null) {
+        val currentDriver = driver
+        if (currentDriver == null) {
             RouteBackdropDecision(RouteBackdropMode.None, 0f)
         } else {
             resolveRouteBackdropDecision(
                 style = backdropStyle,
                 belowTop = belowTop,
                 inPane = inPane,
-                topAnimating = currentTop.animating,
-                topPreviewing = currentTop.previewing,
-                topExiting = currentTop.exiting,
-                topExpand = currentTop.expand,
-                topGrowsFromImage = currentTop.growsFromImage,
-                topProgress = currentTop.progress.value,
+                topAnimating = currentDriver.animating,
+                topPreviewing = currentDriver.previewing,
+                topExiting = currentDriver.exiting,
+                topExpand = currentDriver.expand,
+                topGrowsFromImage = currentDriver.growsFromImage,
+                topProgress = currentDriver.progress.value,
             )
         }
+    }
+        !entry.previewing &&
+        !entry.hasNativeInteropView &&
+        !frozenContentCollapsed.value
+    val mirrorLayer = rememberGraphicsLayer()
+    val baseZ = when {
+        inPane -> 1f
+        dualPaneOverlay -> 3.5f
+        else -> 1f
+    }
+    val layerZIndex = when {
+        mirrorToOverlay -> 0.5f + index * 0.01f
+        inPane -> if (isTop) 2f else 1f
+        else -> baseZ + index * 0.01f
     }
 
     val layer = Modifier
         .fillMaxSize()
-        .zIndex(if (isTop) 2f else 1f)
+        .zIndex(layerZIndex)
         .then(
-            if (isTop) Modifier.pointerInput(Unit) { detectTapGestures { } } else Modifier
+            if (isActiveTop) {
+                Modifier
+                    .pointerInput(nav, entry) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed }) {
+                                    nav.releaseFrozenBelowOnTouch()
+                                }
+                            }
+                        }
+                    }
+                    .pointerInput(Unit) { detectTapGestures { } }
+            } else {
+                Modifier
+            },
+        )
+        .then(
+            if (mirrorToOverlay) {
+                Modifier.drawWithContent {
+                    if (!mirrorLayer.isReleased) {
+                        mirrorLayer.record {
+                            this@drawWithContent.drawContent()
+                        }
+                    }
+                }
+            } else {
+                Modifier
+            },
         )
         .graphicsLayer {
             if (slide) {
+                val isSlidingTop = entry === driver || (!inPane && entry.exiting)
                 translationX = when {
-                    isTop -> (1f - progress()) * widthPx
+                    isSlidingTop -> (1f - progress()) * widthPx
                     belowTop -> -topProgress() * widthPx / RouteParallaxDivisor
                     else -> 0f
                 }
-                if (isTop && progress() < 1f) {
+                if (isSlidingTop && progress() < 1f) {
                     shape = cornerShape
                     clip = true
                 } else {
@@ -1080,7 +1159,7 @@ private fun RouteLayer(
         }
         .then(
             if (needsBlurBackdrop) {
-                Modifier.cardExpandBackdrop(
+                Modifier.fastTransitionBackdrop(
                     active = {
                         val mode = decision().mode
                         mode == RouteBackdropMode.CardExpandBackdrop || mode == RouteBackdropMode.PageBlurBackdrop
@@ -1093,7 +1172,9 @@ private fun RouteLayer(
                             0f
                         }
                     },
-                    style = if (top?.expand == true) cardBackdropStyle else pageBackdropStyle,
+                    style = if (driver?.expand == true) cardBackdropStyle else pageBackdropStyle,
+                    surfaceColor = pageContainerColor(),
+                    freezeKey = driver?.belowFrozen == true,
                 )
             } else {
                 Modifier
@@ -1127,16 +1208,6 @@ private fun RouteLayer(
         )
     }
 
-    // 进场展开 / 退场 / 侧滑预览期间，前景页与底层页均冻结为单张静态 GPU 纹理，
-    // 消除转场期间底层 Feed + 顶栏模糊 + 底部熔球玻璃与前景详情页同时逐帧重绘造成的掉帧。
-    // 看图页（growsFromImage）由页面自身驱动黑幕淡出与缩回动画，绝不可冻结成静态黑屏快照。
-    val feedAutoPlay = LocalFeedVideoAutoPlay.current
-    val freezeSelf = !entry.growsFromImage && ((entry.expand && entry.animating) || entry.exiting || entry.previewing)
-    val freezeBelow = belowTop && !inPane && top != null && top.belowFrozen
-    val freezeSnapshot = freezeSelf || freezeBelow
-    val hasActiveNativeSurface = entry.hasNativeInteropView ||
-        entry.growsFromImage ||
-        (entry.route is Route.Main && feedAutoPlay?.activeKey != null)
     // 仅在当前路由为已稳定停靠的栈顶页（无进退场动画、无侧滑预览）时才允许信息流视频自动播放。
     val noFullscreenAbove = !inPane || firstFullscreenIndex >= nav.stack.size
     val feedVideoRouteActive = (isTop || (inPane && !isRightPaneEntry && noFullscreenAbove)) &&
@@ -1172,6 +1243,8 @@ private fun RouteLayer(
                         ExitSnapshotHost(
                             exiting = freezeSnapshot,
                             hasNativeView = hasActiveNativeSurface,
+                            allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
+                            collapsedState = frozenContentCollapsed,
                             content = stableContent,
                         )
                     }
@@ -1179,9 +1252,26 @@ private fun RouteLayer(
                     ExitSnapshotHost(
                         exiting = freezeSnapshot,
                         hasNativeView = hasActiveNativeSurface,
+                        allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
+                        collapsedState = frozenContentCollapsed,
                         content = stableContent,
                     )
                 }
+            }
+            if (mirrorToOverlay) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .zIndex(baseZ + index * 0.01f)
+                        .drawBehind {
+                            progress()
+                            entry.fade.value
+                            entry.offset.value
+                            if (!mirrorLayer.isReleased) {
+                                drawLayer(mirrorLayer)
+                            }
+                        },
+                )
             }
         }
     }
@@ -1230,6 +1320,71 @@ private fun rememberRouteNavigationEventDispatcherOwner(
     }
 }
 
+private val BounceShrinkDp = 2.5.dp
+private val BounceShiftDp = 3.5.dp
+
+internal class ExpandFrameRect(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+    val pClamped: Float,
+)
+
+internal fun interpolateExpandCornerWeight(originWeight: Float, pClamped: Float): Float =
+    lerp(originWeight, SquircleDefaults.WeightNormal, pClamped.coerceIn(0f, 1f))
+
+internal fun Density.computeExpandFrame(
+    bounds: Rect,
+    stageWidth: Float,
+    stageHeight: Float,
+    dragOffset: Offset,
+    p: Float,
+    exiting: Boolean,
+): ExpandFrameRect {
+    val pClamped = p.coerceIn(0f, 1f)
+    val width: Float
+    val height: Float
+    val left: Float
+    val top: Float
+    if (p < 0f) {
+        val bounceFraction = (-p / 0.0189f).coerceIn(0f, 1.3f)
+        val shrinkPx = BounceShrinkDp.toPx() * bounceFraction
+        val maxShiftPx = BounceShiftDp.toPx() * bounceFraction
+        width = (bounds.width - shrinkPx).coerceAtLeast(bounds.width * 0.85f)
+        height = (bounds.height - shrinkPx).coerceAtLeast(bounds.height * 0.85f)
+        val dirX = if (stageWidth > 0f) {
+            ((bounds.center.x - stageWidth * 0.5f) / (stageWidth * 0.5f)).coerceIn(-1f, 1f)
+        } else {
+            0f
+        }
+        val dirY = if (stageHeight > 0f) {
+            ((bounds.center.y - stageHeight * 0.5f) / (stageHeight * 0.5f)).coerceIn(-1f, 1f)
+        } else {
+            0f
+        }
+        left = bounds.left + (bounds.width - width) * 0.5f + dirX * maxShiftPx
+        top = bounds.top + (bounds.height - height) * 0.5f + dirY * maxShiftPx
+    } else {
+        width = lerp(bounds.width, stageWidth, pClamped)
+        val cardH = if (bounds.width > 0f) {
+            bounds.height * (width / bounds.width)
+        } else {
+            lerp(bounds.height, stageHeight, pClamped)
+        }
+        val boundedCardH = if (bounds.height <= stageHeight) cardH.coerceAtMost(stageHeight) else cardH
+        height = if (exiting) {
+            val t = ((pClamped - 0.24f) / 0.76f).coerceIn(0f, 1f)
+            lerp(boundedCardH, stageHeight, t.pow(1.6f))
+        } else {
+            lerp(bounds.height, stageHeight, pClamped)
+        }
+        left = lerp(bounds.left, 0f, pClamped) + dragOffset.x
+        top = lerp(bounds.top, 0f, pClamped) + dragOffset.y
+    }
+    return ExpandFrameRect(left = left, top = top, width = width, height = height, pClamped = pClamped)
+}
+
 @Composable
 private fun ExpandLayer(
     entry: NavEntry,
@@ -1246,15 +1401,17 @@ private fun ExpandLayer(
         WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
     }
     val surface = pageContainerColor()
+    val squircleEnabled = isSquircleEnabled() && origin.squircle
     val exiting = entry.exiting || entry.previewing
-    fun frameProgress(p: Float): Float =
-        if (exiting) ((p - LandedProgress) / (1f - LandedProgress)).coerceIn(0f, 1f) else p
-    fun contentAlpha(p: Float): Float = if (exiting) {
-        // 退场后半段详情页（已冻结为单张 ExitSnapshotHost 纹理）平滑淡出 1→0，
-        // 露出底层完整绘制的原卡片快照，零 saveLayer 且由 GPU 硬件 Alpha 混合完成交叉淡入淡出。
-        1f - ((0.55f - p) / 0.42f).coerceIn(0f, 1f)
-    } else {
-        ((fade() - 0.02f) / 0.24f).coerceIn(0f, 1f)
+    // C7: 手势阶段已在 RootEdgeSwipe/Root.android.kt 映射完 LandedProgress，这里直接保留原始 p（含 <0 回弹）。
+    fun frameProgress(p: Float): Float = p
+    fun contentAlpha(p: Float): Float {
+        val pClamped = p.coerceIn(0f, 1f)
+        return if (exiting) {
+            1f - ((0.28f - pClamped) / 0.22f).coerceIn(0f, 1f)
+        } else {
+            ((fade() - 0.02f) / 0.24f).coerceIn(0f, 1f)
+        }
     }
     fun warmingPush(): Boolean =
         !exiting && !entry.animating && !entry.previewing && frameProgress(progress()) <= 0.0005f
@@ -1276,33 +1433,30 @@ private fun ExpandLayer(
                     val dragOffset = offset()
                     val stageWidth = if (size.width > 0f) size.width else rootWidthPx
                     val stageHeight = if (size.height > 0f) size.height else rootHeightPx
-                    val left = lerp(bounds.left, 0f, p) + dragOffset.x
-                    val top = lerp(bounds.top, 0f, p) + dragOffset.y
-                    val width = lerp(bounds.width, stageWidth, p)
-                    val height = lerp(bounds.height, stageHeight, p)
-                    // 等比缩放到「铺满落位矩形」：取两轴较大比例（cover），
-                    // 否则卡片宽高比与屏幕不一致时（瀑布流两栏卡片 ≈ 580×700 对 1194×834），
-                    // 按宽度缩放后页面只有 405pt 高却要塞进 700pt 的框，下面会空出一大块。
-                    // 但卡片本身可能比屏幕高（展开全部媒体后一张卡片能到三四个屏高），
-                    // 这时 cover 大于 1，页面会先被放大再裁进卡片矩形——返回和进场时看起来
-                    // 就是详情页突然放大、右侧缺字。所以封顶在 1：需要放大时改为按宽度贴合，
-                    // 多出来的高度落到屏幕外，绝不把正文字号放大。
-                    val coverX = if (stageWidth > 0f && width > 0f) width / stageWidth else 1f
-                    val coverY = if (stageHeight > 0f && height > 0f) height / stageHeight else 1f
+                    val frame = computeExpandFrame(bounds, stageWidth, stageHeight, dragOffset, p, exiting)
+                    val coverX = if (stageWidth > 0f && frame.width > 0f) frame.width / stageWidth else 1f
+                    val coverY = if (stageHeight > 0f && frame.height > 0f) frame.height / stageHeight else 1f
                     val cover = maxOf(coverX, coverY)
                     val scale = if (cover > 1f) minOf(coverX, 1f) else cover
                     transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = left
-                    translationY = top
+                    translationX = frame.left
+                    translationY = frame.top
                     scaleX = scale
                     scaleY = scale
                     val radius = lerp(
                         origin.cornerRadius.toPx(),
                         screenCorner.toPx(),
-                        p,
+                        frame.pClamped,
                     ) / scale
+                    val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
                     if (p < 1f || dragOffset != Offset.Zero) {
-                        shape = ExpandShape(width / scale, height / scale, radius)
+                        shape = ExpandShape(
+                            widthPx = frame.width / scale,
+                            heightPx = frame.height / scale,
+                            radiusPx = radius,
+                            weight = cornerWeight,
+                            squircleEnabled = squircleEnabled,
+                        )
                         clip = true
                     } else {
                         clip = false
@@ -1323,8 +1477,8 @@ private fun ExpandLayer(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val p = frameProgress(progress())
-                        translationY = -statusBarTop * (1f - p)
+                        val pClamped = frameProgress(progress()).coerceIn(0f, 1f)
+                        translationY = -statusBarTop * (1f - pClamped)
                     }
                     .drawWithContent {
                         val p = frameProgress(progress())
@@ -1354,14 +1508,24 @@ private fun ExpandLayer(
                     val p = frameProgress(progress())
                     val ca = contentAlpha(p)
                     val alpha = if (warmingPush()) 1f else (1f - ca).coerceIn(0f, 1f)
+                    val frame = computeExpandFrame(
+                        bounds = bounds,
+                        stageWidth = size.width,
+                        stageHeight = size.height,
+                        dragOffset = offset(),
+                        p = p,
+                        exiting = exiting,
+                    )
+                    val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
                     drawCardSnapshot(
                         layer = origin.layer,
                         bounds = bounds,
-                        p = p,
+                        frame = frame,
                         alpha = alpha,
-                        dragOffset = offset(),
                         cornerRadius = origin.cornerRadius,
                         screenCorner = screenCorner,
+                        cornerWeight = cornerWeight,
+                        squircleEnabled = squircleEnabled,
                         clipPathBuffer = snapshotClipPath,
                     )
                 },
@@ -1372,11 +1536,12 @@ private fun ExpandLayer(
 private fun DrawScope.drawCardSnapshot(
     layer: GraphicsLayer,
     bounds: Rect,
-    p: Float,
+    frame: ExpandFrameRect,
     alpha: Float,
-    dragOffset: Offset,
     cornerRadius: Dp,
     screenCorner: Dp,
+    cornerWeight: Float,
+    squircleEnabled: Boolean,
     clipPathBuffer: Path,
 ) {
     if (alpha <= 0.001f) {
@@ -1386,12 +1551,10 @@ private fun DrawScope.drawCardSnapshot(
     val layerSize = layer.size
     if (layerSize.width <= 0 || layerSize.height <= 0) return
     if (bounds.width <= 0f || bounds.height <= 0f) return
-    val left = lerp(bounds.left, 0f, p) + dragOffset.x
-    val top = lerp(bounds.top, 0f, p) + dragOffset.y
-    val width = lerp(bounds.width, size.width, p)
-    val height = lerp(bounds.height, size.height, p)
+    val width = frame.width
+    val height = frame.height
     if (width <= 0f || height <= 0f) return
-    val radius = lerp(cornerRadius.toPx(), screenCorner.toPx(), p).coerceAtLeast(0f)
+    val radius = lerp(cornerRadius.toPx(), screenCorner.toPx(), frame.pClamped).coerceAtLeast(0f)
     layer.alpha = alpha
     // 两轴共用一个比例（取较小的那个），整张卡片等比放进落位矩形：正文和图片不会被拉扁，
     // 也不会被裁掉下半截。卡片比例与屏幕不一致时多出来的边由底层详情页补上，
@@ -1400,16 +1563,19 @@ private fun DrawScope.drawCardSnapshot(
     val drawnWidth = layerSize.width * scale
     val drawnHeight = layerSize.height * scale
     clipPathBuffer.rewind()
-    clipPathBuffer.addRoundRect(
-        RoundRect(
-            left = 0f,
-            top = 0f,
-            right = width,
-            bottom = height,
-            cornerRadius = CornerRadius(radius, radius),
-        ),
-    )
-    withTransform({ translate(left, top) }) {
+    if (radius > 0.5f) {
+        clipPathBuffer.addSquircleRect(
+            width = width,
+            height = height,
+            cornerRadius = radius,
+            squircleEnabled = squircleEnabled,
+            capsuleCircleBlend = true,
+            weight = cornerWeight,
+        )
+    } else {
+        clipPathBuffer.addRect(Rect(0f, 0f, width, height))
+    }
+    withTransform({ translate(frame.left, frame.top) }) {
         clipPath(clipPathBuffer) {
             withTransform({
                 translate((width - drawnWidth) / 2f, (height - drawnHeight) / 2f)
@@ -1487,9 +1653,12 @@ internal data class ExpandShape(
     private val widthPx: Float,
     private val heightPx: Float,
     private val radiusPx: Float,
+    private val weight: Float = SquircleDefaults.WeightNormal,
+    private val squircleEnabled: Boolean = true,
 ) : Shape {
     /** 宽度跟随图层自身宽度（整屏超椭圆圆角用）。 */
-    constructor(heightPx: Float, radiusPx: Float) : this(Float.NaN, heightPx, radiusPx)
+    constructor(heightPx: Float, radiusPx: Float, squircleEnabled: Boolean = true) :
+        this(Float.NaN, heightPx, radiusPx, SquircleDefaults.WeightNormal, squircleEnabled)
 
     override fun createOutline(
         size: Size,
@@ -1503,16 +1672,349 @@ internal data class ExpandShape(
         // 否则返回动画的落位矩形会被裁成半截。
         val width = if (widthPx.isNaN()) size.width else widthPx.coerceAtLeast(0f)
         val height = heightPx.coerceAtLeast(0f)
-        val r = radiusPx.coerceAtLeast(0f)
-        return Outline.Rounded(
-            RoundRect(
-                left = 0f,
-                top = 0f,
-                right = width,
-                bottom = height,
-                cornerRadius = CornerRadius(r, r),
-            ),
-        )
+        val radius = radiusPx.coerceAtLeast(0f)
+        if (width <= 0f || height <= 0f) return Outline.Rectangle(Rect.Zero)
+        if (radius <= 0.5f) return Outline.Rectangle(Rect(0f, 0f, width, height))
+        // C7: 全程使用连续曲率圆角而非正圆，避免退回卡片收尾瞬间发生圆角跳变。
+        val path = Path().apply {
+            addSquircleRect(
+                width = width,
+                height = height,
+                cornerRadius = radius,
+                squircleEnabled = squircleEnabled,
+                capsuleCircleBlend = true,
+                weight = weight,
+            )
+        }
+        return Outline.Generic(path)
+    }
+}
+
+private class BlurTierBuffer {
+    var width: Int = 0
+    var height: Int = 0
+
+    fun reset(layer: GraphicsLayer) {
+        width = 0
+        height = 0
+        layer.setOffscreenCaching(false)
+        if (!layer.isReleased) {
+            layer.renderEffect = null
+        }
+    }
+}
+
+private class FastBackdropCaptureState {
+    var captured: Boolean = false
+    var freezeKey: Boolean = false
+    val mid = BlurTierBuffer()
+    val heavy = BlurTierBuffer()
+    private var featherSize: Size = Size.Zero
+    private var featherSurface: Color = Color.Unspecified
+    private var featherEdgeX: Float = 0f
+    private var featherEdgeY: Float = 0f
+    private var topBrush: Brush? = null
+    private var bottomBrush: Brush? = null
+    private var leftBrush: Brush? = null
+    private var rightBrush: Brush? = null
+
+    fun drawEdgeFeathers(
+        scope: DrawScope,
+        drawSize: Size,
+        surface: Color,
+        edgeX: Float,
+        edgeY: Float,
+        alpha: Float,
+    ) {
+        if (alpha <= 0.005f || (edgeX <= 0f && edgeY <= 0f)) return
+        if (topBrush == null ||
+            featherSize != drawSize ||
+            featherSurface != surface ||
+            featherEdgeX != edgeX ||
+            featherEdgeY != edgeY
+        ) {
+            featherSize = drawSize
+            featherSurface = surface
+            featherEdgeX = edgeX
+            featherEdgeY = edgeY
+            val pad = 2f
+            topBrush = if (edgeY > 0f) {
+                Brush.verticalGradient(
+                    0.0f to surface,
+                    0.35f to surface.copy(alpha = surface.alpha * 0.65f),
+                    0.70f to surface.copy(alpha = surface.alpha * 0.22f),
+                    1.0f to Color.Transparent,
+                    startY = pad.coerceAtMost(edgeY * 0.5f),
+                    endY = edgeY,
+                )
+            } else {
+                null
+            }
+            bottomBrush = if (edgeY > 0f) {
+                val startY = (drawSize.height - edgeY).coerceAtLeast(0f)
+                val endY = (drawSize.height - pad).coerceAtLeast(startY + 1f)
+                Brush.verticalGradient(
+                    0.0f to Color.Transparent,
+                    0.30f to surface.copy(alpha = surface.alpha * 0.22f),
+                    0.65f to surface.copy(alpha = surface.alpha * 0.65f),
+                    1.0f to surface,
+                    startY = startY,
+                    endY = endY,
+                )
+            } else {
+                null
+            }
+            leftBrush = if (edgeX > 0f) {
+                Brush.horizontalGradient(
+                    0.0f to surface,
+                    0.35f to surface.copy(alpha = surface.alpha * 0.65f),
+                    0.70f to surface.copy(alpha = surface.alpha * 0.22f),
+                    1.0f to Color.Transparent,
+                    startX = pad.coerceAtMost(edgeX * 0.5f),
+                    endX = edgeX,
+                )
+            } else {
+                null
+            }
+            rightBrush = if (edgeX > 0f) {
+                val startX = (drawSize.width - edgeX).coerceAtLeast(0f)
+                val endX = (drawSize.width - pad).coerceAtLeast(startX + 1f)
+                Brush.horizontalGradient(
+                    0.0f to Color.Transparent,
+                    0.30f to surface.copy(alpha = surface.alpha * 0.22f),
+                    0.65f to surface.copy(alpha = surface.alpha * 0.65f),
+                    1.0f to surface,
+                    startX = startX,
+                    endX = endX,
+                )
+            } else {
+                null
+            }
+        }
+        val bleed = 8f
+        topBrush?.let {
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(-bleed, -bleed),
+                size = Size(drawSize.width + bleed * 2f, edgeY + bleed),
+                alpha = alpha,
+            )
+        }
+        bottomBrush?.let {
+            val y = (drawSize.height - edgeY).coerceAtLeast(0f)
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(-bleed, y),
+                size = Size(drawSize.width + bleed * 2f, drawSize.height - y + bleed),
+                alpha = alpha,
+            )
+        }
+        leftBrush?.let {
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(-bleed, -bleed),
+                size = Size(edgeX + bleed, drawSize.height + bleed * 2f),
+                alpha = alpha,
+            )
+        }
+        rightBrush?.let {
+            val x = (drawSize.width - edgeX).coerceAtLeast(0f)
+            scope.drawRect(
+                brush = it,
+                topLeft = Offset(x, -bleed),
+                size = Size(drawSize.width - x + bleed, drawSize.height + bleed * 2f),
+                alpha = alpha,
+            )
+        }
+    }
+}
+
+private fun ContentDrawScope.recordBlurTier(
+    layer: GraphicsLayer,
+    buffer: BlurTierBuffer,
+    downscale: Float,
+    effect: BlurEffect,
+) {
+    val scaledW = (size.width * downscale).roundToInt().coerceAtLeast(1)
+    val scaledH = (size.height * downscale).roundToInt().coerceAtLeast(1)
+    val sx = scaledW / size.width
+    val sy = scaledH / size.height
+    layer.setRectOutline(Offset.Zero, Size(scaledW.toFloat(), scaledH.toFloat()))
+    layer.clip = true
+    layer.setOffscreenCaching(!platformUsesCustomEdgeSwipeBack)
+    layer.renderEffect = effect
+    layer.record(size = IntSize(scaledW, scaledH)) {
+        withTransform({ scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) }) {
+            this@recordBlurTier.drawContent()
+        }
+    }
+    buffer.width = scaledW
+    buffer.height = scaledH
+}
+
+private fun DrawScope.drawBlurTier(
+    layer: GraphicsLayer,
+    buffer: BlurTierBuffer,
+    alpha: Float,
+) {
+    if (buffer.width > 0 && buffer.height > 0 && !layer.isReleased) {
+        layer.alpha = alpha
+        val invX = size.width / buffer.width
+        val invY = size.height / buffer.height
+        withTransform({ scale(scaleX = invX, scaleY = invY, pivot = Offset.Zero) }) {
+            drawLayer(layer)
+        }
+    }
+}
+
+private fun DrawScope.drawBackdropLayers(
+    p: Float,
+    canBlur: Boolean,
+    captureState: FastBackdropCaptureState,
+    midLayer: GraphicsLayer,
+    heavyLayer: GraphicsLayer,
+    drawOriginal: () -> Unit,
+) {
+    if (!canBlur || !captureState.captured) {
+        drawOriginal()
+        return
+    }
+    val hasMidTier = captureState.mid.width > 0 && !midLayer.isReleased
+    val midPivot = 0.25f
+    if (hasMidTier) {
+        if (p < midPivot) {
+            drawOriginal()
+            val midAlpha = (p / midPivot).coerceIn(0f, 1f)
+            if (midAlpha > 0.005f) {
+                drawBlurTier(midLayer, captureState.mid, midAlpha)
+            }
+        } else {
+            val heavyAlpha = ((p - midPivot) / (1f - midPivot)).coerceIn(0f, 1f)
+            if (heavyAlpha < 0.99f) {
+                drawBlurTier(midLayer, captureState.mid, 1f)
+            }
+            if (heavyAlpha > 0.005f) {
+                drawBlurTier(heavyLayer, captureState.heavy, heavyAlpha)
+            }
+        }
+    } else {
+        if (p < 0.99f) drawOriginal()
+        drawBlurTier(heavyLayer, captureState.heavy, p)
+    }
+}
+
+/**
+ * C7: 迁移 BiliCO 两档降采样模糊与边缘羽化背景过渡，缩放底层时不露出页面外框裁切边界。
+ */
+@Composable
+private fun Modifier.fastTransitionBackdrop(
+    active: () -> Boolean,
+    progress: () -> Float,
+    style: CardExpandBackdropStyle,
+    surfaceColor: Color,
+    freezeKey: Boolean,
+): Modifier {
+    val density = LocalDensity.current
+    val maxBlurRadiusPx = with(density) { style.maxBlurRadius.toPx() }
+    val useBlur = style.blurEnabled && isPredictiveBackBlurSupported() && maxBlurRadiusPx > 0f
+    val midLayer = rememberGraphicsLayer()
+    val heavyLayer = rememberGraphicsLayer()
+    val useOffscreen = !platformUsesCustomEdgeSwipeBack
+    val midDownscale = if (useOffscreen) 0.3f else 0.25f
+    val heavyDownscale = if (useOffscreen) 0.2f else 0.15f
+    val midBlurRadiusPx = with(density) { 10.dp.toPx() }.coerceAtMost(maxBlurRadiusPx * 0.45f)
+    val featherEdgeXPx = with(density) { 28.dp.toPx() }
+    val featherEdgeYPx = with(density) { 38.dp.toPx() }
+    val midEffect = remember(midBlurRadiusPx, useBlur) {
+        if (useBlur && midBlurRadiusPx > 0f) {
+            val r = (midBlurRadiusPx * midDownscale).coerceAtLeast(1f)
+            BlurEffect(r, r, TileMode.Clamp)
+        } else {
+            null
+        }
+    }
+    val heavyEffect = remember(maxBlurRadiusPx, useBlur) {
+        if (useBlur) {
+            val r = (maxBlurRadiusPx * heavyDownscale).coerceAtLeast(1f)
+            BlurEffect(r, r, TileMode.Clamp)
+        } else {
+            null
+        }
+    }
+    val captureState = remember { FastBackdropCaptureState() }
+
+    return drawWithContent {
+        if (!active()) {
+            if (captureState.captured) {
+                captureState.captured = false
+                captureState.mid.reset(midLayer)
+                captureState.heavy.reset(heavyLayer)
+            }
+            drawContent()
+            return@drawWithContent
+        }
+        val p = progress().coerceIn(0f, 1f)
+        if (!useBlur) {
+            drawContent()
+            val scrimAlpha = (style.fallbackScrimMaxAlpha * p).coerceIn(0f, 1f)
+            if (scrimAlpha > 0.001f) {
+                drawRect(style.fallbackScrimColor, alpha = style.fallbackScrimColor.alpha * scrimAlpha)
+            }
+            return@drawWithContent
+        }
+
+        val minScale = style.minScale.coerceIn(0.5f, 1f)
+        val scale = 1f - (1f - minScale) * p
+        val edgeX = minOf(featherEdgeXPx, size.width * 0.12f)
+        val edgeY = minOf(featherEdgeYPx, size.height * 0.10f)
+        val infiniteBackdropScale = minScale < 0.999f
+        val canBlur = p > 0.01f && !heavyLayer.isReleased && size.width >= 4f && size.height >= 4f && heavyEffect != null
+
+        if (canBlur) {
+            val targetHeavyW = (size.width * heavyDownscale).roundToInt().coerceAtLeast(1)
+            val targetHeavyH = (size.height * heavyDownscale).roundToInt().coerceAtLeast(1)
+            if (!captureState.captured ||
+                captureState.heavy.width != targetHeavyW ||
+                captureState.heavy.height != targetHeavyH ||
+                captureState.freezeKey != freezeKey
+            ) {
+                if (midEffect != null && !midLayer.isReleased) {
+                    recordBlurTier(midLayer, captureState.mid, midDownscale, midEffect)
+                } else {
+                    captureState.mid.reset(midLayer)
+                }
+                recordBlurTier(heavyLayer, captureState.heavy, heavyDownscale, heavyEffect)
+                captureState.captured = true
+                captureState.freezeKey = freezeKey
+            }
+        }
+
+        if (infiniteBackdropScale && scale < 0.999f) {
+            drawRect(surfaceColor)
+        }
+
+        withTransform({
+            if (scale != 1f) scale(scaleX = scale, scaleY = scale, pivot = center)
+        }) {
+            drawBackdropLayers(p, canBlur, captureState, midLayer, heavyLayer) {
+                this@drawWithContent.drawContent()
+            }
+            if (infiniteBackdropScale && scale < 0.999f) {
+                captureState.drawEdgeFeathers(
+                    scope = this,
+                    drawSize = size,
+                    surface = surfaceColor,
+                    edgeX = edgeX,
+                    edgeY = edgeY,
+                    alpha = (p / 0.12f).coerceIn(0f, 1f),
+                )
+            }
+        }
+
+        val scrimAlpha = (style.blurScrimMaxAlpha * p).coerceIn(0f, 1f)
+        if (scrimAlpha > 0.001f) {
+            drawRect(style.blurScrimColor, alpha = style.blurScrimColor.alpha * scrimAlpha)
+        }
     }
 }
 
