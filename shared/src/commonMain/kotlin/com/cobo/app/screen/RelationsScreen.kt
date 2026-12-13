@@ -42,6 +42,7 @@ import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
+import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
@@ -51,7 +52,6 @@ import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pinnedHeight
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
 import io.github.suqi8.coui.kmp.basic.Text
@@ -125,7 +125,7 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
 
     Box(Modifier.fillMaxSize().background(pageContainerColor())) {
         Box(Modifier.fillMaxSize().layerBackdropIf(blurEffectsEnabled(), backdrop)) {
-            FullPagePullToRefresh(
+            CoboFullPagePullToRefresh(
                 isRefreshing = refreshing,
                 onRefresh = { scope.launch { load(true, force = true, showRefresh = true) } },
                 modifier = Modifier.fillMaxSize(),

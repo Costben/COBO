@@ -6,8 +6,12 @@ import com.cobo.app.data.User
 import com.cobo.app.data.extractHotTimelineNextCursor
 import com.cobo.app.data.hotTimelineRefreshType
 import com.cobo.app.json.JSONObject
+import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.ui.components.ImmediatePullRefreshGate
 import com.cobo.app.ui.shouldRefreshOnCenterSwitch
+import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
@@ -307,6 +311,118 @@ class FeedStoreRefreshTest {
         store.loadMore()
         assertEquals(30, store.items.size)
         assertTrue(store.end)
+    }
+
+    @Test
+    fun immediatePullRefreshGateStartsOnReleaseAndDeduplicatesContainerCallback() {
+        val gate = ImmediatePullRefreshGate()
+        assertFalse(gate.onPullStateChanged(FullPageRefreshState.Pulling, externalRefreshing = false))
+        assertFalse(gate.onPullStateChanged(FullPageRefreshState.ThresholdReached, externalRefreshing = false))
+
+        assertTrue(gate.onPullStateChanged(FullPageRefreshState.Refreshing, externalRefreshing = false))
+        assertTrue(gate.awaitingReleaseCallback)
+        assertTrue(gate.effectiveRefreshing(externalRefreshing = false))
+
+        // 即使外部请求在动画归位前提前结束，门控仍把刷新态维持到容器归位回调到达。
+        assertTrue(gate.effectiveRefreshing(externalRefreshing = false))
+
+        assertFalse(gate.onContainerReleaseCallback())
+        assertFalse(gate.awaitingReleaseCallback)
+        assertFalse(gate.effectiveRefreshing(externalRefreshing = false))
+    }
+
+    @Test
+    fun immediatePullRefreshGateHandlesThresholdExactSnapAndExternalRefresh() {
+        val gate = ImmediatePullRefreshGate()
+        assertFalse(gate.onPullStateChanged(FullPageRefreshState.ThresholdReached, externalRefreshing = false))
+
+        // 恰好停在阈值时 COUI 同帧直接回调 onRefresh，不走预触发分支。
+        assertTrue(gate.onContainerReleaseCallback())
+        assertFalse(gate.onPullStateChanged(FullPageRefreshState.Refreshing, externalRefreshing = true))
+
+        gate.reset()
+        // 非手势触发（如点击融合球）时不应在门控里重复触发。
+        assertFalse(gate.onPullStateChanged(FullPageRefreshState.Refreshing, externalRefreshing = true))
+    }
+
+    @Test
+    fun refreshStartsLoaderBeforeBarrierAndCommitsOnlyAfterBarrierSettles() = runBlocking {
+        var round = 0
+        val loaderStarted = CompletableDeferred<Unit>()
+        val animationBarrier = CompletableDeferred<Long>()
+        val store = FeedStore("test", isStatusDeleted = { false }) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(listOf(sampleStatus("1")), sinceId = "c1")
+                else -> {
+                    loaderStarted.complete(Unit)
+                    FeedPage(listOf(sampleStatus("2")), sinceId = "c2")
+                }
+            }
+        }
+
+        store.loadInitial()
+        assertEquals(listOf("1"), store.items.map { it.id })
+
+        val refreshJob = launch {
+            store.refresh(
+                minimumSpinMillis = 120L,
+                minAfterBarrierMillis = 40L,
+                waitBeforeCommit = { animationBarrier.await() },
+            )
+        }
+
+        // 网络请求必须在动画屏障完成前就已经开始。
+        loaderStarted.await()
+        yield()
+        assertTrue(store.refreshing)
+        assertEquals("动画未完成前不应提前替换旧列表", listOf("1"), store.items.map { it.id })
+        assertEquals(0, store.refreshSwapGeneration)
+
+        animationBarrier.complete(currentTimeMillis())
+        refreshJob.join()
+
+        assertFalse(store.refreshing)
+        assertEquals(listOf("2"), store.items.map { it.id })
+        assertEquals(1, store.refreshSwapGeneration)
+    }
+
+    @Test
+    fun slowLoaderCommitsImmediatelyWhenBarrierAlreadyCompleted() = runBlocking {
+        var round = 0
+        val loaderGate = CompletableDeferred<Unit>()
+        val animationBarrier = CompletableDeferred<Long>()
+        val store = FeedStore("test", isStatusDeleted = { false }) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(listOf(sampleStatus("1")), sinceId = "c1")
+                else -> {
+                    loaderGate.await()
+                    FeedPage(listOf(sampleStatus("2")), sinceId = "c2")
+                }
+            }
+        }
+
+        store.loadInitial()
+        val refreshJob = launch {
+            store.refresh(
+                minimumSpinMillis = 80L,
+                minAfterBarrierMillis = 80L,
+                waitBeforeCommit = { animationBarrier.await() },
+            )
+        }
+        yield()
+
+        animationBarrier.complete(currentTimeMillis())
+        delay(100L)
+        val releasedAt = currentTimeMillis()
+        loaderGate.complete(Unit)
+        refreshJob.join()
+        val elapsedAfterLoader = currentTimeMillis() - releasedAt
+
+        assertEquals(listOf("2"), store.items.map { it.id })
+        assertTrue(
+            "网络耗时已超过动画+最短转圈时，不应在回包后额外空等（实际 ${elapsedAfterLoader}ms）",
+            elapsedAfterLoader < 40L,
+        )
     }
 
     private fun sampleStatus(id: String) = Status(

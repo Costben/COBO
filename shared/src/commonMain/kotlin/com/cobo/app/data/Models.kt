@@ -87,19 +87,22 @@ fun JSONObject.count(key: String, def: Int = 0): Int {
     }
 }
 
+private val StripHtmlTagFallbackRegex = Regex("<[^>]+>")
+private val ChatPlainImgAltRegex = Regex("<(?:img|image)[^>]*alt=\"([^\"]*)\"[^>]*>", RegexOption.IGNORE_CASE)
+
 fun stripHtml(html: String?): String {
     if (html.isNullOrBlank()) return ""
     return try {
         stripHtmlToPlainText(html).trim()
     } catch (_: Throwable) {
-        html.replace(Regex("<[^>]+>"), "").trim()
+        html.replace(StripHtmlTagFallbackRegex, "").trim()
     }
 }
 
 /** 私信正文里的 emoji 是 `<img alt="[可爱]">`，[stripHtml] 会把它变成 U+FFFC 方块，这里换成 alt 文本。 */
 fun chatPlainText(html: String?): String {
     if (html.isNullOrBlank()) return ""
-    val withAlt = html.replace(Regex("<(?:img|image)[^>]*alt=\"([^\"]*)\"[^>]*>", RegexOption.IGNORE_CASE)) { it.groupValues[1] }
+    val withAlt = html.replace(ChatPlainImgAltRegex) { it.groupValues[1] }
     return stripHtml(withAlt).replace("\uFFFC", "").trim()
 }
 
@@ -959,13 +962,14 @@ data class VoteInfo(
         }
 }
 
+private val VoteIdParamRegex = Regex("""vote_id=([0-9a-zA-Z_\-]+)""")
+private val VotePageIdRegex = Regex("""231716([0-9a-zA-Z_\-]+)""")
+
 fun extractVoteId(text: String?): String? {
     if (text.isNullOrBlank()) return null
-    val regex = Regex("""vote_id=([0-9a-zA-Z_\-]+)""")
-    val match = regex.find(text)
+    val match = VoteIdParamRegex.find(text)
     if (match != null) return match.groupValues[1]
-    val pageIdRegex = Regex("""231716([0-9a-zA-Z_\-]+)""")
-    val match2 = pageIdRegex.find(text)
+    val match2 = VotePageIdRegex.find(text)
     if (match2 != null) return match2.groupValues[1]
     return null
 }
@@ -1612,6 +1616,8 @@ private fun enrichHtmlShortUrls(
     return out.toString()
 }
 
+private val BareHttpUrlRegex = Regex("""https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""")
+
 private fun replaceBareUrlsInPlainHtmlSegment(
     segment: String,
     shortUrls: Map<String, Pair<String, String>>,
@@ -1619,10 +1625,9 @@ private fun replaceBareUrlsInPlainHtmlSegment(
     if (!segment.contains("http://", ignoreCase = true) && !segment.contains("https://", ignoreCase = true)) {
         return segment
     }
-    val urlOnlyRegex = Regex("""https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""")
     val out = StringBuilder(segment.length + 16)
     var cursor = 0
-    for (match in urlOnlyRegex.findAll(segment)) {
+    for (match in BareHttpUrlRegex.findAll(segment)) {
         if (match.range.first > cursor) out.append(segment.substring(cursor, match.range.first))
         val (urlToken, trailing) = splitUrlAndTrailingPunctuation(match.value, shortUrls)
         val mapped = lookupShortUrl(shortUrls, urlToken)

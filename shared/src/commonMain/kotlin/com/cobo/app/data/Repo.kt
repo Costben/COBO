@@ -909,6 +909,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         cachedFollowGroups = emptyList()
         cachedFollowGroupsAt = 0L
         cachedCircleGroupId = null
+        cachedSpecialGroupId = null
         specialUids = emptySet()
         specialUidsAt = 0L
         cachedConfig = null
@@ -1444,8 +1445,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return null
     }
 
-    private suspend fun enrichContainerLongTextObjects(roots: List<JSONObject>, force: Boolean = false) {
-        if (!isClientChannel() || roots.isEmpty()) return
+    private fun collectMissingLongTextCandidates(
+        roots: List<JSONObject>,
+        force: Boolean = false,
+    ): List<Pair<String, JSONObject>> {
+        if (!isClientChannel() || roots.isEmpty()) return emptyList()
         val candidates = ArrayList<Pair<String, JSONObject>>()
         val seenIds = HashSet<String>()
         fun collect(obj: JSONObject?) {
@@ -1466,6 +1470,45 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             collect(root)
             collect(root.optJSONObject("retweeted_status"))
         }
+        return candidates
+    }
+
+    private fun applyCachedLongTextArray(arr: JSONArray?) {
+        if (!isClientChannel() || arr == null || arr.length() == 0) return
+        val list = ArrayList<JSONObject>(arr.length())
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let(list::add)
+        }
+        collectMissingLongTextCandidates(list, force = false)
+    }
+
+    private fun extractMblogsFromCardsRoot(root: JSONObject?): List<JSONObject> {
+        if (!isClientChannel() || root == null) return emptyList()
+        val mblogs = ArrayList<JSONObject>()
+        fun walk(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    node.optJSONObject("mblog")?.let(mblogs::add)
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k != "mblog") walk(node.opt(k))
+                    }
+                }
+                is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
+            }
+        }
+        walk(root.optJSONArray("cards") ?: root.optJSONObject("data")?.optJSONArray("cards"))
+        return mblogs
+    }
+
+    private fun applyCachedLongTextCardsRoot(root: JSONObject?) {
+        val mblogs = extractMblogsFromCardsRoot(root)
+        if (mblogs.isNotEmpty()) collectMissingLongTextCandidates(mblogs, force = false)
+    }
+
+    private suspend fun enrichContainerLongTextObjects(roots: List<JSONObject>, force: Boolean = false) {
+        val candidates = collectMissingLongTextCandidates(roots, force = force)
         if (candidates.isEmpty()) return
         coroutineScope {
             val gate = Semaphore(6)
@@ -1497,32 +1540,17 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     private suspend fun enrichContainerLongTextCardsRoot(root: JSONObject?) {
-        if (!isClientChannel() || root == null) return
-        val mblogs = ArrayList<JSONObject>()
-        fun walk(node: Any?) {
-            when (node) {
-                is JSONObject -> {
-                    node.optJSONObject("mblog")?.let(mblogs::add)
-                    val keys = node.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        if (k != "mblog") walk(node.opt(k))
-                    }
-                }
-                is JSONArray -> for (i in 0 until node.length()) walk(node.opt(i))
-            }
-        }
-        walk(root.optJSONArray("cards") ?: root.optJSONObject("data")?.optJSONArray("cards"))
-        enrichContainerLongTextObjects(mblogs)
+        val mblogs = extractMblogsFromCardsRoot(root)
+        if (mblogs.isNotEmpty()) enrichContainerLongTextObjects(mblogs)
     }
 
-    private suspend fun parseContainerStatusPage(
+    private fun parseContainerStatusPage(
         root: JSONObject,
         boundaryId: String? = null,
         requireFollowedAuthor: Boolean = false,
     ): FeedPage {
         val arr = root.optJSONArray("statuses") ?: JSONArray()
-        enrichContainerLongTextArray(arr)
+        applyCachedLongTextArray(arr)
         val rawItems = statusesOf(
             arr = arr,
             requireFollowedAuthor = requireFollowedAuthor,
@@ -1555,10 +1583,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (!cursor.isNullOrBlank()) params["max_id"] = cursor
         val root = containerGet("statuses/unread_hot_timeline", params)
         val arr = root.optJSONArray("statuses") ?: JSONArray()
-        enrichContainerLongTextArray(arr)
+        applyCachedLongTextArray(arr)
         val items = statusesOf(arr)
         val next = extractHotTimelineNextCursor(root, cursor)
-        return FeedPage(enrichDowngradedMultiVideoStatuses(items), next)
+        return FeedPage(items, next)
     }
 
     suspend fun container(
@@ -1586,9 +1614,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 null
             }
             if (root != null) {
-                enrichContainerLongTextCardsRoot(root)
-                val parsed = parseContainerCards(root)
-                return parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
+                applyCachedLongTextCardsRoot(root)
+                return parseContainerCards(root)
             }
         }
         val params = LinkedHashMap<String, String?>()
@@ -1606,7 +1633,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     throw ApiException(message)
                 }
             } else {
-                page.copy(items = enrichDowngradedMultiVideoStatuses(page.items))
+                page
             }
         }
         val page = mobileResult.getOrNull()
@@ -1654,9 +1681,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      */
     suspend fun special(maxId: String? = null, force: Boolean = false): FeedPage {
         if (isClientChannel()) {
-            val gid = runCatching {
-                findGroupIdByTitle(containerGet("groups/allgroups"), "特别关注")
-            }.getOrNull() ?: "4040233714204024"
+            val gid = runCatching { specialGroupId(force) }.getOrNull() ?: "4040233714204024"
             val params = LinkedHashMap<String, String?>()
             params["list_id"] = gid
             params["count"] = GROUP_FEED_PAGE_SIZE.toString()
@@ -1691,6 +1716,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     @Volatile
     private var cachedCircleGroupId: String? = null
 
+    @Volatile
+    private var cachedSpecialGroupId: String? = null
+
     private suspend fun fetchDesktopAllGroups(): JSONObject =
         if (isClientChannel()) {
             containerGet("groups/allgroups")
@@ -1719,6 +1747,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         cachedFollowGroups = groups
         cachedFollowGroupsAt = currentTimeMillis()
         cachedCircleGroupId = findGroupIdByTitle(root, "好友圈", "互相关注")
+        cachedSpecialGroupId = findGroupIdByTitle(root, "特别关注")
         return groups
     }
 
@@ -1980,8 +2009,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /** weibo.com 分组表里标题为「特别关注」那一组的 gid，4040233714204024 是它的历史固定值。 */
-    private suspend fun specialGroupId(): String? =
-        findGroupIdByTitle(fetchDesktopAllGroups(), "特别关注")
+    private suspend fun specialGroupId(force: Boolean = false): String? {
+        cachedSpecialGroupId?.takeIf { it.isNotBlank() }?.let { return it }
+        val root = fetchDesktopAllGroups()
+        return findGroupIdByTitle(root, "特别关注").also { cachedSpecialGroupId = it }
+    }
 
     private suspend fun circleGroupId(force: Boolean): String? {
         if (!force && !cachedCircleGroupId.isNullOrBlank()) return cachedCircleGroupId
@@ -2175,7 +2207,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     recordSuperTopicCheckIn(id, "今天已签到")
                 }
             }
-            enrichContainerLongTextCardsRoot(root)
+            applyCachedLongTextCardsRoot(root)
             val parsed = parseContainerSuperTopic(root, id, tabId, currentPage = pageNumber ?: 1)
             return if (tabId.lowercase().endsWith("_-_video") && parsed.items.isNotEmpty()) {
                 hydrateSuperTopicVideoItems(parsed)
@@ -5649,13 +5681,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     params["since_id"] = sinceId
                 }
                 val root = containerGet("profile/statuses", params)
-                enrichContainerLongTextCardsRoot(root)
+                applyCachedLongTextCardsRoot(root)
                 val cardParsed = applyContainerPageFallback(parseContainerCards(root), root)
                 val parsed = if (cardParsed.items.isNotEmpty() || root.optJSONArray("cards") != null) {
                     cardParsed
                 } else {
                     val arr = root.optJSONArray("statuses")
-                    enrichContainerLongTextArray(arr)
+                    applyCachedLongTextArray(arr)
                     if (arr != null) {
                         val next = root.str("max_id")
                             .ifBlank { root.str("since_id") }
@@ -5666,7 +5698,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         cardParsed
                     }
                 }
-                parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
+                parsed
             },
             fetchMobile = {
                 val extra = LinkedHashMap<String, String>()
@@ -6176,9 +6208,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         val entry = favs.optJSONObject(i) ?: continue
                         (entry.optJSONObject("status") ?: entry).let(list::add)
                     }
-                    enrichContainerLongTextObjects(list)
+                    collectMissingLongTextCandidates(list)
                 } else {
-                    enrichContainerLongTextArray(
+                    applyCachedLongTextArray(
                         payload.optJSONArray("status")
                             ?: payload.optJSONArray("statuses")
                             ?: payload.optJSONArray("list"),
@@ -6215,11 +6247,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             params["isGetLongText"] = "1"
             if (!cursor.isNullOrBlank()) params["since_id"] = cursor
             val root = containerGet("profile/statuses", params)
-            enrichContainerLongTextCardsRoot(root)
+            applyCachedLongTextCardsRoot(root)
             val parsed = parseContainerCards(root)
             if (parsed.items.isNotEmpty() || root.optJSONArray("cards") != null) return parsed
             val arr = root.optJSONArray("statuses")
-            enrichContainerLongTextArray(arr)
+            applyCachedLongTextArray(arr)
             return if (arr != null) FeedPage(statusesOf(arr), null) else parsed
         }
         if (session?.loginType == LOGIN_TYPE_CLIENT) {
@@ -6328,7 +6360,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val page = runCatching { parseDesktopTimeline(root) }.getOrNull()
         if (page != null && page.items.isNotEmpty()) {
-            return page.copy(items = enrichDowngradedMultiVideoStatuses(page.items))
+            return page
         }
         if (root.optInt("ok", 1) != 1 || page == null) {
             if (isClientLogin() && refreshClientSession(force = true)) {
@@ -6336,12 +6368,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     parseDesktopTimeline(Api.getDesktop(url, desktopCookieOrNull() ?: visitorFor(null)))
                 }.getOrNull()
                 if (retried != null && retried.items.isNotEmpty()) {
-                    return retried.copy(items = enrichDowngradedMultiVideoStatuses(retried.items))
+                    return retried
                 }
             }
             val visitorRoot = Api.getDesktop(url, visitorFor(null))
-            val visitorPage = parseDesktopTimeline(visitorRoot)
-            return visitorPage.copy(items = enrichDowngradedMultiVideoStatuses(visitorPage.items))
+            return parseDesktopTimeline(visitorRoot)
         }
         return page
     }

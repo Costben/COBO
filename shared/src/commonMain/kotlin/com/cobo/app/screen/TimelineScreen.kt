@@ -95,19 +95,19 @@ import com.cobo.app.ui.shouldUseWaterfallFeed
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.components.CoboFeedCardSurface
+import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.CoboRefreshSpinner
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
-import com.cobo.app.ui.components.withMinimumRefreshDuration
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.pageContainerColor
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.Text
@@ -116,6 +116,7 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -126,6 +127,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
 enum class FeedFilter(val label: String, val emptyText: String) {
@@ -314,6 +316,7 @@ class FeedStore(
     private val lock = Mutex()
     private val seenWriteScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val seenLock = Mutex()
+    private val persistLock = Mutex()
 
     internal fun isSeenFilterActive(): Boolean = filterSeenEnabled()
 
@@ -380,7 +383,7 @@ class FeedStore(
         pendingScroll = App.settings.feedScroll(ownerId, key)
     }
 
-    private suspend fun persist() {
+    private fun persistDetached() {
         if (!resumable || items.isEmpty()) return
         val ownerId = snapshotOwner()
         val snapshotItems = items.toList()
@@ -388,17 +391,19 @@ class FeedStore(
         val snapshotMarker = lastReadBeforeStatusId
         val cursor = sinceId
         val atEnd = end
-        withContext(ioDispatcher) {
-            runCatching {
-                App.snapshots.save(
-                    ownerId,
-                    key,
-                    snapshotItems,
-                    cursor,
-                    atEnd,
-                    snapshotGaps,
-                    snapshotMarker,
-                )
+        seenWriteScope.launch {
+            persistLock.withLock {
+                runCatching {
+                    App.snapshots.save(
+                        ownerId,
+                        key,
+                        snapshotItems,
+                        cursor,
+                        atEnd,
+                        snapshotGaps,
+                        snapshotMarker,
+                    )
+                }
             }
         }
     }
@@ -424,23 +429,70 @@ class FeedStore(
         gaps.removeAll { it.beforeStatusId in removedIds }
     }
 
-    suspend fun refresh() {
+    suspend fun refresh(
+        minimumSpinMillis: Long = DefaultRefreshMinimumSpinMillis,
+        minAfterBarrierMillis: Long = 0L,
+        waitBeforeCommit: (suspend () -> Long?)? = null,
+    ) {
         // 已经有一次刷新在跑：它的 finally 会把 refreshing 降下来，这里直接跟它收尾。
         if (refreshing) return
         refreshing = true
+        val startedAt = currentTimeMillis()
         try {
-            withMinimumRefreshDuration { lock.withLock { fetch(force = true) } }
+            lock.withLock {
+                fetch(
+                    force = true,
+                    startedAt = startedAt,
+                    minimumSpinMillis = minimumSpinMillis,
+                    minAfterBarrierMillis = minAfterBarrierMillis,
+                    waitBeforeCommit = waitBeforeCommit,
+                )
+            }
         } finally {
             refreshing = false
         }
     }
 
-    private suspend fun fetch(force: Boolean) {
+    private suspend fun awaitChoreographyAndSpin(
+        startedAt: Long,
+        minimumSpinMillis: Long,
+        minAfterBarrierMillis: Long,
+        waitBeforeCommit: (suspend () -> Long?)?,
+    ) {
+        val barrierCompletedAt = if (waitBeforeCommit != null) {
+            withTimeoutOrNull(RefreshBarrierTimeoutMillis) { waitBeforeCommit() } ?: currentTimeMillis()
+        } else {
+            null
+        }
+        val now = currentTimeMillis()
+        val totalRemaining = if (minimumSpinMillis > 0L) (startedAt + minimumSpinMillis) - now else 0L
+        val postBarrierRemaining = if (barrierCompletedAt != null && minAfterBarrierMillis > 0L) {
+            (barrierCompletedAt + minAfterBarrierMillis) - now
+        } else {
+            0L
+        }
+        val remaining = maxOf(totalRemaining, postBarrierRemaining)
+        if (remaining > 0L) delay(remaining)
+    }
+
+    private suspend fun fetch(
+        force: Boolean,
+        startedAt: Long = currentTimeMillis(),
+        minimumSpinMillis: Long = 0L,
+        minAfterBarrierMillis: Long = 0L,
+        waitBeforeCommit: (suspend () -> Long?)? = null,
+    ) {
         fetching = true
         error = null
         try {
             if (isReverseBrowse() && items.isNotEmpty()) {
-                fetchReverse(force)
+                fetchReverse(
+                    force = force,
+                    startedAt = startedAt,
+                    minimumSpinMillis = minimumSpinMillis,
+                    minAfterBarrierMillis = minAfterBarrierMillis,
+                    waitBeforeCommit = waitBeforeCommit,
+                )
                 return
             }
             val previousIds = items.mapTo(HashSet()) { it.id }
@@ -457,6 +509,7 @@ class FeedStore(
                     maxExtraPages = RecommendFilterMaxExtraPages,
                     loader = loader,
                 )
+                awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
                 if (batch.freshItems.isEmpty() && batch.filteredCount > 0) {
                     if (items.isNotEmpty()) {
                         // 候选池暂全部命中已看：保留原有推荐列表与位置不动，避免整屏刷新成空白。
@@ -468,7 +521,7 @@ class FeedStore(
                     lastAppliedLikeSeq = if (App.isRepoReady()) App.repo.currentLikeSeq() else 0L
                     loaded = true
                     resumed = false
-                    persist()
+                    persistDetached()
                     onAllSeenFiltered?.invoke(batch.filteredCount)
                     return
                 }
@@ -491,10 +544,11 @@ class FeedStore(
                 resumed = false
                 generation++
                 if (hasNewContent) refreshSwapGeneration++
-                persist()
+                persistDetached()
                 return
             }
             val page = loader(null, force)
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             val known = HashSet<String>()
             val unique = page.items.filter { !isStatusDeleted(it.id) && known.add(it.id) }
             val hasNewContent = previousIds.isNotEmpty() && unique.any { it.id !in previousIds }
@@ -516,10 +570,11 @@ class FeedStore(
             resumed = false
             generation++
             if (hasNewContent) refreshSwapGeneration++
-            persist()
+            persistDetached()
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             error = t.message ?: "加载失败"
             if (items.isNotEmpty()) App.toast(error!!)
         } finally {
@@ -532,14 +587,21 @@ class FeedStore(
      * 若新微博跨越多页导致与旧头部暂时脱节，自动补拉最多 [AutoBridgeMaxExtraPages] 页；
      * 仍未接上时在交界处插入 [FeedGap]，供用户在需要时继续补拉中间未读微博。
      */
-    private suspend fun fetchReverse(force: Boolean) {
+    private suspend fun fetchReverse(
+        force: Boolean,
+        startedAt: Long,
+        minimumSpinMillis: Long,
+        minAfterBarrierMillis: Long,
+        waitBeforeCommit: (suspend () -> Long?)?,
+    ) {
         val firstPage = loader(null, force)
         val firstUnique = firstPage.items.distinctBy { it.id }
         if (firstUnique.isEmpty()) {
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             lastReadBeforeStatusId = null
             loaded = true
             resumed = false
-            persist()
+            persistDetached()
             return
         }
 
@@ -565,10 +627,11 @@ class FeedStore(
             if (seenNew.add(s.id)) collected.add(s)
         }
         if (collected.isEmpty()) {
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             lastReadBeforeStatusId = null
             loaded = true
             resumed = false
-            persist()
+            persistDetached()
             return
         }
 
@@ -597,6 +660,7 @@ class FeedStore(
             gapCursor = nextCursor
         }
 
+        awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
         val anchor = scrollAnchorController?.captureForPrepend()
         val oldHeadId = items.first().id
         items.addAll(0, collected)
@@ -607,7 +671,7 @@ class FeedStore(
         loaded = true
         resumed = false
         scrollAnchorController?.restoreAfterPrepend(anchor)
-        persist()
+        persistDetached()
     }
 
     /** 点击中间断点卡片继续补拉未读区间，与下面已有微博接上后自动消除断点。 */
@@ -625,7 +689,7 @@ class FeedStore(
                 val anchorIndex = items.indexOfFirst { it.id == gap.beforeStatusId }
                 if (anchorIndex < 0) {
                     gaps.removeAt(lockedIdx)
-                    persist()
+                    persistDetached()
                     return@withLock
                 }
 
@@ -654,7 +718,7 @@ class FeedStore(
                     )
                 }
                 scrollAnchorController?.restoreAfterGap(anchor, gap.beforeStatusId, gapId)
-                persist()
+                persistDetached()
             }
         } catch (c: CancellationException) {
             val idx = gaps.indexOfFirst { it.id == gapId }
@@ -691,12 +755,12 @@ class FeedStore(
                         items.addAll(batch.freshItems)
                         sinceId = batch.nextCursor
                         if (batch.exhausted && batch.nextCursor == null) end = true
-                        persist()
+                        persistDetached()
                     } else {
                         // 即使本批均被过滤也要推进游标，防止停留在旧游标死循环。
                         sinceId = batch.nextCursor
                         if (batch.nextCursor == null || batch.exhausted) end = true
-                        persist()
+                        persistDetached()
                         if (batch.filteredCount > 0) {
                             onAllSeenFiltered?.invoke(batch.filteredCount)
                         }
@@ -726,7 +790,7 @@ class FeedStore(
                 }
                 sinceId = nextCursor
                 if (lastPageEmpty || nextCursor == null) end = true
-                persist()
+                persistDetached()
             }
         } catch (c: CancellationException) {
             throw c
@@ -1116,27 +1180,38 @@ fun TimelineScreen(
                             }
                         }
                     }
-                    FeedTopEffect.RefreshInPlace -> {
+                    FeedTopEffect.RefreshInPlace, FeedTopEffect.GlideToTopThenRefresh -> {
                         memory?.returnAnchor = null
-                        if (!store.refreshing) {
-                            val pull = pullStates.getOrNull(page)
-                            if (pull != null) {
-                                pull.startRefresh { refreshScope.launch { store.refresh() } }
-                            } else {
-                                store.refresh()
+                        if (store.refreshing) {
+                            if (effect == FeedTopEffect.GlideToTopThenRefresh) {
+                                runProgrammaticScroll { glideToTopFor(page) }
+                            }
+                            return@launch
+                        }
+                        val pull = pullStates.getOrNull(page)
+                        val choreographyDone = CompletableDeferred<Long>()
+                        // 点融合球/标签页刷新时立刻并行发起网络请求，不等待回顶与下拉动画结束；
+                        // 提交列表仍等动画落位并略转一下后再切换，避免中途截断动画。
+                        refreshScope.launch {
+                            try {
+                                store.refresh(
+                                    minimumSpinMillis = TopActionRefreshMinSpinMillis,
+                                    minAfterBarrierMillis = RefreshPostSettleSpinMillis,
+                                    waitBeforeCommit = { choreographyDone.await() },
+                                )
+                            } finally {
+                                choreographyDone.complete(currentTimeMillis())
                             }
                         }
-                    }
-                    FeedTopEffect.GlideToTopThenRefresh -> {
-                        memory?.returnAnchor = null
-                        runProgrammaticScroll { glideToTopFor(page) }
-                        if (!store.refreshing) {
-                            val pull = pullStates.getOrNull(page)
-                            if (pull != null) {
-                                pull.startRefresh { refreshScope.launch { store.refresh() } }
-                            } else {
-                                store.refresh()
+                        try {
+                            if (effect == FeedTopEffect.GlideToTopThenRefresh) {
+                                runProgrammaticScroll { glideToTopFor(page) }
                             }
+                            if (pull != null) {
+                                waitForPullSettle(pull)
+                            }
+                        } finally {
+                            choreographyDone.complete(currentTimeMillis())
                         }
                     }
                 }
@@ -1620,9 +1695,39 @@ private fun TimelinePage(
         }
     }
 
-    FullPagePullToRefresh(
+    var pendingReleaseSettle by remember(store) { mutableStateOf<CompletableDeferred<Long>?>(null) }
+    DisposableEffect(store) {
+        onDispose {
+            pendingReleaseSettle?.complete(currentTimeMillis())
+            pendingReleaseSettle = null
+        }
+    }
+
+    CoboFullPagePullToRefresh(
         isRefreshing = store.refreshing,
-        onRefresh = { scope.launch { store.refresh() } },
+        onRefresh = {
+            val settled = CompletableDeferred<Long>()
+            pendingReleaseSettle?.complete(currentTimeMillis())
+            pendingReleaseSettle = settled
+            scope.launch {
+                try {
+                    store.refresh(
+                        minimumSpinMillis = GestureRefreshMinSpinMillis,
+                        minAfterBarrierMillis = RefreshPostSettleSpinMillis,
+                        waitBeforeCommit = { settled.await() },
+                    )
+                } finally {
+                    settled.complete(currentTimeMillis())
+                    if (pendingReleaseSettle === settled) {
+                        pendingReleaseSettle = null
+                    }
+                }
+            }
+        },
+        onSettled = {
+            pendingReleaseSettle?.complete(currentTimeMillis())
+            pendingReleaseSettle = null
+        },
         modifier = Modifier.fillMaxSize().testTag("feed_page_$page"),
         state = pullState,
         contentPadding = PaddingValues(top = topInset),
@@ -2117,9 +2222,31 @@ private fun FeedReadMarker(
     }
 }
 
-/** 刷新换批时旧列表淡出、新列表淡入的时长（与 BiliCO 推荐流一致）。 */
-private const val SwapFadeOutMillis = 90
-private const val SwapFadeInMillis = 150
+/** 刷新换批时旧列表淡出、新列表淡入的时长。 */
+private const val SwapFadeOutMillis = 50
+private const val SwapFadeInMillis = 100
+
+private const val DefaultRefreshMinimumSpinMillis = 48L
+private const val GestureRefreshMinSpinMillis = 200L
+private const val TopActionRefreshMinSpinMillis = 220L
+private const val RefreshPostSettleSpinMillis = 80L
+private const val RefreshBarrierTimeoutMillis = 1_200L
+
+private suspend fun waitForPullSettle(
+    pull: FullPagePullToRefreshState,
+    timeoutMs: Long = 520L,
+) {
+    val startedAt = currentTimeMillis()
+    while (currentTimeMillis() - startedAt < timeoutMs) {
+        if (pull.pullProgress >= 0.98f) break
+        if (pull.refreshState != FullPageRefreshState.Refreshing &&
+            currentTimeMillis() - startedAt > 64L
+        ) {
+            break
+        }
+        withFrameNanos { }
+    }
+}
 
 /** 列表停稳多久才记位置：一路划过去只留最后一处。 */
 private const val ScrollSaveDelayMillis = 260L

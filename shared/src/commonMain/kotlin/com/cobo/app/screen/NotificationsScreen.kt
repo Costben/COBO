@@ -63,6 +63,7 @@ import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.ComposerBottomSheet
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
+import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
@@ -80,7 +81,6 @@ import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.ChipTabData
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -350,7 +350,7 @@ fun NotificationsScreen(
                                 }
                         }
 
-                        FullPagePullToRefresh(
+                        CoboFullPagePullToRefresh(
                             isRefreshing = state.refreshing,
                             onRefresh = { scope.launch { state.refresh() } },
                             modifier = Modifier.fillMaxSize().testTag("notifications_tab_${tab.name}"),

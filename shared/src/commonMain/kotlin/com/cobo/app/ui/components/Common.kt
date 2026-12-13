@@ -36,11 +36,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,7 +82,14 @@ import com.cobo.app.data.VerifiedKind
 import com.cobo.app.ui.isDarkTheme
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.CardDefaults
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshColors
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshDefaults
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshTexts
+import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
+import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
+import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -732,15 +742,118 @@ val FullPageRefreshTexts = FullPagePullToRefreshTexts(
     complete = "刷新完成",
 )
 
-/** How long the success hint stays up before the page rebounds; COUI's 800ms default drags. */
-const val FullPageRefreshHoldMillis = 420L
+/** How long the success hint stays up before the page rebounds. */
+const val FullPageRefreshHoldMillis = 150L
 
 /** Keep the refreshing flag visible to COUI even if the request finishes within one frame. */
 internal suspend fun withMinimumRefreshDuration(refresh: suspend () -> Unit) {
     val startedAt = currentTimeMillis()
     refresh()
-    val remaining = 320L - (currentTimeMillis() - startedAt)
+    val remaining = 48L - (currentTimeMillis() - startedAt)
     if (remaining > 0) delay(remaining)
+}
+
+/**
+ * 协调 COUI [FullPagePullToRefresh] 的「松手即刻发请求 + 等归位动画播完」生命周期：
+ *
+ * COUI 在手指越过阈值松手时会先播放最长 500ms 的归位动画（`ThresholdReached -> Refreshing`），
+ * 之后才触发 `onRefresh`。本门控在观察到 `ThresholdReached -> Refreshing` 时立刻通知外部发起请求，
+ * 同时通过 [effectiveRefreshing] 把刷新状态维持到归位回调到达，避免快网下错过状态跳变或重复请求。
+ */
+internal class ImmediatePullRefreshGate {
+    private var prevState: FullPageRefreshState = FullPageRefreshState.Idle
+
+    var awaitingReleaseCallback by mutableStateOf(false)
+        private set
+
+    fun effectiveRefreshing(externalRefreshing: Boolean): Boolean =
+        externalRefreshing || awaitingReleaseCallback
+
+    /** 返回是否应立即预触发一次刷新请求。 */
+    fun onPullStateChanged(
+        nextState: FullPageRefreshState,
+        externalRefreshing: Boolean,
+    ): Boolean {
+        val wasThreshold = prevState == FullPageRefreshState.ThresholdReached
+        prevState = nextState
+        if (nextState == FullPageRefreshState.Refreshing) {
+            if (wasThreshold && !externalRefreshing && !awaitingReleaseCallback) {
+                awaitingReleaseCallback = true
+                return true
+            }
+            return false
+        }
+        awaitingReleaseCallback = false
+        return false
+    }
+
+    /** COUI 归位动画完成后回调：返回是否需要由该回调兜底发起刷新（未预触发时为 true）。 */
+    fun onContainerReleaseCallback(): Boolean {
+        if (awaitingReleaseCallback) {
+            awaitingReleaseCallback = false
+            return false
+        }
+        return true
+    }
+
+    fun reset() {
+        awaitingReleaseCallback = false
+        prevState = FullPageRefreshState.Idle
+    }
+}
+
+@Composable
+fun CoboFullPagePullToRefresh(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    state: FullPagePullToRefreshState = rememberFullPagePullToRefreshState(),
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    completeHoldDurationMillis: Long = FullPageRefreshHoldMillis,
+    colors: FullPagePullToRefreshColors = fullPagePullToRefreshColors(),
+    refreshThreshold: Dp = FullPagePullToRefreshDefaults.refreshThreshold,
+    refreshTexts: FullPagePullToRefreshTexts = FullPageRefreshTexts,
+    onSettled: () -> Unit = {},
+    content: @Composable () -> Unit,
+) {
+    val gate = remember(state) { ImmediatePullRefreshGate() }
+    val currentIsRefreshing by rememberUpdatedState(isRefreshing)
+    val currentOnRefresh by rememberUpdatedState(onRefresh)
+    val currentOnSettled by rememberUpdatedState(onSettled)
+
+    LaunchedEffect(state, state.refreshState) {
+        val shouldStart = gate.onPullStateChanged(state.refreshState, currentIsRefreshing)
+        if (shouldStart) {
+            currentOnRefresh()
+        } else if (state.refreshState != FullPageRefreshState.Refreshing) {
+            currentOnSettled()
+        }
+    }
+
+    DisposableEffect(state) {
+        onDispose {
+            gate.reset()
+            currentOnSettled()
+        }
+    }
+
+    FullPagePullToRefresh(
+        isRefreshing = gate.effectiveRefreshing(isRefreshing),
+        onRefresh = {
+            if (gate.onContainerReleaseCallback()) {
+                currentOnRefresh()
+            }
+            currentOnSettled()
+        },
+        modifier = modifier,
+        state = state,
+        contentPadding = contentPadding,
+        completeHoldDurationMillis = completeHoldDurationMillis,
+        colors = colors,
+        refreshThreshold = refreshThreshold,
+        refreshTexts = refreshTexts,
+        content = content,
+    )
 }
 
 @Composable

@@ -79,6 +79,7 @@ import com.cobo.app.ui.components.CoboRefreshSpinner
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FoldableIntroText
+import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
@@ -97,7 +98,6 @@ import io.github.suqi8.coui.kmp.basic.ChipTabData
 import io.github.suqi8.coui.kmp.basic.ChipTabDefaults
 import io.github.suqi8.coui.kmp.basic.DropdownEntry
 import io.github.suqi8.coui.kmp.basic.DropdownItem
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
@@ -270,7 +270,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                         if (feed.loaded) listState.scrollToItem(0)
                     }
 
-                    FullPagePullToRefresh(
+                    CoboFullPagePullToRefresh(
                         isRefreshing = feed.refreshing,
                         onRefresh = { scope.launch { feed.refresh() } },
                         modifier = Modifier.fillMaxSize().testTag("supertopic_tab_${tab.id}"),

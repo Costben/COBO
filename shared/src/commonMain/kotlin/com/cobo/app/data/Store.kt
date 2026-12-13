@@ -164,18 +164,25 @@ class Store(
         return id
     }
 
+    @Volatile
+    private var cachedClientAid: String? = null
+
     /** 持久化 Share 客户端通路的 `aid` 与 `did`，避免每次请求重领 `guest/login`。 */
     fun clientAid(): String {
+        cachedClientAid?.let { return it }
         val f = file("device.json")
         if (!f.exists()) return ""
-        return runCatching {
+        val aid = runCatching {
             val obj = JSONObject(f.readTextOrNull() ?: "")
             if (obj.optInt("aidV", 1) < 2) "" else obj.optString("aid")
         }.getOrDefault("")
+        if (aid.isNotBlank()) cachedClientAid = aid
+        return aid
     }
 
     fun saveClientAid(aid: String) {
         if (aid.isBlank()) return
+        cachedClientAid = aid
         val f = file("device.json")
         val obj = if (f.exists()) {
             runCatching { JSONObject(f.readTextOrNull() ?: "") }.getOrDefault(JSONObject())

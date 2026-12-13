@@ -73,6 +73,7 @@ import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.components.withMinimumRefreshDuration
+import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.glassBarContentTop
@@ -90,7 +91,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.platform.testTag
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
@@ -179,7 +179,7 @@ internal fun HotListRefreshContainer(target: HotListContent?, topInset: Dp, cont
     }
     val scope = rememberCoroutineScope()
     val pullState = key(target) { rememberFullPagePullToRefreshState() }
-    FullPagePullToRefresh(
+    CoboFullPagePullToRefresh(
         state = pullState,
         isRefreshing = target.refreshing,
         onRefresh = { scope.launch { target.refresh() } },

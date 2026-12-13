@@ -60,6 +60,7 @@ import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
+import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
@@ -77,7 +78,6 @@ import io.github.suqi8.coui.kmp.basic.ChipTabData
 import io.github.suqi8.coui.kmp.basic.ChipTabDefaults
 import io.github.suqi8.coui.kmp.basic.DropdownEntry
 import io.github.suqi8.coui.kmp.basic.DropdownItem
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
@@ -172,7 +172,7 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                     }
                 }
 
-                FullPagePullToRefresh(
+                CoboFullPagePullToRefresh(
                     isRefreshing = store.refreshing,
                     onRefresh = { scope.launch { store.refresh() } },
                     modifier = Modifier.fillMaxSize().testTag("topic_page_${channel.type}"),

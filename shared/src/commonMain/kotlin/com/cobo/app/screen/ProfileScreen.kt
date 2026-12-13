@@ -166,6 +166,7 @@ import com.cobo.app.ui.components.ProfileInfoDialog
 import com.cobo.app.ui.components.ProfileQrDialog
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.VerifiedBadge
+import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.MediaWallFooter
@@ -187,7 +188,6 @@ import io.github.suqi8.coui.kmp.basic.DropdownEntry
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
-import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
 import io.github.suqi8.coui.kmp.basic.StickySegmentTabBarOverlay
@@ -1862,7 +1862,7 @@ fun ProfileContent(
         )
     }
 
-    FullPagePullToRefresh(
+    CoboFullPagePullToRefresh(
         isRefreshing = tabState.refreshing,
         onRefresh = {
             scope.launch {
@@ -2662,7 +2662,7 @@ fun ProfileHubContent(
     if (guest) {
         Box(modifier) { content() }
     } else {
-        FullPagePullToRefresh(
+        CoboFullPagePullToRefresh(
             isRefreshing = state.refreshing,
             onRefresh = {
                 scope.launch {
