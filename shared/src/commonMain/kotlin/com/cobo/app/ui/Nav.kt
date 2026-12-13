@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -32,6 +33,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.cobo.app.App
@@ -129,6 +131,9 @@ class ExpandOrigin(
      * used to cost tens of milliseconds right before the shrink animation could begin.
      */
     var preRecorded by mutableStateOf(false)
+
+    /** iOS 端 Metal 单次光栅化后的原卡片静态快照，避免每帧重放 SkPicture。 */
+    var rasterBitmap: ImageBitmap? = null
 
     /**
      * The list the card lives in. A card that is half scrolled under the floating bar hands the
@@ -246,11 +251,16 @@ fun Modifier.expandOrigin(origin: ExpandOrigin): Modifier {
             val hidden = visibility?.isHidden(origin, currentEntry) == true
             if (origin.recording || hidden) {
                 val currentSize = IntSize(size.width.roundToInt(), size.height.roundToInt())
-                origin.layer.setOffscreenCaching(true)
+                origin.layer.setOffscreenCaching(platformUsesNativeOffscreenLayerCache)
                 if (recordedState.key != origin.refreshKey || recordedState.size != currentSize) {
                     if (PerfBenchHooks.enabled) {
                         val startedAt = currentTimeMillis()
                         origin.layer.record(size = currentSize) { this@drawWithContent.drawContent() }
+                        origin.rasterBitmap = if (platformUsesNativeOffscreenLayerCache) {
+                            null
+                        } else {
+                            rasterizeLayerToImageBitmap(origin.layer, scale = 1f)
+                        }
                         val costMs = (currentTimeMillis() - startedAt).toDouble()
                         logDebug(
                             "PerfDiag",
@@ -259,17 +269,32 @@ fun Modifier.expandOrigin(origin: ExpandOrigin): Modifier {
                         )
                     } else {
                         origin.layer.record(size = currentSize) { this@drawWithContent.drawContent() }
+                        origin.rasterBitmap = if (platformUsesNativeOffscreenLayerCache) {
+                            null
+                        } else {
+                            rasterizeLayerToImageBitmap(origin.layer, scale = 1f)
+                        }
                     }
                     recordedState.key = origin.refreshKey
                     recordedState.size = currentSize
                 }
                 if (!hidden) {
-                    origin.layer.alpha = 1f
-                    drawLayer(origin.layer)
+                    val bmp = origin.rasterBitmap
+                    if (bmp != null && currentSize.width > 0 && currentSize.height > 0) {
+                        drawImage(
+                            image = bmp,
+                            dstOffset = IntOffset.Zero,
+                            dstSize = currentSize,
+                        )
+                    } else {
+                        origin.layer.alpha = 1f
+                        drawLayer(origin.layer)
+                    }
                 }
             } else {
                 origin.layer.setOffscreenCaching(false)
                 origin.layer.alpha = 1f
+                origin.rasterBitmap = null
                 recordedState.key = -1
                 drawContent()
             }
@@ -728,6 +753,10 @@ class NavState private constructor(
             val enterEasing = if (expand) ExpandInEasing else ExpandEasing
             entry.animating = true
             entry.belowFrozen = !opensInPane
+            // 让底层与前景在动画时钟起跑前完成单次离屏快照与 MPS 模糊捕获，避免进场首帧被捕获吃掉。
+            if (!opensInPane && !platformUsesNativeOffscreenLayerCache) {
+                withFrameNanos { }
+            }
             val job = coroutineContext[Job]
             try {
                 coroutineScope {

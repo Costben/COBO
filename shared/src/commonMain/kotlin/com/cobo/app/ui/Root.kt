@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -1066,6 +1067,7 @@ private fun RouteLayer(
     // C7: 退场首帧快照尚未折叠或看图页正在自身缩回期间，将实体树压到下方页面 zIndex 之下并把画面镜像到顶层，
     // 让用户的滑动和点击直接落入下方目标页、立刻打断退场而不吞触控。
     val frozenContentCollapsed = remember(entry) { mutableStateOf(false) }
+    val frozenBitmapRef = remember(entry) { arrayOfNulls<ImageBitmap>(1) }
     val mirrorToOverlay = !inPane &&
         entry.exiting &&
         !entry.previewing &&
@@ -1089,9 +1091,6 @@ private fun RouteLayer(
             )
         }
     }
-        !entry.previewing &&
-        !entry.hasNativeInteropView &&
-        !frozenContentCollapsed.value
     val mirrorLayer = rememberGraphicsLayer()
     val baseZ = when {
         inPane -> 1f
@@ -1175,6 +1174,8 @@ private fun RouteLayer(
                     style = if (driver?.expand == true) cardBackdropStyle else pageBackdropStyle,
                     surfaceColor = pageContainerColor(),
                     freezeKey = driver?.belowFrozen == true,
+                    covered = covered,
+                    frozenBitmapRef = frozenBitmapRef,
                 )
             } else {
                 Modifier
@@ -1245,6 +1246,7 @@ private fun RouteLayer(
                             hasNativeView = hasActiveNativeSurface,
                             allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
                             collapsedState = frozenContentCollapsed,
+                            capturedBitmapOut = frozenBitmapRef,
                             content = stableContent,
                         )
                     }
@@ -1254,6 +1256,7 @@ private fun RouteLayer(
                         hasNativeView = hasActiveNativeSurface,
                         allowPointerThroughWhenFrozen = allowPointerThroughWhenFrozen,
                         collapsedState = frozenContentCollapsed,
+                        capturedBitmapOut = frozenBitmapRef,
                         content = stableContent,
                     )
                 }
@@ -1483,8 +1486,9 @@ private fun ExpandLayer(
                     .drawWithContent {
                         val p = frameProgress(progress())
                         val warming = warmingPush()
+                        val preCapture = !exiting && !entry.previewing && p <= 0.01f
                         val ca = contentAlpha(p)
-                        if (ca > 0.001f || warming) {
+                        if (ca > 0.001f || warming || preCapture) {
                             drawContent()
                         }
                         val overlayAlpha = if (warming) 1f else (1f - ca).coerceIn(0f, 1f)
@@ -1519,6 +1523,7 @@ private fun ExpandLayer(
                     val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
                     drawCardSnapshot(
                         layer = origin.layer,
+                        rasterBitmap = origin.rasterBitmap,
                         bounds = bounds,
                         frame = frame,
                         alpha = alpha,
@@ -1535,6 +1540,7 @@ private fun ExpandLayer(
 
 private fun DrawScope.drawCardSnapshot(
     layer: GraphicsLayer,
+    rasterBitmap: ImageBitmap?,
     bounds: Rect,
     frame: ExpandFrameRect,
     alpha: Float,
@@ -1545,23 +1551,23 @@ private fun DrawScope.drawCardSnapshot(
     clipPathBuffer: Path,
 ) {
     if (alpha <= 0.001f) {
-        if (layer.alpha != 1f) layer.alpha = 1f
+        if (rasterBitmap == null && layer.alpha != 1f) layer.alpha = 1f
         return
     }
-    val layerSize = layer.size
-    if (layerSize.width <= 0 || layerSize.height <= 0) return
+    val srcW = rasterBitmap?.width ?: layer.size.width
+    val srcH = rasterBitmap?.height ?: layer.size.height
+    if (srcW <= 0 || srcH <= 0) return
     if (bounds.width <= 0f || bounds.height <= 0f) return
     val width = frame.width
     val height = frame.height
     if (width <= 0f || height <= 0f) return
     val radius = lerp(cornerRadius.toPx(), screenCorner.toPx(), frame.pClamped).coerceAtLeast(0f)
-    layer.alpha = alpha
     // 两轴共用一个比例（取较小的那个），整张卡片等比放进落位矩形：正文和图片不会被拉扁，
     // 也不会被裁掉下半截。卡片比例与屏幕不一致时多出来的边由底层详情页补上，
     // p → 1 之前快照已经淡到 0，看不出来。横竖屏一致。
-    val scale = minOf(width / layerSize.width, height / layerSize.height)
-    val drawnWidth = layerSize.width * scale
-    val drawnHeight = layerSize.height * scale
+    val scale = minOf(width / srcW, height / srcH)
+    val drawnWidth = srcW * scale
+    val drawnHeight = srcH * scale
     clipPathBuffer.rewind()
     if (radius > 0.5f) {
         clipPathBuffer.addSquircleRect(
@@ -1580,8 +1586,21 @@ private fun DrawScope.drawCardSnapshot(
             withTransform({
                 translate((width - drawnWidth) / 2f, (height - drawnHeight) / 2f)
             }) {
-                withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
-                    drawLayer(layer)
+                if (rasterBitmap != null) {
+                    drawImage(
+                        image = rasterBitmap,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(
+                            drawnWidth.roundToInt().coerceAtLeast(1),
+                            drawnHeight.roundToInt().coerceAtLeast(1),
+                        ),
+                        alpha = alpha,
+                    )
+                } else {
+                    layer.alpha = alpha
+                    withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
+                        drawLayer(layer)
+                    }
                 }
             }
         }
@@ -1707,6 +1726,10 @@ private class BlurTierBuffer {
 private class FastBackdropCaptureState {
     var captured: Boolean = false
     var freezeKey: Boolean = false
+    var mpsTiers: BackdropBlurTiers? = null
+    var sourceWidth: Int = 0
+    var sourceHeight: Int = 0
+    var maxBlurRadiusPx: Float = 0f
     val mid = BlurTierBuffer()
     val heavy = BlurTierBuffer()
     private var featherSize: Size = Size.Zero
@@ -1717,6 +1740,17 @@ private class FastBackdropCaptureState {
     private var bottomBrush: Brush? = null
     private var leftBrush: Brush? = null
     private var rightBrush: Brush? = null
+
+    fun reset(midLayer: GraphicsLayer, heavyLayer: GraphicsLayer) {
+        captured = false
+        freezeKey = false
+        mpsTiers = null
+        sourceWidth = 0
+        sourceHeight = 0
+        maxBlurRadiusPx = 0f
+        mid.reset(midLayer)
+        heavy.reset(heavyLayer)
+    }
 
     fun drawEdgeFeathers(
         scope: DrawScope,
@@ -1841,7 +1875,7 @@ private fun ContentDrawScope.recordBlurTier(
     val sy = scaledH / size.height
     layer.setRectOutline(Offset.Zero, Size(scaledW.toFloat(), scaledH.toFloat()))
     layer.clip = true
-    layer.setOffscreenCaching(!platformUsesCustomEdgeSwipeBack)
+    layer.setOffscreenCaching(platformUsesNativeOffscreenLayerCache)
     layer.renderEffect = effect
     layer.record(size = IntSize(scaledW, scaledH)) {
         withTransform({ scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) }) {
@@ -1879,6 +1913,66 @@ private fun DrawScope.drawBackdropLayers(
         drawOriginal()
         return
     }
+    val mpsTiers = captureState.mpsTiers
+    if (mpsTiers != null) {
+        val dstSize = IntSize(
+            size.width.roundToInt().coerceAtLeast(1),
+            size.height.roundToInt().coerceAtLeast(1),
+        )
+        when {
+            p < BackdropLightPivot -> {
+                drawOriginal()
+                val lightAlpha = (p / BackdropLightPivot).coerceIn(0f, 1f)
+                if (lightAlpha > 0.005f) {
+                    drawImage(
+                        image = mpsTiers.light,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = dstSize,
+                        alpha = lightAlpha,
+                    )
+                }
+            }
+            p < BackdropMidPivot -> {
+                val midAlpha = ((p - BackdropLightPivot) / (BackdropMidPivot - BackdropLightPivot)).coerceIn(0f, 1f)
+                if (midAlpha < 0.99f) {
+                    drawImage(
+                        image = mpsTiers.light,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = dstSize,
+                        alpha = 1f,
+                    )
+                }
+                if (midAlpha > 0.005f) {
+                    drawImage(
+                        image = mpsTiers.mid,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = dstSize,
+                        alpha = midAlpha,
+                    )
+                }
+            }
+            else -> {
+                val heavyAlpha = ((p - BackdropMidPivot) / (1f - BackdropMidPivot)).coerceIn(0f, 1f)
+                if (heavyAlpha < 0.99f) {
+                    drawImage(
+                        image = mpsTiers.mid,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = dstSize,
+                        alpha = 1f,
+                    )
+                }
+                if (heavyAlpha > 0.005f) {
+                    drawImage(
+                        image = mpsTiers.heavy,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = dstSize,
+                        alpha = heavyAlpha,
+                    )
+                }
+            }
+        }
+        return
+    }
     val hasMidTier = captureState.mid.width > 0 && !midLayer.isReleased
     val midPivot = 0.25f
     if (hasMidTier) {
@@ -1904,7 +1998,8 @@ private fun DrawScope.drawBackdropLayers(
 }
 
 /**
- * C7: 迁移 BiliCO 两档降采样模糊与边缘羽化背景过渡，缩放底层时不露出页面外框裁切边界。
+ * C7: 迁移 BiliCO 两档降采样模糊与边缘羽化背景过渡，缩放底层时不露出页面外框裁切边界；
+ * iOS 端改由 Metal Performance Shaders 原生高斯模糊单次捕获 3 档高清纹理，避免 Skiko 每帧重放与全屏模糊。
  */
 @Composable
 private fun Modifier.fastTransitionBackdrop(
@@ -1913,13 +2008,15 @@ private fun Modifier.fastTransitionBackdrop(
     style: CardExpandBackdropStyle,
     surfaceColor: Color,
     freezeKey: Boolean,
+    covered: Boolean,
+    frozenBitmapRef: Array<ImageBitmap?>,
 ): Modifier {
     val density = LocalDensity.current
     val maxBlurRadiusPx = with(density) { style.maxBlurRadius.toPx() }
     val useBlur = style.blurEnabled && isPredictiveBackBlurSupported() && maxBlurRadiusPx > 0f
     val midLayer = rememberGraphicsLayer()
     val heavyLayer = rememberGraphicsLayer()
-    val useOffscreen = !platformUsesCustomEdgeSwipeBack
+    val useOffscreen = platformUsesNativeOffscreenLayerCache
     val midDownscale = if (useOffscreen) 0.3f else 0.25f
     val heavyDownscale = if (useOffscreen) 0.2f else 0.15f
     val midBlurRadiusPx = with(density) { 10.dp.toPx() }.coerceAtMost(maxBlurRadiusPx * 0.45f)
@@ -1942,13 +2039,17 @@ private fun Modifier.fastTransitionBackdrop(
         }
     }
     val captureState = remember { FastBackdropCaptureState() }
+    // 上层页面完全遮住底层时立即释放模糊纹理，既节省内存也保证退场首帧重新捕获对齐后的页面与底页快照。
+    SideEffect {
+        if (covered && captureState.captured) {
+            captureState.reset(midLayer, heavyLayer)
+        }
+    }
 
     return drawWithContent {
         if (!active()) {
             if (captureState.captured) {
-                captureState.captured = false
-                captureState.mid.reset(midLayer)
-                captureState.heavy.reset(heavyLayer)
+                captureState.reset(midLayer, heavyLayer)
             }
             drawContent()
             return@drawWithContent
@@ -1968,24 +2069,74 @@ private fun Modifier.fastTransitionBackdrop(
         val edgeX = minOf(featherEdgeXPx, size.width * 0.12f)
         val edgeY = minOf(featherEdgeYPx, size.height * 0.10f)
         val infiniteBackdropScale = minScale < 0.999f
-        val canBlur = p > 0.01f && !heavyLayer.isReleased && size.width >= 4f && size.height >= 4f && heavyEffect != null
+        val layerReady = !midLayer.isReleased && !heavyLayer.isReleased &&
+            size.width >= 4f && size.height >= 4f && heavyEffect != null
+        val canBlur = p > 0.01f && layerReady
+        val shouldCapture = layerReady && (p > 0.01f || (!useOffscreen && freezeKey))
 
-        if (canBlur) {
-            val targetHeavyW = (size.width * heavyDownscale).roundToInt().coerceAtLeast(1)
-            val targetHeavyH = (size.height * heavyDownscale).roundToInt().coerceAtLeast(1)
-            if (!captureState.captured ||
-                captureState.heavy.width != targetHeavyW ||
-                captureState.heavy.height != targetHeavyH ||
-                captureState.freezeKey != freezeKey
-            ) {
-                if (midEffect != null && !midLayer.isReleased) {
-                    recordBlurTier(midLayer, captureState.mid, midDownscale, midEffect)
-                } else {
-                    captureState.mid.reset(midLayer)
+        if (shouldCapture) {
+            val enteredFreeze = !captureState.freezeKey && freezeKey
+            if (!freezeKey && captureState.freezeKey) {
+                captureState.freezeKey = false
+            }
+            if (!useOffscreen) {
+                val srcW = size.width.roundToInt().coerceAtLeast(1)
+                val srcH = size.height.roundToInt().coerceAtLeast(1)
+                if (!captureState.captured ||
+                    captureState.sourceWidth != srcW ||
+                    captureState.sourceHeight != srcH ||
+                    captureState.maxBlurRadiusPx != maxBlurRadiusPx ||
+                    enteredFreeze
+                ) {
+                    midLayer.setRectOutline(Offset.Zero, Size(srcW.toFloat(), srcH.toFloat()))
+                    midLayer.clip = true
+                    midLayer.setOffscreenCaching(false)
+                    midLayer.renderEffect = null
+                    midLayer.record(size = IntSize(srcW, srcH)) {
+                        this@drawWithContent.drawContent()
+                    }
+                    val tiers = captureBlurredBackdropTiers(
+                        sourceLayer = midLayer,
+                        maxBlurRadiusPx = maxBlurRadiusPx,
+                        sourceBitmap = frozenBitmapRef[0],
+                    )
+                    if (tiers != null) {
+                        captureState.mpsTiers = tiers
+                        captureState.mid.reset(midLayer)
+                        captureState.heavy.reset(heavyLayer)
+                    } else {
+                        captureState.mpsTiers = null
+                        if (midEffect != null) {
+                            recordBlurTier(midLayer, captureState.mid, midDownscale, midEffect)
+                        } else {
+                            captureState.mid.reset(midLayer)
+                        }
+                        recordBlurTier(heavyLayer, captureState.heavy, heavyDownscale, heavyEffect)
+                    }
+                    captureState.sourceWidth = srcW
+                    captureState.sourceHeight = srcH
+                    captureState.maxBlurRadiusPx = maxBlurRadiusPx
+                    captureState.captured = true
+                    captureState.freezeKey = freezeKey
                 }
-                recordBlurTier(heavyLayer, captureState.heavy, heavyDownscale, heavyEffect)
-                captureState.captured = true
-                captureState.freezeKey = freezeKey
+            } else {
+                val targetHeavyW = (size.width * heavyDownscale).roundToInt().coerceAtLeast(1)
+                val targetHeavyH = (size.height * heavyDownscale).roundToInt().coerceAtLeast(1)
+                if (!captureState.captured ||
+                    captureState.heavy.width != targetHeavyW ||
+                    captureState.heavy.height != targetHeavyH ||
+                    enteredFreeze
+                ) {
+                    captureState.mpsTiers = null
+                    if (midEffect != null) {
+                        recordBlurTier(midLayer, captureState.mid, midDownscale, midEffect)
+                    } else {
+                        captureState.mid.reset(midLayer)
+                    }
+                    recordBlurTier(heavyLayer, captureState.heavy, heavyDownscale, heavyEffect)
+                    captureState.captured = true
+                    captureState.freezeKey = freezeKey
+                }
             }
         }
 

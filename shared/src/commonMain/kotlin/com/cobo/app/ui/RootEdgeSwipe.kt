@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -32,10 +33,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.cobo.app.App
 import com.cobo.app.platform.BackDispatcher
+import io.github.suqi8.coui.kmp.utils.CardExpandTransitionDefaults
 import io.github.suqi8.coui.kmp.utils.PredictiveBackDragTracker
 import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
 import kotlinx.coroutines.CoroutineScope
@@ -273,17 +277,21 @@ internal fun ExitSnapshotHost(
     hasNativeView: Boolean = false,
     allowPointerThroughWhenFrozen: Boolean = false,
     collapsedState: MutableState<Boolean>? = null,
+    capturedBitmapOut: Array<ImageBitmap?>? = null,
     content: @Composable () -> Unit,
 ) {
     val exitLayer = rememberGraphicsLayer()
     val recordedRef = remember { BooleanArray(1) }
     val recordedSizeRef = remember { IntArray(2) }
+    val rasterRef = remember { arrayOfNulls<ImageBitmap>(1) }
     var snapshotCaptured by remember { mutableStateOf(false) }
     val active = exiting && !hasNativeView
     if (!active) {
         recordedRef[0] = false
         recordedSizeRef[0] = 0
         recordedSizeRef[1] = 0
+        rasterRef[0] = null
+        capturedBitmapOut?.set(0, null)
         if (snapshotCaptured) {
             snapshotCaptured = false
         }
@@ -302,9 +310,16 @@ internal fun ExitSnapshotHost(
                     Modifier.drawWithContent {
                         val w = size.width.toInt()
                         val h = size.height.toInt()
-                        exitLayer.setOffscreenCaching(true)
+                        exitLayer.setOffscreenCaching(platformUsesNativeOffscreenLayerCache)
                         if (!recordedRef[0] || recordedSizeRef[0] != w || recordedSizeRef[1] != h) {
                             exitLayer.record { this@drawWithContent.drawContent() }
+                            val captured = if (platformUsesNativeOffscreenLayerCache) {
+                                null
+                            } else {
+                                rasterizeLayerToImageBitmap(exitLayer, scale = 1f)
+                            }
+                            rasterRef[0] = captured
+                            capturedBitmapOut?.set(0, captured)
                             recordedRef[0] = true
                             recordedSizeRef[0] = w
                             recordedSizeRef[1] = h
@@ -312,7 +327,19 @@ internal fun ExitSnapshotHost(
                                 snapshotCaptured = true
                             }
                         }
-                        drawLayer(exitLayer)
+                        val bmp = rasterRef[0]
+                        if (bmp != null && w > 0 && h > 0) {
+                            drawImage(
+                                image = bmp,
+                                dstOffset = IntOffset.Zero,
+                                dstSize = IntSize(w, h),
+                            )
+                        } else {
+                            if (!platformUsesNativeOffscreenLayerCache) {
+                                exitLayer.setOffscreenCaching(true)
+                            }
+                            drawLayer(exitLayer)
+                        }
                     }
                 } else {
                     Modifier
@@ -346,8 +373,10 @@ internal class LayerPipelineWarmup {
 @Composable
 internal fun rememberLayerPipelineWarmup(nav: NavState): LayerPipelineWarmup {
     val warmup = remember { LayerPipelineWarmup() }
-    LaunchedEffect(warmup) {
+    val maxBlurRadiusPx = with(LocalDensity.current) { CardExpandTransitionDefaults.BackdropBlurMaxRadius.toPx() }
+    LaunchedEffect(warmup, maxBlurRadiusPx) {
         delay(450L)
+        warmupTransitionSnapshotEngine(maxBlurRadiusPx)
         if (nav.stack.size != 1) return@LaunchedEffect
         warmup.active = true
         repeat(2) {
