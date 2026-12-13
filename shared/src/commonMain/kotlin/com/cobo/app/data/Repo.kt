@@ -3265,7 +3265,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         )
     }
 
-    /** 拉取微博转发列表，按页返回带正文、时间与发布者的转发微博。 */
+    /** 拉取微博转发列表，按页返回带正文、时间与发布者的转发微博；遇 HTTP 432 / 通道被拒时自动在客户端、桌面端与移动端间回落。 */
     suspend fun reposts(
         id: String,
         mid: String,
@@ -3273,39 +3273,92 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         force: Boolean = false,
     ): RepostPage {
         val curPage = page.coerceAtLeast(1)
-        val targetId = id.ifBlank { mid }
-        if (isClientChannel()) {
-            val root = containerGet(
-                "statuses/repost_timeline",
-                mapOf("id" to targetId, "page" to curPage.toString(), "count" to "20"),
-            )
-            return parseRepostsClient(root, curPage)
+        val targetId = if (id.isNotBlank() && (id.all(Char::isDigit) || mid.isBlank())) id else mid
+        return resolveRepostsWithFallback(
+            isClientChannel = isClientChannel(),
+            fetchClient = {
+                val root = containerGet(
+                    "statuses/repost_timeline",
+                    mapOf("id" to targetId, "page" to curPage.toString(), "count" to "20"),
+                )
+                parseRepostsClient(root, curPage)
+            },
+            fetchDesktop = { fetchDesktopReposts(targetId, curPage) },
+            fetchMobile = {
+                val root = get(
+                    Api.url(
+                        "https://m.weibo.cn/api/statuses/repostTimeline",
+                        mapOf("id" to targetId, "page" to curPage.toString()),
+                    ),
+                    cookie(),
+                    force,
+                )
+                if (root.optInt("ok", 1) == -100) {
+                    throw ApiException(root.optString("msg").ifBlank { GUEST_BLOCKED }, "-100")
+                }
+                parseRepostsWeb(root, curPage)
+            },
+        )
+    }
+
+    private suspend fun fetchDesktopReposts(targetId: String, curPage: Int): RepostPage {
+        val url = Api.url(
+            "https://weibo.com/ajax/statuses/repostTimeline",
+            mapOf("id" to targetId, "page" to curPage.toString()),
+        )
+        suspend fun fetchWithCookie(authCookie: String, xsrf: String?): RepostPage {
+            val root = Api.getDesktop(url, authCookie, xsrfToken = xsrf)
+            if (root.optInt("ok", 0) != 1) {
+                val msg = root.optString("msg").ifBlank { "转发加载失败" }
+                val errno = if (root.has("ok")) root.optInt("ok").toString() else null
+                throw ApiException(msg, errno)
+            }
+            return parseRepostsDesktop(root, curPage)
         }
-        if (session?.loginType == LOGIN_TYPE_CLIENT) {
-            val desk = desktopCookieOrNull()
-            if (desk != null) {
-                val desktopPage = runCatching {
-                    val root = Api.getDesktop(
-                        Api.url(
-                            "https://weibo.com/ajax/statuses/repostTimeline",
-                            mapOf("id" to targetId, "page" to curPage.toString()),
-                        ),
-                        desk,
-                    )
-                    if (root.optInt("ok", 0) == 1) parseRepostsDesktop(root, curPage) else null
-                }.getOrNull()
-                if (desktopPage != null) return desktopPage
+
+        var lastError: Throwable? = null
+        val desk = desktopCookieOrNull()
+        if (!desk.isNullOrBlank()) {
+            if (session != null && desktopXsrf().isNullOrBlank()) {
+                refreshDesktopAuth()
+            }
+            try {
+                return fetchWithCookie(desktopCookieOrNull() ?: desk, desktopXsrf())
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                lastError = e
+                if (isClientLogin() && isAuthRejection(e) && refreshClientSession(force = true)) {
+                    if (desktopXsrf().isNullOrBlank()) refreshDesktopAuth()
+                    try {
+                        val refreshed = desktopCookieOrNull()
+                        if (!refreshed.isNullOrBlank()) {
+                            return fetchWithCookie(refreshed, desktopXsrf())
+                        }
+                    } catch (retryErr: Throwable) {
+                        if (retryErr is CancellationException) throw retryErr
+                        lastError = retryErr
+                    }
+                }
             }
         }
-        val root = get(
-            Api.url(
-                "https://m.weibo.cn/api/statuses/repostTimeline",
-                mapOf("id" to targetId, "page" to curPage.toString()),
-            ),
-            cookie(),
-            force,
-        )
-        return parseRepostsWeb(root, curPage)
+        val firstVisitor = runCatching { visitorFor(null) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+        if (!firstVisitor.isNullOrBlank() && firstVisitor != desk) {
+            try {
+                return fetchWithCookie(firstVisitor, null)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                lastError = e
+            }
+        }
+        val freshVisitor = runCatching { visitorFor(stale = firstVisitor) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
+        if (!freshVisitor.isNullOrBlank() && freshVisitor != firstVisitor) {
+            return fetchWithCookie(freshVisitor, null)
+        }
+        throw (lastError ?: ApiException("转发加载失败"))
     }
 
     /**
@@ -6772,6 +6825,39 @@ internal suspend fun resolveUserStatusesWithFallback(
             if (desktop != null) return desktop
         }
         throw e
+    }
+}
+
+/**
+ * 转发列表三通道回落解析：客户端通道优先走容器接口，被拒（如 432）时依次回落桌面端与移动端；
+ * 非客户端通道优先走桌面端并在失败时回落移动端，避免 `m.weibo.cn/api/statuses/repostTimeline` 单点报 HTTP 432。
+ */
+internal suspend fun resolveRepostsWithFallback(
+    isClientChannel: Boolean,
+    fetchClient: suspend () -> RepostPage,
+    fetchDesktop: suspend () -> RepostPage,
+    fetchMobile: suspend () -> RepostPage,
+): RepostPage {
+    var primaryError: Throwable? = null
+    if (isClientChannel) {
+        try {
+            return fetchClient()
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            primaryError = e
+        }
+    }
+    try {
+        return fetchDesktop()
+    } catch (e: Throwable) {
+        if (e is CancellationException) throw e
+        if (primaryError == null) primaryError = e
+    }
+    return try {
+        fetchMobile()
+    } catch (e: Throwable) {
+        if (e is CancellationException) throw e
+        throw (primaryError ?: e)
     }
 }
 
