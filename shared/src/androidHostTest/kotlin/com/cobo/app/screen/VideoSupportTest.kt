@@ -3,7 +3,11 @@ package com.cobo.app.screen
 import com.cobo.app.data.Pic
 import com.cobo.app.data.Status
 import com.cobo.app.data.VideoInfo
+import com.cobo.app.data.VideoTopBarButton
 import com.cobo.app.json.JSONObject
+import com.cobo.app.platform.CutoutRectDp
+import com.cobo.app.platform.ScreenCornerRadiiDp
+import com.cobo.app.platform.resolveVideoChromeInsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -390,5 +394,144 @@ class VideoSupportTest {
         assertTrue(shouldKeepVideoScreenOn(isPlaying = true, isBuffering = false))
         assertTrue(shouldKeepVideoScreenOn(isPlaying = false, isBuffering = true))
         assertFalse(shouldKeepVideoScreenOn(isPlaying = false, isBuffering = false))
+    }
+
+    // C2: 顶栏仅保留窗口/保存类动作且兼容旧版含 speed 的持久化的设置项
+    @Test
+    fun parsesVideoTopBarButtonsWithoutSpeedAndPreservesLegacyOrder() {
+        assertEquals(
+            listOf(
+                VideoTopBarButton.FloatingWindow,
+                VideoTopBarButton.PictureInPicture,
+                VideoTopBarButton.Download,
+                VideoTopBarButton.Browser,
+            ),
+            VideoTopBarButton.DefaultOrder,
+        )
+        assertEquals(
+            listOf(
+                VideoTopBarButton.Download,
+                VideoTopBarButton.FloatingWindow,
+                VideoTopBarButton.PictureInPicture,
+                VideoTopBarButton.Browser,
+            ),
+            VideoTopBarButton.parse("speed,download,floating,pip,browser"),
+        )
+        assertEquals(emptyList<VideoTopBarButton>(), VideoTopBarButton.parse(""))
+    }
+
+    // C1, C2: 横竖屏四角圆角避让与非相交居中挖孔/灵动岛不再浪费两侧边缘空间
+    @Test
+    fun resolvesSymmetricCornerAndBandAwareCutoutInsets() {
+        // OnePlus 15 横屏：45.4dp 圆角与居中挖孔 (y=154..174dp)，四角同心圆对称边距 18dp / 20dp
+        val op15Land = resolveVideoChromeInsets(
+            isLandscape = true,
+            screenWidthDp = 715f,
+            screenHeightDp = 328f,
+            statusBarTopDp = 0f,
+            navBarBottomDp = 0f,
+            cornerRadii = ScreenCornerRadiiDp(45.4f, 45.4f, 45.4f, 45.4f),
+            cutouts = listOf(CutoutRectDp(0f, 154f, 36.4f, 174f)),
+        )
+        assertEquals(op15Land.topBarLeft, op15Land.topBarRight)
+        assertEquals(op15Land.topBarLeft, op15Land.bottomBarLeft)
+        assertEquals(op15Land.bottomBarLeft, op15Land.bottomBarRight)
+        assertEquals(20f, op15Land.topBarLeft.value)
+        assertEquals(18f, op15Land.topBarTop.value)
+        assertEquals(18f, op15Land.bottomBarBottom.value)
+
+        // iPhone 17 横屏：62dp 圆角 + 居中灵动岛 (y=138..264dp) + 22dp 上下同心圆对称边距
+        val iphone17Land = resolveVideoChromeInsets(
+            isLandscape = true,
+            screenWidthDp = 874f,
+            screenHeightDp = 402f,
+            statusBarTopDp = 21f,
+            navBarBottomDp = 21f,
+            cornerRadii = ScreenCornerRadiiDp(62f, 62f, 62f, 62f),
+            cutouts = listOf(CutoutRectDp(0f, 138f, 62f, 264f)),
+        )
+        assertEquals(iphone17Land.topBarLeft, iphone17Land.topBarRight)
+        assertEquals(iphone17Land.topBarLeft, iphone17Land.bottomBarLeft)
+        assertTrue(iphone17Land.topBarLeft.value in 24f..27f)
+        assertEquals(22f, iphone17Land.topBarTop.value)
+        assertEquals(22f, iphone17Land.bottomBarBottom.value)
+
+        // 若挖孔落在左上角顶栏带内，仅推开顶栏左侧，不影响右侧与底栏
+        val cornerPunchLand = resolveVideoChromeInsets(
+            isLandscape = true,
+            screenWidthDp = 800f,
+            screenHeightDp = 360f,
+            statusBarTopDp = 0f,
+            navBarBottomDp = 0f,
+            cornerRadii = ScreenCornerRadiiDp(32f, 32f, 32f, 32f),
+            cutouts = listOf(CutoutRectDp(8f, 8f, 38f, 38f)),
+        )
+        assertEquals(46f, cornerPunchLand.topBarLeft.value)
+        assertEquals(cornerPunchLand.bottomBarLeft, cornerPunchLand.bottomBarRight)
+        assertTrue(cornerPunchLand.topBarRight.value < cornerPunchLand.topBarLeft.value)
+
+        // iPad Pro 横屏：小圆角 18dp 保持 20dp 干净对称边距
+        val ipadLand = resolveVideoChromeInsets(
+            isLandscape = true,
+            screenWidthDp = 1194f,
+            screenHeightDp = 834f,
+            statusBarTopDp = 0f,
+            navBarBottomDp = 20f,
+            cornerRadii = ScreenCornerRadiiDp(18f, 18f, 18f, 18f),
+            cutouts = emptyList(),
+        )
+        assertEquals(20f, ipadLand.topBarLeft.value)
+        assertEquals(20f, ipadLand.topBarRight.value)
+        assertEquals(20f, ipadLand.bottomBarLeft.value)
+    }
+
+    // C1, C2: 无缝横竖屏旋转舞台缩放与角度随视频宽高比及物理旋转侧严格连续
+    @Test
+    fun computesSeamlessVideoStageTransformWithoutFrameZeroJump() {
+        // 1080x2400 竖屏播放 16:9 横屏视频：
+        // 竖屏渲染宽 1080，横屏 2400x1080 舞台渲染宽 1920 -> 起始缩放 1080 / 1920 = 0.5625
+        val start = computeVideoStageTransform(
+            progress = 0f,
+            stageAngleDegrees = stageAngleDegreesForSide(1),
+            portraitWidthPx = 1080f,
+            portraitHeightPx = 2400f,
+            videoWidth = 1920,
+            videoHeight = 1080,
+        )
+        assertEquals(0.5625f, start.scale, 0.0001f)
+        assertEquals(0f, start.rotationDegrees, 0.0001f)
+
+        val end = computeVideoStageTransform(
+            progress = 1f,
+            stageAngleDegrees = stageAngleDegreesForSide(1),
+            portraitWidthPx = 1080f,
+            portraitHeightPx = 2400f,
+            videoWidth = 1920,
+            videoHeight = 1080,
+        )
+        assertEquals(1f, end.scale, 0.0001f)
+        assertEquals(90f, end.rotationDegrees, 0.0001f)
+
+        val reverseMid = computeVideoStageTransform(
+            progress = 0.5f,
+            stageAngleDegrees = stageAngleDegreesForSide(-1),
+            portraitWidthPx = 1080f,
+            portraitHeightPx = 2400f,
+            videoWidth = 1920,
+            videoHeight = 1080,
+        )
+        assertEquals((0.5625f + 1f) / 2f, reverseMid.scale, 0.0001f)
+        assertEquals(-45f, reverseMid.rotationDegrees, 0.0001f)
+
+        // 超宽屏 21:9 视频受横屏容器宽度上限约束，起始缩放为 portW / portH = 0.45
+        val ultraWideStart = computeVideoStageTransform(
+            progress = 0f,
+            stageAngleDegrees = stageAngleDegreesForSide(1),
+            portraitWidthPx = 1080f,
+            portraitHeightPx = 2400f,
+            videoWidth = 2520,
+            videoHeight = 1080,
+        )
+        assertEquals(0.45f, ultraWideStart.scale, 0.0001f)
     }
 }

@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
+@file:OptIn(ExperimentalForeignApi::class, BetaInteropApi::class, ExperimentalNativeApi::class)
 
 package com.cobo.app.platform
 
@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -759,7 +760,31 @@ actual class PlatformVideoPlayer actual constructor() {
     }
 }
 
-private class CoboPlayerContainerView(
+object IosFullscreenTransitionBridge {
+    private var activeViewRef: WeakReference<CoboPlayerContainerView>? = null
+    var rotateControlsWithVideo: Boolean = false
+
+    internal fun attach(view: CoboPlayerContainerView) {
+        activeViewRef = WeakReference(view)
+    }
+
+    internal fun detach(view: CoboPlayerContainerView) {
+        if (activeViewRef?.get() === view) {
+            activeViewRef = null
+        }
+    }
+
+    fun activePlayerView(): UIView? = activeViewRef?.get()?.takeIf { it.window != null }
+
+    fun borrowPlayerLayer(): AVPlayerLayer? =
+        activeViewRef?.get()?.takeIf { it.window != null }?.borrowPlayerLayerForTransition()
+
+    fun restorePlayerLayer() {
+        activeViewRef?.get()?.restorePlayerLayerAfterTransition()
+    }
+}
+
+internal class CoboPlayerContainerView(
     private val playerLayer: AVPlayerLayer,
     transparentBackground: Boolean,
 ) : UIView(frame = CGRectZero.readValue()) {
@@ -770,6 +795,7 @@ private class CoboPlayerContainerView(
     }
     private var lastWidth = -1.0
     private var lastHeight = -1.0
+    private var layerBorrowedForTransition = false
 
     init {
         opaque = !transparentBackground
@@ -840,7 +866,22 @@ private class CoboPlayerContainerView(
         }
     }
 
+    fun borrowPlayerLayerForTransition(): AVPlayerLayer {
+        layerBorrowedForTransition = true
+        playerLayer.removeFromSuperlayer()
+        return playerLayer
+    }
+
+    fun restorePlayerLayerAfterTransition() {
+        if (!layerBorrowedForTransition) return
+        layerBorrowedForTransition = false
+        if (window != null) {
+            attachLayer()
+        }
+    }
+
     fun attachLayer(requestLayout: Boolean = true) {
+        if (layerBorrowedForTransition) return
         if (playerLayer.superlayer?.objcPtr() != layer.objcPtr()) {
             playerLayer.removeFromSuperlayer()
             layer.addSublayer(playerLayer)
@@ -868,7 +909,9 @@ private class CoboPlayerContainerView(
             CATransaction.setDisableActions(true)
         }
         posterImageView.setFrame(bounds)
-        playerLayer.frame = bounds
+        if (!layerBorrowedForTransition) {
+            playerLayer.frame = bounds
+        }
         CATransaction.commit()
     }
 }
@@ -881,13 +924,26 @@ actual fun PlatformVideoSurface(
     modifier: Modifier,
     transparentBackground: Boolean,
     alpha: Float,
+    fullscreenTransitionHost: Boolean,
 ) {
     val playerLayer = player.playerLayer
     val backdropImage = player.stillImage ?: player.posterImage
     val layerReady = player.isLayerReady
+    var containerViewRef by remember { mutableStateOf<CoboPlayerContainerView?>(null) }
     DisposableEffect(player) {
         onDispose {
             player.resetLayerReady()
+        }
+    }
+    DisposableEffect(containerViewRef, fullscreenTransitionHost) {
+        val view = containerViewRef
+        if (fullscreenTransitionHost && view != null) {
+            IosFullscreenTransitionBridge.attach(view)
+        }
+        onDispose {
+            if (view != null) {
+                IosFullscreenTransitionBridge.detach(view)
+            }
         }
     }
     UIKitView(
@@ -899,9 +955,14 @@ actual fun PlatformVideoSurface(
                 } else {
                     AVLayerVideoGravityResizeAspect
                 }
+                containerViewRef = this
             }
         },
         update = { view ->
+            containerViewRef = view
+            if (fullscreenTransitionHost) {
+                IosFullscreenTransitionBridge.attach(view)
+            }
             view.attachLayer()
             view.applyAppearance(transparentBackground, alpha, backdropImage, fillCrop, layerReady)
             val targetGravity = if (fillCrop) {

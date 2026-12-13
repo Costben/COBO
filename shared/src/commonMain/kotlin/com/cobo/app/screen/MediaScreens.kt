@@ -78,6 +78,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,6 +111,7 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
@@ -120,8 +122,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -155,15 +159,24 @@ import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.platform.PlatformUri
 import com.cobo.app.platform.PlatformVideoPlayer
 import com.cobo.app.platform.PlatformVideoSurface
+import com.cobo.app.platform.VideoWindowRotationEffect
+import com.cobo.app.platform.currentWindowLandscapeSide
 import com.cobo.app.platform.keepScreenOn
+import com.cobo.app.platform.landscapeOrientationForSide
 import com.cobo.app.platform.openExternalUrl
+import com.cobo.app.platform.prefersExplicitTiltOrientation
 import com.cobo.app.platform.readScreenBrightness
 import com.cobo.app.platform.readSystemVolume
+import com.cobo.app.platform.rememberDeviceOrientationSide
+import com.cobo.app.platform.rememberLiveWindowLandscapeSide
 import com.cobo.app.platform.rememberPhotoPicker
+import com.cobo.app.platform.rememberVideoChromeInsets
 import com.cobo.app.platform.setScreenOrientation
 import com.cobo.app.platform.setStatusBarDarkIcons
 import com.cobo.app.platform.setSystemBarsVisible
+import com.cobo.app.platform.setVideoRotateControlsBridge
 import com.cobo.app.platform.shareImageBytes
+import com.cobo.app.platform.supportsAppDrivenSeamlessRotation
 import com.cobo.app.platform.writeScreenBrightness
 import com.cobo.app.platform.writeSystemVolume
 import com.cobo.app.ui.CoboIcons
@@ -232,6 +245,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Download
 import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.Lock
+import io.github.suqi8.coui.kmp.icon.extended.More
 import io.github.suqi8.coui.kmp.icon.extended.Pause
 import io.github.suqi8.coui.kmp.icon.extended.Play
 import io.github.suqi8.coui.kmp.icon.extended.RotateLeft
@@ -245,12 +259,14 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.utils.CouiSystemBarsEffect
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.painterResource as kmpPainterResource
 import kotlin.math.abs
 import kotlin.math.max
@@ -313,6 +329,10 @@ private val ChromeScrim = Brush.verticalGradient(
 )
 private val ScrimTail = 34.dp
 private val VideoTopBarButtonHeight = MediaControlHeight
+private val VideoCompactPillHeight = 30.dp
+private val VideoPortraitPlayButtonSize = 46.dp
+private val VideoLandscapePlayButtonSize = 38.dp
+private val VideoLandscapeSeekButtonSize = 32.dp
 private val VideoBarEnterEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val VideoBarExitEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 private const val SeekStepMs = 5_000L
@@ -474,12 +494,13 @@ private fun VideoSpeedPill(
 ) {
     MediaMaterialPill(
         modifier = modifier,
-        height = VideoTopBarButtonHeight,
+        height = VideoCompactPillHeight,
+        horizontalPadding = 11.dp,
         onClick = onClick,
     ) {
         Text(
             text = text,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = LocalContentColor.current,
             maxLines = 1,
@@ -2539,10 +2560,26 @@ fun VideoScreen(
             var controlsInteractionTick by remember { mutableIntStateOf(0) }
             // 播放器默认跟随重力感应横竖屏；点旋转按钮则锁定到指定方向。
             var orientationOverride by remember { mutableStateOf<PlatformOrientation?>(null) }
-            val isLandscapeView = LocalScreenConfig.current.isLandscape
+            val screenConfig = LocalScreenConfig.current
+            val isLandscapeView = screenConfig.isLandscape
+            val rotateControlsWithLandscape = App.settings.videoRotateControlsOnLandscape
+            LaunchedEffect(rotateControlsWithLandscape) {
+                setVideoRotateControlsBridge(rotateControlsWithLandscape)
+            }
+            val portraitChromeInsets = rememberVideoChromeInsets(
+                screenWidthDp = minOf(screenConfig.screenWidth.value, screenConfig.screenHeight.value),
+                screenHeightDp = maxOf(screenConfig.screenWidth.value, screenConfig.screenHeight.value),
+                isLandscape = false,
+            )
+            val landscapeChromeInsets = rememberVideoChromeInsets(
+                screenWidthDp = maxOf(screenConfig.screenWidth.value, screenConfig.screenHeight.value),
+                screenHeightDp = minOf(screenConfig.screenWidth.value, screenConfig.screenHeight.value),
+                isLandscape = true,
+            )
             var speed by remember(player) { mutableFloatStateOf(existingFloating?.request?.playbackSpeed ?: 1f) }
             var speedMenu by remember { mutableStateOf(false) }
             var qualityMenu by remember { mutableStateOf(false) }
+            var moreMenu by remember { mutableStateOf(false) }
             var longPressSpeedActive by remember { mutableStateOf(false) }
             var longPressSpeedLocked by remember { mutableStateOf(false) }
             var scrubbing by remember { mutableStateOf(false) }
@@ -2718,14 +2755,21 @@ fun VideoScreen(
                 keepScreenOn(shouldKeepVideoScreenOn(player.isPlaying, player.isBuffering))
             }
 
-            LaunchedEffect(controlsVisible, controlsInteractionTick, player.isPlaying, speedMenu, qualityMenu, scrubbing) {
-                if (shouldAutoHideVideoControls(App.settings.autoHideFloatingBars, controlsVisible, player.isPlaying, scrubbing) && !speedMenu && !qualityMenu) {
+            LaunchedEffect(isLandscapeView) {
+                if (isLandscapeView) moreMenu = false
+            }
+
+            LaunchedEffect(controlsVisible, controlsInteractionTick, player.isPlaying, speedMenu, qualityMenu, moreMenu, scrubbing) {
+                if (shouldAutoHideVideoControls(App.settings.autoHideFloatingBars, controlsVisible, player.isPlaying, scrubbing) && !speedMenu && !qualityMenu && !moreMenu) {
                     delay(3000L)
                     controlsVisible = false
                 }
             }
 
             val videoTransition = LocalRouteTransition.current
+            val stageScope = rememberCoroutineScope()
+            VideoWindowRotationEffect()
+            val seamlessStage = supportsAppDrivenSeamlessRotation
             fun restoreAppOrientation() {
                 setScreenOrientation(
                     if (App.settings.allowLandscape) PlatformOrientation.Unspecified
@@ -2736,23 +2780,245 @@ fun VideoScreen(
             // 点旋转按钮时锁定到指定方向，直到再次切换或退出播放器。
             // 竖屏内容只按竖屏播放；只有画面本身是宽比高大的视频才允许重力感应横屏。
             val isWideVideo = player.videoWidth > 0 && player.videoWidth > player.videoHeight
-            LaunchedEffect(orientationOverride, isWideVideo) {
-                setScreenOrientation(
-                    orientationOverride
-                        ?: if (isWideVideo) PlatformOrientation.Sensor else PlatformOrientation.Portrait,
-                )
+            val currentIsLandscape by rememberUpdatedState(isLandscapeView)
+            // C1, C2: 触发横竖屏切换时直接收起播放控件，避免旋转完成后横屏再弹出一遍遮挡画面。
+            var lastControlsOrientationTarget by remember { mutableStateOf<Boolean?>(null) }
+            val liveWindowSide = rememberLiveWindowLandscapeSide()
+            val currentLiveWindowSide by rememberUpdatedState(liveWindowSide)
+            val sensorTiltSide = rememberDeviceOrientationSide(
+                enabled = isWideVideo &&
+                    (orientationOverride == null || (isLandscapeView && orientationOverride != PlatformOrientation.Portrait)) &&
+                    (seamlessStage || prefersExplicitTiltOrientation),
+            )
+            LaunchedEffect(sensorTiltSide, isLandscapeView) {
+                if (isLandscapeView &&
+                    orientationOverride != null &&
+                    orientationOverride != PlatformOrientation.Portrait &&
+                    (sensorTiltSide == 1 || sensorTiltSide == -1)
+                ) {
+                    val tiltedOri = landscapeOrientationForSide(sensorTiltSide)
+                    if (orientationOverride != tiltedOri) {
+                        orientationOverride = tiltedOri
+                    }
+                }
+            }
+            val stageProgress = remember { Animatable(0f) }
+            val flipProgress = remember { Animatable(0f) }
+            var stageEntering by remember { mutableStateOf(false) }
+            var stageExiting by remember { mutableStateOf(false) }
+            var stageFlipping by remember { mutableStateOf(false) }
+            var stageFlipTargetSide by remember { mutableIntStateOf(1) }
+            var stageFlipAngleDeg by remember { mutableFloatStateOf(180f) }
+            var stageAngleDeg by remember { mutableFloatStateOf(90f) }
+            var stageTargetOrientation by remember { mutableStateOf<PlatformOrientation?>(null) }
+            var lastKnownLandscapeSide by remember { mutableIntStateOf(1) }
+            var lastPortraitWidthPx by remember { mutableFloatStateOf(0f) }
+            var lastPortraitHeightPx by remember { mutableFloatStateOf(0f) }
+            var portraitStageJob by remember { mutableStateOf<Job?>(null) }
+            val stageEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
+            var prevIsLandscapeView by remember { mutableStateOf(isLandscapeView) }
+
+            LaunchedEffect(isLandscapeView) {
+                val exitedLandscape = prevIsLandscapeView && !isLandscapeView
+                prevIsLandscapeView = isLandscapeView
+                if (isLandscapeView) {
+                    currentWindowLandscapeSide()?.let { lastKnownLandscapeSide = it }
+                    if (stageEntering) {
+                        portraitStageJob?.cancel()
+                        stageProgress.snapTo(1f)
+                        stageEntering = false
+                        stageTargetOrientation = null
+                    }
+                } else {
+                    if (stageFlipping) {
+                        portraitStageJob?.cancel()
+                        flipProgress.snapTo(0f)
+                        stageFlipping = false
+                    }
+                    if (exitedLandscape && !seamlessStage && !rotateControlsWithLandscape) {
+                        controlsVisible = true
+                        controlsInteractionTick++
+                    }
+                }
+            }
+
+            fun enterSeamlessLandscape(side: Int) {
+                val safeSide = if (side < 0) -1 else 1
+                val targetOri = landscapeOrientationForSide(safeSide)
+                portraitStageJob?.cancel()
+                if (!rotateControlsWithLandscape) {
+                    controlsVisible = false
+                    speedMenu = false
+                    qualityMenu = false
+                    moreMenu = false
+                }
+                stageExiting = false
+                stageFlipping = false
+                stageAngleDeg = stageAngleDegreesForSide(safeSide)
+                stageTargetOrientation = targetOri
+                lastKnownLandscapeSide = safeSide
+                stageEntering = true
+                portraitStageJob = stageScope.launch {
+                    try {
+                        stageProgress.snapTo(0f)
+                        withFrameNanos {}
+                        stageProgress.animateTo(1f, tween(durationMillis = 340, easing = stageEasing))
+                        setScreenOrientation(targetOri)
+                        val rotated = withTimeoutOrNull(900L) {
+                            snapshotFlow { currentIsLandscape }.first { it }
+                        } != null
+                        if (!rotated && stageEntering) {
+                            stageProgress.animateTo(0f, tween(durationMillis = 240, easing = stageEasing))
+                            stageEntering = false
+                            stageTargetOrientation = null
+                        }
+                    } catch (_: CancellationException) {
+                        // 由新方向请求或窗口旋转回调接管清理
+                    }
+                }
+            }
+
+            fun exitSeamlessLandscape() {
+                val activeSide = currentWindowLandscapeSide() ?: lastKnownLandscapeSide
+                portraitStageJob?.cancel()
+                if (!rotateControlsWithLandscape) {
+                    controlsVisible = false
+                    speedMenu = false
+                    qualityMenu = false
+                    moreMenu = false
+                }
+                stageEntering = false
+                stageFlipping = false
+                stageAngleDeg = stageAngleDegreesForSide(activeSide)
+                stageTargetOrientation = PlatformOrientation.Portrait
+                stageExiting = true
+                portraitStageJob = stageScope.launch {
+                    try {
+                        stageProgress.snapTo(1f)
+                        setScreenOrientation(PlatformOrientation.Portrait)
+                        val rotated = withTimeoutOrNull(900L) {
+                            snapshotFlow { currentIsLandscape }.first { !it }
+                        } != null
+                        if (rotated) {
+                            withFrameNanos {}
+                            stageProgress.animateTo(0f, tween(durationMillis = 340, easing = stageEasing))
+                        }
+                        stageExiting = false
+                        stageTargetOrientation = null
+                        if (!rotateControlsWithLandscape) {
+                            controlsVisible = true
+                            controlsInteractionTick++
+                        }
+                    } catch (_: CancellationException) {
+                        // 由新方向请求接管清理
+                    }
+                }
+            }
+
+            fun flipSeamlessLandscape(fromSide: Int, toSide: Int) {
+                val safeTo = if (toSide < 0) -1 else 1
+                val targetOri = landscapeOrientationForSide(safeTo)
+                portraitStageJob?.cancel()
+                if (!rotateControlsWithLandscape) {
+                    controlsVisible = false
+                    speedMenu = false
+                    qualityMenu = false
+                    moreMenu = false
+                }
+                stageEntering = false
+                stageExiting = false
+                stageFlipTargetSide = safeTo
+                stageFlipAngleDeg = if (fromSide >= 0 && safeTo < 0) 180f else -180f
+                lastKnownLandscapeSide = safeTo
+                stageFlipping = true
+                portraitStageJob = stageScope.launch {
+                    try {
+                        flipProgress.snapTo(0f)
+                        withFrameNanos {}
+                        flipProgress.animateTo(1f, tween(durationMillis = 360, easing = stageEasing))
+                        setScreenOrientation(targetOri)
+                        withTimeoutOrNull(900L) {
+                            snapshotFlow { currentLiveWindowSide }.first { it == safeTo }
+                        }
+                        flipProgress.snapTo(0f)
+                        stageFlipping = false
+                    } catch (_: CancellationException) {
+                        // 由新方向请求接管清理
+                    }
+                }
+            }
+
+            val resolvedTargetOrientation = orientationOverride ?: if (isWideVideo) {
+                if (prefersExplicitTiltOrientation) {
+                    when (sensorTiltSide) {
+                        1, -1 -> landscapeOrientationForSide(sensorTiltSide)
+                        else -> PlatformOrientation.Portrait
+                    }
+                } else {
+                    PlatformOrientation.Sensor
+                }
+            } else {
+                PlatformOrientation.Portrait
+            }
+
+            LaunchedEffect(resolvedTargetOrientation, isLandscapeView) {
+                val targetIsLandscape = when (resolvedTargetOrientation) {
+                    PlatformOrientation.Portrait -> false
+                    PlatformOrientation.Landscape,
+                    PlatformOrientation.LandscapeLeft,
+                    PlatformOrientation.LandscapeRight -> true
+                    else -> isLandscapeView
+                }
+                val prevTarget = lastControlsOrientationTarget
+                lastControlsOrientationTarget = targetIsLandscape
+                if (prevTarget != null && prevTarget != targetIsLandscape && !rotateControlsWithLandscape) {
+                    controlsVisible = false
+                    speedMenu = false
+                    qualityMenu = false
+                    moreMenu = false
+                }
+            }
+
+            LaunchedEffect(seamlessStage, resolvedTargetOrientation, isLandscapeView) {
+                if (!seamlessStage) {
+                    setScreenOrientation(resolvedTargetOrientation)
+                    return@LaunchedEffect
+                }
+                val wantedLandscape = resolvedTargetOrientation != PlatformOrientation.Portrait
+                if (!isLandscapeView && wantedLandscape) {
+                    val targetSide = if (resolvedTargetOrientation == landscapeOrientationForSide(-1)) -1 else 1
+                    val targetOri = landscapeOrientationForSide(targetSide)
+                    if (!stageEntering || stageTargetOrientation != targetOri) {
+                        enterSeamlessLandscape(targetSide)
+                    }
+                } else if (isLandscapeView && !wantedLandscape) {
+                    if (!stageExiting) {
+                        exitSeamlessLandscape()
+                    }
+                } else if (isLandscapeView && wantedLandscape) {
+                    val wantedSide = if (resolvedTargetOrientation == landscapeOrientationForSide(-1)) -1 else 1
+                    val currentSide = currentWindowLandscapeSide()
+                    if (currentSide != null && currentSide != wantedSide) {
+                        if (!stageFlipping || stageFlipTargetSide != wantedSide) {
+                            flipSeamlessLandscape(fromSide = currentSide, toSide = wantedSide)
+                        }
+                    }
+                }
             }
 
             CouiSystemBarsEffect(
                 darkStatusBarIcons = false,
                 darkNavigationBarIcons = false,
-                statusBarVisible = !isLandscapeView && (controlsVisible || speedMenu || qualityMenu),
-                navigationBarVisible = !isLandscapeView && (controlsVisible || speedMenu || qualityMenu),
+                statusBarVisible = !isLandscapeView && !stageEntering && !stageExiting &&
+                    (controlsVisible || speedMenu || qualityMenu || moreMenu),
+                navigationBarVisible = !isLandscapeView && !stageEntering && !stageExiting &&
+                    (controlsVisible || speedMenu || qualityMenu || moreMenu),
                 active = { videoTransition?.exiting?.invoke() != true },
             )
 
             DisposableEffect(Unit) {
                 onDispose {
+                    portraitStageJob?.cancel()
                     keepScreenOn(false)
                     // 播放器退出时恢复「允许横屏」设置对应的方向，避免把整个 App 永久锁在竖屏，
                     // 也避免返回上一层后仍停在横屏排版。
@@ -2828,6 +3094,10 @@ fun VideoScreen(
                 }
                 // 返回键直接退出播放器，不先退出横屏；退出时恢复 App 的方向设置，
                 // 避免返回上一层后仍停留在横屏的双栏 / 瀑布流排版。
+                portraitStageJob?.cancel()
+                stageEntering = false
+                stageExiting = false
+                stageFlipping = false
                 restoreAppOrientation()
                 if (shouldAutoFloatVideoOnBack(App.settings.videoAutoFloatOnBack, player.isPlaying, player.errorMessage != null)) {
                     enterFloatingAndClose()
@@ -2845,12 +3115,85 @@ fun VideoScreen(
             ) {
                 val containerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                 val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                if (!isLandscapeView && containerWidthPx > 1f && containerHeightPx > 1f) {
+                    lastPortraitWidthPx = containerWidthPx
+                    lastPortraitHeightPx = containerHeightPx
+                }
 
-                PlatformVideoSurface(
-                    player = player,
-                    fillCrop = false,
-                    modifier = Modifier.fillMaxSize(),
+                val renderRotatedStage = seamlessStage && !isLandscapeView && (stageEntering || stageExiting)
+                val renderFlip180 = seamlessStage && isLandscapeView && stageFlipping && liveWindowSide != stageFlipTargetSide
+                val hideControlsForStage = seamlessStage &&
+                    !rotateControlsWithLandscape &&
+                    (stageEntering || stageExiting || stageFlipping)
+                val stageControlsAlpha by animateFloatAsState(
+                    targetValue = if (hideControlsForStage) 0f else 1f,
+                    animationSpec = tween(durationMillis = 100),
+                    label = "video_stage_controls_alpha",
                 )
+                val controlsStageP = stageProgress.value.coerceIn(0f, 1f)
+                val controlsLandscapeUi = if (renderRotatedStage && rotateControlsWithLandscape) {
+                    controlsStageP >= 0.5f
+                } else {
+                    isLandscapeView
+                }
+                val chromeInsets = if (controlsLandscapeUi) landscapeChromeInsets else portraitChromeInsets
+                val portW = if (lastPortraitWidthPx > 1f) {
+                    lastPortraitWidthPx
+                } else {
+                    minOf(containerWidthPx, containerHeightPx)
+                }
+                val portH = if (lastPortraitHeightPx > 1f) {
+                    lastPortraitHeightPx
+                } else {
+                    maxOf(containerWidthPx, containerHeightPx)
+                }
+                val stageTransform = if (renderRotatedStage) {
+                    computeVideoStageTransform(
+                        progress = stageProgress.value,
+                        stageAngleDegrees = stageAngleDeg,
+                        portraitWidthPx = portW,
+                        portraitHeightPx = portH,
+                        videoWidth = player.videoWidth,
+                        videoHeight = player.videoHeight,
+                    )
+                } else {
+                    VideoStageTransform(scale = 1f, rotationDegrees = 0f)
+                }
+
+                Layout(
+                    content = {
+                        PlatformVideoSurface(
+                            player = player,
+                            fillCrop = false,
+                            modifier = Modifier.fillMaxSize(),
+                            fullscreenTransitionHost = true,
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (renderRotatedStage) {
+                                scaleX = stageTransform.scale
+                                scaleY = stageTransform.scale
+                                rotationZ = stageTransform.rotationDegrees
+                            } else if (renderFlip180) {
+                                val liveNow = currentWindowLandscapeSide()
+                                if (liveNow != null && liveNow != stageFlipTargetSide) {
+                                    rotationZ = stageFlipAngleDeg * flipProgress.value
+                                }
+                            }
+                        },
+                ) { measurables, boxConstraints ->
+                    val w = if (renderRotatedStage) portH.roundToInt().coerceAtLeast(1) else boxConstraints.maxWidth
+                    val h = if (renderRotatedStage) portW.roundToInt().coerceAtLeast(1) else boxConstraints.maxHeight
+                    val childConstraints = Constraints.fixed(w, h)
+                    val placeables = measurables.map { it.measure(childConstraints) }
+                    layout(boxConstraints.maxWidth, boxConstraints.maxHeight) {
+                        val x = (boxConstraints.maxWidth - w) / 2
+                        val y = (boxConstraints.maxHeight - h) / 2
+                        placeables.forEach { it.placeRelative(x, y) }
+                    }
+                }
 
                 // 全屏手势层：单击显隐、左/中/右双击快退5秒/暂停播放/快进5秒、长按 3× 并下滑锁定、
                 // 横向拖动快进退、纵向左亮度/中区悬浮或关闭/右音量。
@@ -3013,15 +3356,19 @@ fun VideoScreen(
                         .pointerInput(liveMode) {
                             detectTapGestures(
                                 onTap = {
-                                    if (speedMenu) {
+                                    if (speedMenu || qualityMenu || moreMenu) {
                                         speedMenu = false
+                                        qualityMenu = false
+                                        moreMenu = false
                                     } else {
                                         controlsVisible = !controlsVisible
                                     }
                                 },
                                 onDoubleTap = { pos ->
-                                    if (speedMenu) {
+                                    if (speedMenu || qualityMenu || moreMenu) {
                                         speedMenu = false
+                                        qualityMenu = false
+                                        moreMenu = false
                                         return@detectTapGestures
                                     }
                                     if (currentLiveMode) return@detectTapGestures
@@ -3131,31 +3478,226 @@ fun VideoScreen(
                     }
                 }
 
-                // 顶栏（与安卓 COUI 17 完全一致，并按「顶栏」设置渲染右侧按钮与顺序）
+                fun triggerTopBarButton(btn: VideoTopBarButton) {
+                    when (btn) {
+                        VideoTopBarButton.Download -> {
+                            if (downloading) return
+                            downloading = true
+                            flash("正在下载视频…")
+                            scope.launch {
+                                downloadVideoToGallery(App.context, currentStream.url, currentStream.referer)
+                                    .onSuccess { flash("已保存视频到相册") }
+                                    .onFailure { flash(it.message ?: "保存视频失败") }
+                                downloading = false
+                            }
+                        }
+                        VideoTopBarButton.FloatingWindow -> enterFloatingAndClose()
+                        VideoTopBarButton.PictureInPicture -> requestPipOrNotify()
+                        VideoTopBarButton.Browser -> openExternalUrl(browserFallbackUrl)
+                    }
+                }
+
+                @Composable
+                fun TopBarActionButton(btn: VideoTopBarButton) {
+                    val (icon, desc) = when (btn) {
+                        VideoTopBarButton.Download -> COUIIcons.Download to "下载视频"
+                        VideoTopBarButton.FloatingWindow -> CoboIcons.FloatingWindow to "小窗播放"
+                        VideoTopBarButton.PictureInPicture -> CoboIcons.PictureInPicture to "画中画"
+                        VideoTopBarButton.Browser -> CoboIcons.Globe to "用浏览器打开"
+                    }
+                    HighlightedIconButton(
+                        onClick = {
+                            if (!rotateControlsWithLandscape) {
+                                controlsVisible = false
+                                speedMenu = false
+                                qualityMenu = false
+                                moreMenu = false
+                            } else {
+                                controlsInteractionTick++
+                            }
+                            triggerTopBarButton(btn)
+                        },
+                        size = VideoTopBarButtonHeight,
+                    ) {
+                        Icon(icon, desc, Modifier.size(18.dp))
+                    }
+                }
+
+                @Composable
+                fun VideoSpeedControl() {
+                    Box {
+                        VideoSpeedPill(
+                            text = speedLabel(effectivePlaybackSpeed),
+                            onClick = {
+                                controlsInteractionTick++
+                                speedMenu = !speedMenu
+                                qualityMenu = false
+                                moreMenu = false
+                            },
+                        )
+                        OverlayListPopup(
+                            show = speedMenu,
+                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                            onDismissRequest = { speedMenu = false },
+                        ) {
+                            val dismiss = LocalDismissState.current
+                            ListPopupColumn {
+                                Speeds.forEachIndexed { idx, value ->
+                                    DropdownImpl(
+                                        item = DropdownItem(text = speedLabel(value)),
+                                        optionSize = Speeds.size,
+                                        isSelected = !longPressSpeedLocked && speed == value,
+                                        index = idx,
+                                        groupKey = "video_speed",
+                                        onSelectedIndexChange = {
+                                            controlsInteractionTick++
+                                            speed = value
+                                            longPressSpeedLocked = false
+                                            flash("${speedLabel(value)} 倍速")
+                                            dismiss?.invoke()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                @Composable
+                fun VideoQualityControl() {
+                    if (liveMode || currentStream.qualityOptions.size <= 1) return
+                    Box {
+                        VideoSpeedPill(
+                            text = currentStream.qualityOptions
+                                .firstOrNull { it.url == currentStream.url }?.label
+                                ?: currentStream.qualityOptions.first().label,
+                            onClick = {
+                                controlsInteractionTick++
+                                qualityMenu = !qualityMenu
+                                speedMenu = false
+                                moreMenu = false
+                            },
+                        )
+                        OverlayListPopup(
+                            show = qualityMenu,
+                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                            onDismissRequest = { qualityMenu = false },
+                        ) {
+                            val dismiss = LocalDismissState.current
+                            val options = currentStream.qualityOptions
+                            ListPopupColumn {
+                                options.forEachIndexed { idx, option ->
+                                    DropdownImpl(
+                                        item = DropdownItem(text = option.label),
+                                        optionSize = options.size,
+                                        isSelected = option.url == currentStream.url,
+                                        index = idx,
+                                        groupKey = "video_quality",
+                                        onSelectedIndexChange = {
+                                            controlsInteractionTick++
+                                            switchQuality(option.url)
+                                            dismiss?.invoke()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                @Composable
+                fun VideoOrientationControl() {
+                    if (player.videoWidth <= player.videoHeight || player.videoWidth <= 0) return
+                    HighlightedIconButton(
+                        onClick = {
+                            if (!rotateControlsWithLandscape) {
+                                controlsVisible = false
+                                speedMenu = false
+                                qualityMenu = false
+                                moreMenu = false
+                            } else {
+                                controlsInteractionTick++
+                            }
+                            orientationOverride = if (isLandscapeView) {
+                                PlatformOrientation.Portrait
+                            } else if (supportsAppDrivenSeamlessRotation || prefersExplicitTiltOrientation) {
+                                val preferredSide = if (sensorTiltSide != 0) sensorTiltSide else 1
+                                landscapeOrientationForSide(preferredSide)
+                            } else {
+                                PlatformOrientation.Landscape
+                            }
+                        },
+                        size = VideoCompactPillHeight,
+                        modifier = Modifier.semantics {
+                            contentDescription = if (isLandscapeView) "切换为竖屏" else "切换为横屏"
+                        },
+                    ) {
+                        Icon(
+                            imageVector = COUIIcons.RotateLeft,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                @Composable
+                fun VideoTimeLabel(posMs: Long, durMs: Long) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = formatVideoTime(posMs),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = " / ${formatVideoTime(durMs)}",
+                            color = Color.White.copy(alpha = 0.60f),
+                            fontSize = 11.5.sp,
+                            style = TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                val controlsMenuOpen = speedMenu || qualityMenu || moreMenu
+                val rotateControlsLayer90 = rotateControlsWithLandscape && renderRotatedStage
+                val rotateControlsLayer180 = rotateControlsWithLandscape && renderFlip180
+
+                Layout(
+                    content = {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // 顶栏（竖屏前 2 项直出、其余折叠进「更多」，横屏全部展开，避让状态栏与屏幕挖孔）
                 AnimatedVisibility(
-                    visible = !floatingController.systemPipActive && (controlsVisible || speedMenu),
+                    visible = !floatingController.systemPipActive && (controlsVisible || controlsMenuOpen),
                     enter = fadeIn(tween(300, easing = VideoBarEnterEasing)) +
                         slideInVertically(tween(340, easing = VideoBarEnterEasing)) { -it / 4 },
                     exit = fadeOut(tween(480, easing = VideoBarExitEasing)) +
                         slideOutVertically(tween(520, easing = VideoBarExitEasing)) { -it / 5 },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.TopCenter),
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer { alpha = stageControlsAlpha },
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Black.copy(alpha = 0.55f), Color.Transparent),
+                                    listOf(Color.Black.copy(alpha = 0.58f), Color.Transparent),
                                 ),
                             )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) {}
-                            .statusBarsPadding()
-                            .padding(8.dp),
+                            .padding(
+                                start = chromeInsets.topBarLeft,
+                                top = chromeInsets.topBarTop,
+                                end = chromeInsets.topBarRight,
+                                bottom = 10.dp,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         HighlightedIconButton(
@@ -3196,103 +3738,60 @@ fun VideoScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).padding(end = 8.dp),
                         )
-                        val videoTopButtons = App.settings.videoTopBarButtons
+                        val visibleTopButtons = App.settings.videoTopBarButtons.filter { btn ->
+                            btn != VideoTopBarButton.Download || (!liveMode && !isM3u8Stream(currentStream.url))
+                        }
+                        val directTopButtons = if (controlsLandscapeUi || visibleTopButtons.size <= 2) {
+                            visibleTopButtons
+                        } else {
+                            visibleTopButtons.take(2)
+                        }
+                        val overflowTopButtons = if (controlsLandscapeUi || visibleTopButtons.size <= 2) {
+                            emptyList()
+                        } else {
+                            visibleTopButtons.drop(2)
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            videoTopButtons.forEach { btn ->
-                                when (btn) {
-                                    VideoTopBarButton.Speed -> {
-                                        if (!liveMode) {
-                                            Box {
-                                                VideoSpeedPill(
-                                                    text = speedLabel(effectivePlaybackSpeed),
-                                                    onClick = {
+                            directTopButtons.forEach { btn ->
+                                TopBarActionButton(btn)
+                            }
+                            if (overflowTopButtons.isNotEmpty()) {
+                                Box {
+                                    HighlightedIconButton(
+                                        onClick = {
+                                            controlsInteractionTick++
+                                            moreMenu = !moreMenu
+                                            speedMenu = false
+                                            qualityMenu = false
+                                        },
+                                        size = VideoTopBarButtonHeight,
+                                    ) {
+                                        Icon(COUIIcons.More, "更多", Modifier.size(18.dp))
+                                    }
+                                    OverlayListPopup(
+                                        show = moreMenu,
+                                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                        onDismissRequest = { moreMenu = false },
+                                    ) {
+                                        val dismiss = LocalDismissState.current
+                                        ListPopupColumn {
+                                            overflowTopButtons.forEachIndexed { idx, btn ->
+                                                DropdownImpl(
+                                                    item = DropdownItem(text = btn.label),
+                                                    optionSize = overflowTopButtons.size,
+                                                    isSelected = false,
+                                                    index = idx,
+                                                    groupKey = "video_top_more",
+                                                    onSelectedIndexChange = {
                                                         controlsInteractionTick++
-                                                        speedMenu = !speedMenu
+                                                        triggerTopBarButton(btn)
+                                                        dismiss?.invoke()
                                                     },
                                                 )
-                                                OverlayListPopup(
-                                                    show = speedMenu,
-                                                    popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                                    onDismissRequest = { speedMenu = false },
-                                                ) {
-                                                    val dismiss = LocalDismissState.current
-                                                    ListPopupColumn {
-                                                        Speeds.forEachIndexed { idx, value ->
-                                                            DropdownImpl(
-                                                                item = DropdownItem(text = speedLabel(value)),
-                                                                optionSize = Speeds.size,
-                                                                isSelected = !longPressSpeedLocked && speed == value,
-                                                                index = idx,
-                                                                groupKey = "video_speed",
-                                                                onSelectedIndexChange = {
-                                                                    controlsInteractionTick++
-                                                                    speed = value
-                                                                    longPressSpeedLocked = false
-                                                                    flash("${speedLabel(value)} 倍速")
-                                                                    dismiss?.invoke()
-                                                                },
-                                                            )
-                                                        }
-                                                    }
-                                                }
                                             }
-                                        }
-                                    }
-                                    VideoTopBarButton.Download -> {
-                                        if (!liveMode && !isM3u8Stream(currentStream.url)) {
-                                            HighlightedIconButton(
-                                                onClick = {
-                                                    controlsInteractionTick++
-                                                    if (downloading) return@HighlightedIconButton
-                                                    downloading = true
-                                                    flash("正在下载视频…")
-                                                    scope.launch {
-                                                        downloadVideoToGallery(App.context, currentStream.url, currentStream.referer)
-                                                            .onSuccess { flash("已保存视频到相册") }
-                                                            .onFailure { flash(it.message ?: "保存视频失败") }
-                                                        downloading = false
-                                                    }
-                                                },
-                                                size = VideoTopBarButtonHeight,
-                                            ) {
-                                                Icon(COUIIcons.Download, "下载视频", Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
-                                    VideoTopBarButton.FloatingWindow -> {
-                                        HighlightedIconButton(
-                                            onClick = {
-                                                controlsInteractionTick++
-                                                enterFloatingAndClose()
-                                            },
-                                            size = VideoTopBarButtonHeight,
-                                        ) {
-                                            Icon(CoboIcons.FloatingWindow, "小窗播放", Modifier.size(18.dp))
-                                        }
-                                    }
-                                    VideoTopBarButton.PictureInPicture -> {
-                                        HighlightedIconButton(
-                                            onClick = {
-                                                controlsInteractionTick++
-                                                requestPipOrNotify()
-                                            },
-                                            size = VideoTopBarButtonHeight,
-                                        ) {
-                                            Icon(CoboIcons.PictureInPicture, "画中画", Modifier.size(18.dp))
-                                        }
-                                    }
-                                    VideoTopBarButton.Browser -> {
-                                        HighlightedIconButton(
-                                            onClick = {
-                                                controlsInteractionTick++
-                                                openExternalUrl(browserFallbackUrl)
-                                            },
-                                            size = VideoTopBarButtonHeight,
-                                        ) {
-                                            Icon(CoboIcons.Globe, "用浏览器打开", Modifier.size(18.dp))
                                         }
                                     }
                                 }
@@ -3301,31 +3800,36 @@ fun VideoScreen(
                     }
                 }
 
-                // 底部控件：居中 -5s / 暂停播放 / +5s + COUI 17 光感进度条 IntentSlider（与安卓版完全一致）
+                // 底部控件：焦距浮岛排布（竖屏居中焦点三连 + 参数胶囊；横屏收敛为进度条 + 单行控制）
                 AnimatedVisibility(
-                    visible = !floatingController.systemPipActive && !liveMode && (controlsVisible || speedMenu),
+                    visible = !floatingController.systemPipActive && !liveMode && (controlsVisible || controlsMenuOpen),
                     enter = fadeIn(tween(300, easing = VideoBarEnterEasing)) +
                         slideInVertically(tween(340, easing = VideoBarEnterEasing)) { it / 4 },
                     exit = fadeOut(tween(480, easing = VideoBarExitEasing)) +
                         slideOutVertically(tween(520, easing = VideoBarExitEasing)) { it / 5 },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.BottomCenter),
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = stageControlsAlpha },
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f)),
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.76f)),
                                 ),
                             )
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                             ) {}
-                            .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                            .padding(
+                                start = chromeInsets.bottomBarLeft,
+                                top = 12.dp,
+                                end = chromeInsets.bottomBarRight,
+                                bottom = chromeInsets.bottomBarBottom,
+                            ),
                     ) {
                         val displayPos = if (scrubbing) scrubMs else player.currentPositionMs
                         val durMs = player.durationMs
@@ -3336,58 +3840,61 @@ fun VideoScreen(
                             player.isPlaying -> IntentSliderPlaybackState.Playing
                             else -> IntentSliderPlaybackState.Paused
                         }
-                        // 播放控制按钮独占一行，进度条在下面单独一行。
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            HighlightedIconButton(
-                                onClick = {
-                                    controlsInteractionTick++
-                                    seekBy(-SeekStepMs)
-                                },
-                                size = VideoTopBarButtonHeight,
-                                modifier = Modifier.semantics { contentDescription = "快退 5 秒" },
+
+                        if (!controlsLandscapeUi) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "-5s",
-                                    color = LocalContentColor.current,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                            HighlightedIconButton(
-                                onClick = {
-                                    controlsInteractionTick++
-                                    togglePlayPause()
-                                },
-                                size = VideoTopBarButtonHeight,
-                            ) {
-                                Icon(
-                                    imageVector = if (player.isPlaying) COUIIcons.Pause else COUIIcons.Play,
-                                    contentDescription = if (player.isPlaying) "暂停" else "播放",
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                            HighlightedIconButton(
-                                onClick = {
-                                    controlsInteractionTick++
-                                    seekBy(SeekStepMs)
-                                },
-                                size = VideoTopBarButtonHeight,
-                                modifier = Modifier.semantics { contentDescription = "快进 5 秒" },
-                            ) {
-                                Text(
-                                    text = "+5s",
-                                    color = LocalContentColor.current,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
+                                HighlightedIconButton(
+                                    onClick = {
+                                        controlsInteractionTick++
+                                        seekBy(-SeekStepMs)
+                                    },
+                                    size = VideoTopBarButtonHeight,
+                                    modifier = Modifier.semantics { contentDescription = "快退 5 秒" },
+                                ) {
+                                    Text(
+                                        text = "-5s",
+                                        color = LocalContentColor.current,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                                HighlightedIconButton(
+                                    onClick = {
+                                        controlsInteractionTick++
+                                        togglePlayPause()
+                                    },
+                                    size = VideoPortraitPlayButtonSize,
+                                ) {
+                                    Icon(
+                                        imageVector = if (player.isPlaying) COUIIcons.Pause else COUIIcons.Play,
+                                        contentDescription = if (player.isPlaying) "暂停" else "播放",
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                HighlightedIconButton(
+                                    onClick = {
+                                        controlsInteractionTick++
+                                        seekBy(SeekStepMs)
+                                    },
+                                    size = VideoTopBarButtonHeight,
+                                    modifier = Modifier.semantics { contentDescription = "快进 5 秒" },
+                                ) {
+                                    Text(
+                                        text = "+5s",
+                                        color = LocalContentColor.current,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
                             }
                         }
+
                         IntentSlider(
                             value = displayPos.coerceIn(0L, effectiveDur).toFloat(),
                             onValueChange = { next ->
@@ -3413,98 +3920,126 @@ fun VideoScreen(
                             ),
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column {
-                                Text(
-                                    text = formatVideoTime(displayPos),
-                                    color = Color.White,
-                                    fontSize = 12.sp,
-                                    lineHeight = 14.sp,
-                                )
-                                Text(
-                                    text = formatVideoTime(durMs),
-                                    color = Color.White.copy(alpha = 0.6f),
-                                    fontSize = 11.sp,
-                                    lineHeight = 13.sp,
-                                )
-                            }
-                            Spacer(Modifier.weight(1f))
-                            if (!liveMode && currentStream.qualityOptions.size > 1) {
-                                Box {
-                                    VideoSpeedPill(
-                                        text = currentStream.qualityOptions
-                                            .firstOrNull { it.url == currentStream.url }?.label
-                                            ?: currentStream.qualityOptions.first().label,
-                                        onClick = {
-                                            controlsInteractionTick++
-                                            qualityMenu = !qualityMenu
-                                            speedMenu = false
-                                        },
-                                    )
-                                    OverlayListPopup(
-                                        show = qualityMenu,
-                                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                        onDismissRequest = { qualityMenu = false },
-                                    ) {
-                                        val dismiss = LocalDismissState.current
-                                        val options = currentStream.qualityOptions
-                                        ListPopupColumn {
-                                            options.forEachIndexed { idx, option ->
-                                                DropdownImpl(
-                                                    item = DropdownItem(text = option.label),
-                                                    optionSize = options.size,
-                                                    isSelected = option.url == currentStream.url,
-                                                    index = idx,
-                                                    groupKey = "video_quality",
-                                                    onSelectedIndexChange = {
-                                                        controlsInteractionTick++
-                                                        switchQuality(option.url)
-                                                        dismiss?.invoke()
-                                                    },
-                                                )
-                                            }
-                                        }
-                                    }
+
+                        if (!controlsLandscapeUi) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                VideoTimeLabel(posMs = displayPos, durMs = durMs)
+                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    VideoSpeedControl()
+                                    VideoQualityControl()
+                                    VideoOrientationControl()
                                 }
                             }
-                            if (player.videoWidth > player.videoHeight && player.videoWidth > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(start = 2.dp)
-                                        .size(32.dp)
-                                        .clip(CircleShape)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            role = Role.Button,
-                                            onClick = {
-                                                controlsInteractionTick++
-                                                orientationOverride = if (isLandscapeView) {
-                                                    PlatformOrientation.Portrait
-                                                } else {
-                                                    PlatformOrientation.Landscape
-                                                }
-                                            },
-                                        )
-                                        .semantics {
-                                            contentDescription = if (isLandscapeView) "切换为竖屏" else "切换为横屏"
-                                        },
-                                    contentAlignment = Alignment.Center,
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Icon(
-                                        imageVector = COUIIcons.RotateLeft,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(18.dp),
-                                    )
+                                    HighlightedIconButton(
+                                        onClick = {
+                                            controlsInteractionTick++
+                                            togglePlayPause()
+                                        },
+                                        size = VideoLandscapePlayButtonSize,
+                                    ) {
+                                        Icon(
+                                            imageVector = if (player.isPlaying) COUIIcons.Pause else COUIIcons.Play,
+                                            contentDescription = if (player.isPlaying) "暂停" else "播放",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    HighlightedIconButton(
+                                        onClick = {
+                                            controlsInteractionTick++
+                                            seekBy(-SeekStepMs)
+                                        },
+                                        size = VideoLandscapeSeekButtonSize,
+                                        modifier = Modifier.semantics { contentDescription = "快退 5 秒" },
+                                    ) {
+                                        Text(
+                                            text = "-5s",
+                                            color = LocalContentColor.current,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    HighlightedIconButton(
+                                        onClick = {
+                                            controlsInteractionTick++
+                                            seekBy(SeekStepMs)
+                                        },
+                                        size = VideoLandscapeSeekButtonSize,
+                                        modifier = Modifier.semantics { contentDescription = "快进 5 秒" },
+                                    ) {
+                                        Text(
+                                            text = "+5s",
+                                            color = LocalContentColor.current,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(2.dp))
+                                    VideoTimeLabel(posMs = displayPos, durMs = durMs)
+                                }
+                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    VideoSpeedControl()
+                                    VideoQualityControl()
+                                    VideoOrientationControl()
                                 }
                             }
                         }
+                    }
+                }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (rotateControlsLayer90) {
+                                rotationZ = stageAngleDeg * controlsStageP
+                            } else if (rotateControlsLayer180) {
+                                val liveNow = currentWindowLandscapeSide()
+                                if (liveNow != null && liveNow != stageFlipTargetSide) {
+                                    rotationZ = stageFlipAngleDeg * flipProgress.value
+                                }
+                            }
+                        },
+                ) { measurables, boxConstraints ->
+                    val w = if (rotateControlsLayer90) {
+                        lerp(portW, portH, controlsStageP).roundToInt().coerceAtLeast(1)
+                    } else {
+                        boxConstraints.maxWidth
+                    }
+                    val h = if (rotateControlsLayer90) {
+                        lerp(portH, portW, controlsStageP).roundToInt().coerceAtLeast(1)
+                    } else {
+                        boxConstraints.maxHeight
+                    }
+                    val childConstraints = Constraints.fixed(w, h)
+                    val placeables = measurables.map { it.measure(childConstraints) }
+                    layout(boxConstraints.maxWidth, boxConstraints.maxHeight) {
+                        val x = (boxConstraints.maxWidth - w) / 2
+                        val y = (boxConstraints.maxHeight - h) / 2
+                        placeables.forEach { it.placeRelative(x, y) }
                     }
                 }
 

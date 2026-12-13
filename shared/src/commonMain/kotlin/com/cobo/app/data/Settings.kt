@@ -723,6 +723,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var videoCenterSwipeActions by mutableStateOf(sp.getBoolean("video_center_swipe_actions", true))
         private set
 
+    /** 横屏切换时带着控件一起旋转：开启后旋转切换横屏时控件随画面一同旋转并保留显示；关闭则在切入横屏时收起控件，切回竖屏后再显示。默认关。 */
+    var videoRotateControlsOnLandscape by mutableStateOf(sp.getBoolean("video_rotate_controls_on_landscape", false))
+        private set
+
     /** 视频播放页顶栏右侧按钮与顺序（空列表表示全部隐藏）。 */
     var videoTopBarButtons by mutableStateOf(VideoTopBarButton.parse(sp.getString("video_top_bar_buttons", null)))
         private set
@@ -1288,6 +1292,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("video_center_swipe_actions", value).apply()
     }
 
+    fun applyVideoRotateControlsOnLandscape(value: Boolean) {
+        videoRotateControlsOnLandscape = value
+        sp.edit().putBoolean("video_rotate_controls_on_landscape", value).apply()
+    }
+
     fun applyVideoTopBarButtons(value: List<VideoTopBarButton>) {
         val normalized = value.distinct()
         videoTopBarButtons = normalized
@@ -1465,6 +1474,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         videoAutoFloatOnBack = videoAutoFloatOnBack,
         videoAutoCloseOnComplete = videoAutoCloseOnComplete,
         videoCenterSwipeActions = videoCenterSwipeActions,
+        videoRotateControlsOnLandscape = videoRotateControlsOnLandscape,
         localMode = localMode,
         localFollowUid = localFollowUid,
         nearbyCustom = nearbyCustom,
@@ -1600,6 +1610,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.videoAutoFloatOnBack?.let(::applyVideoAutoFloatOnBack)
         backup.videoAutoCloseOnComplete?.let(::applyVideoAutoCloseOnComplete)
         backup.videoCenterSwipeActions?.let(::applyVideoCenterSwipeActions)
+        backup.videoRotateControlsOnLandscape?.let(::applyVideoRotateControlsOnLandscape)
         backup.localMode?.let(::applyLocalMode)
         backup.localFollowUid?.let(::applyLocalFollowUid)
         if (backup.nearbyCustom == false) {
@@ -1669,18 +1680,16 @@ internal fun scopedFeedScrollPrefKey(owner: String, key: String): String =
     "scroll_v2_${snapshotOwnerKey(owner)}_$key"
 
 enum class VideoTopBarButton(val key: String, val label: String) {
-    Speed("speed", "倍速"),
-    Download("download", "下载视频"),
     FloatingWindow("floating", "小窗播放"),
     PictureInPicture("pip", "画中画"),
+    Download("download", "下载视频"),
     Browser("browser", "浏览器打开");
 
     companion object {
         val DefaultOrder: List<VideoTopBarButton> = listOf(
-            Speed,
-            Download,
             FloatingWindow,
             PictureInPicture,
+            Download,
             Browser,
         )
 

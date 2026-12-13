@@ -2,10 +2,17 @@
 
 package com.cobo.app.platform
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
@@ -16,6 +23,8 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asComposeShader
 import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.BitmapImage
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -41,6 +50,7 @@ import platform.CoreGraphics.CGImageRelease
 import platform.CoreGraphics.CGRectMake
 import platform.CoreGraphics.CGSizeMake
 import platform.CoreImage.*
+import platform.CoreMotion.CMMotionManager
 import platform.CoreLocation.CLAuthorizationStatus
 import platform.CoreLocation.CLLocation
 import platform.CoreLocation.CLLocationManager
@@ -64,6 +74,8 @@ import platform.Foundation.NSHTTPCookieValue
 import platform.Foundation.NSLock
 import platform.Foundation.NSNotificationCenter
 import platform.Foundation.NSNumber
+import platform.Foundation.NSOperationQueue
+import platform.Foundation.NSProcessInfo
 import platform.Foundation.NSString
 import platform.Foundation.NSTimer
 import platform.Foundation.NSURL
@@ -99,7 +111,9 @@ import platform.darwin.dispatch_get_main_queue
 import platform.posix.memcpy
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.roundToInt
 
 actual fun copyToClipboard(text: String, label: String) {
@@ -618,6 +632,84 @@ actual fun setScreenOrientation(orientation: PlatformOrientation) {
     postNotification("CoboOrientationChanged", "mask", NSNumber(unsignedLong = mask))
 }
 
+internal actual val supportsAppDrivenSeamlessRotation: Boolean
+    get() = false
+
+internal actual val prefersExplicitTiltOrientation: Boolean
+    get() = UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad
+
+internal actual fun landscapeOrientationForSide(side: Int): PlatformOrientation =
+    if (side < 0) PlatformOrientation.LandscapeLeft else PlatformOrientation.LandscapeRight
+
+internal actual fun currentWindowLandscapeSide(): Int? {
+    val orientation = findKeyWindow()?.windowScene?.effectiveGeometry?.interfaceOrientation
+    return when (orientation) {
+        UIInterfaceOrientationLandscapeRight -> 1
+        UIInterfaceOrientationLandscapeLeft -> -1
+        else -> null
+    }
+}
+
+@Composable
+internal actual fun rememberLiveWindowLandscapeSide(): Int? = currentWindowLandscapeSide()
+
+@Composable
+internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
+    val isTop = LocalBackRouteIsTop.current
+    var side by remember { mutableIntStateOf(currentWindowLandscapeSide() ?: 0) }
+    DisposableEffect(enabled, isTop) {
+        if (!enabled || !isTop) {
+            return@DisposableEffect onDispose {}
+        }
+        val manager = CMMotionManager()
+        if (!manager.accelerometerAvailable) {
+            return@DisposableEffect onDispose {}
+        }
+        var currentSide = currentWindowLandscapeSide() ?: 0
+        side = currentSide
+        manager.accelerometerUpdateInterval = 0.1
+        var pendingTarget: Int? = null
+        var pendingSinceMs = 0L
+        manager.startAccelerometerUpdatesToQueue(NSOperationQueue.mainQueue) { data, _ ->
+            val accel = data ?: return@startAccelerometerUpdatesToQueue
+            val (ax, ay) = accel.acceleration.useContents { x to y }
+            if (abs(ax) < 0.35 && abs(ay) < 0.35) return@startAccelerometerUpdatesToQueue
+            val angleDeg = ((atan2(ax, -ay) * 180.0 / PI) + 360.0) % 360.0
+            val delta = 38.0
+            val target = when {
+                angleDeg in (270.0 - delta)..(270.0 + delta) -> 1
+                angleDeg in (90.0 - delta)..(90.0 + delta) -> -1
+                angleDeg <= (90.0 - delta - 10.0) || angleDeg >= (270.0 + delta + 10.0) -> 0
+                else -> null
+            }
+            val nowMs = (NSProcessInfo.processInfo.systemUptime * 1000.0).toLong()
+            if (target == null || target == currentSide) {
+                pendingTarget = null
+                pendingSinceMs = 0L
+            } else if (pendingTarget == target) {
+                if (nowMs - pendingSinceMs >= 450L) {
+                    currentSide = target
+                    side = target
+                    pendingTarget = null
+                    pendingSinceMs = 0L
+                }
+            } else {
+                pendingTarget = target
+                pendingSinceMs = nowMs
+            }
+        }
+        onDispose { manager.stopAccelerometerUpdates() }
+    }
+    return side
+}
+
+@Composable
+internal actual fun VideoWindowRotationEffect() = Unit
+
+internal actual fun setVideoRotateControlsBridge(enabled: Boolean) {
+    IosFullscreenTransitionBridge.rotateControlsWithVideo = enabled
+}
+
 actual fun setSystemBarsVisible(visible: Boolean) {
     postNotification("CoboSystemBarsChanged", "visible", NSNumber(bool = visible))
 }
@@ -1130,6 +1222,154 @@ actual fun rememberJsonImportLauncher(
             )
             picker.delegate = delegate
             topViewController()?.presentViewController(picker, animated = true, completion = null)
+        }
+    }
+}
+
+@Composable
+actual fun rememberVideoChromeInsets(
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    isLandscape: Boolean,
+): VideoChromeInsets {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val pxPerDp = density.density.coerceAtLeast(1f)
+    val composeStatusTopDp = WindowInsets.statusBars.getTop(density) / pxPerDp
+    val composeCutoutTopDp = WindowInsets.displayCutout.getTop(density) / pxPerDp
+    val composeCutoutLeftDp = WindowInsets.displayCutout.getLeft(density, layoutDirection) / pxPerDp
+    val composeCutoutRightDp = WindowInsets.displayCutout.getRight(density, layoutDirection) / pxPerDp
+    val composeNavBottomDp = WindowInsets.navigationBars.getBottom(density) / pxPerDp
+
+    var safeAreaTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = "CoboSafeAreaChanged",
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            safeAreaTick++
+        }
+        onDispose {
+            NSNotificationCenter.defaultCenter.removeObserver(observer)
+        }
+    }
+
+    var safeTop = 0f
+    var safeBottom = 0f
+    var safeLeft = 0f
+    var safeRight = 0f
+    @Suppress("UNUSED_EXPRESSION")
+    safeAreaTick
+    findKeyWindow()?.safeAreaInsets?.useContents {
+        safeTop = top.toFloat()
+        safeBottom = bottom.toFloat()
+        safeLeft = left.toFloat()
+        safeRight = right.toFloat()
+    }
+
+    return remember(
+        safeAreaTick,
+        screenWidthDp,
+        screenHeightDp,
+        isLandscape,
+        composeStatusTopDp,
+        composeCutoutTopDp,
+        composeCutoutLeftDp,
+        composeCutoutRightDp,
+        composeNavBottomDp,
+        safeTop,
+        safeBottom,
+        safeLeft,
+        safeRight,
+    ) {
+        val isPad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad
+        if (isPad) {
+            val effectiveNavBottom = kotlin.math.max(composeNavBottomDp, safeBottom)
+            resolveVideoChromeInsets(
+                isLandscape = isLandscape,
+                screenWidthDp = screenWidthDp,
+                screenHeightDp = screenHeightDp,
+                statusBarTopDp = if (isLandscape) safeTop else kotlin.math.max(composeStatusTopDp, safeTop),
+                navBarBottomDp = effectiveNavBottom,
+                cornerRadii = ScreenCornerRadiiDp(18f, 18f, 18f, 18f),
+                cutouts = emptyList(),
+            )
+        } else {
+            val effectivePortraitTop = maxOf(composeStatusTopDp, composeCutoutTopDp, safeTop)
+            val maxSide = maxOf(safeLeft, safeRight, composeCutoutLeftDp, composeCutoutRightDp)
+            val cornerRadii: ScreenCornerRadiiDp
+            val cutouts: List<CutoutRectDp>
+            val effectiveTop: Float
+            val effectiveBottom: Float
+            if (isLandscape) {
+                // C1, C2: iPhone 全屏横屏期间 Compose WindowInsets 可能短暂滞留竖屏 62pt/34pt 安全区，
+                // 必须直接采用 UIWindow.safeAreaInsets（隐藏状态栏后 top=0, bottom=21）并与四角大圆角做同心圆对称避让。
+                when {
+                    maxSide >= 54f -> {
+                        cornerRadii = ScreenCornerRadiiDp(62f, 62f, 62f, 62f)
+                        val centerY = screenHeightDp * 0.5f
+                        cutouts = listOf(
+                            CutoutRectDp(0f, (centerY - 63f).coerceAtLeast(0f), maxSide, centerY + 63f),
+                        )
+                        effectiveTop = maxOf(safeTop, 21f)
+                        effectiveBottom = maxOf(safeBottom, 21f)
+                    }
+                    maxSide >= 40f -> {
+                        cornerRadii = ScreenCornerRadiiDp(47f, 47f, 47f, 47f)
+                        val centerY = screenHeightDp * 0.5f
+                        cutouts = listOf(
+                            CutoutRectDp(0f, (centerY - 105f).coerceAtLeast(0f), maxSide, centerY + 105f),
+                        )
+                        effectiveTop = maxOf(safeTop, 16f)
+                        effectiveBottom = maxOf(safeBottom, 18f)
+                    }
+                    safeBottom >= 18f -> {
+                        cornerRadii = ScreenCornerRadiiDp(50f, 50f, 50f, 50f)
+                        cutouts = emptyList()
+                        effectiveTop = maxOf(safeTop, 18f)
+                        effectiveBottom = safeBottom
+                    }
+                    else -> {
+                        cornerRadii = ScreenCornerRadiiDp()
+                        cutouts = emptyList()
+                        effectiveTop = safeTop
+                        effectiveBottom = safeBottom
+                    }
+                }
+            } else {
+                effectiveTop = effectivePortraitTop
+                effectiveBottom = kotlin.math.max(composeNavBottomDp, safeBottom)
+                when {
+                    effectivePortraitTop >= 52f -> {
+                        cornerRadii = ScreenCornerRadiiDp(62f, 62f, 62f, 62f)
+                        val centerX = screenWidthDp * 0.5f
+                        cutouts = listOf(
+                            CutoutRectDp((centerX - 63f).coerceAtLeast(0f), 11f, centerX + 63f, 48f),
+                        )
+                    }
+                    effectivePortraitTop >= 40f -> {
+                        cornerRadii = ScreenCornerRadiiDp(47f, 47f, 47f, 47f)
+                        val centerX = screenWidthDp * 0.5f
+                        cutouts = listOf(
+                            CutoutRectDp((centerX - 105f).coerceAtLeast(0f), 0f, centerX + 105f, effectivePortraitTop),
+                        )
+                    }
+                    else -> {
+                        cornerRadii = ScreenCornerRadiiDp()
+                        cutouts = emptyList()
+                    }
+                }
+            }
+            resolveVideoChromeInsets(
+                isLandscape = isLandscape,
+                screenWidthDp = screenWidthDp,
+                screenHeightDp = screenHeightDp,
+                statusBarTopDp = effectiveTop,
+                navBarBottomDp = effectiveBottom,
+                cornerRadii = cornerRadii,
+                cutouts = cutouts,
+            )
         }
     }
 }

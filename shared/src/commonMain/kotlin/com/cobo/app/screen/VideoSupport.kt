@@ -1073,3 +1073,51 @@ suspend fun downloadVideoToGallery(
         onProgress(1f)
     }
 }
+
+internal data class VideoStageTransform(
+    val scale: Float,
+    val rotationDegrees: Float,
+)
+
+/** C1, C2: 根据统一物理旋转侧（1=左置前摄/逆时针90°，-1=右置前摄/顺时针90°）返回 Android 舞台目标旋转角。 */
+internal fun stageAngleDegreesForSide(side: Int): Float =
+    if (side < 0) -90f else 90f
+
+internal fun computeVideoStageTransform(
+    progress: Float,
+    stageAngleDegrees: Float,
+    portraitWidthPx: Float,
+    portraitHeightPx: Float,
+    videoWidth: Int = 0,
+    videoHeight: Int = 0,
+): VideoStageTransform {
+    val p = progress.coerceIn(0f, 1f)
+    if (portraitWidthPx <= 0f || portraitHeightPx <= 0f) {
+        return VideoStageTransform(scale = 1f, rotationDegrees = 0f)
+    }
+    val landscapeWidthPx = portraitHeightPx
+    val landscapeHeightPx = portraitWidthPx
+    val aspect = if (videoWidth > 0 && videoHeight > 0) {
+        videoWidth.toFloat() / videoHeight.toFloat()
+    } else {
+        16f / 9f
+    }
+    // C1, C2: 使用 RESIZE_MODE_FIT 在竖屏容器与横屏舞台内的实际渲染宽度比作为起始缩放，
+    // 确保全屏页竖屏切换到横屏舞台第 0 帧尺寸与画面完全一致，不产生缩放跳变。
+    val portContentWidth = if (aspect >= portraitWidthPx / portraitHeightPx) {
+        portraitWidthPx
+    } else {
+        portraitHeightPx * aspect
+    }
+    val landContentWidth = if (aspect >= landscapeWidthPx / landscapeHeightPx) {
+        landscapeWidthPx
+    } else {
+        landscapeHeightPx * aspect
+    }
+    val fromScale = (portContentWidth / landContentWidth.coerceAtLeast(1f)).coerceIn(0.25f, 2.5f)
+    val scale = fromScale + (1f - fromScale) * p
+    return VideoStageTransform(
+        scale = scale,
+        rotationDegrees = stageAngleDegrees * p,
+    )
+}

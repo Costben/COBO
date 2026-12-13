@@ -1,11 +1,16 @@
 package com.cobo.app.platform
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * 供 iOS 双侧边缘返回手势与页内返回处理器协作的返回分发器。
@@ -120,6 +125,21 @@ expect fun rememberJsonImportLauncher(
 ): () -> Unit
 
 expect fun setScreenOrientation(orientation: PlatformOrientation)
+internal expect val supportsAppDrivenSeamlessRotation: Boolean
+internal expect val prefersExplicitTiltOrientation: Boolean
+internal expect fun landscapeOrientationForSide(side: Int): PlatformOrientation
+internal expect fun currentWindowLandscapeSide(): Int?
+
+@Composable
+internal expect fun rememberLiveWindowLandscapeSide(): Int?
+
+@Composable
+internal expect fun rememberDeviceOrientationSide(enabled: Boolean): Int
+
+@Composable
+internal expect fun VideoWindowRotationEffect()
+
+internal expect fun setVideoRotateControlsBridge(enabled: Boolean)
 expect fun setSystemBarsVisible(visible: Boolean)
 expect fun setStatusBarDarkIcons(darkIcons: Boolean?)
 internal expect fun platformSystemBarsApplier(): io.github.suqi8.coui.kmp.utils.CouiSystemBarsApplier?
@@ -187,3 +207,153 @@ expect fun PlatformWeiboWebView(
     onTitleChanged: (String) -> Unit = {},
     onCustomSchemeGesture: ((String, Boolean) -> Boolean)? = null,
 )
+
+@Immutable
+data class ScreenCornerRadiiDp(
+    val topLeft: Float = 0f,
+    val topRight: Float = 0f,
+    val bottomLeft: Float = 0f,
+    val bottomRight: Float = 0f,
+)
+
+@Immutable
+data class CutoutRectDp(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+)
+
+@Immutable
+data class VideoChromeInsets(
+    val topBarLeft: Dp,
+    val topBarTop: Dp,
+    val topBarRight: Dp,
+    val bottomBarLeft: Dp,
+    val bottomBarRight: Dp,
+    val bottomBarBottom: Dp,
+)
+
+private const val VideoPortraitHorizontalBaseDp = 16f
+private const val VideoLandscapeHorizontalMinDp = 20f
+private const val VideoTopBarBandHeightDp = 44f
+private const val VideoPortraitBottomBarBandHeightDp = 112f
+private const val VideoLandscapeBottomBarBandHeightDp = 76f
+private const val VideoBezelCornerBufferDp = 8f
+
+internal fun cornerHorizontalClearanceDp(
+    cornerRadiusDp: Float,
+    verticalOffsetDp: Float,
+    bezelBufferDp: Float = VideoBezelCornerBufferDp,
+): Float {
+    if (cornerRadiusDp <= 0f) return 0f
+    val dy = cornerRadiusDp - verticalOffsetDp
+    if (dy <= 0f) return 0f
+    val rSafe = (cornerRadiusDp - bezelBufferDp).coerceAtLeast(0f)
+    val dx = if (dy >= rSafe) 0f else sqrt(rSafe * rSafe - dy * dy)
+    return (cornerRadiusDp - dx).coerceAtLeast(0f)
+}
+
+/**
+ * 计算视频播放页顶栏与底栏的内边距：
+ * 1) 结合硬件屏幕四角圆角半径与上下边距，保证四个角的按钮都不会贴近或被圆角裁切；
+ * 2) 仅对与顶栏或底栏纵向范围真实相交的挖孔/灵动岛施加避让，横屏居中挖孔/灵动岛不再把整列推空。
+ */
+internal fun resolveVideoChromeInsets(
+    isLandscape: Boolean,
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    statusBarTopDp: Float,
+    navBarBottomDp: Float,
+    navBarLeftDp: Float = 0f,
+    navBarRightDp: Float = 0f,
+    cornerRadii: ScreenCornerRadiiDp = ScreenCornerRadiiDp(),
+    cutouts: List<CutoutRectDp> = emptyList(),
+): VideoChromeInsets {
+    val maxCorner = maxOf(
+        cornerRadii.topLeft,
+        cornerRadii.topRight,
+        cornerRadii.bottomLeft,
+        cornerRadii.bottomRight,
+    )
+    val concentricLandscapeMinV = if (isLandscape && maxCorner >= 36f) {
+        (maxCorner * 0.36f).coerceIn(18f, 22f)
+    } else {
+        0f
+    }
+    var topBarTop = if (isLandscape) maxOf(statusBarTopDp, 14f, concentricLandscapeMinV) else max(statusBarTopDp, 12f) + 6f
+    val bottomBarBottom = maxOf(navBarBottomDp, if (isLandscape) max(16f, concentricLandscapeMinV) else 14f)
+
+    val tlClear = cornerHorizontalClearanceDp(cornerRadii.topLeft, topBarTop)
+    val trClear = cornerHorizontalClearanceDp(cornerRadii.topRight, topBarTop)
+    val blClear = cornerHorizontalClearanceDp(cornerRadii.bottomLeft, bottomBarBottom)
+    val brClear = cornerHorizontalClearanceDp(cornerRadii.bottomRight, bottomBarBottom)
+
+    var topLeft: Float
+    var topRight: Float
+    var bottomLeft: Float
+    var bottomRight: Float
+    if (isLandscape) {
+        val symmetricH = maxOf(VideoLandscapeHorizontalMinDp, tlClear, trClear, blClear, brClear)
+        topLeft = max(symmetricH, navBarLeftDp)
+        topRight = max(symmetricH, navBarRightDp)
+        bottomLeft = max(symmetricH, navBarLeftDp)
+        bottomRight = max(symmetricH, navBarRightDp)
+    } else {
+        val portraitTopH = maxOf(VideoPortraitHorizontalBaseDp, tlClear, trClear)
+        val portraitBottomH = maxOf(VideoPortraitHorizontalBaseDp, blClear, brClear)
+        topLeft = max(portraitTopH, navBarLeftDp)
+        topRight = max(portraitTopH, navBarRightDp)
+        bottomLeft = max(portraitBottomH, navBarLeftDp)
+        bottomRight = max(portraitBottomH, navBarRightDp)
+    }
+
+    val topBandStart = topBarTop
+    val topBandEnd = topBarTop + VideoTopBarBandHeightDp
+    val bottomBandHeight = if (isLandscape) VideoLandscapeBottomBarBandHeightDp else VideoPortraitBottomBarBandHeightDp
+    val bottomBandEnd = (screenHeightDp - bottomBarBottom).coerceAtLeast(0f)
+    val bottomBandStart = (bottomBandEnd - bottomBandHeight).coerceAtLeast(0f)
+
+    for (cutout in cutouts) {
+        if (cutout.right <= cutout.left || cutout.bottom <= cutout.top) continue
+        if (cutout.bottom > topBandStart && cutout.top < topBandEnd) {
+            when {
+                cutout.left <= screenWidthDp * 0.25f && cutout.right < screenWidthDp * 0.6f -> {
+                    topLeft = max(topLeft, cutout.right + 8f)
+                }
+                cutout.right >= screenWidthDp * 0.75f && cutout.left > screenWidthDp * 0.4f -> {
+                    topRight = max(topRight, (screenWidthDp - cutout.left) + 8f)
+                }
+                else -> {
+                    topBarTop = max(topBarTop, cutout.bottom + 6f)
+                }
+            }
+        }
+        if (cutout.bottom > bottomBandStart && cutout.top < bottomBandEnd) {
+            when {
+                cutout.left <= screenWidthDp * 0.25f && cutout.right < screenWidthDp * 0.6f -> {
+                    bottomLeft = max(bottomLeft, cutout.right + 8f)
+                }
+                cutout.right >= screenWidthDp * 0.75f && cutout.left > screenWidthDp * 0.4f -> {
+                    bottomRight = max(bottomRight, (screenWidthDp - cutout.left) + 8f)
+                }
+            }
+        }
+    }
+
+    return VideoChromeInsets(
+        topBarLeft = topLeft.dp,
+        topBarTop = topBarTop.dp,
+        topBarRight = topRight.dp,
+        bottomBarLeft = bottomLeft.dp,
+        bottomBarRight = bottomRight.dp,
+        bottomBarBottom = bottomBarBottom.dp,
+    )
+}
+
+@Composable
+expect fun rememberVideoChromeInsets(
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    isLandscape: Boolean,
+): VideoChromeInsets

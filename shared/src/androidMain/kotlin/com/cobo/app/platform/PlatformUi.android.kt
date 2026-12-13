@@ -17,24 +17,43 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RuntimeShader
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.location.LocationManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.view.RoundedCorner
+import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.webkit.WebSettings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
@@ -45,12 +64,18 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.BitmapImage
 import coil3.toBitmap
 import com.cobo.app.data.Api
@@ -65,8 +90,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 actual fun copyToClipboard(text: String, label: String) {
     val ctx = AndroidPlatformHolder.appContext ?: return
@@ -449,6 +476,199 @@ actual fun setScreenOrientation(orientation: PlatformOrientation) {
     }
 }
 
+private val SEAMLESS_ROTATION_VENDORS = setOf(
+    "oneplus",
+    "oppo",
+    "realme",
+    "xiaomi",
+    "redmi",
+    "poco",
+    "vivo",
+    "iqoo",
+    "honor",
+    "huawei",
+)
+
+private val isSeamlessRotationVendor: Boolean by lazy {
+    val brand = Build.BRAND.orEmpty().trim().lowercase()
+    val manufacturer = Build.MANUFACTURER.orEmpty().trim().lowercase()
+    brand in SEAMLESS_ROTATION_VENDORS || manufacturer in SEAMLESS_ROTATION_VENDORS
+}
+
+internal actual val supportsAppDrivenSeamlessRotation: Boolean
+    get() = isSeamlessRotationVendor
+
+internal actual val prefersExplicitTiltOrientation: Boolean
+    get() = isSeamlessRotationVendor
+
+internal actual fun landscapeOrientationForSide(side: Int): PlatformOrientation =
+    if (side < 0) PlatformOrientation.LandscapeRight else PlatformOrientation.LandscapeLeft
+
+internal actual fun currentWindowLandscapeSide(): Int? {
+    val activity = AndroidPlatformHolder.currentActivity() ?: return null
+    val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        activity.display?.rotation
+    } else {
+        @Suppress("DEPRECATION")
+        activity.windowManager.defaultDisplay?.rotation
+    }
+    return when (rotation) {
+        Surface.ROTATION_90 -> 1
+        Surface.ROTATION_270 -> -1
+        else -> null
+    }
+}
+
+@Composable
+internal actual fun rememberLiveWindowLandscapeSide(): Int? {
+    val context = LocalContext.current
+    var liveSide by remember { mutableStateOf(currentWindowLandscapeSide()) }
+    DisposableEffect(context) {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        if (dm == null) {
+            return@DisposableEffect onDispose {}
+        }
+        liveSide = currentWindowLandscapeSide()
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                liveSide = currentWindowLandscapeSide()
+            }
+        }
+        dm.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose {
+            dm.unregisterDisplayListener(listener)
+        }
+    }
+    return liveSide
+}
+
+@Composable
+internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var side by remember { mutableIntStateOf(currentWindowLandscapeSide() ?: 0) }
+
+    DisposableEffect(enabled, context, lifecycleOwner) {
+        if (!enabled) {
+            return@DisposableEffect onDispose {}
+        }
+        val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val sensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        if (sensorManager == null || sensor == null) {
+            return@DisposableEffect onDispose {}
+        }
+        var currentSide = currentWindowLandscapeSide() ?: 0
+        side = currentSide
+        var pendingSide = currentSide
+        var pendingSinceMs = 0L
+
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val values = event.values
+                if (values.size < 3) return
+                val ax = values[0]
+                val ay = values[1]
+                val az = values[2]
+                val total = sqrt(ax * ax + ay * ay + az * az)
+                if (total < 3f || abs(az) > 8.6f) {
+                    pendingSide = currentSide
+                    pendingSinceMs = 0L
+                    return
+                }
+                val absAx = abs(ax)
+                val candidate = when {
+                    currentSide == 0 && absAx > abs(ay) * 1.45f && absAx > 5.0f ->
+                        if (ax >= 0f) 1 else -1
+                    currentSide != 0 && ay > absAx * 1.35f && ay > 4.8f -> 0
+                    currentSide != 0 && absAx > abs(ay) * 1.55f &&
+                        ((currentSide == 1 && ax < -5.5f) || (currentSide == -1 && ax > 5.5f)) ->
+                        if (ax >= 0f) 1 else -1
+                    else -> currentSide
+                }
+                if (candidate == currentSide) {
+                    pendingSide = currentSide
+                    pendingSinceMs = 0L
+                    return
+                }
+                val now = SystemClock.uptimeMillis()
+                if (candidate != pendingSide || pendingSinceMs == 0L) {
+                    pendingSide = candidate
+                    pendingSinceMs = now
+                } else if (now - pendingSinceMs >= 400L) {
+                    currentSide = candidate
+                    pendingSinceMs = 0L
+                    side = candidate
+                }
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+        }
+
+        fun registerSensor() {
+            sensorManager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        }
+
+        fun unregisterSensor() {
+            sensorManager.unregisterListener(listener)
+        }
+
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            registerSensor()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> registerSensor()
+                Lifecycle.Event.ON_PAUSE -> unregisterSensor()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            unregisterSensor()
+        }
+    }
+    return side
+}
+
+@Composable
+internal actual fun VideoWindowRotationEffect() {
+    val activity = AndroidPlatformHolder.currentActivity() ?: return
+    val useSeamless = isSeamlessRotationVendor
+    DisposableEffect(activity, useSeamless) {
+        val window = activity.window
+        val prevRotationAnimation = window.attributes.rotationAnimation
+        val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes.layoutInDisplayCutoutMode
+        } else {
+            0
+        }
+        val attrs = window.attributes
+        if (useSeamless) {
+            attrs.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        window.attributes = attrs
+        onDispose {
+            val restore = window.attributes
+            restore.rotationAnimation = prevRotationAnimation
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                restore.layoutInDisplayCutoutMode = prevCutoutMode
+            }
+            window.attributes = restore
+        }
+    }
+}
+
+internal actual fun setVideoRotateControlsBridge(enabled: Boolean) = Unit
+
 actual fun setSystemBarsVisible(visible: Boolean) {
     val activity = AndroidPlatformHolder.currentActivity() ?: return
     activity.runOnUiThread {
@@ -756,5 +976,91 @@ actual fun rememberJsonImportLauncher(
     }
     return {
         launcher.launch(arrayOf("application/json", "text/plain", "*/*"))
+    }
+}
+
+@Composable
+actual fun rememberVideoChromeInsets(
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    isLandscape: Boolean,
+): VideoChromeInsets {
+    val view = LocalView.current
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    var layoutRev by remember(view) { mutableIntStateOf(0) }
+    DisposableEffect(view) {
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            layoutRev++
+        }
+        view.addOnLayoutChangeListener(listener)
+        onDispose {
+            view.removeOnLayoutChangeListener(listener)
+        }
+    }
+
+    val statusTopPx = WindowInsets.statusBars.getTop(density)
+    val cutoutTopPx = WindowInsets.displayCutout.getTop(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val navLeftPx = WindowInsets.navigationBars.getLeft(density, layoutDirection)
+    val navRightPx = WindowInsets.navigationBars.getRight(density, layoutDirection)
+    val pxPerDp = density.density.coerceAtLeast(1f)
+
+    return remember(
+        layoutRev,
+        screenWidthDp,
+        screenHeightDp,
+        isLandscape,
+        statusTopPx,
+        cutoutTopPx,
+        navBottomPx,
+        navLeftPx,
+        navRightPx,
+        pxPerDp,
+    ) {
+        val rawInsets = view.rootWindowInsets
+        val compat = rawInsets?.let { WindowInsetsCompat.toWindowInsetsCompat(it, view) }
+        val cornerRadii = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && rawInsets != null) {
+            ScreenCornerRadiiDp(
+                topLeft = (rawInsets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0) / pxPerDp,
+                topRight = (rawInsets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0) / pxPerDp,
+                bottomLeft = (rawInsets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0) / pxPerDp,
+                bottomRight = (rawInsets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0) / pxPerDp,
+            )
+        } else {
+            ScreenCornerRadiiDp(24f, 24f, 24f, 24f)
+        }
+        val cutouts = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            compat?.displayCutout?.boundingRects.orEmpty().map { rect ->
+                CutoutRectDp(
+                    left = rect.left / pxPerDp,
+                    top = rect.top / pxPerDp,
+                    right = rect.right / pxPerDp,
+                    bottom = rect.bottom / pxPerDp,
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val matchesViewOrientation = view.width <= 0 || ((view.width >= view.height) == isLandscape)
+        val effectiveW = if (matchesViewOrientation && view.width > 0) view.width / pxPerDp else screenWidthDp
+        val effectiveH = if (matchesViewOrientation && view.height > 0) view.height / pxPerDp else screenHeightDp
+        val effectiveTopDp = if (!matchesViewOrientation) {
+            if (isLandscape) 0f else max(statusTopPx, cutoutTopPx) / pxPerDp
+        } else {
+            (if (isLandscape) statusTopPx else max(statusTopPx, cutoutTopPx)) / pxPerDp
+        }
+        val effectiveBottomDp = if (!matchesViewOrientation && isLandscape) 0f else navBottomPx / pxPerDp
+        resolveVideoChromeInsets(
+            isLandscape = isLandscape,
+            screenWidthDp = effectiveW,
+            screenHeightDp = effectiveH,
+            statusBarTopDp = effectiveTopDp,
+            navBarBottomDp = effectiveBottomDp,
+            navBarLeftDp = if (matchesViewOrientation) navLeftPx / pxPerDp else 0f,
+            navBarRightDp = if (matchesViewOrientation) navRightPx / pxPerDp else 0f,
+            cornerRadii = cornerRadii,
+            cutouts = if (matchesViewOrientation) cutouts else emptyList(),
+        )
     }
 }

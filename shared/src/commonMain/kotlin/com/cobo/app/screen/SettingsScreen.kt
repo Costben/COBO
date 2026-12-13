@@ -1334,7 +1334,7 @@ private fun displayMediaSubEntries(
         id = "media_top_bar",
         title = "媒体顶栏",
         summary = "自定义视频播放与看图页顶栏按钮显示与排序",
-        keywords = "媒体顶栏 视频顶栏 顶栏 按钮 排序 视频 看图 原图 保存 分享 小窗 画中画 倍速 浏览器 topbar",
+        keywords = "媒体顶栏 视频顶栏 顶栏 按钮 排序 视频 看图 原图 保存 分享 小窗 画中画 下载 浏览器 topbar",
     ) { pos ->
         SettingsArrowRow(
             title = "媒体顶栏",
@@ -1504,6 +1504,21 @@ private fun displayMediaSubEntries(
             title = "视频中区滑动手势",
             summary = "开启后中区上滑呼出小窗与画中画、下滑关闭；顶栏按钮可在「媒体顶栏」中自定义",
             modifier = Modifier.testTag("settings_video_center_swipe_actions"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "video_rotate_controls_on_landscape",
+        title = "横屏切换时带着控件一起旋转",
+        summary = "开启后切换到横屏时播放控件随画面一同旋转并保留显示；关闭则切入横屏时自动收起控件，切回竖屏后显示",
+        keywords = "横屏 竖屏 旋转 控件 控制栏 随画面 video rotate controls landscape",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.videoRotateControlsOnLandscape,
+            onCheckedChange = { App.settings.applyVideoRotateControlsOnLandscape(it) },
+            title = "横屏切换时带着控件一起旋转",
+            summary = "开启后切换到横屏时播放控件随画面一同旋转并保留显示；关闭则切入横屏时自动收起控件，切回竖屏后显示",
+            modifier = Modifier.testTag("settings_video_rotate_controls_on_landscape"),
             cardListPosition = pos,
         )
     },
@@ -4239,6 +4254,16 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
 
                 item {
                     SectionTitle("视频播放顶栏")
+                }
+
+                item {
+                    Text(
+                        text = "倍速调节已固定放在播放页底栏；竖屏时前 2 个已选按钮直接显示在右上角，其余自动收进「更多」菜单，横屏时全部直接展开。",
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
 
                 item {

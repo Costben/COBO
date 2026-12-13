@@ -69,4 +69,5 @@ expect fun PlatformVideoSurface(
     modifier: Modifier = Modifier,
     transparentBackground: Boolean = false,
     alpha: Float = 1f,
+    fullscreenTransitionHost: Boolean = false,
 )

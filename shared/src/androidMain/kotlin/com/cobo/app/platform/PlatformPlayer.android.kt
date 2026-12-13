@@ -363,6 +363,7 @@ actual fun PlatformVideoSurface(
     modifier: Modifier,
     transparentBackground: Boolean,
     alpha: Float,
+    @Suppress("UNUSED_PARAMETER") fullscreenTransitionHost: Boolean,
 ) {
     val layerReady = player.isLayerReady
     val clamped = alpha.coerceIn(0f, 1f)
