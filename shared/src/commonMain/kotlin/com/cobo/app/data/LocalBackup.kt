@@ -62,6 +62,7 @@ data class SettingsBackup(
     val feedCardFrame: Boolean? = null,
     val detailCardFrame: Boolean? = null,
     val foldLongText: Boolean? = null,
+    val hideRepostPreview: Boolean? = null,
     val showVipLevel: Boolean? = null,
     val showFanLevel: Boolean? = null,
     val showVerifiedBadge: Boolean? = null,
@@ -495,6 +496,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.feedCardFrame?.let { put("feedCardFrame", it) }
     s.detailCardFrame?.let { put("detailCardFrame", it) }
     s.foldLongText?.let { put("foldLongText", it) }
+    s.hideRepostPreview?.let { put("hideRepostPreview", it) }
     s.showVipLevel?.let { put("showVipLevel", it) }
     s.showFanLevel?.let { put("showFanLevel", it) }
     s.showVerifiedBadge?.let { put("showVerifiedBadge", it) }
@@ -620,6 +622,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         feedCardFrame = optBoolOrNull("feedCardFrame"),
         detailCardFrame = optBoolOrNull("detailCardFrame"),
         foldLongText = optBoolOrNull("foldLongText"),
+        hideRepostPreview = optBoolOrNull("hideRepostPreview"),
         showVipLevel = optBoolOrNull("showVipLevel"),
         showFanLevel = optBoolOrNull("showFanLevel"),
         showVerifiedBadge = optBoolOrNull("showVerifiedBadge"),

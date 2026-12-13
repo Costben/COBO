@@ -590,6 +590,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var foldLongText by mutableStateOf(sp.getBoolean("fold_long_text", true))
         private set
 
+    /** 转发时隐藏编辑框中自动预填的转发预览，但发布时仍保留必要的 `//@` 转发链。默认关。 */
+    var hideRepostPreview by mutableStateOf(sp.getBoolean("hide_repost_preview", false))
+        private set
+
     /** 昵称旁是否显示 VIP / SVIP / VVIP 等级标识。默认开启。 */
     var showVipLevel by mutableStateOf(sp.getBoolean("show_vip_level", true))
         private set
@@ -1135,6 +1139,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("fold_long_text", value).apply()
     }
 
+    fun applyHideRepostPreview(value: Boolean) {
+        hideRepostPreview = value
+        sp.edit().putBoolean("hide_repost_preview", value).apply()
+    }
+
     fun applyShowVipLevel(value: Boolean) {
         showVipLevel = value
         sp.edit().putBoolean("show_vip_level", value).apply()
@@ -1427,6 +1436,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedCardFrame = feedCardFrame,
         detailCardFrame = detailCardFrame,
         foldLongText = foldLongText,
+        hideRepostPreview = hideRepostPreview,
         showVipLevel = showVipLevel,
         showFanLevel = showFanLevel,
         showVerifiedBadge = showVerifiedBadge,
@@ -1557,6 +1567,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.feedCardFrame?.let(::applyFeedCardFrame)
         backup.detailCardFrame?.let(::applyDetailCardFrame)
         backup.foldLongText?.let(::applyFoldLongText)
+        backup.hideRepostPreview?.let(::applyHideRepostPreview)
         backup.showVipLevel?.let(::applyShowVipLevel)
         backup.showFanLevel?.let(::applyShowFanLevel)
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)

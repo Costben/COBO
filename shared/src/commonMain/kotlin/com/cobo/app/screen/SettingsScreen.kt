@@ -284,6 +284,7 @@ private class SettingsUiState(context: PlatformContext) {
     var feedCardFrame by mutableStateOf(App.settings.feedCardFrame)
     var detailCardFrame by mutableStateOf(App.settings.detailCardFrame)
     var foldLongText by mutableStateOf(App.settings.foldLongText)
+    var hideRepostPreview by mutableStateOf(App.settings.hideRepostPreview)
     var showVipLevel by mutableStateOf(App.settings.showVipLevel)
     var showFanLevel by mutableStateOf(App.settings.showFanLevel)
     var showVerifiedBadge by mutableStateOf(App.settings.showVerifiedBadge)
@@ -363,6 +364,7 @@ private class SettingsUiState(context: PlatformContext) {
         feedCardFrame = App.settings.feedCardFrame
         detailCardFrame = App.settings.detailCardFrame
         foldLongText = App.settings.foldLongText
+        hideRepostPreview = App.settings.hideRepostPreview
         showVipLevel = App.settings.showVipLevel
         showFanLevel = App.settings.showFanLevel
         showVerifiedBadge = App.settings.showVerifiedBadge
@@ -1853,6 +1855,11 @@ private fun feedCardStyleSubEntries(
     } else {
         "信息流、搜索结果与超话/话题里的长微博和简介直接展开显示"
     }
+    val hideRepostPreviewSummary = if (state.hideRepostPreview) {
+        "转发时编辑框不预填原转发内容，但发布后仍会带上必要的 //@ 转发链"
+    } else {
+        "转发时在编辑框中显示自动预填的 //@ 转发链"
+    }
     return listOf(
         SettingsEntry(
             id = "feed_card_frame",
@@ -1905,6 +1912,24 @@ private fun feedCardStyleSubEntries(
                 title = "长文折叠",
                 summary = foldLongTextSummary,
                 modifier = Modifier.testTag("settings_fold_long_text"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "hide_repost_preview",
+            title = "隐藏转发预览",
+            summary = hideRepostPreviewSummary,
+            keywords = "转发 预览 隐藏 转发链 //@ repost preview",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.hideRepostPreview,
+                onCheckedChange = {
+                    state.hideRepostPreview = it
+                    App.settings.applyHideRepostPreview(it)
+                },
+                title = "隐藏转发预览",
+                summary = hideRepostPreviewSummary,
+                modifier = Modifier.testTag("settings_hide_repost_preview"),
                 cardListPosition = pos,
             )
         },

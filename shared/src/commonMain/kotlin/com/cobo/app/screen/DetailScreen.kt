@@ -1773,7 +1773,8 @@ fun DetailScreen(
         CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {
             if (repostDialog || repostComment != null) {
                 val quoting = repostComment
-                val initialRepostText = buildRepostInitialText(status, quoting)
+                val repostPreviewText = buildRepostInitialText(status, quoting)
+                val initialRepostText = if (App.settings.hideRepostPreview) "" else repostPreviewText
                 val initialRepostCursor = if (initialRepostText.isNotEmpty()) 0 else initialRepostText.length
                 ComposerBottomSheet(
                     title = "转发",
@@ -1793,10 +1794,15 @@ fun DetailScreen(
                     onSubmit = { text, images, visibility ->
                         try {
                             val picIds = images.map { App.repo.uploadImage(it) }
+                            val repostText = if (App.settings.hideRepostPreview) {
+                                text + repostPreviewText
+                            } else {
+                                text
+                            }
                             App.repo.repost(
                                 id = effectiveId(),
                                 mid = effectiveMid(),
-                                text = text,
+                                text = repostText,
                                 visible = visibility.code,
                                 picIds = picIds,
                                 listId = visibility.listId,
