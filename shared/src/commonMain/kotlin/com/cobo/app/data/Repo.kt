@@ -683,6 +683,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private fun loginCookie(): String =
         session?.takeIf { it.loggedIn }?.cookie ?: throw ApiException(LOGIN_REQUIRED)
 
+    private fun loginModeLabel(): String = when {
+        session == null -> "未登录/访客"
+        session?.loginType == LOGIN_TYPE_CLIENT -> "客户端登录"
+        else -> "网页登录"
+    }
+
     internal fun desktopCookieOrNull(): String? {
         val active = session ?: return visitorCookie
         return CookieVault.desktopAuthHeader(active.cookies, CookieVault.WEIBO_COM)
@@ -724,12 +730,20 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             url.contains("/feed/circle") ||
             url.contains("/message/") ||
             url.contains("/api/chat/") ||
+            url.contains("/api/groupchat/") ||
             url.contains("/api/config") ||
             url.contains("230267") ||
             url.contains("230869") ||
             url.contains("selfgroupfollow") ||
             url.contains("selffollowed") ||
             url.contains("selffans")
+
+    private fun isPrivateContainerId(cid: String): Boolean =
+        cid.contains("230267") ||
+            cid.contains("230869") ||
+            cid.contains("231093") ||
+            cid.contains("231016") ||
+            cid.contains("self", ignoreCase = true)
 
     private suspend fun fetchPublicMobileWithVisitorFallback(url: String, force: Boolean): JSONObject? {
         if (isPrivateMobileEndpoint(url)) return null
@@ -762,59 +776,108 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (active != null && active.loginType == LOGIN_TYPE_CLIENT && active.gsid.isNotBlank()) {
             val current = session ?: active
             val reqCookie = if (cookie.isNullOrBlank() || cookie == active.cookie) cookie() else cookie
+            val isPrivate = isPrivateMobileEndpoint(url)
             val skipClientMobile = reqCookie == current.cookie &&
                 isClientMobileRejected(current.cookie) &&
-                !isPrivateMobileEndpoint(url)
+                !isPrivate
+            var primary432: ApiHttpException? = null
             val root = if (skipClientMobile) {
                 JSONObject().put("ok", -100)
             } else {
                 try {
                     Api.get(url, reqCookie, force)
                 } catch (e: ApiHttpException) {
-                    if (e.code != 432) throw e
-                    JSONObject().put("ok", -100).put("msg", "HTTP 432")
+                    if (e.code != 432) throw e.withDiagnostic("客户端登录")
+                    primary432 = e
+                    JSONObject().put("ok", -100).put("msg", e.message)
                 }
             }
             if (root.optInt("ok", 1) != -100) return root
+            var refreshNote = ""
             if (!skipClientMobile && reqCookie == current.cookie) {
                 if (refreshClientSession(force = true)) {
                     val refreshed = session ?: current
-                    val retry = runCatching { Api.get(url, refreshed.cookie, force = true) }.getOrNull()
+                    val retryRes = runCatching { Api.get(url, refreshed.cookie, force = true) }
+                        .onFailure { if (it is CancellationException) throw it }
+                    val retry = retryRes.getOrNull()
                     if (retry != null && retry.optInt("ok", 1) != -100) {
                         clientMobileRejectedSub = null
                         return retry
                     }
+                    val retryErr = retryRes.exceptionOrNull()
+                    refreshNote = when {
+                        retryErr != null -> "续签后重试仍失败(${compactThrowableSummary(retryErr)})"
+                        else -> "续签后仍返回ok:-100"
+                    }
                     markClientMobileRejected(refreshed.cookie)
                 } else {
+                    refreshNote = "客户端会话续签失败"
                     markClientMobileRejected(current.cookie)
                 }
+            } else if (skipClientMobile) {
+                refreshNote = "移动端凭证近期受限"
             }
             fetchPublicMobileWithVisitorFallback(url, force)?.let { return it }
-            return root
+            val fallbackNote = if (isPrivate) "私有接口不支持访客回落" else "访客回落也失败"
+            val diagExtra = listOf("客户端登录", refreshNote, fallbackNote)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            val captured = primary432
+            if (captured != null) {
+                return JSONObject().put("ok", -100).put("msg", captured.withDiagnostic(diagExtra).message)
+            }
+            val rawMsg = root.str("msg").ifBlank { "微博移动端登录凭证受限（ok:-100），请重试或重新登录" }
+            val endpoint = sanitizeEndpointForDiagnostic(url)
+            val fullDiag = listOf(diagExtra, if (endpoint.isNotBlank()) "移动端 $endpoint" else "")
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            return JSONObject().put(
+                "ok",
+                -100,
+            ).put(
+                "msg",
+                if (rawMsg.contains("\n诊断：")) rawMsg else "$rawMsg\n诊断：$fullDiag",
+            )
         }
         if (active != null || (cookie != null && cookie != visitorCookie)) {
+            val isPrivate = isPrivateMobileEndpoint(url)
+            val mode = loginModeLabel()
             val root = try {
                 Api.get(url, cookie, force)
             } catch (e: ApiHttpException) {
-                if (e.code != 432 || isPrivateMobileEndpoint(url)) throw e
-                return fetchPublicMobileWithVisitorFallback(url, force) ?: throw e
+                if (e.code != 432) throw e.withDiagnostic(mode)
+                if (isPrivate) throw e.withDiagnostic("$mode · 私有接口不支持访客回落")
+                return fetchPublicMobileWithVisitorFallback(url, force)
+                    ?: throw e.withDiagnostic("$mode · 访客回落也失败")
             }
-            if (root.optInt("ok", 1) == -100 && active != null && !isPrivateMobileEndpoint(url)) {
+            if (root.optInt("ok", 1) == -100 && active != null && !isPrivate) {
                 fetchPublicMobileWithVisitorFallback(url, force)?.let { return it }
             }
             return root
         }
         val first = cookie ?: visitorFor(stale = null)
+        var first432: ApiHttpException? = null
         val root = try {
             Api.get(url, first, force)
         } catch (e: ApiHttpException) {
-            if (e.code != 432) throw e
+            if (e.code != 432) throw e.withDiagnostic("未登录/访客")
+            first432 = e
             null
         }
         if (root != null && root.optInt("ok", 1) != -100) return root
         val fresh = visitorFor(stale = first)
-        if (fresh == first) throw ApiException(GUEST_BLOCKED)
-        val retry = Api.get(url, fresh, force = true)
+        if (fresh == first) {
+            val captured = first432
+            if (captured != null) {
+                throw captured.withDiagnostic("未登录/访客 · 访客凭证冷却期未刷新")
+            }
+            throw ApiException(GUEST_BLOCKED)
+        }
+        val retry = try {
+            Api.get(url, fresh, force = true)
+        } catch (e: ApiHttpException) {
+            throw e.withDiagnostic("未登录/访客 · 刷新访客凭证后仍失败")
+        }
         if (retry.optInt("ok", 1) == -100) throw ApiException(GUEST_BLOCKED)
         return retry
     }
@@ -950,7 +1013,30 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private suspend fun configFor(cookie: String, force: Boolean = false): Config {
         val fresh = currentTimeMillis() - cachedConfigAt < ST_TTL_MS
         if (!force && fresh && cachedConfig != null && configCookie == cookie) return cachedConfig!!
-        val root = Api.get("https://m.weibo.cn/api/config", cookie, force = true)
+        var effectiveCookie = cookie
+        val root = try {
+            Api.get("https://m.weibo.cn/api/config", effectiveCookie, force = true)
+        } catch (e: ApiHttpException) {
+            if (isClientLogin() &&
+                effectiveCookie == session?.cookie &&
+                isAuthRejection(e) &&
+                refreshClientSession(force = true)
+            ) {
+                val refreshed = session?.cookie.orEmpty()
+                if (refreshed.isNotBlank()) {
+                    effectiveCookie = refreshed
+                    try {
+                        Api.get("https://m.weibo.cn/api/config", effectiveCookie, force = true)
+                    } catch (retryErr: ApiHttpException) {
+                        throw retryErr.withDiagnostic("${loginModeLabel()} · 获取配置/st续签后仍失败")
+                    }
+                } else {
+                    throw e.withDiagnostic("${loginModeLabel()} · 获取配置/st失败")
+                }
+            } else {
+                throw e.withDiagnostic("${loginModeLabel()} · 获取配置/st失败")
+            }
+        }
         val data = root.optJSONObject("data")
         val config = Config(
             uid = data?.str("uid").orEmpty(),
@@ -958,7 +1044,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             loggedIn = data?.optBoolean("login", false) == true || !data?.str("uid").isNullOrBlank(),
         )
         cachedConfig = config
-        configCookie = cookie
+        configCookie = effectiveCookie
         cachedConfigAt = currentTimeMillis()
         return config
     }
@@ -1600,23 +1686,30 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     ): FeedPage {
         if (allowClientChannel && isClientChannel() && (cookie == null || cookie == this.cookie())) {
             if (cid == "102803" && extra.isEmpty()) {
-                return clientHotTimeline(groupId = "102803", cursor = sinceId)
-            }
-            val params = LinkedHashMap<String, String?>()
-            params["containerid"] = cid
-            if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
-            extra.forEach { (k, v) -> params[k] = v }
-            val endpoint = if (cid.startsWith("100103")) "searchall" else "cardlist"
-            val root = try {
-                containerGet(endpoint, params)
-            } catch (e: Throwable) {
-                // 客户端会话被风控拦截时搜索整页报错；搜索是公开内容，回落到下面按访客身份读。
-                if (!cid.startsWith("100103") || !isAuthRejection(e)) throw e
-                null
-            }
-            if (root != null) {
-                applyCachedLongTextCardsRoot(root)
-                return parseContainerCards(root)
+                val hot = try {
+                    clientHotTimeline(groupId = "102803", cursor = sinceId)
+                } catch (e: Throwable) {
+                    if (e is CancellationException || !isAuthRejection(e)) throw e
+                    null
+                }
+                if (hot != null) return hot
+            } else {
+                val params = LinkedHashMap<String, String?>()
+                params["containerid"] = cid
+                if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
+                extra.forEach { (k, v) -> params[k] = v }
+                val endpoint = if (cid.startsWith("100103")) "searchall" else "cardlist"
+                val root = try {
+                    containerGet(endpoint, params)
+                } catch (e: Throwable) {
+                    // 客户端会话被风控拦截时，公开容器回落到下面按网页/访客身份读取。
+                    if (isPrivateContainerId(cid) || !isAuthRejection(e)) throw e
+                    null
+                }
+                if (root != null) {
+                    applyCachedLongTextCardsRoot(root)
+                    return parseContainerCards(root)
+                }
             }
         }
         val params = LinkedHashMap<String, String?>()
@@ -1648,22 +1741,70 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /**
-     * The "关注" feed. 客户端登录走容器 `statuses/friends/timeline`，网页登录走 `/feed/friends`。
+     * The "关注" feed. 客户端登录走容器 `statuses/friends/timeline`，网页登录走 `/feed/friends`，
+     * 遇风控拦截（如 HTTP 432）且具备桌面 Cookie 时自动回落桌面端 `ajax/feed/friendstimeline`。
      */
     suspend fun friends(maxId: String? = null, force: Boolean = false): FeedPage {
+        if (maxId?.startsWith("ft:") == true) {
+            return desktopFriendsTimeline(maxId)
+        }
         if (isClientChannel()) {
             val params = LinkedHashMap<String, String?>()
             params["count"] = "20"
             params["isGetLongText"] = "1"
             if (!maxId.isNullOrBlank()) params["max_id"] = maxId
-            val root = containerGet("statuses/friends/timeline", params)
-            return parseContainerStatusPage(root, maxId, requireFollowedAuthor = true)
+            try {
+                val root = containerGet("statuses/friends/timeline", params)
+                return parseContainerStatusPage(root, maxId, requireFollowedAuthor = true)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank()) throw e
+                val attempts = mutableListOf("客户端" to e)
+                if (hasDesktopCookie()) {
+                    val deskRes = runCatching { desktopFriendsTimeline(null) }
+                        .onFailure { if (it is CancellationException) throw it }
+                    deskRes.getOrNull()?.let { return it }
+                    deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
+                }
+                return try {
+                    statusFeed("https://m.weibo.cn/feed/friends", maxId, force, requireFollowedAuthor = true)
+                } catch (mobileErr: Throwable) {
+                    if (mobileErr is CancellationException) throw mobileErr
+                    attempts.add("移动端" to mobileErr)
+                    throw enrichFallbackFailure(e, attempts, loginModeLabel())
+                }
+            }
         }
-        return statusFeed("https://m.weibo.cn/feed/friends", maxId, force, requireFollowedAuthor = true)
+        return try {
+            statusFeed("https://m.weibo.cn/feed/friends", maxId, force, requireFollowedAuthor = true)
+        } catch (e: Throwable) {
+            if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank() || !hasDesktopCookie()) throw e
+            try {
+                desktopFriendsTimeline(null)
+            } catch (deskErr: Throwable) {
+                if (deskErr is CancellationException) throw deskErr
+                throw enrichFallbackFailure(e, listOf("移动端" to e, "桌面端" to deskErr), loginModeLabel())
+            }
+        }
+    }
+
+    private suspend fun desktopFriendsTimeline(cursor: String?): FeedPage {
+        val rawCursor = cursor?.removePrefix("ft:")?.takeIf { it.isNotBlank() }
+        val params = LinkedHashMap<String, String?>()
+        params["is_all"] = "1"
+        params["count"] = "20"
+        if (!rawCursor.isNullOrBlank()) params["max_id"] = rawCursor
+        val root = desktopGetAuthenticated(Api.url("https://weibo.com/ajax/feed/friendstimeline", params))
+        val page = parseDesktopTimeline(root, requireFollowedAuthor = true)
+        return page.copy(sinceId = page.sinceId?.let { "ft:$it" })
     }
 
     /** The "好友圈" feed: 客户端登录走 `groups/timeline`（`10009<uid>`），网页登录走 `/feed/circle`。 */
     suspend fun circle(maxId: String? = null, force: Boolean = false): FeedPage {
+        if (maxId?.startsWith("cg:") == true) {
+            val gid = circleGroupId(force) ?: throw ApiException("未找到好友圈分组")
+            val page = groupFeed(gid, maxId.removePrefix("cg:"))
+            return page.copy(sinceId = page.sinceId?.let { "cg:$it" })
+        }
         if (isClientChannel()) {
             val uid = session?.uid.orEmpty()
             val params = LinkedHashMap<String, String?>()
@@ -1671,10 +1812,41 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             params["count"] = GROUP_FEED_PAGE_SIZE.toString()
             params["isGetLongText"] = "1"
             if (!maxId.isNullOrBlank()) params["max_id"] = maxId
-            val root = containerGet("groups/timeline", params)
-            return parseContainerStatusPage(root, maxId, requireFollowedAuthor = true)
+            try {
+                val root = containerGet("groups/timeline", params)
+                return parseContainerStatusPage(root, maxId, requireFollowedAuthor = true)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank()) throw e
+                val attempts = mutableListOf("客户端" to e)
+                val gid = if (hasDesktopCookie()) runCatching { circleGroupId(force) }.getOrNull() else null
+                if (!gid.isNullOrBlank()) {
+                    val deskRes = runCatching { groupFeed(gid, null) }
+                        .onFailure { if (it is CancellationException) throw it }
+                    deskRes.getOrNull()?.let { p -> return p.copy(sinceId = p.sinceId?.let { "cg:$it" }) }
+                    deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
+                }
+                return try {
+                    statusFeed("https://m.weibo.cn/feed/circle", maxId, force, requireFollowedAuthor = true)
+                } catch (mobileErr: Throwable) {
+                    if (mobileErr is CancellationException) throw mobileErr
+                    attempts.add("移动端" to mobileErr)
+                    throw enrichFallbackFailure(e, attempts, loginModeLabel())
+                }
+            }
         }
-        return statusFeed("https://m.weibo.cn/feed/circle", maxId, force, requireFollowedAuthor = true)
+        return try {
+            statusFeed("https://m.weibo.cn/feed/circle", maxId, force, requireFollowedAuthor = true)
+        } catch (e: Throwable) {
+            if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank() || !hasDesktopCookie()) throw e
+            val gid = circleGroupId(force) ?: throw e
+            try {
+                val page = groupFeed(gid, null)
+                page.copy(sinceId = page.sinceId?.let { "cg:$it" })
+            } catch (deskErr: Throwable) {
+                if (deskErr is CancellationException) throw deskErr
+                throw enrichFallbackFailure(e, listOf("移动端" to e, "桌面端" to deskErr), loginModeLabel())
+            }
+        }
     }
 
     /**
@@ -1722,14 +1894,23 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     private suspend fun fetchDesktopAllGroups(): JSONObject =
         if (isClientChannel()) {
-            containerGet("groups/allgroups")
+            try {
+                containerGet("groups/allgroups")
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e) || !hasDesktopCookie()) throw e
+                desktopGetAuthenticated(
+                    Api.url(
+                        "https://weibo.com/ajax/feed/allGroups",
+                        mapOf("is_new_segment" to "1", "fetch_hot" to "1"),
+                    ),
+                )
+            }
         } else {
-            Api.getDesktop(
+            desktopGetAuthenticated(
                 Api.url(
                     "https://weibo.com/ajax/feed/allGroups",
                     mapOf("is_new_segment" to "1", "fetch_hot" to "1"),
                 ),
-                desktopCookieOrNull(),
             )
         }
 
@@ -1784,32 +1965,42 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      */
     suspend fun groupFeed(gid: String, maxId: String? = null): FeedPage {
         if (gid.isBlank()) return FeedPage(emptyList(), null)
-        if (isClientChannel()) {
+        val desktopCursor = maxId?.startsWith("dg:") == true
+        if (isClientChannel() && !desktopCursor) {
             val params = LinkedHashMap<String, String?>()
             params["list_id"] = gid
             params["count"] = GROUP_FEED_PAGE_SIZE.toString()
             params["isGetLongText"] = "1"
             if (!maxId.isNullOrBlank()) params["max_id"] = maxId
-            return parseContainerStatusPage(containerGet("groups/timeline", params), maxId, requireFollowedAuthor = true)
+            try {
+                return parseContainerStatusPage(containerGet("groups/timeline", params), maxId, requireFollowedAuthor = true)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank() || !hasDesktopCookie()) {
+                    throw e
+                }
+            }
         }
+        val cleanMaxId = maxId?.removePrefix("dg:")
         val params = LinkedHashMap<String, String?>()
         params["list_id"] = gid
         params["refresh"] = "4"
         params["fast_refresh"] = "1"
         params["count"] = GROUP_FEED_PAGE_SIZE.toString()
-        if (!maxId.isNullOrBlank()) params["max_id"] = maxId
+        if (!cleanMaxId.isNullOrBlank()) params["max_id"] = cleanMaxId
         val root = try {
-            Api.getDesktop(
-                Api.url("https://weibo.com/ajax/feed/groupstimeline", params),
-                desktopCookieOrNull(),
-            )
+            desktopGetAuthenticated(Api.url("https://weibo.com/ajax/feed/groupstimeline", params))
         } catch (e: ApiHttpException) {
             // 分组在网页版被删掉之后，这个 gid 会回 400「列表不存在」。
             val message = runCatching { JSONObject(e.body).str("message", "") }.getOrDefault("")
             if (message.contains("列表不存在")) throw ApiException("这个分组已经不存在了，在「更多」里换一个")
             throw e
         }
-        return parseDesktopTimeline(root, requireFollowedAuthor = true)
+        val page = parseDesktopTimeline(root, requireFollowedAuthor = true)
+        return if (isClientChannel() && page.sinceId != null) {
+            page.copy(sinceId = "dg:${page.sinceId}")
+        } else {
+            page
+        }
     }
 
     /**
@@ -2100,7 +2291,19 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (extparam.isNotEmpty()) put("extparam", extparam)
         }
         val data = if (isClientChannel()) {
-            containerGet("page", params)
+            val clientData = try {
+                containerGet("page", params)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e)) throw e
+                null
+            }
+            if (clientData != null) {
+                clientData
+            } else {
+                val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie(), force)
+                if (root.optInt("ok", 1) != 1) throw ApiException(root.str("msg").ifBlank { "热搜加载失败" })
+                root.optJSONObject("data")
+            }
         } else {
             val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie(), force)
             if (root.optInt("ok", 1) != 1) throw ApiException(root.str("msg").ifBlank { "热搜加载失败" })
@@ -2149,19 +2352,28 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val url = Api.url("https://m.weibo.cn/api/search/suggest", mapOf("keyword" to keyword))
         var cookie = cookie() ?: return SearchSuggestResult(emptyList())
-        var st = configFor(cookie).st
+        var st = ""
         var data: JSONObject? = null
         // 这接口会没头没脑地回 ok:0「请求失败」，同一组参数隔一会儿再问一次就出结果，
         // 三试已经够用；访客 cookie 过期时顺手换一个身份再试。
         for (attempt in 0 until 3) {
             if (attempt > 0) delay(150)
             try {
+                if (st.isBlank()) st = configFor(cookie).st
                 data = Api.getWithSt(url, cookie, st).optJSONObject("data")
                 if (data != null) break
             } catch (e: ApiHttpException) {
-                if (e.code != 432 || session != null) return SearchSuggestResult(emptyList())
-                cookie = visitorFor(stale = cookie)
-                st = configFor(cookie, force = true).st
+                if (e.code != 432) return SearchSuggestResult(emptyList())
+                if (session != null) {
+                    val guestCookie = runCatching { visitorFor(stale = null) }.getOrNull()
+                        ?.takeIf { it.isNotBlank() && it != cookie }
+                        ?: return SearchSuggestResult(emptyList())
+                    cookie = guestCookie
+                    st = ""
+                } else {
+                    cookie = visitorFor(stale = cookie)
+                    st = runCatching { configFor(cookie, force = true).st }.getOrDefault("")
+                }
             }
         }
         val arr = data?.optJSONArray("suggestion") ?: return SearchSuggestResult(emptyList())
@@ -2189,6 +2401,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (!hasSession()) throw ApiException("超话需要登录后查看", "-100")
         val tabId = tabContainerId.trim().takeIf { it.lowercase().startsWith(id) } ?: "${id}_-_feed"
         val pageCursor = cursor?.takeIf { it.isNotBlank() }
+        if (pageCursor?.startsWith("ch:") == true) {
+            return desktopSuperTopicTab(id, tabId, pageCursor)
+        }
         val pageNumber = if (pageCursor?.startsWith("page:") == true) {
             pageCursor.removePrefix("page:").toIntOrNull()?.coerceAtLeast(2)
                 ?: throw ApiException("无效的超话翻页参数")
@@ -2202,30 +2417,67 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
         if (isClientChannel()) {
-            val root = containerGet("page", params)
-            if (extractCheckedInFromPageInfo(root)) {
-                withContext(Dispatchers.Main.immediate) {
-                    recordSuperTopicCheckIn(id, "今天已签到")
+            val clientPage = try {
+                val root = containerGet("page", params)
+                if (extractCheckedInFromPageInfo(root)) {
+                    withContext(Dispatchers.Main.immediate) {
+                        recordSuperTopicCheckIn(id, "今天已签到")
+                    }
                 }
+                applyCachedLongTextCardsRoot(root)
+                val parsed = parseContainerSuperTopic(root, id, tabId, currentPage = pageNumber ?: 1)
+                if (tabId.lowercase().endsWith("_-_video") && parsed.items.isNotEmpty()) {
+                    hydrateSuperTopicVideoItems(parsed)
+                } else {
+                    parsed
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e) || pageCursor != null) throw e
+                null
             }
-            applyCachedLongTextCardsRoot(root)
-            val parsed = parseContainerSuperTopic(root, id, tabId, currentPage = pageNumber ?: 1)
-            return if (tabId.lowercase().endsWith("_-_video") && parsed.items.isNotEmpty()) {
-                hydrateSuperTopicVideoItems(parsed)
-            } else {
-                parsed
+            if (clientPage != null) return clientPage
+            if (hasDesktopCookie()) {
+                runCatching { desktopSuperTopicTab(id, tabId, null) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()?.let { return it }
             }
         }
         val root = try {
             get(Api.url("https://m.weibo.cn/api/container/getIndex", params), loginCookie(), force = true)
         } catch (e: ApiHttpException) {
-            if (e.code == 432) throw ApiException("超话需要登录后查看", "432")
-            throw ApiException("超话加载失败（HTTP ${e.code}）")
-        } catch (e: ApiException) {
-            if (e.errno == "-100" || e.message == GUEST_BLOCKED) {
-                throw ApiException("超话需要登录后查看", "-100")
+            var deskErr: Throwable? = null
+            if (e.code == 432 && pageCursor == null && hasDesktopCookie()) {
+                val deskRes = runCatching { desktopSuperTopicTab(id, tabId, null) }
+                    .onFailure { if (it is CancellationException) throw it }
+                deskRes.getOrNull()?.let { return it }
+                deskErr = deskRes.exceptionOrNull()
             }
-            throw ApiException("超话加载失败")
+            val attempts = if (deskErr != null) listOf("移动端" to e, "桌面端" to deskErr) else listOf("移动端" to e)
+            val enriched = enrichFallbackFailure(e, attempts, loginModeLabel())
+            if (e.code == 432) {
+                val msg = if (!hasSession()) {
+                    "超话需要登录后查看"
+                } else {
+                    enriched.message.orEmpty().ifBlank { "超话触发微博风控或登录凭证受限（HTTP 432），请重试或重新登录" }
+                }
+                throw ApiException(msg, "432", enriched)
+            }
+            val diag = (enriched as? ApiHttpException)?.diagnosticLine() ?: e.diagnosticLine(loginModeLabel())
+            val detailMsg = if (diag.isNotBlank()) "超话加载失败（HTTP ${e.code}）\n诊断：$diag" else "超话加载失败（HTTP ${e.code}）"
+            throw ApiException(detailMsg, e.code.toString(), enriched)
+        } catch (e: ApiException) {
+            if ((e.errno == "-100" || e.message == GUEST_BLOCKED || e.errno == "432") &&
+                pageCursor == null &&
+                hasDesktopCookie()
+            ) {
+                runCatching { desktopSuperTopicTab(id, tabId, null) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()?.let { return it }
+            }
+            if (e.errno == "-100" || e.message == GUEST_BLOCKED) {
+                throw ApiException("超话需要登录后查看", "-100", e)
+            }
+            throw ApiException(e.message?.takeIf { it.isNotBlank() } ?: "超话加载失败", e.errno, e)
         }
         val parsed = if (tabId.equals("${id}_-_feed", ignoreCase = true)) {
             parseSuperTopic(root, id)
@@ -2297,14 +2549,27 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             merged.values.toList()
         } catch (e: ApiHttpException) {
-            if (e.code == 432) throw ApiException("超话需要登录后查看", "432")
-            throw ApiException("超话搜索失败（HTTP ${e.code}）")
-        } catch (e: ApiException) {
-            if (e.errno == "432") throw ApiException("超话需要登录后查看", "432")
-            if (e.errno == "-100" || e.message == GUEST_BLOCKED) {
-                throw ApiException("超话需要登录后查看", "-100")
+            val mode = loginModeLabel()
+            if (e.code == 432) {
+                val msg = if (!hasSession()) {
+                    "超话需要登录后查看"
+                } else {
+                    e.withDiagnostic(mode).message.orEmpty()
+                }
+                throw ApiException(msg, "432", e)
             }
-            throw ApiException("超话搜索失败")
+            val diag = e.diagnosticLine(mode)
+            val detailMsg = if (diag.isNotBlank()) "超话搜索失败（HTTP ${e.code}）\n诊断：$diag" else "超话搜索失败（HTTP ${e.code}）"
+            throw ApiException(detailMsg, e.code.toString(), e)
+        } catch (e: ApiException) {
+            if (e.errno == "432") {
+                val msg = if (!hasSession()) "超话需要登录后查看" else e.message.orEmpty().ifBlank { "超话搜索受限（HTTP 432）" }
+                throw ApiException(msg, "432", e)
+            }
+            if (e.errno == "-100" || e.message == GUEST_BLOCKED) {
+                throw ApiException("超话需要登录后查看", "-100", e)
+            }
+            throw ApiException(e.message?.takeIf { it.isNotBlank() } ?: "超话搜索失败", e.errno, e)
         }
     }
 
@@ -2470,82 +2735,135 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return merged
     }
 
+    private suspend fun fetchMobileDetail(id: String, force: Boolean): Status? {
+        val root = get(
+            Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)),
+            cookie(),
+            force,
+        )
+        if (isDeletedStatusJson(root)) {
+            throw StatusDeletedException(deletedStatusReasonOf(root), ClientLogin.errorCode(root))
+        }
+        val data = root.optJSONObject("data") ?: return null
+        if (isDeletedStatusJson(data)) {
+            throw StatusDeletedException(deletedStatusReasonOf(data), ClientLogin.errorCode(data))
+        }
+        enrichMobileDetailLongText(id, data, force = force)
+        val mobileStillTruncated = isDetailPayloadStillTruncated(data, isMobile = true)
+        return Status.from(data, fullText = !mobileStillTruncated)
+    }
+
+    private suspend fun fetchDesktopDetail(id: String): Status? {
+        val root = desktopGetWithFallback(
+            url = Api.url("https://weibo.com/ajax/statuses/show", mapOf("id" to id)),
+            allowVisitorFallback = true,
+            treatNonOkAsRetryable = true,
+            defaultErrorMessage = "微博加载失败",
+        )
+        if (isDeletedStatusJson(root)) {
+            throw StatusDeletedException(deletedStatusReasonOf(root), ClientLogin.errorCode(root))
+        }
+        if (root.has("ok") && root.optInt("ok", 1) != 1) {
+            throw ApiException(root.str("msg").ifBlank { root.str("message", "微博加载失败") })
+        }
+        val stillTruncated = isDetailPayloadStillTruncated(root, isMobile = false)
+        return Status.from(root, fullText = !stillTruncated)
+    }
+
     suspend fun detail(id: String, force: Boolean = false): Status? {
         val parsed: Status? = if (isClientChannel()) {
-            val root = containerGet("statuses/show", mapOf("id" to id, "isGetLongText" to "1"))
-            if (isDeletedStatusJson(root)) {
-                throw StatusDeletedException(deletedStatusReasonOf(root), ClientLogin.errorCode(root))
-            }
-            enrichContainerLongTextObjects(listOf(root), force = force)
-            val stillTruncated = isDetailPayloadStillTruncated(root, isMobile = false)
-            val clientStatus = Status.from(root, fullText = !stillTruncated)
-            if (stillTruncated) {
-                val currentCookie = cookie()
-                var bestMobileData: JSONObject? = null
-                if (!currentCookie.isNullOrBlank()) {
-                    val mobileRoot = try {
-                        get(Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)), currentCookie, force)
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        null
-                    }
-                    val mobileData = mobileRoot?.optJSONObject("data")
-                    if (mobileData != null && !isDeletedStatusJson(mobileData)) {
-                        enrichMobileDetailLongText(id, mobileData, force = force)
-                        bestMobileData = mobileData
-                    }
+            var clientError: Throwable? = null
+            val clientStatus = try {
+                val root = containerGet("statuses/show", mapOf("id" to id, "isGetLongText" to "1"))
+                if (isDeletedStatusJson(root)) {
+                    throw StatusDeletedException(deletedStatusReasonOf(root), ClientLogin.errorCode(root))
                 }
-                if (bestMobileData == null || isDetailPayloadStillTruncated(bestMobileData, isMobile = true)) {
-                    val visitor = try {
-                        visitorFor(null).takeIf { it.isNotBlank() }
-                    } catch (e: Throwable) {
-                        if (e is CancellationException) throw e
-                        null
-                    }
-                    if (visitor != null && visitor != currentCookie) {
-                        val visitorRoot = try {
-                            Api.get(Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)), visitor, force = true)
+                enrichContainerLongTextObjects(listOf(root), force = force)
+                val stillTruncated = isDetailPayloadStillTruncated(root, isMobile = false)
+                val status = Status.from(root, fullText = !stillTruncated)
+                if (stillTruncated) {
+                    val currentCookie = cookie()
+                    var bestMobileData: JSONObject? = null
+                    if (!currentCookie.isNullOrBlank()) {
+                        val mobileRoot = try {
+                            get(Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)), currentCookie, force)
                         } catch (e: Throwable) {
                             if (e is CancellationException) throw e
                             null
                         }
-                        val visitorData = visitorRoot?.optJSONObject("data")
-                        if (visitorData != null && !isDeletedStatusJson(visitorData)) {
-                            enrichMobileDetailLongText(id, visitorData, force = force)
-                            if (bestMobileData == null || !isDetailPayloadStillTruncated(visitorData, isMobile = true)) {
-                                bestMobileData = visitorData
+                        val mobileData = mobileRoot?.optJSONObject("data")
+                        if (mobileData != null && !isDeletedStatusJson(mobileData)) {
+                            enrichMobileDetailLongText(id, mobileData, force = force)
+                            bestMobileData = mobileData
+                        }
+                    }
+                    if (bestMobileData == null || isDetailPayloadStillTruncated(bestMobileData, isMobile = true)) {
+                        val visitor = try {
+                            visitorFor(null).takeIf { it.isNotBlank() }
+                        } catch (e: Throwable) {
+                            if (e is CancellationException) throw e
+                            null
+                        }
+                        if (visitor != null && visitor != currentCookie) {
+                            val visitorRoot = try {
+                                Api.get(Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)), visitor, force = true)
+                            } catch (e: Throwable) {
+                                if (e is CancellationException) throw e
+                                null
+                            }
+                            val visitorData = visitorRoot?.optJSONObject("data")
+                            if (visitorData != null && !isDeletedStatusJson(visitorData)) {
+                                enrichMobileDetailLongText(id, visitorData, force = force)
+                                if (bestMobileData == null || !isDetailPayloadStillTruncated(visitorData, isMobile = true)) {
+                                    bestMobileData = visitorData
+                                }
                             }
                         }
                     }
-                }
-                if (bestMobileData != null) {
-                    val mobileStillTruncated = isDetailPayloadStillTruncated(bestMobileData, isMobile = true)
-                    Status.from(bestMobileData, fullText = !mobileStillTruncated) ?: clientStatus
+                    if (bestMobileData != null) {
+                        val mobileStillTruncated = isDetailPayloadStillTruncated(bestMobileData, isMobile = true)
+                        Status.from(bestMobileData, fullText = !mobileStillTruncated) ?: status
+                    } else {
+                        status
+                    }
                 } else {
-                    clientStatus
+                    status
                 }
-            } else {
+            } catch (e: Throwable) {
+                if (e is CancellationException || e is StatusDeletedException) throw e
+                clientError = e
+                null
+            }
+            if (clientError == null) {
                 clientStatus
+            } else {
+                val attempts = mutableListOf("客户端" to clientError)
+                val mobileFallback = try {
+                    fetchMobileDetail(id, force)
+                } catch (e: Throwable) {
+                    if (e is CancellationException || e is StatusDeletedException) throw e
+                    attempts.add("移动端" to e)
+                    null
+                }
+                mobileFallback ?: try {
+                    fetchDesktopDetail(id)
+                } catch (e: Throwable) {
+                    if (e is CancellationException || e is StatusDeletedException) throw e
+                    attempts.add("桌面端" to e)
+                    throw enrichFallbackFailure(clientError, attempts, loginModeLabel())
+                }
             }
         } else {
-            val root = get(
-                Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)),
-                cookie(),
-                force,
-            )
-            if (isDeletedStatusJson(root)) {
-                throw StatusDeletedException(deletedStatusReasonOf(root), ClientLogin.errorCode(root))
-            }
-            val data = root.optJSONObject("data")
-            if (data != null) {
-                if (isDeletedStatusJson(data)) {
-                    throw StatusDeletedException(deletedStatusReasonOf(data), ClientLogin.errorCode(data))
+            try {
+                fetchMobileDetail(id, force)
+            } catch (e: Throwable) {
+                if (e is CancellationException || e is StatusDeletedException || !isAuthRejection(e)) throw e
+                try {
+                    fetchDesktopDetail(id)
+                } catch (deskErr: Throwable) {
+                    if (deskErr is CancellationException || deskErr is StatusDeletedException) throw deskErr
+                    throw enrichFallbackFailure(e, listOf("移动端" to e, "桌面端" to deskErr), loginModeLabel())
                 }
-                enrichMobileDetailLongText(id, data, force = force)
-                val mobileStillTruncated = isDetailPayloadStillTruncated(data, isMobile = true)
-                Status.from(data, fullText = !mobileStillTruncated)
-            } else {
-                null
             }
         }
         val result = parsed?.let { enrichDowngradedMultiVideoStatus(it) }
@@ -2811,12 +3129,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     suspend fun editHistory(mid: String, page: Int = 1): List<EditVersion> {
         if (mid.isBlank()) return emptyList()
-        val root = Api.getDesktop(
-            Api.url(
+        val root = desktopGetWithFallback(
+            url = Api.url(
                 "https://weibo.com/ajax/statuses/editHistory",
                 mapOf("mid" to mid, "page" to page.coerceAtLeast(1).toString()),
             ),
-            desktopCookieOrNull(),
+            allowVisitorFallback = true,
+            defaultErrorMessage = "编辑记录加载失败",
         )
         val arr = root.optJSONArray("statuses") ?: return emptyList()
         return buildList {
@@ -3160,69 +3479,45 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         page: Int = 1,
         force: Boolean = false,
     ): CommentPage {
-        if (isClientChannel()) {
+        val curPage = page.coerceAtLeast(1)
+        if (maxId?.startsWith("dc:") == true) {
+            return fetchDesktopComments(id, sort, maxId.removePrefix("dc:"), curPage)
+        }
+        suspend fun fetchMobile(): CommentPage {
+            val params = LinkedHashMap<String, String?>()
+            params["id"] = id
             if (sort == CommentSort.Time) {
-                val curPage = page.coerceAtLeast(1)
-                val root = containerGet(
-                    "comments/show",
-                    mapOf("id" to id, "page" to curPage.toString(), "count" to "20"),
+                // The chronological list is the plain status page's comment API: a page number per
+                // request and `data.max` as the last page, where the hot list hands back a cursor.
+                params["page"] = curPage.toString()
+                val root = get(
+                    Api.url("https://m.weibo.cn/api/comments/show", params),
+                    cookie(),
+                    force,
                 )
-                val arr = root.optJSONArray("comments") ?: JSONArray()
-                val items = ArrayList<Comment>(arr.length())
+                val data = root.optJSONObject("data") ?: return CommentPage(emptyList(), "", 0)
+                val arr = data.optJSONArray("data") ?: JSONArray()
+                val items = ArrayList<Comment>()
                 for (i in 0 until arr.length()) {
                     Comment.from(arr.optJSONObject(i))?.let(items::add)
                 }
-                val total = root.optInt("total_number", 0)
-                val hasMore = items.isNotEmpty() && (root.optLong("next_cursor", 0L) > 0L || curPage * 20 < total)
+                val last = data.optInt("max", 0)
                 return CommentPage(
                     items = items,
                     maxId = "",
                     maxIdType = 0,
-                    nextPage = if (hasMore) curPage + 1 else 0,
+                    nextPage = if (items.isNotEmpty() && curPage < last) curPage + 1 else 0,
                 )
             }
-            // Share 3.9.6 客户端通道的 comments/build_comments 渠道较老，有时不返回铁粉/钻粉 comment_badge；
-            // 有可用 SUB Cookie 时优先走 H5 hotflow 拿完整粉丝标识，被拒或空结果立即回落容器通道。
-            if (maxId.isNullOrBlank() || hotflowCommentIds.contains(id)) {
-                val hotflowPage = tryHotflowComments(id, mid, maxId, maxIdType, force, cookie())
-                if (hotflowPage != null) {
-                    hotflowCommentIds.add(id)
-                    return hotflowPage
-                }
-                hotflowCommentIds.remove(id)
-            }
-            val params = LinkedHashMap<String, String?>()
-            params["id"] = id
-            params["is_show_bulletin"] = "2"
-            params["fetch_level"] = "0"
-            params["count"] = "20"
+            params["mid"] = mid.ifBlank { id }
             if (maxId.isNullOrBlank()) {
                 params["max_id_type"] = "0"
             } else {
                 params["max_id"] = maxId
                 params["max_id_type"] = maxIdType.toString()
             }
-            val root = containerGet("comments/build_comments", params)
-            val arr = root.optJSONArray("root_comments") ?: JSONArray()
-            val items = ArrayList<Comment>(arr.length())
-            for (i in 0 until arr.length()) {
-                Comment.from(arr.optJSONObject(i))?.let(items::add)
-            }
-            val nextMax = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
-            return CommentPage(
-                items = items,
-                maxId = nextMax,
-                maxIdType = root.int("max_id_type"),
-            )
-        }
-        val params = LinkedHashMap<String, String?>()
-        params["id"] = id
-        if (sort == CommentSort.Time) {
-            // The chronological list is the plain status page's comment API: a page number per
-            // request and `data.max` as the last page, where the hot list hands back a cursor.
-            params["page"] = page.coerceAtLeast(1).toString()
             val root = get(
-                Api.url("https://m.weibo.cn/api/comments/show", params),
+                Api.url("https://m.weibo.cn/comments/hotflow", params),
                 cookie(),
                 force,
             )
@@ -3232,37 +3527,126 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             for (i in 0 until arr.length()) {
                 Comment.from(arr.optJSONObject(i))?.let(items::add)
             }
-            val last = data.optInt("max", 0)
             return CommentPage(
                 items = items,
-                maxId = "",
-                maxIdType = 0,
-                nextPage = if (items.isNotEmpty() && page < last) page + 1 else 0,
+                maxId = data.str("max_id"),
+                maxIdType = data.int("max_id_type"),
             )
         }
-        params["mid"] = mid.ifBlank { id }
-        if (maxId.isNullOrBlank()) {
-            params["max_id_type"] = "0"
-        } else {
-            params["max_id"] = maxId
-            params["max_id_type"] = maxIdType.toString()
+
+        if (isClientChannel()) {
+            var clientError: Throwable? = null
+            try {
+                if (sort == CommentSort.Time) {
+                    val root = containerGet(
+                        "comments/show",
+                        mapOf("id" to id, "page" to curPage.toString(), "count" to "20"),
+                    )
+                    val arr = root.optJSONArray("comments") ?: JSONArray()
+                    val items = ArrayList<Comment>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        Comment.from(arr.optJSONObject(i))?.let(items::add)
+                    }
+                    val total = root.optInt("total_number", 0)
+                    val hasMore = items.isNotEmpty() && (root.optLong("next_cursor", 0L) > 0L || curPage * 20 < total)
+                    return CommentPage(
+                        items = items,
+                        maxId = "",
+                        maxIdType = 0,
+                        nextPage = if (hasMore) curPage + 1 else 0,
+                    )
+                }
+                // Share 3.9.6 客户端通道的 comments/build_comments 渠道较老，有时不返回铁粉/钻粉 comment_badge；
+                // 有可用 SUB Cookie 时优先走 H5 hotflow 拿完整粉丝标识，被拒或空结果立即回落容器通道。
+                if (maxId.isNullOrBlank() || hotflowCommentIds.contains(id)) {
+                    val hotflowPage = tryHotflowComments(id, mid, maxId, maxIdType, force, cookie())
+                    if (hotflowPage != null) {
+                        hotflowCommentIds.add(id)
+                        return hotflowPage
+                    }
+                    hotflowCommentIds.remove(id)
+                }
+                val params = LinkedHashMap<String, String?>()
+                params["id"] = id
+                params["is_show_bulletin"] = "2"
+                params["fetch_level"] = "0"
+                params["count"] = "20"
+                if (maxId.isNullOrBlank()) {
+                    params["max_id_type"] = "0"
+                } else {
+                    params["max_id"] = maxId
+                    params["max_id_type"] = maxIdType.toString()
+                }
+                val root = containerGet("comments/build_comments", params)
+                val arr = root.optJSONArray("root_comments") ?: JSONArray()
+                val items = ArrayList<Comment>(arr.length())
+                for (i in 0 until arr.length()) {
+                    Comment.from(arr.optJSONObject(i))?.let(items::add)
+                }
+                val nextMax = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
+                return CommentPage(
+                    items = items,
+                    maxId = nextMax,
+                    maxIdType = root.int("max_id_type"),
+                )
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e)) throw e
+                clientError = e
+            }
+            val attempts = mutableListOf("客户端" to clientError)
+            if (maxId.isNullOrBlank() && curPage == 1) {
+                val deskRes = runCatching { fetchDesktopComments(id, sort, null, curPage) }
+                    .onFailure { if (it is CancellationException) throw it }
+                deskRes.getOrNull()?.let { return it }
+                deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
+            }
+            return try {
+                fetchMobile()
+            } catch (mobileErr: Throwable) {
+                if (mobileErr is CancellationException) throw mobileErr
+                attempts.add("移动端" to mobileErr)
+                throw enrichFallbackFailure(clientError, attempts, loginModeLabel())
+            }
         }
-        val root = get(
-            Api.url("https://m.weibo.cn/comments/hotflow", params),
-            cookie(),
-            force,
-        )
-        val data = root.optJSONObject("data") ?: return CommentPage(emptyList(), "", 0)
-        val arr = data.optJSONArray("data") ?: JSONArray()
-        val items = ArrayList<Comment>()
-        for (i in 0 until arr.length()) {
-            Comment.from(arr.optJSONObject(i))?.let(items::add)
+        return try {
+            fetchMobile()
+        } catch (e: Throwable) {
+            if (e is CancellationException || !isAuthRejection(e)) throw e
+            if (maxId.isNullOrBlank() && curPage == 1) {
+                try {
+                    fetchDesktopComments(id, sort, null, curPage)
+                } catch (deskErr: Throwable) {
+                    if (deskErr is CancellationException) throw deskErr
+                    throw enrichFallbackFailure(e, listOf("移动端" to e, "桌面端" to deskErr), loginModeLabel())
+                }
+            } else {
+                throw e
+            }
         }
-        return CommentPage(
-            items = items,
-            maxId = data.str("max_id"),
-            maxIdType = data.int("max_id_type"),
+    }
+
+    private suspend fun fetchDesktopComments(
+        statusId: String,
+        sort: CommentSort,
+        maxId: String?,
+        curPage: Int,
+    ): CommentPage {
+        val params = LinkedHashMap<String, String?>()
+        params["is_reload"] = "1"
+        params["id"] = statusId
+        params["is_show_bulletin"] = "2"
+        params["is_mix"] = "0"
+        params["count"] = "20"
+        params["fetch_level"] = "0"
+        params["flow"] = if (sort == CommentSort.Time) "1" else "0"
+        if (!maxId.isNullOrBlank() && maxId != "0") params["max_id"] = maxId
+        val root = desktopGetWithFallback(
+            url = Api.url("https://weibo.com/ajax/statuses/buildComments", params),
+            allowVisitorFallback = true,
+            treatNonOkAsRetryable = true,
+            defaultErrorMessage = "评论加载失败",
         )
+        return parseDesktopComments(root, curPage, isChronological = sort == CommentSort.Time)
     }
 
     /** 拉取微博转发列表，按页返回带正文、时间与发布者的转发微博；遇 HTTP 432 / 通道被拒时自动在客户端、桌面端与移动端间回落。 */
@@ -3276,6 +3660,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val targetId = if (id.isNotBlank() && (id.all(Char::isDigit) || mid.isBlank())) id else mid
         return resolveRepostsWithFallback(
             isClientChannel = isClientChannel(),
+            loginMode = loginModeLabel(),
             fetchClient = {
                 val root = containerGet(
                     "statuses/repost_timeline",
@@ -3306,59 +3691,18 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             "https://weibo.com/ajax/statuses/repostTimeline",
             mapOf("id" to targetId, "page" to curPage.toString()),
         )
-        suspend fun fetchWithCookie(authCookie: String, xsrf: String?): RepostPage {
-            val root = Api.getDesktop(url, authCookie, xsrfToken = xsrf)
-            if (root.optInt("ok", 0) != 1) {
-                val msg = root.optString("msg").ifBlank { "转发加载失败" }
-                val errno = if (root.has("ok")) root.optInt("ok").toString() else null
-                throw ApiException(msg, errno)
-            }
-            return parseRepostsDesktop(root, curPage)
+        val root = desktopGetWithFallback(
+            url = url,
+            allowVisitorFallback = true,
+            treatNonOkAsRetryable = true,
+            defaultErrorMessage = "转发加载失败",
+        )
+        if (root.optInt("ok", 0) != 1) {
+            val msg = root.optString("msg").ifBlank { "转发加载失败" }
+            val errno = if (root.has("ok")) root.optInt("ok").toString() else null
+            throw ApiException(msg, errno)
         }
-
-        var lastError: Throwable? = null
-        val desk = desktopCookieOrNull()
-        if (!desk.isNullOrBlank()) {
-            if (session != null && desktopXsrf().isNullOrBlank()) {
-                refreshDesktopAuth()
-            }
-            try {
-                return fetchWithCookie(desktopCookieOrNull() ?: desk, desktopXsrf())
-            } catch (e: Throwable) {
-                if (e is CancellationException) throw e
-                lastError = e
-                if (isClientLogin() && isAuthRejection(e) && refreshClientSession(force = true)) {
-                    if (desktopXsrf().isNullOrBlank()) refreshDesktopAuth()
-                    try {
-                        val refreshed = desktopCookieOrNull()
-                        if (!refreshed.isNullOrBlank()) {
-                            return fetchWithCookie(refreshed, desktopXsrf())
-                        }
-                    } catch (retryErr: Throwable) {
-                        if (retryErr is CancellationException) throw retryErr
-                        lastError = retryErr
-                    }
-                }
-            }
-        }
-        val firstVisitor = runCatching { visitorFor(null) }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
-        if (!firstVisitor.isNullOrBlank() && firstVisitor != desk) {
-            try {
-                return fetchWithCookie(firstVisitor, null)
-            } catch (e: Throwable) {
-                if (e is CancellationException) throw e
-                lastError = e
-            }
-        }
-        val freshVisitor = runCatching { visitorFor(stale = firstVisitor) }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
-        if (!freshVisitor.isNullOrBlank() && freshVisitor != firstVisitor) {
-            return fetchWithCookie(freshVisitor, null)
-        }
-        throw (lastError ?: ApiException("转发加载失败"))
+        return parseRepostsDesktop(root, curPage)
     }
 
     /**
@@ -3371,6 +3715,33 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         maxIdType: Int = 0,
         force: Boolean = false,
     ): CommentPage {
+        if (maxId?.startsWith("dc:") == true) {
+            return fetchDesktopCommentReplies(cid, maxId.removePrefix("dc:"))
+        }
+        suspend fun fetchMobileReplies(): CommentPage {
+            val params = LinkedHashMap<String, String?>()
+            params["cid"] = cid
+            params["max_id"] = maxId ?: "0"
+            params["max_id_type"] = maxIdType.toString()
+            val root = get(
+                Api.url("https://m.weibo.cn/comments/hotFlowChild", params),
+                cookie(),
+                force,
+            )
+            val arr = root.optJSONArray("data") ?: JSONArray()
+            val items = ArrayList<Comment>()
+            for (i in 0 until arr.length()) {
+                Comment.from(arr.optJSONObject(i), depth = 1)?.let(items::add)
+            }
+            val total = root.optInt("total_number", 0)
+            return CommentPage(
+                items = items,
+                maxId = root.str("max_id"),
+                maxIdType = root.int("max_id_type"),
+                nextPage = if (total > 0) total else 0,
+            )
+        }
+
         if (isClientChannel()) {
             if (maxId.isNullOrBlank() || hotflowReplyCids.contains(cid)) {
                 val hotflowPage = tryHotflowReplies(cid, maxId, maxIdType, force, cookie())
@@ -3387,42 +3758,73 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             params["count"] = "20"
             params["max_id"] = maxId ?: "0"
             params["max_id_type"] = maxIdType.toString()
-            val root = containerGet("comments/build_comments", params)
-            val arr = root.optJSONArray("comments") ?: JSONArray()
-            val items = ArrayList<Comment>(arr.length())
-            for (i in 0 until arr.length()) {
-                Comment.from(arr.optJSONObject(i), depth = 1)?.let(items::add)
+            var clientError: Throwable? = null
+            try {
+                val root = containerGet("comments/build_comments", params)
+                val arr = root.optJSONArray("comments") ?: JSONArray()
+                val items = ArrayList<Comment>(arr.length())
+                for (i in 0 until arr.length()) {
+                    Comment.from(arr.optJSONObject(i), depth = 1)?.let(items::add)
+                }
+                val total = root.optInt("total_number", 0)
+                val nextMax = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
+                return CommentPage(
+                    items = items,
+                    maxId = nextMax,
+                    maxIdType = root.int("max_id_type"),
+                    nextPage = if (total > 0) total else 0,
+                )
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e)) throw e
+                clientError = e
             }
-            val total = root.optInt("total_number", 0)
-            val nextMax = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
-            return CommentPage(
-                items = items,
-                maxId = nextMax,
-                maxIdType = root.int("max_id_type"),
-                nextPage = if (total > 0) total else 0,
-            )
+            val attempts = mutableListOf("客户端" to clientError)
+            if (maxId.isNullOrBlank()) {
+                val deskRes = runCatching { fetchDesktopCommentReplies(cid, null) }
+                    .onFailure { if (it is CancellationException) throw it }
+                deskRes.getOrNull()?.let { return it }
+                deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
+            }
+            return try {
+                fetchMobileReplies()
+            } catch (mobileErr: Throwable) {
+                if (mobileErr is CancellationException) throw mobileErr
+                attempts.add("移动端" to mobileErr)
+                throw enrichFallbackFailure(clientError, attempts, loginModeLabel())
+            }
         }
+        return try {
+            fetchMobileReplies()
+        } catch (e: Throwable) {
+            if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank()) throw e
+            try {
+                fetchDesktopCommentReplies(cid, null)
+            } catch (deskErr: Throwable) {
+                if (deskErr is CancellationException) throw deskErr
+                throw enrichFallbackFailure(e, listOf("移动端" to e, "桌面端" to deskErr), loginModeLabel())
+            }
+        }
+    }
+
+    private suspend fun fetchDesktopCommentReplies(
+        cid: String,
+        maxId: String?,
+    ): CommentPage {
         val params = LinkedHashMap<String, String?>()
-        params["cid"] = cid
-        params["max_id"] = maxId ?: "0"
-        params["max_id_type"] = maxIdType.toString()
-        val root = get(
-            Api.url("https://m.weibo.cn/comments/hotFlowChild", params),
-            cookie(),
-            force,
+        params["is_reload"] = "1"
+        params["id"] = cid
+        params["is_show_bulletin"] = "2"
+        params["is_mix"] = "1"
+        params["count"] = "20"
+        params["fetch_level"] = "1"
+        if (!maxId.isNullOrBlank() && maxId != "0") params["max_id"] = maxId
+        val root = desktopGetWithFallback(
+            url = Api.url("https://weibo.com/ajax/statuses/buildComments", params),
+            allowVisitorFallback = true,
+            treatNonOkAsRetryable = true,
+            defaultErrorMessage = "回复加载失败",
         )
-        val arr = root.optJSONArray("data") ?: JSONArray()
-        val items = ArrayList<Comment>()
-        for (i in 0 until arr.length()) {
-            Comment.from(arr.optJSONObject(i), depth = 1)?.let(items::add)
-        }
-        val total = root.optInt("total_number", 0)
-        return CommentPage(
-            items = items,
-            maxId = root.str("max_id"),
-            maxIdType = root.int("max_id_type"),
-            nextPage = if (total > 0) total else 0,
-        )
+        return parseDesktopCommentReplies(root)
     }
 
     /**
@@ -3437,8 +3839,23 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     suspend fun uidForName(name: String): String? {
         val q = urlEncode(name)
         val root = if (isClientChannel()) {
-            val raw = containerGet("searchall", mapOf("containerid" to "100103type=3&q=$q"))
-            JSONObject().put("data", raw)
+            val clientRaw = try {
+                containerGet("searchall", mapOf("containerid" to "100103type=3&q=$q"))
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e)) throw e
+                null
+            }
+            if (clientRaw != null) {
+                JSONObject().put("data", clientRaw)
+            } else {
+                get(
+                    Api.url(
+                        "https://m.weibo.cn/api/container/getIndex",
+                        mapOf("containerid" to "100103type=3&q=$q"),
+                    ),
+                    cookie(),
+                )
+            }
         } else {
             get(
                 Api.url(
@@ -3921,7 +4338,21 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         form["cid"] = cid
         form["content"] = effectiveText
         if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
-        val root = postJson("https://m.weibo.cn/api/comments/reply", form)
+        val root = try {
+            postJson("https://m.weibo.cn/api/comments/reply", form)
+        } catch (e: Throwable) {
+            if (e is CancellationException || !shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
+                throw e
+            }
+            val deskForm = LinkedHashMap<String, String>()
+            deskForm["id"] = id
+            deskForm["cid"] = cid
+            deskForm["comment"] = effectiveText
+            if (picIds.isNotEmpty()) deskForm["pic_id"] = picIds.joinToString(",")
+            deskForm["is_repost"] = "0"
+            deskForm["is_comment"] = "0"
+            desktopPost("/ajax/comments/reply", form = deskForm)
+        }
         if (root.optInt("ok", 0) != 1) throw ApiException(root.str("msg").ifBlank { root.str("message", "回复失败") })
         App.cache.clear()
         return Comment.from(root.optJSONObject("data"), depth = 1)
@@ -4512,9 +4943,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (v != null && v != JSONObject.NULL) params[key] = v.toString()
             }
         }
-        val root = Api.getDesktop(
-            Api.url("https://weibo.com/ajax_proxy/chaohua/page", params),
-            desktopCookieOrNull(),
+        val root = desktopGetWithFallback(
+            url = Api.url("https://weibo.com/ajax_proxy/chaohua/page", params),
+            referer = "https://weibo.com/p/$baseId",
+            allowVisitorFallback = true,
+            treatNonOkAsRetryable = true,
+            defaultErrorMessage = "超话加载失败",
         )
         val parsed = parseDesktopSuperTopic(root, baseId, tabId)
         return if (tabId.lowercase().endsWith("_-_video") && parsed.items.isNotEmpty()) {
@@ -4860,6 +5294,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (tab == NotificationTab.Like) {
             return likeNotifications(maxId)
         }
+        if (maxId?.startsWith("dn:") == true) {
+            val page = desktopNotifications(tab, maxId.removePrefix("dn:"))
+            return page.copy(nextCursor = page.nextCursor?.let { "dn:$it" })
+        }
         if (isClientChannel()) {
             val path = when (tab) {
                 NotificationTab.AtWeibo -> "statuses/mentions"
@@ -4872,27 +5310,25 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val params = LinkedHashMap<String, String?>()
             params["count"] = "20"
             if (!maxId.isNullOrBlank() && maxId != "0") params["max_id"] = maxId
-            return parseContainerNotifications(containerGet(path, params), tab)
+            try {
+                return parseContainerNotifications(containerGet(path, params), tab)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank() || !hasDesktopCookie()) {
+                    throw e
+                }
+                val page = desktopNotifications(tab, null)
+                return page.copy(nextCursor = page.nextCursor?.let { "dn:$it" })
+            }
         }
+        return desktopNotifications(tab, maxId)
+    }
+
+    private suspend fun desktopNotifications(tab: NotificationTab, maxId: String?): NotificationPage {
         val params = LinkedHashMap<String, String?>()
         if (!maxId.isNullOrBlank() && maxId != "0") params["max_id"] = maxId
         val url = Api.url("https://weibo.com${tab.path}", params)
-        return try {
-            val root = Api.getDesktop(url, desktopCookieOrNull())
-            parseDesktopNotifications(root, tab)
-        } catch (e: ApiException) {
-            if (isClientLogin() && e.errno == "-100" && refreshClientSession(force = true)) {
-                parseDesktopNotifications(Api.getDesktop(url, desktopCookieOrNull()), tab)
-            } else {
-                throw e
-            }
-        } catch (e: ApiHttpException) {
-            if (isClientLogin() && (e.code == 403 || e.code == 418 || e.code == 432) && refreshClientSession(force = true)) {
-                parseDesktopNotifications(Api.getDesktop(url, desktopCookieOrNull()), tab)
-            } else {
-                throw e
-            }
-        }
+        val root = desktopGetAuthenticated(url, includeXsrf = true)
+        return parseDesktopNotifications(root, tab)
     }
 
     /**
@@ -5061,28 +5497,16 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return desktopProfile(uid)
     }
 
-    private suspend fun desktopProfile(uid: String): User? {
-        suspend fun fetchWith(cookieStr: String?): User? {
-            if (cookieStr.isNullOrBlank()) return null
-            return runCatching {
-                val info = Api.getDesktop(
-                    Api.url("https://weibo.com/ajax/profile/info", mapOf("uid" to uid)),
-                    cookieStr,
-                )
-                if (info.optInt("ok", 0) != 1) null
-                else User.from(info.optJSONObject("data")?.optJSONObject("user"))
-            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
-        }
-        val primary = desktopCookieOrNull()
-        fetchWith(primary)?.let { return it }
-        val visitor = runCatching { visitorFor(null) }
-            .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
-        if (!visitor.isNullOrBlank() && visitor != primary) {
-            fetchWith(visitor)?.let { return it }
-        }
-        return null
-    }
+    private suspend fun desktopProfile(uid: String): User? =
+        runCatching {
+            val info = desktopGetWithFallback(
+                url = Api.url("https://weibo.com/ajax/profile/info", mapOf("uid" to uid)),
+                allowVisitorFallback = true,
+                treatNonOkAsRetryable = true,
+            )
+            if (info.optInt("ok", 0) != 1) null
+            else User.from(info.optJSONObject("data")?.optJSONObject("user"))
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
 
     suspend fun profile(uid: String, force: Boolean = false): User? = profileFor(cookie(), uid, force)
 
@@ -5110,7 +5534,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, "-100")
         if (isClientLogin()) {
             val active = session
-            if (active != null && !active.loggedIn) {
+            if (active != null && (!active.loggedIn || !desktopCookieOrNull().orEmpty().contains("SUB="))) {
                 refreshClientSession(force = true)
             } else {
                 ensureClientSession()
@@ -5153,6 +5577,104 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /**
+     * 桌面端只读 GET（支持可选访客回落）：
+     * - 优先用当前桌面 Cookie 请求；客户端登录遇 401/403/418/432/`ok:-100` 时续签并重试一次；
+     * - 若仍被拒（或公开接口返回非 `ok:1`）且 [allowVisitorFallback] 为 true，再依次尝试现有与新领访客凭证。
+     */
+    internal suspend fun desktopGetWithFallback(
+        url: String,
+        referer: String = "https://weibo.com/",
+        includeXsrf: Boolean = false,
+        allowVisitorFallback: Boolean = false,
+        treatNonOkAsRetryable: Boolean = false,
+        defaultErrorMessage: String = "加载失败",
+    ): JSONObject {
+        suspend fun sendWith(authCookie: String, xsrf: String?): JSONObject {
+            val root = Api.getDesktop(url = url, cookie = authCookie, referer = referer, xsrfToken = xsrf)
+            if (isDeletedStatusJson(root)) return root
+            val ok = root.optInt("ok", 1)
+            val code = root.optInt("code", 0)
+            if (ok == -100 || code == 100003) {
+                val msg = root.str("msg").ifBlank { root.str("message", defaultErrorMessage) }
+                throw ApiException(msg, if (ok == -100) "-100" else code.toString())
+            }
+            if (treatNonOkAsRetryable && root.has("ok") && ok != 1) {
+                val msg = root.str("msg").ifBlank { root.str("message", defaultErrorMessage) }
+                val errno = root.str("errno").ifBlank { ok.toString() }
+                throw ApiException(msg, errno)
+            }
+            return root
+        }
+
+        var lastError: Throwable? = null
+        val attempts = ArrayList<Pair<String, Throwable>>(4)
+        if (isClientLogin()) {
+            val active = session
+            if (active != null && (!active.loggedIn || !desktopCookieOrNull().orEmpty().contains("SUB="))) {
+                refreshClientSession(force = true)
+            } else {
+                ensureClientSession()
+            }
+        }
+        val desk = if (hasSession()) desktopCookieOrNull()?.takeIf { it.contains("SUB=") } else null
+        if (!desk.isNullOrBlank()) {
+            if (includeXsrf && desktopXsrf().isNullOrBlank()) {
+                refreshDesktopAuth()
+            }
+            try {
+                return sendWith(desktopCookieOrNull() ?: desk, if (includeXsrf) desktopXsrf() else null)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                lastError = e
+                attempts.add("桌面登录态" to e)
+                val retryClient = isClientLogin() && isAuthRejection(e) && refreshClientSession(force = true)
+                val retryXsrf = !retryClient && includeXsrf && (e is ApiHttpException && (e.code == 400 || e.code == 403))
+                if (retryClient || retryXsrf) {
+                    if (includeXsrf) refreshDesktopAuth()
+                    try {
+                        val refreshed = desktopCookieOrNull()?.takeIf { it.contains("SUB=") } ?: desk
+                        return sendWith(refreshed, if (includeXsrf) desktopXsrf() else null)
+                    } catch (retryErr: Throwable) {
+                        if (retryErr is CancellationException) throw retryErr
+                        lastError = retryErr
+                        attempts.add((if (retryClient) "续签后重试" else "刷新XSRF重试") to retryErr)
+                    }
+                }
+            }
+        }
+
+        val canUseVisitor = allowVisitorFallback && (lastError == null || isAuthRejection(lastError) || treatNonOkAsRetryable)
+        if (canUseVisitor) {
+            val firstVisitor = runCatching { visitorFor(null) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (!firstVisitor.isNullOrBlank() && firstVisitor != desk) {
+                try {
+                    return sendWith(firstVisitor, null)
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    lastError = e
+                    attempts.add("桌面访客" to e)
+                }
+            }
+            val freshVisitor = runCatching { visitorFor(stale = firstVisitor) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (!freshVisitor.isNullOrBlank() && freshVisitor != firstVisitor) {
+                try {
+                    return sendWith(freshVisitor, null)
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    lastError = e
+                    attempts.add("新桌面访客" to e)
+                }
+            }
+        }
+        val finalErr = lastError ?: ApiException(defaultErrorMessage)
+        throw enrichFallbackFailure(finalErr, attempts, loginModeLabel())
+    }
+
+    /**
      * 需要登录态的桌面端表单 POST：
      * 复用 [desktopPost] 的 XSRF 自动刷新，并补齐客户端登录（`LOGIN_TYPE_CLIENT`）下的会话续签与重试。
      */
@@ -5164,7 +5686,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, "-100")
         if (isClientLogin()) {
             val active = session
-            if (active != null && !active.loggedIn) {
+            if (active != null && (!active.loggedIn || !desktopCookieOrNull().orEmpty().contains("SUB="))) {
                 refreshClientSession(force = true)
             } else {
                 ensureClientSession()
@@ -5261,9 +5783,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (guest) throw ApiException(LOGIN_REQUIRED)
         val assigned = runCatching {
             parseGroupIds(
-                Api.getDesktop(
+                desktopGetAuthenticated(
                     Api.url("https://weibo.com/ajax/profile/getGroupList", mapOf("uid" to uid)),
-                    desktopCookie(),
                 ),
             )
         }.getOrDefault(emptyList())
@@ -5423,26 +5944,38 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     /** 网页版「基本资料」：性别、生日、所在地、注册时间这些 m.weibo.cn 的 userInfo 里没有的字段。 */
     suspend fun profileDetail(uid: String): ProfileDetail {
+        val isSelf = uid.isNotBlank() && uid == currentUidOrNull()
+        val desktopUrl = Api.url("https://weibo.com/ajax/profile/detail", mapOf("uid" to uid))
         if (isClientChannel()) {
-            val desktop = desktopCookieOrNull()?.let { desk ->
-                runCatching {
-                    val root = Api.getDesktop(
-                        Api.url("https://weibo.com/ajax/profile/detail", mapOf("uid" to uid)),
-                        desk,
-                    )
-                    if (root.optInt("ok", 0) == 1) root.optJSONObject("data") else null
-                }.getOrNull()
-            }
+            val desktop = runCatching {
+                val root = desktopGetWithFallback(
+                    url = desktopUrl,
+                    allowVisitorFallback = !isSelf,
+                    treatNonOkAsRetryable = true,
+                )
+                if (root.optInt("ok", 0) == 1) root.optJSONObject("data") else null
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             if (desktop != null) return parseProfileDetail(desktop)
             val userInfo = containerGet("profile", mapOf("uid" to uid)).optJSONObject("userInfo")
             return parseProfileDetail(userInfo)
         }
-        return parseProfileDetail(
-            Api.getDesktop(
-                Api.url("https://weibo.com/ajax/profile/detail", mapOf("uid" to uid)),
-                desktopCookie(),
-            ).optJSONObject("data"),
-        )
+        return try {
+            val root = desktopGetWithFallback(
+                url = desktopUrl,
+                allowVisitorFallback = !isSelf,
+                treatNonOkAsRetryable = !isSelf,
+            )
+            parseProfileDetail(root.optJSONObject("data"))
+        } catch (e: Throwable) {
+            if (e is CancellationException || !isAuthRejection(e)) throw e
+            val mobileRoot = get(
+                Api.url("https://m.weibo.cn/api/container/getIndex", mapOf("type" to "uid", "value" to uid)),
+                cookie(),
+                force = false,
+            )
+            val userInfo = mobileRoot.optJSONObject("data")?.optJSONObject("userInfo") ?: throw e
+            parseProfileDetail(userInfo)
+        }
     }
 
     /**
@@ -5723,6 +6256,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             isClientChannel = isClientChannel(),
             preferDesktopForClient = session?.loginType == LOGIN_TYPE_CLIENT,
             allowDesktopFallbackOnContinuation = hasAuthenticatedDesktopCookie(),
+            loginMode = loginModeLabel(),
             fetchClient = {
                 val params = LinkedHashMap<String, String?>()
                 params["containerid"] = "107603$uid"
@@ -5976,12 +6510,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
 
         suspend fun fetchDesktopImageWall(sinceId: String): ProfileMediaPage {
-            val authCookie = desktopCookieOrNull() ?: visitorFor(null)
             val url = Api.url(
                 "https://weibo.com/ajax/profile/getImageWall",
                 mapOf("uid" to uid, "sinceid" to sinceId.ifBlank { "0" }),
             )
-            val root = Api.getDesktop(url, authCookie)
+            val root = desktopGetWithFallback(
+                url = url,
+                allowVisitorFallback = true,
+                treatNonOkAsRetryable = true,
+            )
             return parseProfileImageWallPage(root)
         }
 
@@ -6067,13 +6604,19 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
 
         suspend fun fetchDesktopVideoMymblog(page: Int, since: String): ProfileMediaPage? {
-            val desk = desktopCookieOrNull() ?: return null
+            if (!hasDesktopCookie() && !isClientLogin() && uid == currentUidOrNull()) return null
             val params = LinkedHashMap<String, String?>()
             params["uid"] = uid
             params["page"] = page.toString()
             params["feature"] = "3"
             if (since.isNotBlank()) params["since_id"] = since
-            val root = Api.getDesktop(Api.url("https://weibo.com/ajax/statuses/mymblog", params), desk)
+            val root = desktopGetWithFallback(
+                url = Api.url("https://weibo.com/ajax/statuses/mymblog", params),
+                referer = "https://weibo.com/u/$uid",
+                allowVisitorFallback = uid != currentUidOrNull(),
+                treatNonOkAsRetryable = uid != currentUidOrNull(),
+                defaultErrorMessage = "主页视频加载失败",
+            )
             if (root.optInt("ok", 0) != 1) return null
             val data = root.optJSONObject("data") ?: return null
             val raw = statusesOf(data.optJSONArray("list") ?: JSONArray())
@@ -6103,12 +6646,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
 
         suspend fun fetchWaterFall(wfCursor: String): ProfileMediaPage {
-            val authCookie = desktopCookieOrNull() ?: visitorFor(null)
             val url = Api.url(
                 "https://weibo.com/ajax/profile/getWaterFallContent",
                 mapOf("uid" to uid, "cursor" to wfCursor.ifBlank { "0" }),
             )
-            val root = Api.getDesktop(url, authCookie)
+            val root = desktopGetWithFallback(
+                url = url,
+                allowVisitorFallback = true,
+                treatNonOkAsRetryable = true,
+            )
             if (root.optInt("ok", 0) != 1) return ProfileMediaPage(emptyList(), null)
             val data = root.optJSONObject("data") ?: return ProfileMediaPage(emptyList(), null)
             val raw = statusesOf(data.optJSONArray("list") ?: JSONArray())
@@ -6181,8 +6727,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /**
-     * 关注 / 粉丝列表。自己的列表走 `selffollowed` / `selffans`（别人那套容器对自己的
-     * 账号不完整），别人的走 `231051`；关注按页码翻，粉丝按已拉取的条数偏移翻。
+     * 关注 / 粉丝列表：客户端通道走 `friendships/friends|followers`，桌面端走 `ajax/friendships/friends`，
+     * 移动端走 `selffollowed`/`selffans` 或 `231051`；遇风控拦截（如 HTTP 432）时在三通道间自动回落。
      */
     suspend fun relations(
         uid: String,
@@ -6191,39 +6737,78 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         force: Boolean = false,
     ): List<User> {
         val current = page.coerceAtLeast(1)
-        if (isClientChannel()) {
-            val cacheKey = "$uid:${kind.name}"
-            val cursor = if (current == 1) "0" else relationCursors["$cacheKey:$current"] ?: return emptyList()
-            if (current > 1 && cursor == "0") return emptyList()
-            val path = if (kind == RelationKind.Following) "friendships/friends" else "friendships/followers"
-            val root = containerGet(
-                path,
-                mapOf("uid" to uid, "count" to RELATION_PAGE_SIZE.toString(), "cursor" to cursor),
-            )
-            val nextCursor = root.str("next_cursor").ifBlank { "0" }
-            relationCursors["$cacheKey:${current + 1}"] = nextCursor
-            val arr = root.optJSONArray("users") ?: return emptyList()
-            return buildList(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    User.from(arr.optJSONObject(i))?.let(::add)
+        val selfUid = currentUidOrNull() ?: runCatching { ownUid() }.getOrNull()
+        val own = uid.isNotBlank() && uid == selfUid
+        return resolveRelationsWithFallback(
+            isClientChannel = isClientChannel(),
+            loginMode = loginModeLabel(),
+            fetchClient = {
+                val cacheKey = "$uid:${kind.name}"
+                val cursor = if (current == 1) "0" else relationCursors["$cacheKey:$current"] ?: return@resolveRelationsWithFallback emptyList()
+                if (current > 1 && cursor == "0") return@resolveRelationsWithFallback emptyList()
+                val path = if (kind == RelationKind.Following) "friendships/friends" else "friendships/followers"
+                val root = containerGet(
+                    path,
+                    mapOf("uid" to uid, "count" to RELATION_PAGE_SIZE.toString(), "cursor" to cursor),
+                )
+                val nextCursor = root.str("next_cursor").ifBlank { "0" }
+                relationCursors["$cacheKey:${current + 1}"] = nextCursor
+                val arr = root.optJSONArray("users") ?: return@resolveRelationsWithFallback emptyList()
+                buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        User.from(arr.optJSONObject(i))?.let(::add)
+                    }
                 }
-            }
-        }
-        val own = uid.isNotBlank() && uid == ownUid()
-        val cid = when (kind) {
-            RelationKind.Following ->
-                if (own) "231093_-_selffollowed" else "231051_-_followers_-_$uid"
-            RelationKind.Followers ->
-                if (own) "231016_-_selffans" else "231051_-_fans_-_$uid"
-        }
+            },
+            fetchDesktop = if (hasDesktopCookie() || isClientLogin() || !own) {
+                { desktopRelations(uid, kind, current, allowVisitorFallback = !own) }
+            } else {
+                null
+            },
+            fetchMobile = {
+                val cid = when (kind) {
+                    RelationKind.Following ->
+                        if (own) "231093_-_selffollowed" else "231051_-_followers_-_$uid"
+                    RelationKind.Followers ->
+                        if (own) "231016_-_selffans" else "231051_-_fans_-_$uid"
+                }
+                val params = LinkedHashMap<String, String?>()
+                params["containerid"] = cid
+                when (kind) {
+                    RelationKind.Following -> params["page"] = current.toString()
+                    RelationKind.Followers -> params["since_id"] = ((current - 1) * RELATION_PAGE_SIZE).toString()
+                }
+                val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie(), force)
+                if (root.optInt("ok", 1) == -100) {
+                    throw ApiException(root.str("msg").ifBlank { GUEST_BLOCKED }, "-100")
+                }
+                parseRelationUsers(root)
+            },
+        )
+    }
+
+    private suspend fun desktopRelations(
+        uid: String,
+        kind: RelationKind,
+        page: Int,
+        allowVisitorFallback: Boolean,
+    ): List<User> {
         val params = LinkedHashMap<String, String?>()
-        params["containerid"] = cid
-        when (kind) {
-            RelationKind.Following -> params["page"] = current.toString()
-            RelationKind.Followers -> params["since_id"] = ((current - 1) * RELATION_PAGE_SIZE).toString()
+        params["uid"] = uid
+        params["page"] = page.toString()
+        if (kind == RelationKind.Followers) {
+            params["relate"] = "fans"
+            params["type"] = "all"
+            params["newFollowerCount"] = "0"
         }
-        val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie(), force)
-        return parseRelationUsers(root)
+        val root = desktopGetWithFallback(
+            url = Api.url("https://weibo.com/ajax/friendships/friends", params),
+            referer = "https://weibo.com/u/follow/${if (kind == RelationKind.Followers) "fans/" else ""}$uid",
+            allowVisitorFallback = allowVisitorFallback,
+            treatNonOkAsRetryable = allowVisitorFallback,
+            defaultErrorMessage = "关系列表加载失败",
+        )
+        return parseDesktopRelations(root)
     }
 
     suspend fun favorites(cursor: String? = null, force: Boolean = false): FeedPage =
@@ -6288,56 +6873,72 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         )
     }
 
-    /** 我赞过的微博：从个人主页 `tabsInfo` 解析赞容器，或走桌面端 `ajax/statuses/mylike`。 */
+    /**
+     * 我赞过的 / 他的赞微博列表：
+     * 客户端通道优先走 `profile/statuses`，非客户端通道优先走桌面端 `ajax/statuses/mylike`；
+     * 任一通道被风控拦截（如 HTTP 432）时自动在客户端、桌面端与移动端间回落，并锁定 `ml:` 桌面分页游标。
+     */
     suspend fun likedStatuses(uid: String, cursor: String? = null, force: Boolean = false): FeedPage {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
-        if (isClientChannel()) {
-            val cid = runCatching {
-                extractLikeTabContainerId(containerGet("profile", mapOf("uid" to uid)))
-            }.getOrNull() ?: "230869${uid}_-_mix"
-            val params = LinkedHashMap<String, String?>()
-            params["containerid"] = cid
-            params["count"] = "20"
-            params["isGetLongText"] = "1"
-            if (!cursor.isNullOrBlank()) params["since_id"] = cursor
-            val root = containerGet("profile/statuses", params)
-            applyCachedLongTextCardsRoot(root)
-            val parsed = parseContainerCards(root)
-            if (parsed.items.isNotEmpty() || root.optJSONArray("cards") != null) return parsed
-            val arr = root.optJSONArray("statuses")
-            applyCachedLongTextArray(arr)
-            return if (arr != null) FeedPage(statusesOf(arr), null) else parsed
-        }
-        if (session?.loginType == LOGIN_TYPE_CLIENT) {
-            val desktop = runCatching { desktopLikedStatuses(uid, cursor) }.getOrNull()
-            if (desktop != null) return desktop
-        }
-        val profileRoot = runCatching {
-            get(
-                Api.url("https://m.weibo.cn/api/container/getIndex", mapOf("type" to "uid", "value" to uid)),
-                cookie(),
-                force,
-            )
-        }.getOrNull()
-        val cid = extractLikeTabContainerId(profileRoot) ?: "230869${uid}_-_mix"
-        return container(cid, cursor, force = force)
+        val isSelf = uid.isNotBlank() && uid == currentUidOrNull()
+        val canDesktop = hasDesktopCookie() || isClientLogin() || !isSelf
+        return resolveLikedStatusesWithFallback(
+            cursor = cursor,
+            isClientChannel = isClientChannel(),
+            loginMode = loginModeLabel(),
+            fetchClient = {
+                val cid = runCatching {
+                    extractLikeTabContainerId(containerGet("profile", mapOf("uid" to uid)))
+                }.getOrNull() ?: "230869${uid}_-_mix"
+                val params = LinkedHashMap<String, String?>()
+                params["containerid"] = cid
+                params["count"] = "20"
+                params["isGetLongText"] = "1"
+                if (!cursor.isNullOrBlank()) params["since_id"] = cursor
+                val root = containerGet("profile/statuses", params)
+                applyCachedLongTextCardsRoot(root)
+                val parsed = parseContainerCards(root)
+                if (parsed.items.isNotEmpty() || root.optJSONArray("cards") != null) return@resolveLikedStatusesWithFallback parsed
+                val arr = root.optJSONArray("statuses")
+                applyCachedLongTextArray(arr)
+                if (arr != null) FeedPage(statusesOf(arr), null) else parsed
+            },
+            fetchDesktop = if (canDesktop) {
+                { deskCursor -> desktopLikedStatuses(uid, deskCursor, allowVisitorFallback = !isSelf) }
+            } else {
+                null
+            },
+            fetchMobile = {
+                val profileRoot = runCatching {
+                    get(
+                        Api.url("https://m.weibo.cn/api/container/getIndex", mapOf("type" to "uid", "value" to uid)),
+                        cookie(),
+                        force,
+                    )
+                }.getOrNull()
+                val cid = extractLikeTabContainerId(profileRoot) ?: "230869${uid}_-_mix"
+                container(cid, cursor, force = force, allowClientChannel = false)
+            },
+        )
     }
 
-    private suspend fun desktopLikedStatuses(uid: String, cursor: String?): FeedPage? {
-        val desk = desktopCookieOrNull() ?: return null
-        val page = cursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-        val root = Api.getDesktop(
-            Api.url(
+    private suspend fun desktopLikedStatuses(
+        uid: String,
+        cursor: String?,
+        allowVisitorFallback: Boolean = false,
+    ): FeedPage {
+        val page = cursor?.removePrefix("ml:")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val root = desktopGetWithFallback(
+            url = Api.url(
                 "https://weibo.com/ajax/statuses/mylike",
                 mapOf("uid" to uid, "page" to page.toString(), "feature" to "0"),
             ),
-            desk,
+            referer = "https://weibo.com/u/$uid",
+            allowVisitorFallback = allowVisitorFallback,
+            treatNonOkAsRetryable = allowVisitorFallback,
+            defaultErrorMessage = "赞过的微博加载失败",
         )
-        if (root.optInt("ok", 0) != 1) return null
-        val list = root.optJSONObject("data")?.optJSONArray("list") ?: JSONArray()
-        val items = statusesOf(list)
-        val next = if (items.size >= 15) (page + 1).toString() else null
-        return FeedPage(items, next)
+        return parseDesktopLikedStatuses(root, page)
     }
 
     /**
@@ -6350,7 +6951,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         force: Boolean = false,
     ): FeedPage {
         if (isClientChannel() && maxId?.contains("_-_") != true) {
-            return clientHotTimeline(groupId = "102803_2222", cursor = maxId, lat = lat, lon = lon)
+            try {
+                return clientHotTimeline(groupId = "102803_2222", cursor = maxId, lat = lat, lon = lon)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e)) throw e
+                return desktopNearby(lat, lon, maxId)
+            }
         }
         val useDesktop = isClientLogin() || maxId?.contains("_-_") == true
         if (useDesktop) {
@@ -6402,33 +7008,18 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         if (!maxId.isNullOrBlank()) params["max_id"] = maxId
         val url = Api.url("https://weibo.com/ajax/feed/hottimeline", params)
-        val initialCookie = desktopCookieOrNull() ?: visitorFor(null)
-        val root = try {
-            Api.getDesktop(url, initialCookie)
-        } catch (e: ApiHttpException) {
-            if (isClientLogin() && (e.code == 403 || e.code == 418 || e.code == 432) && refreshClientSession(force = true)) {
-                Api.getDesktop(url, desktopCookieOrNull() ?: visitorFor(null))
-            } else {
-                Api.getDesktop(url, visitorFor(null))
-            }
-        }
+        val root = desktopGetWithFallback(
+            url = url,
+            allowVisitorFallback = true,
+            treatNonOkAsRetryable = true,
+            defaultErrorMessage = "推荐流加载失败",
+        )
         val page = runCatching { parseDesktopTimeline(root) }.getOrNull()
         if (page != null && page.items.isNotEmpty()) {
             return page
         }
-        if (root.optInt("ok", 1) != 1 || page == null) {
-            if (isClientLogin() && refreshClientSession(force = true)) {
-                val retried = runCatching {
-                    parseDesktopTimeline(Api.getDesktop(url, desktopCookieOrNull() ?: visitorFor(null)))
-                }.getOrNull()
-                if (retried != null && retried.items.isNotEmpty()) {
-                    return retried
-                }
-            }
-            val visitorRoot = Api.getDesktop(url, visitorFor(null))
-            return parseDesktopTimeline(visitorRoot)
-        }
-        return page
+        val visitorRoot = Api.getDesktop(url, visitorFor(null))
+        return parseDesktopTimeline(visitorRoot)
     }
 
     /**
@@ -6647,7 +7238,10 @@ internal fun resolveProfileUpdateErrorMessage(
     if (err is ApiHttpException) {
         val parsed = extractWeiboHttpErrorMessage(err.body)
         if (parsed.isNotBlank()) return parsed
-        val prevMsg = previousErr?.message.orEmpty().trim()
+        val prevMsg = when (previousErr) {
+            is ApiHttpException -> extractWeiboHttpErrorMessage(previousErr.body)
+            else -> previousErr?.message.orEmpty().trim()
+        }
         if (prevMsg.isNotBlank() && !prevMsg.startsWith("HTTP ") && prevMsg != "请求失败") {
             return prevMsg
         }
@@ -6663,7 +7257,9 @@ internal fun resolveProfileUpdateErrorMessage(
                 "保存失败：请检查填写内容是否合规或稍后再试（HTTP 400）"
             }
         }
-        return "修改资料失败（HTTP ${err.code}）"
+        if (err.code == 432) return err.message.orEmpty()
+        val diag = err.diagnosticLine()
+        return if (diag.isNotBlank()) "修改资料失败（HTTP ${err.code}）\n诊断：$diag" else "修改资料失败（HTTP ${err.code}）"
     }
     val raw = err.message.orEmpty().trim()
     return raw.ifBlank { "修改资料失败" }
@@ -6700,7 +7296,14 @@ internal fun formatLikeErrorMessage(err: Throwable): String {
     if (err is ApiHttpException) {
         val parsed = extractWeiboHttpErrorMessage(err.body)
         if (parsed.isNotBlank()) return parsed
-        return if (err.code == 429) "点赞太频繁了，请稍后再试" else "操作失败（HTTP ${err.code}）"
+        return when (err.code) {
+            429 -> "点赞太频繁了，请稍后再试"
+            432 -> err.message.orEmpty()
+            else -> {
+                val diag = err.diagnosticLine()
+                if (diag.isNotBlank()) "操作失败（HTTP ${err.code}）\n诊断：$diag" else "操作失败（HTTP ${err.code}）"
+            }
+        }
     }
     return raw.ifBlank { "操作失败" }
 }
@@ -6746,10 +7349,17 @@ internal fun formatFavoriteErrorMessage(err: Throwable): String {
     if (err is ApiHttpException) {
         val parsed = extractWeiboHttpErrorMessage(err.body)
         if (parsed.isNotBlank()) return parsed
-        return if (err.code == 403 || err.code == 418 || err.code == 432) {
-            "微博登录状态受限，请尝试重新登录"
-        } else {
-            "操作失败（HTTP ${err.code}）"
+        return when (err.code) {
+            432 -> err.message.orEmpty()
+            403, 418 -> {
+                val diag = err.diagnosticLine()
+                val base = "微博登录状态受限（HTTP ${err.code}），请尝试重新登录"
+                if (diag.isNotBlank()) "$base\n诊断：$diag" else base
+            }
+            else -> {
+                val diag = err.diagnosticLine()
+                if (diag.isNotBlank()) "操作失败（HTTP ${err.code}）\n诊断：$diag" else "操作失败（HTTP ${err.code}）"
+            }
         }
     }
     val raw = err.message.orEmpty().trim()
@@ -6762,6 +7372,7 @@ internal suspend fun resolveUserStatusesWithFallback(
     isClientChannel: Boolean,
     preferDesktopForClient: Boolean,
     allowDesktopFallbackOnContinuation: Boolean = false,
+    loginMode: String? = null,
     fetchClient: suspend () -> FeedPage,
     fetchMobile: suspend () -> FeedPage,
     fetchDesktop: suspend () -> FeedPage?,
@@ -6773,33 +7384,37 @@ internal suspend fun resolveUserStatusesWithFallback(
     val canTryDesktop = sinceId == null || allowDesktopFallbackOnContinuation
     if (isClientChannel) {
         var primaryError: Throwable? = null
+        val attempts = ArrayList<Pair<String, Throwable>>(3)
         val clientPage = try {
             filterUserStatusesPage(uid, fetchClient())
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             primaryError = e
+            attempts.add("客户端" to e)
             null
         }
         if (clientPage != null && (clientPage.items.isNotEmpty() || sinceId == null)) {
             return clientPage
         }
-        val mobileFallback = runCatching { filterUserStatusesPage(uid, fetchMobile()) }
+        val mobileRes = runCatching { filterUserStatusesPage(uid, fetchMobile()) }
             .onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
+        val mobileFallback = mobileRes.getOrNull()
+        mobileRes.exceptionOrNull()?.let { attempts.add("移动端" to it) }
         if (mobileFallback != null && mobileFallback.items.isNotEmpty()) {
             return mobileFallback
         }
         if (canTryDesktop) {
-            val desktopFallback = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
+            val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()
+            val desktopFallback = deskRes.getOrNull()
+            deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
             if (desktopFallback != null && desktopFallback.items.isNotEmpty()) {
                 return desktopFallback
             }
         }
         if (clientPage != null) return clientPage
         if (mobileFallback != null) return mobileFallback
-        throw primaryError ?: ApiException("加载失败")
+        throw enrichFallbackFailure(primaryError ?: ApiException("加载失败"), attempts, loginMode)
     }
     if (preferDesktopForClient && sinceId == null) {
         val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
@@ -6818,14 +7433,35 @@ internal suspend fun resolveUserStatusesWithFallback(
         mobilePage
     } catch (e: Throwable) {
         if (e is CancellationException) throw e
+        val attempts = mutableListOf("移动端" to e)
         if (canTryDesktop) {
-            val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
+            val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()
-            if (desktop != null) return desktop
+            deskRes.getOrNull()?.let { return it }
+            deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
         }
-        throw e
+        throw enrichFallbackFailure(e, attempts, loginMode)
     }
+}
+
+private suspend fun <T> resolveChannelSequence(
+    vararg steps: Pair<String, (suspend () -> T)?>,
+    loginMode: String? = null,
+    defaultError: () -> Throwable,
+): T {
+    var primaryError: Throwable? = null
+    val attempts = ArrayList<Pair<String, Throwable>>(steps.size)
+    for ((label, step) in steps) {
+        if (step == null) continue
+        try {
+            return step()
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            if (primaryError == null) primaryError = e
+            attempts.add(label to e)
+        }
+    }
+    throw enrichFallbackFailure(primaryError ?: defaultError(), attempts, loginMode)
 }
 
 /**
@@ -6834,31 +7470,138 @@ internal suspend fun resolveUserStatusesWithFallback(
  */
 internal suspend fun resolveRepostsWithFallback(
     isClientChannel: Boolean,
+    loginMode: String? = null,
     fetchClient: suspend () -> RepostPage,
     fetchDesktop: suspend () -> RepostPage,
     fetchMobile: suspend () -> RepostPage,
-): RepostPage {
-    var primaryError: Throwable? = null
-    if (isClientChannel) {
-        try {
-            return fetchClient()
-        } catch (e: Throwable) {
-            if (e is CancellationException) throw e
-            primaryError = e
+): RepostPage = resolveChannelSequence(
+    "客户端" to (if (isClientChannel) fetchClient else null),
+    "桌面端" to fetchDesktop,
+    "移动端" to fetchMobile,
+    loginMode = loginMode,
+    defaultError = { ApiException("转发加载失败") },
+)
+
+/**
+ * 我赞过的列表多通道回落解析：
+ * - `ml:` 游标直连桌面端分页，避免混用客户端/移动端 `since_id`；
+ * - 首屏加载时，客户端通道依次尝试容器 → 桌面端 → 移动端，非客户端通道优先桌面端并在失败时回落移动端；
+ * - 携带非桌面游标续翻时按当前游标归属通道续拉，不误把 `since_id` 当成桌面页码。
+ */
+internal suspend fun resolveLikedStatusesWithFallback(
+    cursor: String?,
+    isClientChannel: Boolean,
+    loginMode: String? = null,
+    fetchClient: suspend () -> FeedPage,
+    fetchDesktop: (suspend (String?) -> FeedPage)?,
+    fetchMobile: suspend () -> FeedPage,
+): FeedPage {
+    if (cursor?.startsWith("ml:") == true) {
+        val loader = fetchDesktop ?: throw ApiException("赞过的微博加载失败")
+        return loader(cursor)
+    }
+    if (!cursor.isNullOrBlank()) {
+        return resolveChannelSequence(
+            "客户端" to (if (isClientChannel) fetchClient else null),
+            "移动端" to fetchMobile,
+            loginMode = loginMode,
+            defaultError = { ApiException("赞过的微博加载失败") },
+        )
+    }
+    return resolveChannelSequence(
+        "客户端" to (if (isClientChannel) fetchClient else null),
+        "桌面端" to fetchDesktop?.let { loader -> { loader(null) } },
+        "移动端" to fetchMobile,
+        loginMode = loginMode,
+        defaultError = { ApiException("赞过的微博加载失败") },
+    )
+}
+
+internal fun parseDesktopLikedStatuses(root: JSONObject, page: Int): FeedPage {
+    if (root.optInt("ok", 0) != 1) {
+        val msg = root.str("msg").ifBlank { root.str("message", "赞过的微博加载失败") }
+        val errno = root.str("errno").ifBlank { if (root.has("ok")) root.optInt("ok").toString() else "" }
+            .ifBlank { null }
+        throw ApiException(msg, errno)
+    }
+    val data = root.optJSONObject("data")
+    val list = data?.optJSONArray("list") ?: JSONArray()
+    val items = statusesOf(list)
+    val total = data?.int("total_number") ?: 0
+    val hasMore = items.isNotEmpty() && (items.size >= 15 || (total > 0 && page * 20 < total))
+    return FeedPage(items, if (hasMore) "ml:${page + 1}" else null)
+}
+
+/** 关注 / 粉丝列表三通道回落解析：客户端通道优先容器，非客户端优先桌面端，遇 432 自动回落可用通道。 */
+internal suspend fun resolveRelationsWithFallback(
+    isClientChannel: Boolean,
+    loginMode: String? = null,
+    fetchClient: suspend () -> List<User>,
+    fetchDesktop: (suspend () -> List<User>)?,
+    fetchMobile: suspend () -> List<User>,
+): List<User> = resolveChannelSequence(
+    "客户端" to (if (isClientChannel) fetchClient else null),
+    "桌面端" to fetchDesktop,
+    "移动端" to fetchMobile,
+    loginMode = loginMode,
+    defaultError = { ApiException("关系列表加载失败") },
+)
+
+internal fun parseDesktopRelations(root: JSONObject): List<User> {
+    if (root.has("ok") && root.optInt("ok", 1) != 1) {
+        val msg = root.str("msg").ifBlank { root.str("message", "关系列表加载失败") }
+        val errno = root.str("errno").ifBlank { root.optInt("ok").toString() }.ifBlank { null }
+        throw ApiException(msg, errno)
+    }
+    val arr = root.optJSONArray("users") ?: return emptyList()
+    return buildList(arr.length()) {
+        for (i in 0 until arr.length()) {
+            User.from(arr.optJSONObject(i))?.let(::add)
         }
     }
-    try {
-        return fetchDesktop()
-    } catch (e: Throwable) {
-        if (e is CancellationException) throw e
-        if (primaryError == null) primaryError = e
+}
+
+internal fun parseDesktopComments(root: JSONObject, curPage: Int, isChronological: Boolean): CommentPage {
+    if (root.has("ok") && root.optInt("ok", 1) != 1) {
+        val msg = root.str("msg").ifBlank { root.str("message", "评论加载失败") }
+        val errno = root.str("errno").ifBlank { root.optInt("ok").toString() }.ifBlank { null }
+        throw ApiException(msg, errno)
     }
-    return try {
-        fetchMobile()
-    } catch (e: Throwable) {
-        if (e is CancellationException) throw e
-        throw (primaryError ?: e)
+    val arr = root.optJSONArray("data") ?: JSONArray()
+    val items = ArrayList<Comment>(arr.length())
+    for (i in 0 until arr.length()) {
+        Comment.from(arr.optJSONObject(i))?.let(items::add)
     }
+    val rawNext = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
+    val nextMax = if (items.isNotEmpty() && rawNext.isNotBlank()) "dc:$rawNext" else ""
+    return CommentPage(
+        items = items,
+        maxId = nextMax,
+        maxIdType = 0,
+        nextPage = if (isChronological && nextMax.isNotBlank()) curPage + 1 else 0,
+    )
+}
+
+internal fun parseDesktopCommentReplies(root: JSONObject): CommentPage {
+    if (root.has("ok") && root.optInt("ok", 1) != 1) {
+        val msg = root.str("msg").ifBlank { root.str("message", "回复加载失败") }
+        val errno = root.str("errno").ifBlank { root.optInt("ok").toString() }.ifBlank { null }
+        throw ApiException(msg, errno)
+    }
+    val arr = root.optJSONArray("data") ?: JSONArray()
+    val items = ArrayList<Comment>(arr.length())
+    for (i in 0 until arr.length()) {
+        Comment.from(arr.optJSONObject(i), depth = 1)?.let(items::add)
+    }
+    val total = root.optInt("total_number", 0)
+    val rawNext = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
+    val nextMax = if (items.isNotEmpty() && rawNext.isNotBlank()) "dc:$rawNext" else ""
+    return CommentPage(
+        items = items,
+        maxId = nextMax,
+        maxIdType = 0,
+        nextPage = if (total > 0) total else 0,
+    )
 }
 
 internal fun hotTimelineRefreshType(cursor: String?): String =

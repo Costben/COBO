@@ -530,10 +530,15 @@ internal suspend fun Repo.followedSuperTopicsPage(page: Int = 1): FollowedSuperT
     val err = desktopResult.exceptionOrNull()
     if (err is CancellationException) throw err
     if (err is ApiHttpException) {
-        if (err.code == 401 || err.code == 403 || err.code == 432) {
-            throw ApiException("登录态已失效，请重新登录或查看官网名单（HTTP ${err.code}）", err.code.toString())
+        val diag = err.diagnosticLine()
+        val suffix = if (diag.isNotBlank()) "\n诊断：$diag" else ""
+        if (err.code == 432) {
+            throw ApiException("微博触发风控拦截或登录凭证受限（HTTP 432），请重新登录或查看官网名单$suffix", "432", err)
         }
-        throw ApiException("读取已关注超话失败（HTTP ${err.code}），可查看官网名单")
+        if (err.code == 401 || err.code == 403) {
+            throw ApiException("登录态已失效，请重新登录或查看官网名单（HTTP ${err.code}）$suffix", err.code.toString(), err)
+        }
+        throw ApiException("读取已关注超话失败（HTTP ${err.code}），可查看官网名单$suffix", err.code.toString(), err)
     }
     if (err != null) throw err
     throw ApiException("读取已关注超话失败")
@@ -609,10 +614,15 @@ internal suspend fun Repo.superTopicFollowState(containerId: String): Boolean {
     val root = try {
         desktopGetAuthenticated(url)
     } catch (e: ApiHttpException) {
-        if (e.code == 401 || e.code == 403 || e.code == 432) {
-            throw ApiException("登录态已失效，请重新登录（HTTP ${e.code}）", e.code.toString())
+        val diag = e.diagnosticLine()
+        val suffix = if (diag.isNotBlank()) "\n诊断：$diag" else ""
+        if (e.code == 432) {
+            throw ApiException("微博触发风控拦截或登录凭证受限（HTTP 432），请重试或重新登录$suffix", "432", e)
         }
-        throw ApiException("查询超话关注状态失败（HTTP ${e.code}）")
+        if (e.code == 401 || e.code == 403) {
+            throw ApiException("登录态已失效，请重新登录（HTTP ${e.code}）$suffix", e.code.toString(), e)
+        }
+        throw ApiException("查询超话关注状态失败（HTTP ${e.code}）$suffix", e.code.toString(), e)
     }
     val followed = parseSuperTopicFollowState(root)
     val checkedIn = isExtendCheckedIn(root)
@@ -637,10 +647,15 @@ internal suspend fun Repo.setSuperTopicFollow(containerId: String, follow: Boole
         val root = try {
             desktopPostFormAuthenticated(path, form = mapOf("page_id" to id))
         } catch (e: ApiHttpException) {
-            if (e.code == 401 || e.code == 403 || e.code == 432) {
-                throw ApiException("登录态已失效，请重新登录（HTTP ${e.code}）", e.code.toString())
+            val diag = e.diagnosticLine()
+            val suffix = if (diag.isNotBlank()) "\n诊断：$diag" else ""
+            if (e.code == 432) {
+                throw ApiException("微博触发风控拦截或登录凭证受限（HTTP 432），请重试或重新登录$suffix", "432", e)
             }
-            throw ApiException("${if (follow) "关注" else "取消关注"}超话失败（HTTP ${e.code}）")
+            if (e.code == 401 || e.code == 403) {
+                throw ApiException("登录态已失效，请重新登录（HTTP ${e.code}）$suffix", e.code.toString(), e)
+            }
+            throw ApiException("${if (follow) "关注" else "取消关注"}超话失败（HTTP ${e.code}）$suffix", e.code.toString(), e)
         }
         val actual = parseSuperTopicFollowMutation(root, targetFollow = follow)
         withContext(Dispatchers.Main.immediate) {

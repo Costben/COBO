@@ -94,7 +94,13 @@ class RepostsFallbackTest {
             caught = e
         }
 
-        assertSame(primary, caught)
+        val httpErr = caught as? ApiHttpException
+        assertEquals(432, httpErr?.code)
+        assertSame(primary, httpErr?.cause)
+        val msg = httpErr?.message.orEmpty()
+        assertEquals(true, msg.contains("HTTP 432"))
+        assertEquals(true, msg.contains("尝试通道："))
+        assertEquals(true, msg.contains("HTTP 403"))
     }
 
     @Test

@@ -134,9 +134,11 @@ class ProfileStatusesFallbackTest {
                 fetchMobile = { throw ApiHttpException(432, "mobile 432") },
                 fetchDesktop = { null },
             )
-        }.exceptionOrNull()
+        }.exceptionOrNull() as? ApiHttpException
 
-        assertSame(primary, thrown)
+        assertEquals(432, thrown?.code)
+        assertSame(primary, thrown?.cause)
+        assertTrue(thrown?.message.orEmpty().contains("尝试通道："))
     }
 
     @Test

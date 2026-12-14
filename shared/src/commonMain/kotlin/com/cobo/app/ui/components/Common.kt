@@ -1,5 +1,7 @@
 package com.cobo.app.ui.components
 
+import com.cobo.app.App
+import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.currentTimeMillis
 import kotlinx.coroutines.delay
 import com.cobo.app.platform.formatDecimal
@@ -600,18 +602,48 @@ fun ErrorState(
     onRetry: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
+    val diagMarker = "\n诊断："
+    val splitIdx = message.indexOf(diagMarker)
+    val headline = if (splitIdx >= 0) message.substring(0, splitIdx).trim() else message
+    val diagnostic = if (splitIdx >= 0) message.substring(splitIdx + 1).trim() else ""
     Column(
         modifier = modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            text = message,
+            text = headline,
             color = scheme.onSurfaceSecondary,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
         )
+        if (diagnostic.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = diagnostic,
+                color = scheme.onSurfaceSecondary.copy(alpha = 0.72f),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
         Spacer(Modifier.height(12.dp))
-        TextButton(text = "重试", onClick = onRetry)
+        if (diagnostic.isNotBlank()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(text = "重试", onClick = onRetry)
+                TextButton(
+                    text = "复制报错",
+                    onClick = {
+                        copyToClipboard(message, "error")
+                        App.toast("已复制报错信息")
+                    },
+                )
+            }
+        } else {
+            TextButton(text = "重试", onClick = onRetry)
+        }
     }
 }
 
