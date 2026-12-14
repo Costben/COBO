@@ -21,6 +21,15 @@
       ],
       "versions": [
         {
+          "version": "1.3.9-pre",
+          "buildVersion": "10168",
+          "date": "2026-12-14T08:15:58Z",
+          "localizedDescription": "- 在「微博浏览」设置中新增开关，支持在主页、微博卡片或搜索页关注博主后自动弹出关注分组编辑菜单 (f8a35d9)\n- 修复我赞过的、关注与粉丝、微博正文、评论与楼中楼、关注流、好友圈及超话等页面偶发 HTTP 432 无法加载的问题，遇拦截时自动切换可用通道并续签会话 (513af90)\n- 当所有备用通道均被拦截时展示清晰的中文原因说明与脱敏诊断信息，并在错误页提供一键复制报错功能以便反馈定位 (513af90)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.9-pre/Cobo-1.3.9-pre-unsigned.ipa",
+          "size": 23702816,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.3.8-pre",
           "buildVersion": "10167",
           "date": "2026-12-13T13:55:57Z",
@@ -210,12 +219,12 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.3.8-pre",
-      "buildVersion": "10167",
-      "versionDate": "2026-12-13T13:55:57Z",
-      "versionDescription": "- 重构竖横屏视频播放控件排布，适配屏幕四角同心圆及挖孔/灵动岛避让，支持无缝横竖屏与 180 度翻转动画并新增“横屏切换时带着控件一起旋转”开关 (1516b6f)\n- 修复转发列表在客户端或移动端接口返回 HTTP 432 时无法加载的问题，自动回落可用通道 (70ec029)\n- 优化页面退回至卡片或缩略图的连续圆角与手势打断体验，并在看图页首帧直接加载高分辨率缓存 (d1f89b6)\n- 优化通知与私信页缓存及骨架图展示，并在设置中新增“隐藏转发微博”开关 (8ac5b2f, dfd2c2d)\n- 降低 iOS 模糊过渡掉帧并提升平板双栏正文同时滚动的流畅度 (c8eb9b4, f50df45)",
-      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.8-pre/Cobo-1.3.8-pre-unsigned.ipa",
-      "size": 23644761
+      "version": "1.3.9-pre",
+      "buildVersion": "10168",
+      "versionDate": "2026-12-14T08:15:58Z",
+      "versionDescription": "- 在「微博浏览」设置中新增开关，支持在主页、微博卡片或搜索页关注博主后自动弹出关注分组编辑菜单 (f8a35d9)\n- 修复我赞过的、关注与粉丝、微博正文、评论与楼中楼、关注流、好友圈及超话等页面偶发 HTTP 432 无法加载的问题，遇拦截时自动切换可用通道并续签会话 (513af90)\n- 当所有备用通道均被拦截时展示清晰的中文原因说明与脱敏诊断信息，并在错误页提供一键复制报错功能以便反馈定位 (513af90)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.9-pre/Cobo-1.3.9-pre-unsigned.ipa",
+      "size": 23702816
     }
   ],
   "news": []
