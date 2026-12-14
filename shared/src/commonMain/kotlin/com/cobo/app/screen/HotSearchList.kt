@@ -63,6 +63,7 @@ import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.hasLocationPermission
 import com.cobo.app.platform.parseUrlQueryParam
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
@@ -108,6 +109,8 @@ import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
+import io.github.suqi8.coui.kmp.squircle.SquircleShape
+import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
@@ -477,6 +480,7 @@ internal fun hotBadgeLabel(item: HotItem): String =
         "1_0" -> "新"
         "2_0" -> "热"
         "4_0" -> "爆"
+        "8_0" -> "同城"
         "16_0" -> "沸"
         "32_0" -> "↑"
         else -> item.label
@@ -510,6 +514,11 @@ private fun HotBadge(item: HotItem) {
             } else {
                 Color(0x26EB3B2F) to Color(0xFFDB382C)
             }
+            "同城" -> if (dark) {
+                Color(0x4034C77B) to Color(0xFF65DB98)
+            } else {
+                Color(0x2416A65F) to Color(0xFF087D46)
+            }
             "沸" -> if (dark) {
                 Color(0x40FF7340) to Color(0xFFFF8C61)
             } else {
@@ -521,6 +530,18 @@ private fun HotBadge(item: HotItem) {
             Modifier.clearAndSetSemantics { contentDescription = description },
             contentAlignment = Alignment.Center,
         ) {
+            if (label == "同城") {
+                Icon(
+                    imageVector = CoboIcons.LocationOutline,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .background(container, SquircleShape(4.dp, squircleEnabled = isSquircleEnabled()))
+                        .padding(1.dp),
+                    tint = content,
+                )
+                return@Box
+            }
             TagView(
                 text = label,
                 modifier = Modifier.defaultMinSize(minHeight = 16.dp),

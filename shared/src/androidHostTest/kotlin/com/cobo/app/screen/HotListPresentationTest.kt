@@ -48,11 +48,12 @@ class HotListPresentationTest {
 
     @Test
     fun standardAndCroppedFlagsHaveTheSameVisibleSizeAcrossBoards() {
-        for ((id, label) in mapOf(1 to "新", 2 to "热", 4 to "爆", 16 to "沸", 32 to "↑")) {
+        for ((id, label) in mapOf(1 to "新", 2 to "热", 4 to "爆", 8 to "同城", 16 to "沸", 32 to "↑")) {
             val base = "https://simg.s.weibo.com/moter/flags/${id}_0"
             val standard = "$base.png?v=1"
             val cropped = "${base}_small.png#badge"
             assertEquals(0.dp, hotBadgeImageInset(standard))
+            assertEquals(label, hotBadgeLabel(HotItem("", "", badgeUrl = standard)))
             assertEquals(14.dp, 24.dp - hotBadgeImageInset(cropped) * 2)
             assertEquals(label, hotBadgeLabel(HotItem("", "", badgeUrl = cropped)))
         }

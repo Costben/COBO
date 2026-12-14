@@ -1189,7 +1189,22 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     internal suspend fun containerGet(path: String, extra: Map<String, String?> = emptyMap()): JSONObject =
-        withContainerAuth { uid, gsid, aid -> ContainerApi.get(path, uid, gsid, aid, extra) }
+        withContainerAuth { uid, gsid, aid ->
+            try {
+                ContainerApi.get(path, uid, gsid, aid, extra)
+            } catch (e: ApiHttpException) {
+                // 部分置顶热搜在登录后仍无法加载，综合搜索返回 432 时先用当前会话请求 cardlist。
+                if (e.code != 432 || path != "searchall" ||
+                    extra["containerid"]?.startsWith("100103type=1&") != true
+                ) throw e
+                try {
+                    ContainerApi.get("cardlist", uid, gsid, aid, extra)
+                } catch (fallback: Exception) {
+                    if (fallback is CancellationException) throw fallback
+                    throw e // 沿用原有的会话续签和网页回退流程。
+                }
+            }
+        }
 
     private suspend fun containerGetRaw(path: String, extra: Map<String, String?> = emptyMap()): String =
         withContainerAuth { uid, gsid, aid -> ContainerApi.getRaw(path, uid, gsid, aid, extra) }
