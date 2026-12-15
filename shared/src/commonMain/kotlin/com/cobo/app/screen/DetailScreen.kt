@@ -497,6 +497,7 @@ fun DetailScreen(
                 maxIdType = if (reset) 0 else maxIdType,
                 page = if (reset) 1 else nextCommentPage,
                 force = force,
+                mergeTimeReplies = App.settings.mergeTimeCommentReplies,
             )
             // 若接口在卡片展开动画中途返回，先等展开落位再写入列表，避免动画中途大面积重组与排布掉帧。
             if (waitEnterTransition) awaitEnterTransitionSettled()
@@ -568,6 +569,7 @@ fun DetailScreen(
                     maxIdType = 0,
                     page = 1,
                     force = true,
+                    mergeTimeReplies = App.settings.mergeTimeCommentReplies,
                 )
             } catch (c: CancellationException) {
                 throw c
@@ -811,6 +813,18 @@ fun DetailScreen(
     LaunchedEffect(id, displayedTab, status?.id) {
         if (displayedTab == DetailSectionTab.Reposts && !repostsInitialized && (status != null || detailError != null)) {
             loadReposts(reset = true, force = false, waitEnterTransition = status != null)
+        }
+    }
+
+    // C10: 在设置中切换「按时间评论合并楼中楼」后返回已打开的详情页，若当前正停在时间排序则自动刷新。
+    val mergeTimeCommentReplies = App.settings.mergeTimeCommentReplies
+    var appliedMergeTimeReplies by remember(id) { mutableStateOf(mergeTimeCommentReplies) }
+    LaunchedEffect(mergeTimeCommentReplies) {
+        if (appliedMergeTimeReplies != mergeTimeCommentReplies) {
+            appliedMergeTimeReplies = mergeTimeCommentReplies
+            if (sort == CommentSort.Time && displayedSort == CommentSort.Time) {
+                loadComments(reset = true, force = true)
+            }
         }
     }
 

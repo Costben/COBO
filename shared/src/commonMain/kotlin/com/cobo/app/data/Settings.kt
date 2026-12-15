@@ -517,6 +517,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var autoPromptFollowGroup by mutableStateOf(sp.getBoolean("auto_prompt_follow_group", false))
         private set
 
+    /** 按时间查看评论时是否将楼中楼回复合并折叠在主评论下方（与官方版一致）。默认开。 */
+    var mergeTimeCommentReplies by mutableStateOf(sp.getBoolean("merge_time_comment_replies", true))
+        private set
+
     /** 使用内置浏览器打开外部网页：开启后在应用内 WebView 打开，关闭后直接跳转系统浏览器。默认开。 */
     var inAppBrowser by mutableStateOf(sp.getBoolean("in_app_browser", true))
         private set
@@ -1046,6 +1050,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("auto_prompt_follow_group", value).apply()
     }
 
+    fun applyMergeTimeCommentReplies(value: Boolean) {
+        mergeTimeCommentReplies = value
+        sp.edit().putBoolean("merge_time_comment_replies", value).apply()
+    }
+
     fun applyInAppBrowser(value: Boolean) {
         inAppBrowser = value
         sp.edit().putBoolean("in_app_browser", value).apply()
@@ -1460,6 +1469,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         showVerifiedBadge = showVerifiedBadge,
         confirmLike = confirmLike,
         autoPromptFollowGroup = autoPromptFollowGroup,
+        mergeTimeCommentReplies = mergeTimeCommentReplies,
         inAppBrowser = inAppBrowser,
         messagesShowNotifications = messagesShowNotifications,
         foregroundUnreadPolling = foregroundUnreadPolling,
@@ -1593,6 +1603,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)
         backup.confirmLike?.let(::applyConfirmLike)
         backup.autoPromptFollowGroup?.let(::applyAutoPromptFollowGroup)
+        backup.mergeTimeCommentReplies?.let(::applyMergeTimeCommentReplies)
         backup.inAppBrowser?.let(::applyInAppBrowser)
         backup.messagesShowNotifications?.let(::applyMessagesShowNotifications)
         backup.foregroundUnreadPolling?.let(::applyForegroundUnreadPolling)

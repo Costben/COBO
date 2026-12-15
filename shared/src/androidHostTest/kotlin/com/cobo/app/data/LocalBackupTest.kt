@@ -65,6 +65,7 @@ class LocalBackupTest {
             showVerifiedBadge = false,
             confirmLike = true,
             autoPromptFollowGroup = true,
+            mergeTimeCommentReplies = false,
             inAppBrowser = false,
             foregroundUnreadPolling = true,
             unreadForegroundIntervalSec = 60,

@@ -256,6 +256,7 @@ private class SettingsUiState(context: PlatformContext) {
     var searchPanelAnimation by mutableStateOf(App.settings.searchPanelAnimation)
     var confirmLike by mutableStateOf(App.settings.confirmLike)
     var autoPromptFollowGroup by mutableStateOf(App.settings.autoPromptFollowGroup)
+    var mergeTimeCommentReplies by mutableStateOf(App.settings.mergeTimeCommentReplies)
     var inAppBrowser by mutableStateOf(App.settings.inAppBrowser)
     var clipboardLinkDetect by mutableStateOf(App.settings.clipboardLinkDetect)
     var messagesShowNotifications by mutableStateOf(App.settings.messagesShowNotifications)
@@ -337,6 +338,7 @@ private class SettingsUiState(context: PlatformContext) {
         searchPanelAnimation = App.settings.searchPanelAnimation
         confirmLike = App.settings.confirmLike
         autoPromptFollowGroup = App.settings.autoPromptFollowGroup
+        mergeTimeCommentReplies = App.settings.mergeTimeCommentReplies
         inAppBrowser = App.settings.inAppBrowser
         clipboardLinkDetect = App.settings.clipboardLinkDetect
         messagesShowNotifications = App.settings.messagesShowNotifications
@@ -2142,6 +2144,24 @@ private fun feedGeneralEntries(
                 title = "自动弹出关注分组编辑菜单",
                 summary = "关注博主后自动弹出关注分组编辑菜单，方便直接选择分组",
                 modifier = Modifier.testTag("settings_auto_prompt_follow_group"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "merge_time_comment_replies",
+            title = "按时间评论合并楼中楼",
+            summary = "按时间查看评论时将回复折叠合在主评论下方（与官方版一致）；关闭后平铺展示全部评论与回复",
+            keywords = "评论 按时间 时间排序 楼中楼 回复 合并 折叠 平铺 comment time merge",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.mergeTimeCommentReplies,
+                onCheckedChange = {
+                    state.mergeTimeCommentReplies = it
+                    App.settings.applyMergeTimeCommentReplies(it)
+                },
+                title = "按时间评论合并楼中楼",
+                summary = "按时间查看评论时将回复折叠合在主评论下方（与官方版一致）；关闭后平铺展示全部评论与回复",
+                modifier = Modifier.testTag("settings_merge_time_comment_replies"),
                 cardListPosition = pos,
             )
         },

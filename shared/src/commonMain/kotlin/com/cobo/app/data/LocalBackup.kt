@@ -68,6 +68,7 @@ data class SettingsBackup(
     val showVerifiedBadge: Boolean? = null,
     val confirmLike: Boolean? = null,
     val autoPromptFollowGroup: Boolean? = null,
+    val mergeTimeCommentReplies: Boolean? = null,
     val inAppBrowser: Boolean? = null,
     val messagesShowNotifications: Boolean? = null,
     val foregroundUnreadPolling: Boolean? = null,
@@ -504,6 +505,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.showVerifiedBadge?.let { put("showVerifiedBadge", it) }
     s.confirmLike?.let { put("confirmLike", it) }
     s.autoPromptFollowGroup?.let { put("autoPromptFollowGroup", it) }
+    s.mergeTimeCommentReplies?.let { put("mergeTimeCommentReplies", it) }
     s.inAppBrowser?.let { put("inAppBrowser", it) }
     s.messagesShowNotifications?.let { put("messagesShowNotifications", it) }
     s.foregroundUnreadPolling?.let { put("foregroundUnreadPolling", it) }
@@ -632,6 +634,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         showVerifiedBadge = optBoolOrNull("showVerifiedBadge"),
         confirmLike = optBoolOrNull("confirmLike"),
         autoPromptFollowGroup = optBoolOrNull("autoPromptFollowGroup"),
+        mergeTimeCommentReplies = optBoolOrNull("mergeTimeCommentReplies"),
         inAppBrowser = optBoolOrNull("inAppBrowser"),
         messagesShowNotifications = optBoolOrNull("messagesShowNotifications"),
         foregroundUnreadPolling = optBoolOrNull("foregroundUnreadPolling"),

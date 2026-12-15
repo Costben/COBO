@@ -3493,37 +3493,68 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         maxIdType: Int = 0,
         page: Int = 1,
         force: Boolean = false,
+        mergeTimeReplies: Boolean = App.settings.mergeTimeCommentReplies,
     ): CommentPage {
         val curPage = page.coerceAtLeast(1)
         if (maxId?.startsWith("dc:") == true) {
             return fetchDesktopComments(id, sort, maxId.removePrefix("dc:"), curPage)
         }
+        suspend fun fetchMobileFlatTime(): CommentPage {
+            // The chronological list is the plain status page's comment API: a page number per
+            // request and `data.max` as the last page, where the hot list hands back a cursor.
+            val root = get(
+                Api.url("https://m.weibo.cn/api/comments/show", mapOf("id" to id, "page" to curPage.toString())),
+                cookie(),
+                force,
+            )
+            val data = root.optJSONObject("data") ?: return CommentPage(emptyList(), "", 0)
+            val arr = data.optJSONArray("data") ?: JSONArray()
+            val items = ArrayList<Comment>()
+            for (i in 0 until arr.length()) {
+                Comment.from(arr.optJSONObject(i))?.let(items::add)
+            }
+            val last = data.optInt("max", 0)
+            return CommentPage(
+                items = items,
+                maxId = "",
+                maxIdType = 0,
+                nextPage = if (items.isNotEmpty() && curPage < last) curPage + 1 else 0,
+            )
+        }
+        if (sort == CommentSort.Time) {
+            // C10: 默认走桌面端 flow=1 将楼中楼合并在主评论下方，失败时回落平铺时间流；关闭开关则直接走平铺时间流。
+            return resolveTimeCommentsWithFallback(
+                curPage = curPage,
+                maxId = maxId,
+                mergeTimeReplies = mergeTimeReplies,
+                isClientChannel = isClientChannel(),
+                loginMode = loginModeLabel(),
+                fetchDesktop = { cursor -> fetchDesktopComments(id, CommentSort.Time, cursor, curPage) },
+                fetchClientFlat = {
+                    val root = containerGet(
+                        "comments/show",
+                        mapOf("id" to id, "page" to curPage.toString(), "count" to "20"),
+                    )
+                    val arr = root.optJSONArray("comments") ?: JSONArray()
+                    val items = ArrayList<Comment>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        Comment.from(arr.optJSONObject(i))?.let(items::add)
+                    }
+                    val total = root.optInt("total_number", 0)
+                    val hasMore = items.isNotEmpty() && (root.optLong("next_cursor", 0L) > 0L || curPage * 20 < total)
+                    CommentPage(
+                        items = items,
+                        maxId = "",
+                        maxIdType = 0,
+                        nextPage = if (hasMore) curPage + 1 else 0,
+                    )
+                },
+                fetchMobileFlat = { fetchMobileFlatTime() },
+            )
+        }
         suspend fun fetchMobile(): CommentPage {
             val params = LinkedHashMap<String, String?>()
             params["id"] = id
-            if (sort == CommentSort.Time) {
-                // The chronological list is the plain status page's comment API: a page number per
-                // request and `data.max` as the last page, where the hot list hands back a cursor.
-                params["page"] = curPage.toString()
-                val root = get(
-                    Api.url("https://m.weibo.cn/api/comments/show", params),
-                    cookie(),
-                    force,
-                )
-                val data = root.optJSONObject("data") ?: return CommentPage(emptyList(), "", 0)
-                val arr = data.optJSONArray("data") ?: JSONArray()
-                val items = ArrayList<Comment>()
-                for (i in 0 until arr.length()) {
-                    Comment.from(arr.optJSONObject(i))?.let(items::add)
-                }
-                val last = data.optInt("max", 0)
-                return CommentPage(
-                    items = items,
-                    maxId = "",
-                    maxIdType = 0,
-                    nextPage = if (items.isNotEmpty() && curPage < last) curPage + 1 else 0,
-                )
-            }
             params["mid"] = mid.ifBlank { id }
             if (maxId.isNullOrBlank()) {
                 params["max_id_type"] = "0"
@@ -3552,25 +3583,6 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (isClientChannel()) {
             var clientError: Throwable? = null
             try {
-                if (sort == CommentSort.Time) {
-                    val root = containerGet(
-                        "comments/show",
-                        mapOf("id" to id, "page" to curPage.toString(), "count" to "20"),
-                    )
-                    val arr = root.optJSONArray("comments") ?: JSONArray()
-                    val items = ArrayList<Comment>(arr.length())
-                    for (i in 0 until arr.length()) {
-                        Comment.from(arr.optJSONObject(i))?.let(items::add)
-                    }
-                    val total = root.optInt("total_number", 0)
-                    val hasMore = items.isNotEmpty() && (root.optLong("next_cursor", 0L) > 0L || curPage * 20 < total)
-                    return CommentPage(
-                        items = items,
-                        maxId = "",
-                        maxIdType = 0,
-                        nextPage = if (hasMore) curPage + 1 else 0,
-                    )
-                }
                 // Share 3.9.6 客户端通道的 comments/build_comments 渠道较老，有时不返回铁粉/钻粉 comment_badge；
                 // 有可用 SUB Cookie 时优先走 H5 hotflow 拿完整粉丝标识，被拒或空结果立即回落容器通道。
                 if (maxId.isNullOrBlank() || hotflowCommentIds.contains(id)) {
@@ -3661,7 +3673,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             treatNonOkAsRetryable = true,
             defaultErrorMessage = "评论加载失败",
         )
-        return parseDesktopComments(root, curPage, isChronological = sort == CommentSort.Time)
+        return parseDesktopComments(root, curPage, isChronological = sort == CommentSort.Time, currentMaxId = maxId)
     }
 
     /** 拉取微博转发列表，按页返回带正文、时间与发布者的转发微博；遇 HTTP 432 / 通道被拒时自动在客户端、桌面端与移动端间回落。 */
@@ -7576,7 +7588,49 @@ internal fun parseDesktopRelations(root: JSONObject): List<User> {
     }
 }
 
-internal fun parseDesktopComments(root: JSONObject, curPage: Int, isChronological: Boolean): CommentPage {
+/**
+ * C10: 按时间查看评论的加载与回落策略：
+ * - 携带 `dc:` 游标翻页时直连桌面端 `flow=1` 续翻；
+ * - 开启「合并楼中楼」且拉首屏时优先走桌面端 `flow=1`（按时间排一级评论并折叠楼中楼），失败时依次回落客户端/移动端平铺时间流；
+ * - 关闭「合并楼中楼」或从平铺首屏继续翻页时，走客户端 → 移动端平铺接口，仅在首屏受限时回落桌面端。
+ */
+internal suspend fun resolveTimeCommentsWithFallback(
+    curPage: Int,
+    maxId: String?,
+    mergeTimeReplies: Boolean,
+    isClientChannel: Boolean,
+    loginMode: String? = null,
+    fetchDesktop: suspend (String?) -> CommentPage,
+    fetchClientFlat: suspend () -> CommentPage,
+    fetchMobileFlat: suspend () -> CommentPage,
+): CommentPage {
+    if (maxId?.startsWith("dc:") == true) {
+        return fetchDesktop(maxId.removePrefix("dc:"))
+    }
+    if (mergeTimeReplies && maxId.isNullOrBlank() && curPage == 1) {
+        return resolveChannelSequence(
+            "桌面端" to { fetchDesktop(null) },
+            "客户端" to (if (isClientChannel) fetchClientFlat else null),
+            "移动端" to fetchMobileFlat,
+            loginMode = loginMode,
+            defaultError = { ApiException("评论加载失败") },
+        )
+    }
+    return resolveChannelSequence(
+        "客户端" to (if (isClientChannel) fetchClientFlat else null),
+        "移动端" to fetchMobileFlat,
+        "桌面端" to (if (maxId.isNullOrBlank() && curPage == 1) { { fetchDesktop(null) } } else null),
+        loginMode = loginMode,
+        defaultError = { ApiException("评论加载失败") },
+    )
+}
+
+internal fun parseDesktopComments(
+    root: JSONObject,
+    curPage: Int,
+    isChronological: Boolean,
+    currentMaxId: String? = null,
+): CommentPage {
     if (root.has("ok") && root.optInt("ok", 1) != 1) {
         val msg = root.str("msg").ifBlank { root.str("message", "评论加载失败") }
         val errno = root.str("errno").ifBlank { root.optInt("ok").toString() }.ifBlank { null }
@@ -7587,7 +7641,9 @@ internal fun parseDesktopComments(root: JSONObject, curPage: Int, isChronologica
     for (i in 0 until arr.length()) {
         Comment.from(arr.optJSONObject(i))?.let(items::add)
     }
-    val rawNext = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
+    val rawNext = root.str("max_id_str")
+        .ifBlank { root.str("max_id") }
+        .let { if (it == "0" || it == currentMaxId) "" else it }
     val nextMax = if (items.isNotEmpty() && rawNext.isNotBlank()) "dc:$rawNext" else ""
     return CommentPage(
         items = items,
