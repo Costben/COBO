@@ -46,6 +46,7 @@ class LocalBackupTest {
             feedLeftTabKey = FeedTabItem.Recommend.key,
             feedCenterTabKey = FeedTabItem.Follow.key,
             feedRightTabKey = FeedTabItem.None.key,
+            centerMenuItemKeys = listOf(FeedTabItem.Follow.key, FeedTabItem.Recommend.key),
             collapseFollowGroups = false,
             autoRefreshOnGroupSwitch = true,
             showFeedCenterArrow = false,

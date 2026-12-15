@@ -33,6 +33,16 @@ enum class FeedTabItem(val key: String, val label: String, val tag: String) {
     ;
 
     companion object {
+        val DefaultCenterMenuItems: List<FeedTabItem> = entries.filter { it != None && it != Group }
+
+        fun centerMenuLabel(item: FeedTabItem): String =
+            if (item == Follow) "全部" else item.label
+
+        fun normalizeCenterMenuItems(items: List<FeedTabItem>): List<FeedTabItem> {
+            val cleaned = items.filter { it != None && it != Group }.distinct()
+            return cleaned.ifEmpty { listOf(Follow) }
+        }
+
         fun fromKey(key: String?, default: FeedTabItem): FeedTabItem {
             return entries.firstOrNull { it.key == key } ?: default
         }
@@ -83,6 +93,26 @@ fun feedTabOptions(
     groups.forEach { add(FeedTabSelection(FeedTabItem.Group, it)) }
     current?.takeIf { it.isGroup && groups.none { group -> group.gid == it.group?.gid } }
         ?.let { add(it) }
+}
+
+/**
+ * C11: 构建首页中间栏下拉列表选项：按 [centerMenuItems] 自定义顺序与可见集合列出内置分类，
+ * 并按 [hiddenGroupIds] 过滤不用的自建关注分组。
+ */
+fun feedCenterMenuOptions(
+    groups: List<FollowGroup>,
+    centerMenuItems: List<FeedTabItem>,
+    hiddenGroupIds: Set<String> = emptySet(),
+    current: FeedTabSelection? = null,
+): List<FeedTabSelection> = buildList {
+    FeedTabItem.normalizeCenterMenuItems(centerMenuItems).forEach { add(FeedTabSelection(it)) }
+    val visibleGroups = groups.filter { it.gid.isNotBlank() && it.gid !in hiddenGroupIds }
+    visibleGroups.forEach { add(FeedTabSelection(FeedTabItem.Group, it)) }
+    current?.takeIf {
+        it.isGroup &&
+            it.group?.gid !in hiddenGroupIds &&
+            visibleGroups.none { group -> group.gid == it.group?.gid }
+    }?.let { add(it) }
 }
 
 /** 首页搜索面板展开、收回的方式。 */
@@ -388,6 +418,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 自定义微博页右侧栏浏览内容（默认推荐，可设为隐藏、内置流或某个关注分组）。 */
     var feedRightTab by mutableStateOf(loadFeedSelection("feed_right", FeedTabItem.Recommend))
+        private set
+
+    /** C11: 首页中间栏下拉列表保留的内置分类顺序与可见集合（默认全部显示）。 */
+    var centerMenuItems by mutableStateOf(parseCenterMenuItems(sp.getString("center_menu_items", null)))
+        private set
+
+    /** C11: 首页中间栏下拉列表中隐藏的自建关注分组 gid 集合（绑定账号）。 */
+    var hiddenCenterGroupIds by mutableStateOf(parseStringSet(sp.getString("hidden_center_group_ids", null)))
         private set
 
     /** 记录当前停留的微博页栏标识（例如 "left_circle", "follow", "right_recommend"）。 */
@@ -866,6 +904,33 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         saveFeedSelection("feed_right", selection)
     }
 
+    fun applyCenterMenuItems(items: List<FeedTabItem>) {
+        val normalized = FeedTabItem.normalizeCenterMenuItems(items)
+        centerMenuItems = normalized
+        sp.edit().putString("center_menu_items", normalized.joinToString(",") { it.key }).apply()
+        if (!feedCenterTab.isGroup && feedCenterTab.item !in normalized) {
+            applyFeedCenterTab(FeedTabSelection(normalized.first()))
+        }
+    }
+
+    fun applyHiddenCenterGroupIds(ids: Set<String>) {
+        val normalized = ids.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        hiddenCenterGroupIds = normalized
+        sp.edit().putString("hidden_center_group_ids", normalized.joinToString(",")).apply()
+        if (feedCenterTab.isGroup && feedCenterTab.group?.gid in normalized) {
+            applyFeedCenterTab(FeedTabSelection(centerMenuItems.firstOrNull() ?: FeedTabItem.Follow))
+        }
+    }
+
+    fun resetCenterMenuItems() {
+        centerMenuItems = FeedTabItem.DefaultCenterMenuItems
+        hiddenCenterGroupIds = emptySet()
+        sp.edit()
+            .remove("center_menu_items")
+            .remove("hidden_center_group_ids")
+            .apply()
+    }
+
     /**
      * 某个账号的首页栏上次停在哪儿：卡片下标与偏了几像素。按账号和流分开记，
      * 切换账号后各保持各自的阅读位置，不会互相带跑。
@@ -914,8 +979,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
      */
     fun clearGroupFeedTabs() {
         if (feedLeftTab.isGroup) applyFeedLeftTab(FeedTabSelection(FeedTabItem.Circle))
-        if (feedCenterTab.isGroup) applyFeedCenterTab(FeedTabSelection(FeedTabItem.Follow))
+        if (feedCenterTab.isGroup) applyFeedCenterTab(FeedTabSelection(centerMenuItems.firstOrNull() ?: FeedTabItem.Follow))
         if (feedRightTab.isGroup) applyFeedRightTab(FeedTabSelection(FeedTabItem.Recommend))
+        applyHiddenCenterGroupIds(emptySet())
         // 栏标识形如 "center_group_5012345"：带上位置前缀，用 contains 才兜得住。
         if (feedTabKey.isEmpty() || feedTabKey.contains(GroupKeyMarker)) {
             applyFeedTabKey(FeedTabItem.Follow.key)
@@ -1447,6 +1513,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedLeftTabKey = feedLeftTab.takeIf { !it.isGroup }?.item?.key,
         feedCenterTabKey = feedCenterTab.takeIf { !it.isGroup }?.item?.key,
         feedRightTabKey = feedRightTab.takeIf { !it.isGroup }?.item?.key,
+        centerMenuItemKeys = centerMenuItems.map { it.key },
         collapseFollowGroups = collapseFollowGroups,
         autoRefreshOnGroupSwitch = autoRefreshOnGroupSwitch,
         showFeedCenterArrow = showFeedCenterArrow,
@@ -1572,6 +1639,12 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             FeedTabItem.entries.firstOrNull { it.key == key && it != FeedTabItem.Group }
                 ?.let { applyFeedRightTab(FeedTabSelection(it)) }
         }
+        backup.centerMenuItemKeys?.let { keys ->
+            val items = keys.mapNotNull { key ->
+                FeedTabItem.entries.firstOrNull { it.key == key && it != FeedTabItem.None && it != FeedTabItem.Group }
+            }
+            if (items.isNotEmpty()) applyCenterMenuItems(items)
+        }
         backup.collapseFollowGroups?.let(::applyCollapseFollowGroups)
         backup.autoRefreshOnGroupSwitch?.let(::applyAutoRefreshOnGroupSwitch)
         backup.showFeedCenterArrow?.let(::applyShowFeedCenterArrow)
@@ -1649,6 +1722,21 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.acceptPrerelease?.let(::applyAcceptPrerelease)
         backup.inAppUpdate?.let(::applyInAppUpdate)
     }
+}
+
+/** `null` 表示从没设置过（默认显示全部内置分类）。 */
+internal fun parseCenterMenuItems(raw: String?): List<FeedTabItem> {
+    if (raw == null) return FeedTabItem.DefaultCenterMenuItems
+    val items = raw.split(',').mapNotNull { token ->
+        val key = token.trim()
+        FeedTabItem.entries.firstOrNull { it.key == key && it != FeedTabItem.None && it != FeedTabItem.Group }
+    }
+    return FeedTabItem.normalizeCenterMenuItems(items)
+}
+
+internal fun parseStringSet(raw: String?): Set<String> {
+    if (raw.isNullOrBlank()) return emptySet()
+    return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
 }
 
 /** `null` 表示从没设置过（默认全部显示）；空串表示用户明确全不勾，热搜区块隐藏。 */

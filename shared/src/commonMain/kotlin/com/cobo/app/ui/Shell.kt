@@ -151,6 +151,7 @@ import com.cobo.app.data.RecommendSeenRetention
 import com.cobo.app.data.SearchPanelAnimation
 import com.cobo.app.data.UnreadState
 import com.cobo.app.data.WEIBO_PROFILE_EDIT_URL
+import com.cobo.app.data.feedCenterMenuOptions
 import com.cobo.app.data.feedTabOptions
 import com.cobo.app.data.nearbyCoords
 import com.cobo.app.screen.BindSearchSuggestionsEffect
@@ -527,7 +528,12 @@ fun MainShell(nav: NavState) {
         }
     }
     LaunchedEffect(guest) { loadFeedGroups() }
-    val centerOptions = feedTabOptions(feedGroups, allowNone = false, current = centerTab)
+    val centerOptions = feedCenterMenuOptions(
+        groups = feedGroups,
+        centerMenuItems = App.settings.centerMenuItems,
+        hiddenGroupIds = App.settings.hiddenCenterGroupIds,
+        current = centerTab,
+    )
 
     val followIndex = feedTabs.indexOfFirst { it.isFollow }
         .takeIf { it >= 0 }
@@ -3204,29 +3210,40 @@ internal fun buildCenterMenuEntries(
         ?.title
         ?.takeIf { it.isNotBlank() }
     return buildList {
-        builtinOptions.firstOrNull { it.item == FeedTabItem.Follow }?.let { follow ->
+        if (builtinOptions.firstOrNull()?.item == FeedTabItem.Follow && builtinOptions.size > 1) {
+            val follow = builtinOptions.first()
             add(
                 DropdownEntry(
                     items = listOf(
                         DropdownItem(
-                            text = "全部",
+                            text = FeedTabItem.centerMenuLabel(follow.item),
                             selected = follow.key == centerTab.key,
                             onClick = { onCenterSelected(follow) },
                         )
                     )
                 )
             )
-        }
-        val filters = builtinOptions
-            .filterNot { it.item == FeedTabItem.Follow }
-            .map { option ->
+            val filters = builtinOptions.drop(1).map { option ->
                 DropdownItem(
-                    text = option.label,
+                    text = FeedTabItem.centerMenuLabel(option.item),
                     selected = option.key == centerTab.key,
                     onClick = { onCenterSelected(option) },
                 )
             }
-        if (filters.isNotEmpty()) add(DropdownEntry(items = filters))
+            if (filters.isNotEmpty()) add(DropdownEntry(items = filters))
+        } else if (builtinOptions.isNotEmpty()) {
+            add(
+                DropdownEntry(
+                    items = builtinOptions.map { option ->
+                        DropdownItem(
+                            text = FeedTabItem.centerMenuLabel(option.item),
+                            selected = option.key == centerTab.key,
+                            onClick = { onCenterSelected(option) },
+                        )
+                    }
+                )
+            )
+        }
         if (groupOptions.isNotEmpty()) {
             if (collapseFollowGroups) {
                 add(

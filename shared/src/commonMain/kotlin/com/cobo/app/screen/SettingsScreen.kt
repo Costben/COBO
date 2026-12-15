@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -80,6 +81,7 @@ import com.cobo.app.data.BottomBarCategory
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.ContentFilters
+import com.cobo.app.data.FeedTabItem
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FeedTopBarStyle
 import com.cobo.app.data.FollowGroup
@@ -189,6 +191,7 @@ import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Close
+import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.icon.extended.Undo
@@ -1717,6 +1720,7 @@ private fun displayAllSearchableEntries(
 
 @Composable
 private fun feedTabsSubEntries(
+    nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> = listOf(
     SettingsEntry(
@@ -1745,6 +1749,20 @@ private fun feedTabsSubEntries(
             summary = state.feedCenterTab.label,
             cardListPosition = pos,
             onClick = { state.pickFeedCenter = true },
+        )
+    },
+    SettingsEntry(
+        id = "center_menu_items",
+        title = "编辑中间栏列表",
+        summary = formatCenterMenuSummary(),
+        keywords = "中间栏 列表 编辑 分组 删除 隐藏 排序 全部 好友圈 推荐 本地关注 原创 特别关注 悄悄关注 收藏 附近 center menu",
+    ) { pos ->
+        SettingsArrowRow(
+            title = "编辑中间栏列表",
+            modifier = Modifier.testTag("settings_center_menu_items"),
+            summary = formatCenterMenuSummary(),
+            cardListPosition = pos,
+            onClick = { nav.push(Route.CenterMenuSettings) },
         )
     },
     SettingsEntry(
@@ -2301,7 +2319,7 @@ private fun feedOverviewSections(
         SettingsGroupSection(
             key = "feed_tabs",
             title = SettingsGroup.Feed.title,
-            entries = feedTabsSubEntries(state),
+            entries = feedTabsSubEntries(nav = nav, state = state),
             headerGroupKey = "feed",
             group = SettingsGroup.Feed,
         ),
@@ -2320,7 +2338,7 @@ private fun feedAllSearchableEntries(
     nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> =
-    feedTabsSubEntries(state) +
+    feedTabsSubEntries(nav = nav, state = state) +
         feedGeneralEntries(nav = nav, state = state) +
         feedCardStyleSubEntries(state) +
         feedUserBadgesSubEntries(state)
@@ -4894,20 +4912,83 @@ private fun BottomBarOrderEditorCard(
     onRemove: (BottomBarItem) -> Unit,
     onDraggingChange: (Boolean) -> Unit = {},
 ) {
+    val normalized = BottomBarItem.normalize(order)
+    val canRemove = normalized.size > BottomBarItem.MinCount
+    DraggableOrderCard(
+        items = normalized,
+        onPreviewChange = onPreviewChange,
+        onCommit = onCommit,
+        onDraggingChange = onDraggingChange,
+    ) { index, item, isDragging ->
+        val slotCaption = when (index) {
+            0 -> "主栏第 1 位"
+            1 -> "主栏第 2 位"
+            2 -> "主栏第 3 位"
+            3 -> if (normalized.size > 4) "右下角融合球（单击直达 · 长按第 1 项）" else "右下角独立圆钮"
+            else -> "长按右下角融合球 · 第 ${index - 2} 项"
+        }
+        Icon(
+            imageVector = bottomBarPreviewIcon(item),
+            contentDescription = null,
+            tint = if (isDragging) COUITheme.colorScheme.primary else COUITheme.colorScheme.onSurface,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = COUITheme.colorScheme.onSurface,
+            )
+            Text(
+                text = slotCaption,
+                fontSize = 12.sp,
+                color = COUITheme.colorScheme.onSurfaceSecondary,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable(onClick = { onRemove(item) })
+                .testTag("bottom_bar_remove_${item.key}"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = COUIIcons.Close,
+                contentDescription = "移出底栏",
+                tint = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = if (canRemove) 0.85f else 0.3f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        DragHandleIndicator(active = isDragging)
+    }
+}
+
+/** 通用长按上下拖动排序卡片（底栏自定义与中间栏列表编辑共用）。 */
+@Composable
+private fun <T : Any> DraggableOrderCard(
+    items: List<T>,
+    onPreviewChange: (List<T>) -> Unit,
+    onCommit: (List<T>) -> Unit,
+    onDraggingChange: (Boolean) -> Unit = {},
+    rowContent: @Composable RowScope.(index: Int, item: T, isDragging: Boolean) -> Unit,
+) {
     val scheme = COUITheme.colorScheme
     val haptic = LocalHapticFeedback.current
-    val currentOrder by rememberUpdatedState(BottomBarItem.normalize(order))
+    val currentOrder by rememberUpdatedState(items)
     val currentOnPreview by rememberUpdatedState(onPreviewChange)
     val currentOnCommit by rememberUpdatedState(onCommit)
     val currentOnDragging by rememberUpdatedState(onDraggingChange)
 
-    var draggingItem by remember { mutableStateOf<BottomBarItem?>(null) }
-    var dragOrder by remember { mutableStateOf<List<BottomBarItem>?>(null) }
+    var draggingItem by remember { mutableStateOf<T?>(null) }
+    var dragOrder by remember { mutableStateOf<List<T>?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val rowHeights = remember { mutableStateMapOf<BottomBarItem, Float>() }
+    val rowHeights = remember { mutableStateMapOf<T, Float>() }
 
     val displayOrder = dragOrder ?: currentOrder
-    val canRemove = currentOrder.size > BottomBarItem.MinCount
 
     fun finishDrag(commit: Boolean) {
         val result = dragOrder
@@ -4929,13 +5010,6 @@ private fun BottomBarOrderEditorCard(
         displayOrder.forEachIndexed { index, item ->
             key(item) {
                 val isDragging = draggingItem == item
-                val slotCaption = when (index) {
-                    0 -> "主栏第 1 位"
-                    1 -> "主栏第 2 位"
-                    2 -> "主栏第 3 位"
-                    3 -> if (currentOrder.size > 4) "右下角融合球（单击直达 · 长按第 1 项）" else "右下角独立圆钮"
-                    else -> "长按右下角融合球 · 第 ${index - 2} 项"
-                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -5011,46 +5085,354 @@ private fun BottomBarOrderEditorCard(
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = bottomBarPreviewIcon(item),
-                        contentDescription = null,
-                        tint = if (isDragging) scheme.primary else scheme.onSurface,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = item.label,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = scheme.onSurface,
-                        )
-                        Text(
-                            text = slotCaption,
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .clickable(onClick = { onRemove(item) })
-                            .testTag("bottom_bar_remove_${item.key}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = COUIIcons.Close,
-                            contentDescription = "移出底栏",
-                            tint = scheme.onSurfaceSecondary.copy(alpha = if (canRemove) 0.85f else 0.3f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    DragHandleIndicator(active = isDragging)
+                    rowContent(index, item, isDragging)
                 }
             }
         }
+    }
+}
+
+private fun formatCenterMenuSummary(): String {
+    val active = App.settings.centerMenuItems
+    val hiddenBuiltin = FeedTabItem.DefaultCenterMenuItems.size - active.size
+    val hiddenGroups = App.settings.hiddenCenterGroupIds.size
+    val hiddenTotal = hiddenBuiltin + hiddenGroups
+    return if (hiddenTotal <= 0) {
+        "全部显示（可排序或移除不用的分组）"
+    } else {
+        "已保留 ${active.size} 项内置分类，已隐藏 $hiddenTotal 项"
+    }
+}
+
+/** C11: 「设置 → 微博浏览 → 编辑中间栏列表」页面。 */
+@Composable
+fun CenterMenuSettingsScreen(nav: NavState) {
+    val blurEffects = blurEffectsEnabled()
+    val pageColor = pageContainerColor()
+    val backdrop = rememberLayerBackdrop()
+    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
+    BindScrollToTop(listState)
+
+    val scope = rememberCoroutineScope()
+    val guest = App.repo.guest
+    val savedItems = App.settings.centerMenuItems
+    val hiddenGroupIds = App.settings.hiddenCenterGroupIds
+    var draggingAny by remember { mutableStateOf(false) }
+
+    var followGroups by remember { mutableStateOf<List<FollowGroup>>(emptyList()) }
+    var groupsLoading by remember { mutableStateOf(false) }
+    var groupsError by remember { mutableStateOf<String?>(null) }
+    var deletingGroup by remember { mutableStateOf<FollowGroup?>(null) }
+    var deletingBusy by remember { mutableStateOf(false) }
+
+    fun loadGroups(force: Boolean = false) {
+        if (guest || groupsLoading) return
+        scope.launch {
+            groupsLoading = true
+            groupsError = null
+            runCatching { App.repo.followGroups(force = force) }
+                .onSuccess { followGroups = it }
+                .onFailure { groupsError = it.message ?: "关注分组加载失败" }
+            groupsLoading = false
+        }
+    }
+
+    LaunchedEffect(guest) {
+        if (!guest) loadGroups(force = false)
+    }
+
+    val removedBuiltins = FeedTabItem.DefaultCenterMenuItems.filter { it !in savedItems }
+    val canRemoveBuiltin = savedItems.size > 1
+
+    Box(Modifier.fillMaxSize().background(pageColor)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageColor)
+                .topBarOverscroll(topBarOverscroll),
+        ) {
+            LazyColumn(
+                state = listState,
+                userScrollEnabled = !draggingAny,
+                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = glassBarContentTop(topBarHeight, 10.dp),
+                    end = 12.dp,
+                    bottom = 24.dp + navBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        text = "自定义主页顶栏中间菜单中显示的分类与关注分组。点右侧按钮可移除或加回不用的分类，长按可上下拖动调整顺序。",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+
+                item {
+                    SectionTitle("已显示在中间栏（${savedItems.size} 项，至少保留 1 项）")
+                }
+
+                item {
+                    DraggableOrderCard(
+                        items = savedItems,
+                        onPreviewChange = {},
+                        onCommit = { next -> App.settings.applyCenterMenuItems(next) },
+                        onDraggingChange = { draggingAny = it },
+                    ) { index, item, isDragging ->
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = FeedTabItem.centerMenuLabel(item),
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = COUITheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = if (index == 0) "菜单第 1 位" else "菜单第 ${index + 1} 位",
+                                fontSize = 12.sp,
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    if (!canRemoveBuiltin) {
+                                        App.toast("中间栏列表至少保留 1 个分类")
+                                    } else {
+                                        App.settings.applyCenterMenuItems(savedItems.filter { it != item })
+                                    }
+                                }
+                                .testTag("center_menu_remove_${item.key}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = COUIIcons.Close,
+                                contentDescription = "移除分类",
+                                tint = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = if (canRemoveBuiltin) 0.85f else 0.3f),
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        DragHandleIndicator(active = isDragging)
+                    }
+                }
+
+                if (removedBuiltins.isNotEmpty()) {
+                    item {
+                        SectionTitle("已隐藏的分类（${removedBuiltins.size} 项）")
+                    }
+                    item {
+                        CoboFeedCardSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            insideMargin = PaddingValues(vertical = 4.dp),
+                        ) {
+                            removedBuiltins.forEach { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            App.settings.applyCenterMenuItems(savedItems + item)
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 13.dp)
+                                        .testTag("center_menu_add_${item.key}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = FeedTabItem.centerMenuLabel(item),
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = COUITheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = COUIIcons.Add,
+                                        contentDescription = "加回列表",
+                                        tint = COUITheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!guest) {
+                    item {
+                        SectionTitle("自建关注分组（开关控制是否显示在菜单，垃圾桶图标删除账号分组）")
+                    }
+                    item {
+                        CoboFeedCardSurface(
+                            modifier = Modifier.fillMaxWidth(),
+                            insideMargin = PaddingValues(vertical = 4.dp),
+                        ) {
+                            when {
+                                groupsLoading && followGroups.isEmpty() -> {
+                                    Text(
+                                        text = "正在加载关注分组…",
+                                        fontSize = 14.sp,
+                                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    )
+                                }
+                                groupsError != null && followGroups.isEmpty() -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { loadGroups(force = true) }
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${groupsError}（点此重试）",
+                                            fontSize = 14.sp,
+                                            color = COUITheme.colorScheme.onSurfaceSecondary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Icon(
+                                            imageVector = COUIIcons.Refresh,
+                                            contentDescription = "重试",
+                                            tint = COUITheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                                followGroups.isEmpty() -> {
+                                    Text(
+                                        text = "当前账号暂无自建关注分组",
+                                        fontSize = 14.sp,
+                                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                    )
+                                }
+                                else -> {
+                                    followGroups.forEach { group ->
+                                        val visibleInMenu = group.gid !in hiddenGroupIds
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                                                .testTag("center_menu_group_${group.gid}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = group.title,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = COUITheme.colorScheme.onSurface,
+                                                )
+                                                Text(
+                                                    text = if (visibleInMenu) "显示在中间栏菜单" else "已从中间栏菜单隐藏",
+                                                    fontSize = 12.sp,
+                                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable(enabled = !deletingBusy) { deletingGroup = group }
+                                                    .testTag("center_menu_delete_group_${group.gid}"),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = COUIIcons.Delete,
+                                                    contentDescription = "删除自建分组",
+                                                    tint = COUITheme.colorScheme.onSurfaceSecondary,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Switch(
+                                                checked = visibleInMenu,
+                                                onCheckedChange = { showInMenu ->
+                                                    val nextHidden = if (showInMenu) {
+                                                        hiddenGroupIds - group.gid
+                                                    } else {
+                                                        hiddenGroupIds + group.gid
+                                                    }
+                                                    App.settings.applyHiddenCenterGroupIds(nextHidden)
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blurEffects) backdrop else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                AppBarSurface(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
+                ) {
+                    SmallTopAppBar(
+                        title = "编辑中间栏列表",
+                        color = Color.Transparent,
+                        showDivider = false,
+                        gradientGlass = false,
+                        navigationIcon = { BackIconButton { nav.pop() } },
+                        actions = {
+                            TextButton(
+                                text = "重置",
+                                onClick = {
+                                    App.settings.resetCenterMenuItems()
+                                    App.toast("已恢复默认中间栏列表")
+                                },
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    deletingGroup?.let { target ->
+        ConfirmDialog(
+            title = "删除自建关注分组",
+            message = "确定删除「${target.title}」？组内关注的人会回到未分组，且该操作会同步到微博账号。",
+            confirmText = if (deletingBusy) "删除中…" else "删除",
+            onDismiss = { if (!deletingBusy) deletingGroup = null },
+            onConfirm = {
+                if (deletingBusy) return@ConfirmDialog
+                scope.launch {
+                    deletingBusy = true
+                    runCatching { App.repo.deleteProfileGroup(target.gid) }
+                        .onSuccess {
+                            followGroups = followGroups.filterNot { it.gid == target.gid }
+                            App.settings.applyHiddenCenterGroupIds(hiddenGroupIds - target.gid)
+                            if (App.settings.feedCenterTab.group?.gid == target.gid) {
+                                App.settings.applyFeedCenterTab(
+                                    FeedTabSelection(savedItems.firstOrNull() ?: FeedTabItem.Follow),
+                                )
+                            }
+                            deletingGroup = null
+                            App.toast("已删除分组「${target.title}」")
+                        }
+                        .onFailure {
+                            App.toast(it.message ?: "删除分组失败")
+                        }
+                    deletingBusy = false
+                }
+            },
+        )
     }
 }
 

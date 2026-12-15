@@ -339,6 +339,7 @@ sealed interface Route {
     data object PredictiveBackSettings : Route
     data object MediaTopBarSettings : Route
     data object BottomBarOrderSettings : Route
+    data object CenterMenuSettings : Route
     data object AnywhereSettings : Route
     data object AnywhereRuleEditor : Route
     data object AnywherePageSelect : Route

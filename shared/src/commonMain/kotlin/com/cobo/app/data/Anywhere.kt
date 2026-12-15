@@ -783,6 +783,7 @@ internal fun isSameLogicalRoute(
     Route.PredictiveBackSettings -> b is Route.PredictiveBackSettings
     Route.MediaTopBarSettings -> b is Route.MediaTopBarSettings
     Route.BottomBarOrderSettings -> b is Route.BottomBarOrderSettings
+    Route.CenterMenuSettings -> b is Route.CenterMenuSettings
     Route.AnywhereSettings -> b is Route.AnywhereSettings
     Route.AnywhereRuleEditor -> b is Route.AnywhereRuleEditor
     Route.AnywherePageSelect -> b is Route.AnywherePageSelect

@@ -127,6 +127,7 @@ import com.cobo.app.screen.NearbyScreen
 import com.cobo.app.screen.NotificationsScreen
 import com.cobo.app.screen.MediaTopBarSettingsScreen
 import com.cobo.app.screen.BottomBarOrderSettingsScreen
+import com.cobo.app.screen.CenterMenuSettingsScreen
 import com.cobo.app.screen.PredictiveBackSettingsScreen
 import com.cobo.app.screen.ProfileScreen
 import com.cobo.app.screen.PublishScreen
@@ -1801,6 +1802,7 @@ private fun RouteContent(route: Route, nav: NavState) {
         Route.PredictiveBackSettings -> PredictiveBackSettingsScreen(nav)
         Route.MediaTopBarSettings -> MediaTopBarSettingsScreen(nav)
         Route.BottomBarOrderSettings -> BottomBarOrderSettingsScreen(nav)
+        Route.CenterMenuSettings -> CenterMenuSettingsScreen(nav)
         Route.AnywhereSettings -> AnywhereSettingsScreen(nav)
         Route.AnywhereRuleEditor -> AnywhereRuleEditorScreen(nav)
         Route.AnywherePageSelect -> AnywherePageSelectScreen(nav)

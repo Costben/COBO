@@ -46,6 +46,7 @@ data class SettingsBackup(
     val feedLeftTabKey: String? = null,
     val feedCenterTabKey: String? = null,
     val feedRightTabKey: String? = null,
+    val centerMenuItemKeys: List<String>? = null,
     val collapseFollowGroups: Boolean? = null,
     val autoRefreshOnGroupSwitch: Boolean? = null,
     val showFeedCenterArrow: Boolean? = null,
@@ -479,6 +480,9 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.feedLeftTabKey?.let { put("feedLeftTabKey", it) }
     s.feedCenterTabKey?.let { put("feedCenterTabKey", it) }
     s.feedRightTabKey?.let { put("feedRightTabKey", it) }
+    s.centerMenuItemKeys?.let { keys ->
+        put("centerMenuItemKeys", JSONArray().apply { keys.forEach(::put) })
+    }
     s.collapseFollowGroups?.let { put("collapseFollowGroups", it) }
     s.autoRefreshOnGroupSwitch?.let { put("autoRefreshOnGroupSwitch", it) }
     s.showFeedCenterArrow?.let { put("showFeedCenterArrow", it) }
@@ -558,31 +562,22 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
     fun optStrOrNull(key: String): String? =
         if (o.has(key) && !o.isNull(key)) o.str(key) else null
 
-    val hotBoardKeys = if (o.has("hotBoardKeys") && !o.isNull("hotBoardKeys")) {
-        o.optJSONArray("hotBoardKeys")?.let { arr ->
-            buildList<String>(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i).takeIf { arr.opt(i) != JSONObject.NULL }?.trim().orEmpty()
-                    if (v.isNotEmpty()) add(v)
+    fun optStringListOrNull(key: String): List<String>? =
+        if (o.has(key) && !o.isNull(key)) {
+            o.optJSONArray(key)?.let { arr ->
+                buildList<String>(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val v = arr.optString(i).takeIf { arr.opt(i) != JSONObject.NULL }?.trim().orEmpty()
+                        if (v.isNotEmpty()) add(v)
+                    }
                 }
             }
+        } else {
+            null
         }
-    } else {
-        null
-    }
 
-    val bottomBarOrderKeys = if (o.has("bottomBarOrderKeys") && !o.isNull("bottomBarOrderKeys")) {
-        o.optJSONArray("bottomBarOrderKeys")?.let { arr ->
-            buildList<String>(arr.length()) {
-                for (i in 0 until arr.length()) {
-                    val v = arr.optString(i).takeIf { arr.opt(i) != JSONObject.NULL }?.trim().orEmpty()
-                    if (v.isNotEmpty()) add(v)
-                }
-            }
-        }
-    } else {
-        null
-    }
+    val hotBoardKeys = optStringListOrNull("hotBoardKeys")
+    val bottomBarOrderKeys = optStringListOrNull("bottomBarOrderKeys")
 
     return SettingsBackup(
         darkMode = optIntOrNull("darkMode"),
@@ -612,6 +607,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         feedLeftTabKey = optStrOrNull("feedLeftTabKey"),
         feedCenterTabKey = optStrOrNull("feedCenterTabKey"),
         feedRightTabKey = optStrOrNull("feedRightTabKey"),
+        centerMenuItemKeys = optStringListOrNull("centerMenuItemKeys"),
         collapseFollowGroups = optBoolOrNull("collapseFollowGroups"),
         autoRefreshOnGroupSwitch = optBoolOrNull("autoRefreshOnGroupSwitch"),
         showFeedCenterArrow = optBoolOrNull("showFeedCenterArrow"),

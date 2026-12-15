@@ -336,4 +336,42 @@ class FeedTabCustomizationTest {
         assertEquals(FeedTopBarStyle.Default, FeedTopBarStyle.fromKey(null, legacyMinimal = false))
         assertEquals(FeedTopBarStyle.Default, FeedTopBarStyle.fromKey("unknown", legacyMinimal = false))
     }
+
+    /** C11: 中间栏下拉列表支持排序、移除不用内置分类与隐藏不用关注分组，且至少保留 1 项。 */
+    @Test
+    fun feedCenterMenuOptions_filtersAndReordersBuiltInsAndGroups() {
+        val g1 = FollowGroup("101", "科技")
+        val g2 = FollowGroup("102", "摄影")
+        val options = feedCenterMenuOptions(
+            groups = listOf(g1, g2),
+            centerMenuItems = listOf(FeedTabItem.Recommend, FeedTabItem.Follow, FeedTabItem.Favorites),
+            hiddenGroupIds = setOf("102"),
+        )
+        assertEquals(
+            listOf("recommend", "follow", "favorites", "group_101"),
+            options.map { it.key },
+        )
+
+        val entries = buildCenterMenuEntries(
+            centerOptions = options,
+            centerTab = FeedTabSelection(FeedTabItem.Follow),
+            collapseFollowGroups = false,
+            onCenterSelected = {},
+        )
+        assertEquals(2, entries.size)
+        assertEquals(listOf("推荐", "全部", "收藏"), entries[0].items.map { it.text })
+        assertTrue(entries[0].items[1].selected)
+        assertEquals(listOf("科技"), entries[1].items.map { it.text })
+    }
+
+    /** C11: 空配置或全部移除时至少兜底保留关注（全部），解析非法 key 自动过滤。 */
+    @Test
+    fun parseCenterMenuItems_handlesNullEmptyAndCustomOrder() {
+        assertEquals(FeedTabItem.DefaultCenterMenuItems, parseCenterMenuItems(null))
+        assertEquals(listOf(FeedTabItem.Follow), parseCenterMenuItems(""))
+        assertEquals(
+            listOf(FeedTabItem.Circle, FeedTabItem.Follow),
+            parseCenterMenuItems("circle,none,group,follow,circle,unknown"),
+        )
+    }
 }
