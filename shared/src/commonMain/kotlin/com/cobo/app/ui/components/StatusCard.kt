@@ -2,6 +2,7 @@ package com.cobo.app.ui.components
 
 import com.cobo.app.generated.resources.Res
 import com.cobo.app.generated.resources.ic_live_photo
+import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.platformScreenSizePx
 import com.cobo.app.platform.urlEncode
 import org.jetbrains.compose.resources.painterResource as kmpPainterResource
@@ -34,6 +35,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -95,6 +97,7 @@ import com.cobo.app.data.extractTopics
 import com.cobo.app.data.formatWeiboTime
 import com.cobo.app.data.foldWeiboHtml
 import com.cobo.app.data.isServerTruncatedHtml
+import com.cobo.app.data.stripHtml
 import com.cobo.app.data.stripTrailingFullTextMarker
 import com.cobo.app.data.superTopicId
 import com.cobo.app.data.videoCoverCount
@@ -140,6 +143,7 @@ import io.github.suqi8.coui.kmp.basic.rememberPreciseClickState
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Community
 import io.github.suqi8.coui.kmp.icon.extended.Contacts
+import io.github.suqi8.coui.kmp.icon.extended.Copy
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Forward
 import io.github.suqi8.coui.kmp.icon.extended.Edit
@@ -265,6 +269,32 @@ fun StatusCard(
     var deleting by remember(displayStatus.id) { mutableStateOf(false) }
     var showMuteDialog by remember(displayStatus.id) { mutableStateOf(false) }
     var showShareSheet by remember(displayStatus.id) { mutableStateOf(false) }
+    var longPressMenuMounted by remember(displayStatus.id) { mutableStateOf(false) }
+    var longPressMenuExpanded by remember(displayStatus.id) { mutableStateOf(false) }
+    val cardPrecise = rememberPreciseClickState()
+    val cardLongPressGuard = remember(displayStatus.id) { StatusCardLongPressGuard() }
+    val copyTextTarget = remember(displayStatus.id, displayStatus.textHtml, displayStatus.retweeted?.textHtml) {
+        statusCopyPlainText(displayStatus)
+    }
+    val copyLinkTarget = remember(displayStatus.id, displayStatus.mid) {
+        statusShareUrl(displayStatus)
+    }
+    val handleCopyText: (() -> Unit)? = if (copyTextTarget.isNotBlank()) {
+        {
+            copyToClipboard(copyTextTarget, "status")
+            App.toast("已复制微博正文")
+        }
+    } else {
+        null
+    }
+    val handleCopyLink: (() -> Unit)? = if (copyLinkTarget.isNotBlank()) {
+        {
+            copyToClipboard(copyLinkTarget, "url")
+            App.toast("已复制微博链接")
+        }
+    } else {
+        null
+    }
     val handleFavorite: () -> Unit = {
         val nowFavorited = App.repo.toggleLocalFavorite(displayStatus)
         haptic.performToggleFeedback(nowFavorited)
@@ -329,6 +359,26 @@ fun StatusCard(
     } else {
         null
     }
+    val handleLocalMute: (() -> Unit)? = if (canLocalMute) { { showMuteDialog = true } } else null
+    val handleReport: (() -> Unit)? = if (canReport) { { linkHandler(statusReportUrl(reportMid)) } } else null
+    val handleDelete: (() -> Unit)? = if (canDelete) { { if (!deleting) confirmDelete = true } } else null
+    val cardOnLongClick: (() -> Unit)? = if (isDetail) {
+        null
+    } else {
+        {
+            if (!cardLongPressGuard.activeLinkPress) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (App.settings.statusLongPressMoreMenu) {
+                    longPressMenuMounted = true
+                    longPressMenuExpanded = true
+                } else if (handleCopyLink != null) {
+                    handleCopyLink()
+                } else {
+                    handleCopyText?.invoke()
+                }
+            }
+        }
+    }
     val content: @Composable ColumnScope.() -> Unit = {
         StatusHeader(
             status = displayStatus,
@@ -336,6 +386,8 @@ fun StatusCard(
             compact = compact,
             favorited = effectiveFavorited,
             inReadLater = inReadLater,
+            onCopyText = handleCopyText,
+            onCopyLink = handleCopyLink,
             onToggleFavorite = handleFavorite,
             onToggleReadLater = handleReadLater,
             onShareCard = { showShareSheet = true },
@@ -344,10 +396,10 @@ fun StatusCard(
             following = effectiveFollowing,
             followLabel = followMenuLabel,
             onToggleFollow = handleFollow,
-            onLocalMute = if (canLocalMute) { { showMuteDialog = true } } else null,
-            onReport = if (canReport) { { linkHandler(statusReportUrl(reportMid)) } } else null,
+            onLocalMute = handleLocalMute,
+            onReport = handleReport,
             onEdit = handleEdit,
-            onDelete = if (canDelete) { { if (!deleting) confirmDelete = true } } else null,
+            onDelete = handleDelete,
             deletedBadge = deletedBadge,
         )
         val effectiveExpandTruncated: (() -> Unit)? = when {
@@ -419,6 +471,7 @@ fun StatusCard(
                 actionsEnabled = actionsEnabled,
                 onOpen = onOpen,
                 onOpenQuoted = onOpenQuoted,
+                onLongClick = cardOnLongClick,
                 onUser = onUser,
                 onImage = onImage,
                 onVideo = onVideo,
@@ -504,31 +557,73 @@ fun StatusCard(
         }
     }
     val cardOnClick = if (isDetail) null else onOpen
-    if (keepFrame) {
-        CoboFeedCardSurface(
-            modifier = modifier,
-            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-            onClick = cardOnClick,
-            content = content,
-        )
-    } else {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .then(if (cardOnClick != null) Modifier.clickable(onClick = cardOnClick) else Modifier)
-                    // 列表左右各留 12dp，这里再补 4dp，内容左缘正好落在 16dp 的顶栏按钮外框上，
-                    // 不再比返回/搜索按钮更靠外。
-                    .padding(horizontal = FlatFrameInset, vertical = 12.dp),
+    CompositionLocalProvider(LocalStatusCardLongPressGuard provides cardLongPressGuard) {
+        if (keepFrame) {
+            CoboFeedCardSurface(
+                modifier = modifier,
+                insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                onClick = cardOnClick,
+                onLongClick = cardOnLongClick,
+                preciseClickState = if (cardOnLongClick != null) cardPrecise else null,
                 content = content,
             )
-            if (showBottomDivider) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = FlatFrameInset),
-                    thickness = 0.5.dp,
-                    color = scheme.dividerLine,
+        } else {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .then(if (cardOnLongClick != null) Modifier.preciseClickAnchor(cardPrecise) else Modifier)
+                        .then(
+                            when {
+                                cardOnLongClick != null -> Modifier.combinedClickable(
+                                    onClick = cardOnClick ?: {},
+                                    onLongClick = cardOnLongClick,
+                                )
+                                cardOnClick != null -> Modifier.clickable(onClick = cardOnClick)
+                                else -> Modifier
+                            },
+                        )
+                        // 列表左右各留 12dp，这里再补 4dp，内容左缘正好落在 16dp 的顶栏按钮外框上，
+                        // 不再比返回/搜索按钮更靠外。
+                        .padding(horizontal = FlatFrameInset, vertical = 12.dp),
+                    content = content,
                 )
+                if (showBottomDivider) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = FlatFrameInset),
+                        thickness = 0.5.dp,
+                        color = scheme.dividerLine,
+                    )
+                }
             }
+        }
+    }
+    if (longPressMenuMounted) {
+        OverlayListPopup(
+            show = longPressMenuExpanded,
+            onDismissRequest = { longPressMenuExpanded = false },
+            preciseClickState = cardPrecise,
+        ) {
+            StatusMoreMenuContent(
+                statusId = displayStatus.id,
+                favorited = effectiveFavorited,
+                inReadLater = inReadLater,
+                cloudFavorited = cloudFavorited,
+                onCopyText = handleCopyText,
+                onCopyLink = handleCopyLink,
+                onShareCard = { showShareSheet = true },
+                onToggleFavorite = handleFavorite,
+                onToggleReadLater = handleReadLater,
+                onToggleCloudFavorite = handleCloudFavorite,
+                following = effectiveFollowing,
+                followLabel = followMenuLabel,
+                onToggleFollow = handleFollow,
+                onLocalMute = handleLocalMute,
+                onReport = handleReport,
+                onEdit = handleEdit,
+                onDelete = handleDelete,
+                onClose = { longPressMenuExpanded = false },
+            )
         }
     }
     if (confirmDelete) {
@@ -578,6 +673,8 @@ fun StatusHeader(
     inReadLater: Boolean = false,
     cloudFavorited: Boolean = status.favorited,
     showMore: Boolean = true,
+    onCopyText: (() -> Unit)? = null,
+    onCopyLink: (() -> Unit)? = null,
     onToggleFavorite: (() -> Unit)? = null,
     onToggleReadLater: (() -> Unit)? = null,
     onShareCard: (() -> Unit)? = null,
@@ -648,13 +745,15 @@ fun StatusHeader(
                         )
                     }
                 }
-                if (showMore && (onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null)) {
+                if (showMore && (onCopyText != null || onCopyLink != null || onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null)) {
                     Spacer(Modifier.width(6.dp))
                     StatusMoreButton(
                         statusId = status.id,
                         favorited = favorited,
                         inReadLater = inReadLater,
                         cloudFavorited = cloudFavorited,
+                        onCopyText = onCopyText,
+                        onCopyLink = onCopyLink,
                         onShareCard = onShareCard,
                         onToggleFavorite = onToggleFavorite,
                         onToggleReadLater = onToggleReadLater,
@@ -725,6 +824,23 @@ private fun StatusVisibilityIcon(
     )
 }
 
+/** 构造单条微博的标准移动网页链接，用于复制链接与开关关闭时的长按快捷复制。 */
+internal fun statusShareUrl(status: Status): String {
+    val key = status.mid.ifBlank { status.id }.trim()
+    return if (key.isBlank()) "" else "https://m.weibo.cn/status/$key"
+}
+
+/** 提取适合一键复制的微博纯文本；主博无正文时回退为转发原博正文。 */
+internal fun statusCopyPlainText(status: Status): String {
+    val own = stripHtml(status.textHtml).trim()
+    if (own.isNotBlank()) return own
+    val quoted = status.retweeted ?: return ""
+    val quotedText = stripHtml(quoted.textHtml).trim()
+    if (quotedText.isBlank()) return ""
+    val author = quoted.user?.name?.trim().orEmpty()
+    return if (author.isNotBlank()) "@$author：$quotedText" else quotedText
+}
+
 /** 网页版举报入口：`type=1` 是举报微博，`url` 指向这条微博。 */
 internal fun statusReportUrl(mid: String): String {
     val target = urlEncode("/detail/$mid")
@@ -738,6 +854,8 @@ private fun StatusMoreButton(
     favorited: Boolean,
     inReadLater: Boolean,
     cloudFavorited: Boolean,
+    onCopyText: (() -> Unit)?,
+    onCopyLink: (() -> Unit)?,
     onShareCard: (() -> Unit)?,
     onToggleFavorite: (() -> Unit)?,
     onToggleReadLater: (() -> Unit)?,
@@ -753,16 +871,6 @@ private fun StatusMoreButton(
     val scheme = COUITheme.colorScheme
     var menuMounted by remember(statusId) { mutableStateOf(false) }
     var expanded by remember(statusId) { mutableStateOf(false) }
-    val optionSize =
-        (if (onShareCard != null) 1 else 0) +
-            (if (onToggleCloudFavorite != null) 1 else 0) +
-            (if (onToggleFavorite != null) 1 else 0) +
-            (if (onToggleReadLater != null) 1 else 0) +
-            (if (onToggleFollow != null) 1 else 0) +
-            (if (onLocalMute != null) 1 else 0) +
-            (if (onReport != null) 1 else 0) +
-            (if (onEdit != null) 1 else 0) +
-            (if (onDelete != null) 1 else 0)
     val squircleEnabled = isSquircleEnabled()
     val moreButtonShape = remember(squircleEnabled) { SquircleShape(6.dp, squircleEnabled = squircleEnabled) }
     Box {
@@ -792,240 +900,341 @@ private fun StatusMoreButton(
             )
         }
         if (menuMounted) {
-        OverlayListPopup(
-            show = expanded,
-            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-            onDismissRequest = { expanded = false },
-        ) {
-            val dismiss = LocalDismissState.current
-            ListPopupColumn {
-                var idx = 0
-                if (onShareCard != null) {
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = "图文分享",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(COUIIcons.Forward, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        modifier = Modifier.testTag("status_share_card"),
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onShareCard()
-                        },
-                    )
-                }
-                if (onToggleFavorite != null) {
-                    val favIcon = if (favorited) CoboIcons.StarFill else CoboIcons.Star
-                    val favTint = if (favorited) scheme.primary else scheme.onSurfaceContainer
-                    val favColors = if (favorited) {
-                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
-                    } else {
-                        DropdownDefaults.dropdownColors()
-                    }
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = if (favorited) "取消本地收藏" else "收藏到本地",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(favIcon, null, Modifier.size(18.dp), tint = favTint)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        dropdownColors = favColors,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onToggleFavorite()
-                        },
-                    )
-                }
-                if (onToggleCloudFavorite != null) {
-                    val cloudIcon = if (cloudFavorited) CoboIcons.CloudFill else CoboIcons.Cloud
-                    val cloudTint = if (cloudFavorited) scheme.primary else scheme.onSurfaceContainer
-                    val cloudColors = if (cloudFavorited) {
-                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
-                    } else {
-                        DropdownDefaults.dropdownColors()
-                    }
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = if (cloudFavorited) "取消微博账号收藏" else "收藏到微博账号",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(cloudIcon, null, Modifier.size(18.dp), tint = cloudTint)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        dropdownColors = cloudColors,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onToggleCloudFavorite()
-                        },
-                    )
-                }
-                if (onToggleReadLater != null) {
-                    val markIcon = if (inReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
-                    val markTint = if (inReadLater) scheme.primary else scheme.onSurfaceContainer
-                    val markColors = if (inReadLater) {
-                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
-                    } else {
-                        DropdownDefaults.dropdownColors()
-                    }
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = if (inReadLater) "移出稍后再看" else "稍后再看",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(markIcon, null, Modifier.size(18.dp), tint = markTint)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        dropdownColors = markColors,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onToggleReadLater()
-                        },
-                    )
-                }
-                if (onToggleFollow != null) {
-                    val followIcon = if (following) CoboIcons.Unfollow else CoboIcons.Follow
-                    val followTint = if (following) scheme.primary else scheme.onSurfaceContainer
-                    val followColors = if (following) {
-                        DropdownDefaults.dropdownColors(contentColor = scheme.primary)
-                    } else {
-                        DropdownDefaults.dropdownColors()
-                    }
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = followLabel,
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(followIcon, null, Modifier.size(18.dp), tint = followTint)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        dropdownColors = followColors,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onToggleFollow()
-                        },
-                    )
-                }
-                if (onLocalMute != null) {
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = "本地屏蔽",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(CoboIcons.Block, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onLocalMute()
-                        },
-                    )
-                }
-                if (onReport != null) {
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = "举报微博",
-                            alert = true,
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(COUIIcons.Report, null, Modifier.size(18.dp), tint = scheme.error)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onReport()
-                        },
-                    )
-                }
-                if (onEdit != null) {
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = "编辑微博",
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(COUIIcons.Edit, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx++,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onEdit()
-                        },
-                    )
-                }
-                if (onDelete != null) {
-                    DropdownImpl(
-                        item = DropdownItem(
-                            text = "删除微博",
-                            alert = true,
-                            icon = { iconModifier ->
-                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                    Icon(COUIIcons.Delete, null, Modifier.size(18.dp), tint = scheme.error)
-                                }
-                            },
-                        ),
-                        optionSize = optionSize,
-                        isSelected = false,
-                        index = idx,
-                        groupKey = "status_more_$statusId",
-                        onSelectedIndexChange = {
-                            dismiss?.invoke()
-                            expanded = false
-                            onDelete()
-                        },
-                    )
-                }
+            OverlayListPopup(
+                show = expanded,
+                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                onDismissRequest = { expanded = false },
+            ) {
+                StatusMoreMenuContent(
+                    statusId = statusId,
+                    favorited = favorited,
+                    inReadLater = inReadLater,
+                    cloudFavorited = cloudFavorited,
+                    onCopyText = onCopyText,
+                    onCopyLink = onCopyLink,
+                    onShareCard = onShareCard,
+                    onToggleFavorite = onToggleFavorite,
+                    onToggleReadLater = onToggleReadLater,
+                    onToggleCloudFavorite = onToggleCloudFavorite,
+                    following = following,
+                    followLabel = followLabel,
+                    onToggleFollow = onToggleFollow,
+                    onLocalMute = onLocalMute,
+                    onReport = onReport,
+                    onEdit = onEdit,
+                    onDelete = onDelete,
+                    onClose = { expanded = false },
+                )
             }
         }
+    }
+}
+
+/** 右上角三点菜单与卡片长按弹窗共用的菜单内容，确保两处操作入口始终一致。 */
+@Composable
+private fun StatusMoreMenuContent(
+    statusId: String,
+    favorited: Boolean,
+    inReadLater: Boolean,
+    cloudFavorited: Boolean,
+    onCopyText: (() -> Unit)?,
+    onCopyLink: (() -> Unit)?,
+    onShareCard: (() -> Unit)?,
+    onToggleFavorite: (() -> Unit)?,
+    onToggleReadLater: (() -> Unit)?,
+    onToggleCloudFavorite: (() -> Unit)?,
+    following: Boolean,
+    followLabel: String,
+    onToggleFollow: (() -> Unit)?,
+    onLocalMute: (() -> Unit)?,
+    onReport: (() -> Unit)?,
+    onEdit: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    onClose: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val dismiss = LocalDismissState.current
+    val optionSize =
+        (if (onShareCard != null) 1 else 0) +
+            (if (onCopyText != null) 1 else 0) +
+            (if (onCopyLink != null) 1 else 0) +
+            (if (onToggleCloudFavorite != null) 1 else 0) +
+            (if (onToggleFavorite != null) 1 else 0) +
+            (if (onToggleReadLater != null) 1 else 0) +
+            (if (onToggleFollow != null) 1 else 0) +
+            (if (onLocalMute != null) 1 else 0) +
+            (if (onReport != null) 1 else 0) +
+            (if (onEdit != null) 1 else 0) +
+            (if (onDelete != null) 1 else 0)
+    ListPopupColumn {
+        var idx = 0
+        if (onShareCard != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "图文分享",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(COUIIcons.Forward, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                modifier = Modifier.testTag("status_share_card"),
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onShareCard()
+                },
+            )
+        }
+        if (onCopyText != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "复制微博正文",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(COUIIcons.Copy, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                modifier = Modifier.testTag("status_copy_text"),
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onCopyText()
+                },
+            )
+        }
+        if (onCopyLink != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "复制微博链接",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(COUIIcons.Copy, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                modifier = Modifier.testTag("status_copy_link"),
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onCopyLink()
+                },
+            )
+        }
+        if (onToggleFavorite != null) {
+            val favIcon = if (favorited) CoboIcons.StarFill else CoboIcons.Star
+            val favTint = if (favorited) scheme.primary else scheme.onSurfaceContainer
+            val favColors = if (favorited) {
+                DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+            } else {
+                DropdownDefaults.dropdownColors()
+            }
+            DropdownImpl(
+                item = DropdownItem(
+                    text = if (favorited) "取消本地收藏" else "收藏到本地",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(favIcon, null, Modifier.size(18.dp), tint = favTint)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                dropdownColors = favColors,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onToggleFavorite()
+                },
+            )
+        }
+        if (onToggleCloudFavorite != null) {
+            val cloudIcon = if (cloudFavorited) CoboIcons.CloudFill else CoboIcons.Cloud
+            val cloudTint = if (cloudFavorited) scheme.primary else scheme.onSurfaceContainer
+            val cloudColors = if (cloudFavorited) {
+                DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+            } else {
+                DropdownDefaults.dropdownColors()
+            }
+            DropdownImpl(
+                item = DropdownItem(
+                    text = if (cloudFavorited) "取消微博账号收藏" else "收藏到微博账号",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(cloudIcon, null, Modifier.size(18.dp), tint = cloudTint)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                dropdownColors = cloudColors,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onToggleCloudFavorite()
+                },
+            )
+        }
+        if (onToggleReadLater != null) {
+            val markIcon = if (inReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
+            val markTint = if (inReadLater) scheme.primary else scheme.onSurfaceContainer
+            val markColors = if (inReadLater) {
+                DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+            } else {
+                DropdownDefaults.dropdownColors()
+            }
+            DropdownImpl(
+                item = DropdownItem(
+                    text = if (inReadLater) "移出稍后再看" else "稍后再看",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(markIcon, null, Modifier.size(18.dp), tint = markTint)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                dropdownColors = markColors,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onToggleReadLater()
+                },
+            )
+        }
+        if (onToggleFollow != null) {
+            val followIcon = if (following) CoboIcons.Unfollow else CoboIcons.Follow
+            val followTint = if (following) scheme.primary else scheme.onSurfaceContainer
+            val followColors = if (following) {
+                DropdownDefaults.dropdownColors(contentColor = scheme.primary)
+            } else {
+                DropdownDefaults.dropdownColors()
+            }
+            DropdownImpl(
+                item = DropdownItem(
+                    text = followLabel,
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(followIcon, null, Modifier.size(18.dp), tint = followTint)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                dropdownColors = followColors,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onToggleFollow()
+                },
+            )
+        }
+        if (onLocalMute != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "本地屏蔽",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(CoboIcons.Block, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onLocalMute()
+                },
+            )
+        }
+        if (onReport != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "举报微博",
+                    alert = true,
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(COUIIcons.Report, null, Modifier.size(18.dp), tint = scheme.error)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onReport()
+                },
+            )
+        }
+        if (onEdit != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "编辑微博",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(COUIIcons.Edit, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onEdit()
+                },
+            )
+        }
+        if (onDelete != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "删除微博",
+                    alert = true,
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(COUIIcons.Delete, null, Modifier.size(18.dp), tint = scheme.error)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx,
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onDelete()
+                },
+            )
         }
     }
 }
@@ -2173,6 +2382,7 @@ fun RetweetBlock(
     onImage: (List<Pic>, Int) -> Unit,
     onVideo: (VideoInfo) -> Unit,
     onOpenQuoted: ((Status, ExpandOrigin) -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     actionsEnabled: Boolean = true,
     /** 当前块是否直接落在卡片面上：决定嵌套块的底色，卡片去掉后要反过来才看得见。 */
     onCard: Boolean = true,
@@ -2195,15 +2405,25 @@ fun RetweetBlock(
     SideEffect {
         quotedOrigin.originKey = "quoted:$parentStatusId:${status.id}"
     }
+    val openQuotedAction: () -> Unit = {
+        if (onOpenQuoted != null) onOpenQuoted(status, quotedOrigin) else onOpen()
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .expandOrigin(quotedOrigin)
             .clip(SquircleShape(10.dp, squircleEnabled = squircleEnabled, weight = SquircleDefaults.Weight))
             .background(nestedBlockTone(onCard))
-            .clickable {
-                if (onOpenQuoted != null) onOpenQuoted(status, quotedOrigin) else onOpen()
-            }
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = openQuotedAction,
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier.clickable(onClick = openQuotedAction)
+                },
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Row(

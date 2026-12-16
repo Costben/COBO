@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -428,45 +430,54 @@ fun WeiboText(
     }
     val layoutHolder = remember { WeiboTextLayoutHolder() }
     val haptic = LocalHapticFeedback.current
-    val longPressCopyModifier = Modifier.pointerInput(Unit) {
+    val density = LocalDensity.current
+    val cardLongPressGuard = LocalStatusCardLongPressGuard.current
+    val longPressHSlopPx = with(density) { LinkLongPressHorizontalSlop.toPx() }
+    val longPressVSlopPx = with(density) { LinkLongPressVerticalSlop.toPx() }
+    val longPressCopyModifier = Modifier.pointerInput(longPressHSlopPx, longPressVSlopPx, cardLongPressGuard) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val layout = layoutHolder.value ?: return@awaitEachGesture
-            // 只有从链接文字上按下去才接管长按，正文其它区域仍然交给文本选择。
-            val link = layout.linkUrlAt(down.position) ?: return@awaitEachGesture
-            var lastChange = down
-            val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                var early = false
+            // 只有手指真实落在链接字符包围盒内才接管长按，避免行尾空白钳位并屏蔽外层卡片长按防止双触发。
+            val link = layout.linkUrlAt(down.position, longPressHSlopPx, longPressVSlopPx) ?: return@awaitEachGesture
+            cardLongPressGuard?.activeLinkPress = true
+            try {
+                var lastChange = down
+                val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    var early = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) {
+                            early = true
+                            break
+                        }
+                        lastChange = change
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                            early = true
+                            break
+                        }
+                    }
+                    early
+                } ?: false
+                if (movedOrLifted) return@awaitEachGesture
+
+                val rawUrl = link.url
+                val copyUrl = resolveWeiboLink(rawUrl) ?: rawUrl
+                if (copyUrl.isBlank()) return@awaitEachGesture
+                lastChange.consume()
+                linkCopyGuard.suppress(rawUrl)
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                copyToClipboard(copyUrl, "url")
+                App.toast("链接已复制")
+                // 吞掉本次手势剩余的事件，避免长按复制后同时进入文本选择或再触发链接点击。
                 while (true) {
                     val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                    if (change == null || !change.pressed) {
-                        early = true
-                        break
-                    }
-                    lastChange = change
-                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                        early = true
-                        break
-                    }
+                    event.changes.forEach { it.consume() }
+                    if (event.changes.none { it.pressed }) break
                 }
-                early
-            } ?: false
-            if (movedOrLifted) return@awaitEachGesture
-
-            val rawUrl = link.url
-            val copyUrl = resolveWeiboLink(rawUrl) ?: rawUrl
-            if (copyUrl.isBlank()) return@awaitEachGesture
-            lastChange.consume()
-            linkCopyGuard.suppress(rawUrl)
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            copyToClipboard(copyUrl, "url")
-            App.toast("链接已复制")
-            // 吞掉本次手势剩余的事件，避免长按复制后同时进入文本选择或再触发链接点击。
-            while (true) {
-                val event = awaitPointerEvent()
-                event.changes.forEach { it.consume() }
-                if (event.changes.none { it.pressed }) break
+            } finally {
+                cardLongPressGuard?.activeLinkPress = false
             }
         }
     }
@@ -486,6 +497,13 @@ fun WeiboText(
     }
     if (selectable) SelectionContainer { body() } else body()
 }
+
+/** 协调正文链接长按与外层微博卡片长按：手指按在真实链接上时屏蔽外层卡片长按，避免双触发。 */
+internal class StatusCardLongPressGuard {
+    var activeLinkPress: Boolean = false
+}
+
+internal val LocalStatusCardLongPressGuard = staticCompositionLocalOf<StatusCardLongPressGuard?> { null }
 
 private class WeiboTextLayoutHolder {
     var value: TextLayoutResult? = null
@@ -509,6 +527,8 @@ private class LinkCopyTapGuard {
 }
 
 private const val LinkCopyTapGuardWindowMs = 700L
+private val LinkLongPressHorizontalSlop = 4.dp
+private val LinkLongPressVerticalSlop = 3.dp
 
 /** 找到指定字符位置上的链接；位置落在链接范围外时返回 null。 */
 internal fun linkUrlAtIndex(annotated: AnnotatedString, index: Int): LinkAnnotation.Url? {
@@ -517,18 +537,63 @@ internal fun linkUrlAtIndex(annotated: AnnotatedString, index: Int): LinkAnnotat
     return annotated.getLinkAnnotations(safe, safe + 1).firstOrNull()?.item as? LinkAnnotation.Url
 }
 
-/** 找到指定坐标下覆盖的链接；左右各探一个字符，避免落在链接边界时漏判。 */
-private fun TextLayoutResult.linkUrlAt(position: Offset): LinkAnnotation.Url? {
+/** 找到指定坐标下真实覆盖的 URL 链接，严格校验行边界与字符包围盒，避免行尾空白区被钳位到末尾链接。 */
+private fun TextLayoutResult.linkUrlAt(
+    position: Offset,
+    horizontalSlopPx: Float,
+    verticalSlopPx: Float,
+): LinkAnnotation.Url? {
     val annotated = layoutInput.text
-    val lastIndex = annotated.length - 1
-    if (lastIndex < 0) return null
-    val offset = getOffsetForPosition(position).coerceIn(0, lastIndex)
-    val candidates = buildList(3) {
-        add(offset)
-        if (offset > 0) add(offset - 1)
-        if (offset < lastIndex) add(offset + 1)
+    if (annotated.isEmpty() || lineCount <= 0) return null
+    val safeHSlop = horizontalSlopPx.coerceAtLeast(0f)
+    val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
+    var bestUrl: LinkAnnotation.Url? = null
+    var bestScore = Float.POSITIVE_INFINITY
+    for (line in 0 until lineCount) {
+        val lineTop = getLineTop(line)
+        val lineBottom = getLineBottom(line)
+        val lineHeight = (lineBottom - lineTop).coerceAtLeast(1f)
+        val lineVSlop = minOf(safeVSlop, lineHeight * 0.42f)
+        if (position.y < lineTop - lineVSlop || position.y > lineBottom + lineVSlop) continue
+        val lineStart = getLineStart(line)
+        val lineEnd = getLineEnd(line, visibleEnd = true).coerceAtMost(annotated.length)
+        if (lineStart >= lineEnd) continue
+        for (span in annotated.getLinkAnnotations(lineStart, lineEnd)) {
+            val url = span.item as? LinkAnnotation.Url ?: continue
+            val segStart = maxOf(span.start, lineStart)
+            val segEnd = minOf(span.end, lineEnd)
+            if (segStart >= segEnd) continue
+            var minLeft = Float.POSITIVE_INFINITY
+            var maxRight = Float.NEGATIVE_INFINITY
+            for (charIdx in segStart until segEnd) {
+                val box = getBoundingBox(charIdx)
+                if (box.left < minLeft) minLeft = box.left
+                if (box.right > maxRight) maxRight = box.right
+            }
+            if (!minLeft.isFinite() || !maxRight.isFinite() || maxRight < minLeft) continue
+            val dx = when {
+                position.x < minLeft -> minLeft - position.x
+                position.x > maxRight -> position.x - maxRight
+                else -> 0f
+            }
+            val dy = when {
+                position.y < lineTop -> lineTop - position.y
+                position.y > lineBottom -> position.y - lineBottom
+                else -> 0f
+            }
+            if (dx == 0f && dy == 0f) return url
+            if (dx <= safeHSlop && dy <= lineVSlop) {
+                val nx = if (safeHSlop > 0f) dx / safeHSlop else 0f
+                val ny = if (lineVSlop > 0f) dy / lineVSlop else 0f
+                val score = nx * nx + ny * ny
+                if (score < bestScore) {
+                    bestScore = score
+                    bestUrl = url
+                }
+            }
+        }
     }
-    return candidates.firstNotNullOfOrNull { linkUrlAtIndex(annotated, it) }
+    return bestUrl
 }
 
 /**

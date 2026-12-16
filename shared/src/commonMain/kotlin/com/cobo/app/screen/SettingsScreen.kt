@@ -290,6 +290,7 @@ private class SettingsUiState(context: PlatformContext) {
     var detailCardFrame by mutableStateOf(App.settings.detailCardFrame)
     var foldLongText by mutableStateOf(App.settings.foldLongText)
     var hideRepostPreview by mutableStateOf(App.settings.hideRepostPreview)
+    var statusLongPressMoreMenu by mutableStateOf(App.settings.statusLongPressMoreMenu)
     var showVipLevel by mutableStateOf(App.settings.showVipLevel)
     var showFanLevel by mutableStateOf(App.settings.showFanLevel)
     var showVerifiedBadge by mutableStateOf(App.settings.showVerifiedBadge)
@@ -372,6 +373,7 @@ private class SettingsUiState(context: PlatformContext) {
         detailCardFrame = App.settings.detailCardFrame
         foldLongText = App.settings.foldLongText
         hideRepostPreview = App.settings.hideRepostPreview
+        statusLongPressMoreMenu = App.settings.statusLongPressMoreMenu
         showVipLevel = App.settings.showVipLevel
         showFanLevel = App.settings.showFanLevel
         showVerifiedBadge = App.settings.showVerifiedBadge
@@ -1897,6 +1899,11 @@ private fun feedCardStyleSubEntries(
     } else {
         "转发时在编辑框中显示自动预填的 //@ 转发链"
     }
+    val statusLongPressMoreMenuSummary = if (state.statusLongPressMoreMenu) {
+        "信息流中长按微博卡片在指尖弹出更多菜单，关闭后改为复制本条微博"
+    } else {
+        "信息流中长按微博卡片时直接复制本条微博链接，开启后改为弹出更多菜单"
+    }
     return listOf(
         SettingsEntry(
             id = "feed_card_frame",
@@ -1967,6 +1974,24 @@ private fun feedCardStyleSubEntries(
                 title = "隐藏转发预览",
                 summary = hideRepostPreviewSummary,
                 modifier = Modifier.testTag("settings_hide_repost_preview"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "status_long_press_more_menu",
+            title = "长按微博弹出更多菜单",
+            summary = statusLongPressMoreMenuSummary,
+            keywords = "长按 卡片 更多 菜单 复制 链接 long press menu copy",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.statusLongPressMoreMenu,
+                onCheckedChange = {
+                    state.statusLongPressMoreMenu = it
+                    App.settings.applyStatusLongPressMoreMenu(it)
+                },
+                title = "长按微博弹出更多菜单",
+                summary = statusLongPressMoreMenuSummary,
+                modifier = Modifier.testTag("settings_status_long_press_more_menu"),
                 cardListPosition = pos,
             )
         },

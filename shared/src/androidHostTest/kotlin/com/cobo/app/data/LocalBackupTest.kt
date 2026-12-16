@@ -61,6 +61,7 @@ class LocalBackupTest {
             feedCardFrame = false,
             detailCardFrame = false,
             foldLongText = false,
+            statusLongPressMoreMenu = false,
             showVipLevel = false,
             showFanLevel = false,
             showVerifiedBadge = false,

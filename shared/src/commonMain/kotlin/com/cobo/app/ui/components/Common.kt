@@ -16,6 +16,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -88,6 +89,8 @@ import io.github.suqi8.coui.kmp.basic.FullPagePullToRefresh
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.basic.PreciseClickState
+import io.github.suqi8.coui.kmp.basic.preciseClickAnchor
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshTexts
 import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
@@ -121,10 +124,13 @@ fun CoboFeedCardSurface(
     modifier: Modifier = Modifier,
     insideMargin: PaddingValues = PaddingValues(0.dp),
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    preciseClickState: PreciseClickState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
-    val interactionSource = if (onClick != null) remember { MutableInteractionSource() } else null
+    val interactive = onClick != null || onLongClick != null
+    val interactionSource = if (interactive) remember { MutableInteractionSource() } else null
     val pressed by if (interactionSource != null) {
         interactionSource.collectIsPressedAsState()
     } else {
@@ -141,14 +147,26 @@ fun CoboFeedCardSurface(
                     weight = CardDefaults.GroupWeight,
                 )
                 .then(
-                    if (onClick != null) {
-                        Modifier.clickable(
+                    if (preciseClickState != null) {
+                        Modifier.preciseClickAnchor(preciseClickState)
+                    } else {
+                        Modifier
+                    },
+                )
+                .then(
+                    when {
+                        onLongClick != null -> Modifier.combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = onClick ?: {},
+                            onLongClick = onLongClick,
+                        )
+                        onClick != null -> Modifier.clickable(
                             interactionSource = interactionSource,
                             indication = null,
                             onClick = onClick,
                         )
-                    } else {
-                        Modifier
+                        else -> Modifier
                     },
                 )
                 .padding(insideMargin),
