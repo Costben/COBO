@@ -19,6 +19,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -442,50 +443,56 @@ fun WeiboText(
     val layoutHolder = remember { WeiboTextLayoutHolder() }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val cardLongPressGuard = LocalStatusCardLongPressGuard.current
     val longPressHSlopPx = with(density) { LinkLongPressHorizontalSlop.toPx() }
     val longPressVSlopPx = with(density) { LinkLongPressVerticalSlop.toPx() }
     val tapHSlopPx = with(density) { LinkTapHorizontalSlop.toPx() }
     val tapVSlopPx = with(density) { LinkTapVerticalSlop.toPx() }
-    val longPressCopyModifier = Modifier.pointerInput(longPressHSlopPx, longPressVSlopPx) {
+    val longPressCopyModifier = Modifier.pointerInput(longPressHSlopPx, longPressVSlopPx, cardLongPressGuard) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val layout = layoutHolder.value ?: return@awaitEachGesture
             // 仅当手指真实落在链接字符包围盒内（含极小边界容错）才接管长按，
-            // 绝不把行尾空白区钳位到末尾链接。
+            // 避免行尾空白钳位，同时屏蔽外层卡片长按防止双触发。
             val link = layout.linkUrlAt(down.position, longPressHSlopPx, longPressVSlopPx) ?: return@awaitEachGesture
-            var lastChange = down
-            val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                var early = false
+            cardLongPressGuard?.activeLinkPress = true
+            try {
+                var lastChange = down
+                val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                    var early = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) {
+                            early = true
+                            break
+                        }
+                        lastChange = change
+                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                            early = true
+                            break
+                        }
+                    }
+                    early
+                } ?: false
+                if (movedOrLifted) return@awaitEachGesture
+
+                val rawUrl = link.url
+                val copyUrl = resolveWeiboLink(rawUrl) ?: rawUrl
+                if (copyUrl.isBlank()) return@awaitEachGesture
+                lastChange.consume()
+                linkCopyGuard.suppress(rawUrl)
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                copyToClipboard(copyUrl, "url")
+                App.toast("链接已复制")
+                // 吞掉本次手势剩余的事件，避免长按复制后同时进入文本选择或再触发链接点击。
                 while (true) {
                     val event = awaitPointerEvent()
-                    val change = event.changes.firstOrNull { it.id == down.id }
-                    if (change == null || !change.pressed) {
-                        early = true
-                        break
-                    }
-                    lastChange = change
-                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                        early = true
-                        break
-                    }
+                    event.changes.forEach { it.consume() }
+                    if (event.changes.none { it.pressed }) break
                 }
-                early
-            } ?: false
-            if (movedOrLifted) return@awaitEachGesture
-
-            val rawUrl = link.url
-            val copyUrl = resolveWeiboLink(rawUrl) ?: rawUrl
-            if (copyUrl.isBlank()) return@awaitEachGesture
-            lastChange.consume()
-            linkCopyGuard.suppress(rawUrl)
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            copyToClipboard(copyUrl, "url")
-            App.toast("链接已复制")
-            // 吞掉本次手势剩余的事件，避免长按复制后同时进入文本选择或再触发链接点击。
-            while (true) {
-                val event = awaitPointerEvent()
-                event.changes.forEach { it.consume() }
-                if (event.changes.none { it.pressed }) break
+            } finally {
+                cardLongPressGuard?.activeLinkPress = false
             }
         }
     }
@@ -561,6 +568,28 @@ fun WeiboText(
     }
     if (selectable) SelectionContainer { body() } else body()
 }
+
+/** 协调正文链接长按、嵌套转发块长按与外层微博卡片长按：链接按住时屏蔽卡片长按，同一手势只触发一次。 */
+internal class StatusCardLongPressGuard(
+    private val clock: () -> Long = ::currentTimeMillis,
+) {
+    var activeLinkPress: Boolean = false
+    private var lastCardLongPressAt: Long = Long.MIN_VALUE
+
+    fun tryConsumeCardLongPress(): Boolean {
+        if (activeLinkPress) return false
+        val now = clock()
+        if (lastCardLongPressAt != Long.MIN_VALUE && now - lastCardLongPressAt in 0L..CardLongPressDedupWindowMs) {
+            return false
+        }
+        lastCardLongPressAt = now
+        return true
+    }
+}
+
+private const val CardLongPressDedupWindowMs = 350L
+
+internal val LocalStatusCardLongPressGuard = staticCompositionLocalOf<StatusCardLongPressGuard?> { null }
 
 private class WeiboTextLayoutHolder {
     var value: TextLayoutResult? = null

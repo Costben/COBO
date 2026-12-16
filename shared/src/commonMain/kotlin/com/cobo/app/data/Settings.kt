@@ -640,6 +640,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var hideRepostPreview by mutableStateOf(sp.getBoolean("hide_repost_preview", false))
         private set
 
+    /** 长按信息流微博卡片默认弹出更多菜单；关闭后长按卡片直接复制本条微博链接。默认开启。 */
+    var statusLongPressMoreMenu by mutableStateOf(sp.getBoolean("status_long_press_more_menu", true))
+        private set
+
     /** 昵称旁是否显示 VIP / SVIP / VVIP 等级标识。默认开启。 */
     var showVipLevel by mutableStateOf(sp.getBoolean("show_vip_level", true))
         private set
@@ -1232,6 +1236,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("hide_repost_preview", value).apply()
     }
 
+    fun applyStatusLongPressMoreMenu(value: Boolean) {
+        statusLongPressMoreMenu = value
+        sp.edit().putBoolean("status_long_press_more_menu", value).apply()
+    }
+
     fun applyShowVipLevel(value: Boolean) {
         showVipLevel = value
         sp.edit().putBoolean("show_vip_level", value).apply()
@@ -1531,6 +1540,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         detailCardFrame = detailCardFrame,
         foldLongText = foldLongText,
         hideRepostPreview = hideRepostPreview,
+        statusLongPressMoreMenu = statusLongPressMoreMenu,
         showVipLevel = showVipLevel,
         showFanLevel = showFanLevel,
         showVerifiedBadge = showVerifiedBadge,
@@ -1671,6 +1681,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.detailCardFrame?.let(::applyDetailCardFrame)
         backup.foldLongText?.let(::applyFoldLongText)
         backup.hideRepostPreview?.let(::applyHideRepostPreview)
+        backup.statusLongPressMoreMenu?.let(::applyStatusLongPressMoreMenu)
         backup.showVipLevel?.let(::applyShowVipLevel)
         backup.showFanLevel?.let(::applyShowFanLevel)
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)

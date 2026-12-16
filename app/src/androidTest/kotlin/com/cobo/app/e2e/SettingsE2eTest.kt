@@ -47,6 +47,7 @@ class SettingsE2eTest : UiE2eTest() {
             "settings_video_auto_close_on_complete",
             "settings_video_center_swipe_actions",
             "settings_hide_repost_preview",
+            "settings_status_long_press_more_menu",
             "settings_in_app_browser",
             "settings_clipboard_link_detect",
             "settings_confirm_like",
