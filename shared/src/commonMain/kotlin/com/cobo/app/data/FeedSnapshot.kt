@@ -288,13 +288,15 @@ internal fun statusFromSnapshot(o: JSONObject?): Status? {
     if (o == null) return null
     val id = o.str("id")
     if (id.isBlank()) return null
-    val pics = o.optJSONArray("pics")?.let { arr ->
-        buildList {
-            for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let { picFromSnapshot(it) }?.let(::add)
+    val pics = dedupeStatusPics(
+        o.optJSONArray("pics")?.let { arr ->
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { picFromSnapshot(it) }?.let(::add)
+                }
             }
-        }
-    }.orEmpty()
+        }.orEmpty(),
+    )
     return Status(
         id = id,
         mid = o.str("mid").ifBlank { id },
