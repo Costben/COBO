@@ -306,10 +306,10 @@ private class SettingsUiState(context: PlatformContext) {
     var pickFeedLeft by mutableStateOf(false)
     var pickFeedCenter by mutableStateOf(false)
     var pickFeedRight by mutableStateOf(false)
+    var imageBrowseQuality by mutableStateOf(App.settings.imageBrowseQuality)
+    var overNineImageDisplayMode by mutableStateOf(App.settings.overNineImageDisplayMode)
     var pickSearchPanelAnimation by mutableStateOf(false)
     var pickBottomLeftAction by mutableStateOf(false)
-    var pickImageBrowseQuality by mutableStateOf(false)
-    var pickOverNineImageDisplayMode by mutableStateOf(false)
     var pickRecommendSeenRetention by mutableStateOf(false)
     var pickMessagesTabContent by mutableStateOf(false)
     var pickUnreadInterval by mutableStateOf(false)
@@ -383,6 +383,8 @@ private class SettingsUiState(context: PlatformContext) {
         feedLeftTab = App.settings.feedLeftTab
         feedCenterTab = App.settings.feedCenterTab
         feedRightTab = App.settings.feedRightTab
+        imageBrowseQuality = App.settings.imageBrowseQuality
+        overNineImageDisplayMode = App.settings.overNineImageDisplayMode
     }
 }
 
@@ -1555,15 +1557,20 @@ private fun mediaImageEntries(
     SettingsEntry(
         id = "image_browse_quality",
         title = "浏览图片画质选择",
-        summary = App.settings.imageBrowseQuality.label,
+        summary = state.imageBrowseQuality.label,
         keywords = "浏览图片 画质 原图 高清 缩略图 流量 省流 看图 image quality",
     ) { pos ->
-        SettingsArrowRow(
+        SettingsDropdownRow(
+            items = ImageBrowseQuality.entries.map { it.label },
+            selectedIndex = state.imageBrowseQuality.ordinal,
             title = "浏览图片画质选择",
             modifier = Modifier.testTag("settings_image_browse_quality"),
-            summary = App.settings.imageBrowseQuality.label,
             cardListPosition = pos,
-            onClick = { state.pickImageBrowseQuality = true },
+            onSelectedIndexChange = { index ->
+                val picked = ImageBrowseQuality.entries.getOrElse(index) { ImageBrowseQuality.Default }
+                state.imageBrowseQuality = picked
+                App.settings.applyImageBrowseQuality(picked)
+            },
         )
     },
     SettingsEntry(
@@ -1582,15 +1589,20 @@ private fun mediaImageEntries(
     SettingsEntry(
         id = "over_nine_image_display_mode",
         title = "超过 9 张图片显示方式",
-        summary = App.settings.overNineImageDisplayMode.label,
+        summary = state.overNineImageDisplayMode.label,
         keywords = "超过9张 九图 超九图 多图 折叠 展开 蒙版 剩余数量 图片 over nine multi image",
     ) { pos ->
-        SettingsArrowRow(
+        SettingsDropdownRow(
+            items = OverNineImageDisplayMode.entries.map { it.label },
+            selectedIndex = state.overNineImageDisplayMode.ordinal,
             title = "超过 9 张图片显示方式",
             modifier = Modifier.testTag("settings_over_nine_image_display_mode"),
-            summary = App.settings.overNineImageDisplayMode.label,
             cardListPosition = pos,
-            onClick = { state.pickOverNineImageDisplayMode = true },
+            onSelectedIndexChange = { index ->
+                val picked = OverNineImageDisplayMode.entries.getOrElse(index) { OverNineImageDisplayMode.CollapseNine }
+                state.overNineImageDisplayMode = picked
+                App.settings.applyOverNineImageDisplayMode(picked)
+            },
         )
     },
     SettingsEntry(
@@ -3595,38 +3607,6 @@ private fun SettingsDialogs(
                 val picked = BottomLeftAction.fromKey(key)
                 App.settings.applyBottomLeftAction(picked)
                 state.pickBottomLeftAction = false
-            },
-        )
-    }
-
-    if (state.pickImageBrowseQuality) {
-        OptionPicker(
-            title = "浏览图片画质选择",
-            options = ImageBrowseQuality.entries.map { it.key to it.label },
-            selectedKey = App.settings.imageBrowseQuality.key,
-            tagPrefix = "image_browse_quality",
-            groupKey = "image-browse-quality",
-            onDismiss = { state.pickImageBrowseQuality = false },
-            onPick = { key ->
-                val picked = ImageBrowseQuality.fromKey(key)
-                App.settings.applyImageBrowseQuality(picked)
-                state.pickImageBrowseQuality = false
-            },
-        )
-    }
-
-    if (state.pickOverNineImageDisplayMode) {
-        OptionPicker(
-            title = "超过 9 张图片显示方式",
-            options = OverNineImageDisplayMode.entries.map { it.key to it.label },
-            selectedKey = App.settings.overNineImageDisplayMode.key,
-            tagPrefix = "over_nine_image_display_mode",
-            groupKey = "over-nine-image-display-mode",
-            onDismiss = { state.pickOverNineImageDisplayMode = false },
-            onPick = { key ->
-                val picked = OverNineImageDisplayMode.fromKey(key)
-                App.settings.applyOverNineImageDisplayMode(picked)
-                state.pickOverNineImageDisplayMode = false
             },
         )
     }
