@@ -25,8 +25,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -379,12 +381,16 @@ fun WeiboText(
     onExpand: (() -> Unit)? = null,
 ) {
     val linkHandler = LocalLinkHandler.current
-    // 长按复制后，链接自身的点按检测仍可能在抬手时触发一次，用短时窗口吞掉那一下。
+    // 长按复制后，链接自身的点按检测仍可能在抬手时触发一次，用短时窗口吞掉那一下；
+    // 同时对短时间内的同一链接连续触发做防重，确保内置命中与容错命中永不双触发。
     val linkCopyGuard = remember { LinkCopyTapGuard() }
+    val linkTapDedupGuard = remember { LinkTapDedupGuard() }
     val currentLinkHandler = rememberUpdatedState(linkHandler)
-    val guardedLinkHandler = remember(linkCopyGuard) {
+    val guardedLinkHandler = remember(linkCopyGuard, linkTapDedupGuard) {
         { url: String ->
-            if (!linkCopyGuard.shouldIgnore(url)) currentLinkHandler.value(url)
+            if (!linkCopyGuard.shouldIgnore(url) && !linkTapDedupGuard.shouldIgnore(url)) {
+                currentLinkHandler.value(url)
+            }
         }
     }
     // 表情表加载完后，正文里的 [表情] 要重新拆一遍，否则会一直停在方括号文字上。
@@ -428,12 +434,18 @@ fun WeiboText(
     }
     val layoutHolder = remember { WeiboTextLayoutHolder() }
     val haptic = LocalHapticFeedback.current
-    val longPressCopyModifier = Modifier.pointerInput(Unit) {
+    val density = LocalDensity.current
+    val longPressHSlopPx = with(density) { LinkLongPressHorizontalSlop.toPx() }
+    val longPressVSlopPx = with(density) { LinkLongPressVerticalSlop.toPx() }
+    val tapHSlopPx = with(density) { LinkTapHorizontalSlop.toPx() }
+    val tapVSlopPx = with(density) { LinkTapVerticalSlop.toPx() }
+    val longPressCopyModifier = Modifier.pointerInput(longPressHSlopPx, longPressVSlopPx) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val layout = layoutHolder.value ?: return@awaitEachGesture
-            // 只有从链接文字上按下去才接管长按，正文其它区域仍然交给文本选择。
-            val link = layout.linkUrlAt(down.position) ?: return@awaitEachGesture
+            // 仅当手指真实落在链接字符包围盒内（含极小边界容错）才接管长按，
+            // 绝不把行尾空白区钳位到末尾链接。
+            val link = layout.linkUrlAt(down.position, longPressHSlopPx, longPressVSlopPx) ?: return@awaitEachGesture
             var lastChange = down
             val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                 var early = false
@@ -470,10 +482,48 @@ fun WeiboText(
             }
         }
     }
+    // 容错单击链接：BasicText 内置 LinkAnnotation 只命中精确字形像素盒，在 13sp 转发正文里点偏 1~2dp
+    // 就会冒泡给外层 RetweetBlock 跳去原微博。这里在 Main 阶段承接未被内置链接消费的短按，
+    // 按最近字符盒容错命中话题 / 人名 / 链接，既不双触发也不阻断列表滑动与正文空白区跳转。
+    val forgivingLinkTapModifier = Modifier.pointerInput(tapHSlopPx, tapVSlopPx) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            var moved = false
+            var upChange = down
+            var lifted = false
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Main)
+                if (event.changes.size > 1) {
+                    moved = true
+                }
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null) break
+                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                    moved = true
+                }
+                if (!change.pressed) {
+                    upChange = change
+                    lifted = true
+                    break
+                }
+            }
+            if (!lifted || moved || upChange.isConsumed) return@awaitEachGesture
+            if (upChange.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) return@awaitEachGesture
+            val layout = layoutHolder.value ?: return@awaitEachGesture
+            val nearLink = layout.findLinkNear(upChange.position, tapHSlopPx, tapVSlopPx) ?: return@awaitEachGesture
+            upChange.consume()
+            when (nearLink) {
+                is LinkAnnotation.Url -> guardedLinkHandler(nearLink.url)
+                is LinkAnnotation.Clickable -> nearLink.linkInteractionListener?.onClick(nearLink)
+            }
+        }
+    }
     val body: @Composable () -> Unit = {
         Text(
             text = display,
-            modifier = modifier.then(longPressCopyModifier),
+            modifier = modifier
+                .then(longPressCopyModifier)
+                .then(forgivingLinkTapModifier),
             color = color,
             fontSize = fontSize,
             fontWeight = FontWeight.Normal,
@@ -508,7 +558,76 @@ private class LinkCopyTapGuard {
     }
 }
 
+/** 短时间内同一链接的二次触发防重窗口，兜底跨平台手势事件分发差异。 */
+internal class LinkTapDedupGuard(
+    private val clock: () -> Long = ::currentTimeMillis,
+) {
+    private var lastUrl: String? = null
+    private var lastAt: Long = 0L
+
+    fun shouldIgnore(url: String): Boolean {
+        val now = clock()
+        if (lastUrl == url && now - lastAt in 0L..LinkTapDedupWindowMs) {
+            return true
+        }
+        lastUrl = url
+        lastAt = now
+        return false
+    }
+}
+
 private const val LinkCopyTapGuardWindowMs = 700L
+private const val LinkTapDedupWindowMs = 250L
+private val LinkLongPressHorizontalSlop = 4.dp
+private val LinkLongPressVerticalSlop = 3.dp
+private val LinkTapHorizontalSlop = 8.dp
+private val LinkTapVerticalSlop = 6.dp
+
+internal data class LinkRectCandidate<T>(
+    val value: T,
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+)
+
+/** 在给定的容错半径内挑选距离触点最近的链接矩形；严格命中的候选直接优先返回。 */
+internal fun <T> pickNearestLinkRect(
+    x: Float,
+    y: Float,
+    candidates: List<LinkRectCandidate<T>>,
+    horizontalSlopPx: Float,
+    verticalSlopPx: Float,
+): T? {
+    if (candidates.isEmpty()) return null
+    val safeHSlop = horizontalSlopPx.coerceAtLeast(0f)
+    val safeVSlop = verticalSlopPx.coerceAtLeast(0f)
+    var bestValue: T? = null
+    var bestScore = Float.POSITIVE_INFINITY
+    for (candidate in candidates) {
+        val dx = when {
+            x < candidate.left -> candidate.left - x
+            x > candidate.right -> x - candidate.right
+            else -> 0f
+        }
+        val dy = when {
+            y < candidate.top -> candidate.top - y
+            y > candidate.bottom -> y - candidate.bottom
+            else -> 0f
+        }
+        if (dx == 0f && dy == 0f) return candidate.value
+        if (dx <= safeHSlop && dy <= safeVSlop) {
+            val nx = if (safeHSlop > 0f) dx / safeHSlop else 0f
+            val ny = if (safeVSlop > 0f) dy / safeVSlop else 0f
+            val score = nx * nx + ny * ny
+            if (score < bestScore) {
+                bestScore = score
+                bestValue = candidate.value
+            }
+        }
+    }
+    return bestValue
+}
 
 /** 找到指定字符位置上的链接；位置落在链接范围外时返回 null。 */
 internal fun linkUrlAtIndex(annotated: AnnotatedString, index: Int): LinkAnnotation.Url? {
@@ -517,18 +636,65 @@ internal fun linkUrlAtIndex(annotated: AnnotatedString, index: Int): LinkAnnotat
     return annotated.getLinkAnnotations(safe, safe + 1).firstOrNull()?.item as? LinkAnnotation.Url
 }
 
-/** 找到指定坐标下覆盖的链接；左右各探一个字符，避免落在链接边界时漏判。 */
-private fun TextLayoutResult.linkUrlAt(position: Offset): LinkAnnotation.Url? {
+/** 枚举纵坐标附近各行上所有链接片段的真实渲染包围盒，避免 getOffsetForPosition 将行尾空白钳位到末尾链接。 */
+private fun TextLayoutResult.collectLinkRectCandidates(
+    y: Float,
+    verticalSlopPx: Float,
+): List<LinkRectCandidate<LinkAnnotation>> {
     val annotated = layoutInput.text
-    val lastIndex = annotated.length - 1
-    if (lastIndex < 0) return null
-    val offset = getOffsetForPosition(position).coerceIn(0, lastIndex)
-    val candidates = buildList(3) {
-        add(offset)
-        if (offset > 0) add(offset - 1)
-        if (offset < lastIndex) add(offset + 1)
+    if (annotated.isEmpty() || lineCount <= 0) return emptyList()
+    val out = ArrayList<LinkRectCandidate<LinkAnnotation>>(4)
+    for (line in 0 until lineCount) {
+        val lineTop = getLineTop(line)
+        val lineBottom = getLineBottom(line)
+        val lineHeight = (lineBottom - lineTop).coerceAtLeast(1f)
+        val lineVSlop = minOf(verticalSlopPx, lineHeight * 0.42f)
+        if (y < lineTop - lineVSlop || y > lineBottom + lineVSlop) continue
+        val lineStart = getLineStart(line)
+        val lineEnd = getLineEnd(line, visibleEnd = true).coerceAtMost(annotated.length)
+        if (lineStart >= lineEnd) continue
+        val spans = annotated.getLinkAnnotations(lineStart, lineEnd)
+        for (span in spans) {
+            val segStart = maxOf(span.start, lineStart)
+            val segEnd = minOf(span.end, lineEnd)
+            if (segStart >= segEnd) continue
+            var minLeft = Float.POSITIVE_INFINITY
+            var maxRight = Float.NEGATIVE_INFINITY
+            for (charIdx in segStart until segEnd) {
+                val box = getBoundingBox(charIdx)
+                if (box.left < minLeft) minLeft = box.left
+                if (box.right > maxRight) maxRight = box.right
+            }
+            if (minLeft.isFinite() && maxRight.isFinite() && maxRight >= minLeft) {
+                out.add(LinkRectCandidate(span.item, minLeft, lineTop, maxRight, lineBottom))
+            }
+        }
     }
-    return candidates.firstNotNullOfOrNull { linkUrlAtIndex(annotated, it) }
+    return out
+}
+
+/** 找到指定坐标下真实覆盖的 URL 链接，严格遵守行边界与字符包围盒。 */
+private fun TextLayoutResult.linkUrlAt(
+    position: Offset,
+    horizontalSlopPx: Float,
+    verticalSlopPx: Float,
+): LinkAnnotation.Url? {
+    val urlCandidates = collectLinkRectCandidates(position.y, verticalSlopPx)
+        .mapNotNull { candidate ->
+            val url = candidate.value as? LinkAnnotation.Url ?: return@mapNotNull null
+            LinkRectCandidate(url, candidate.left, candidate.top, candidate.right, candidate.bottom)
+        }
+    return pickNearestLinkRect(position.x, position.y, urlCandidates, horizontalSlopPx, verticalSlopPx)
+}
+
+/** 找到单击触点容错范围内的最近链接（包含 URL 链接与展开全文等可点击注解）。 */
+private fun TextLayoutResult.findLinkNear(
+    position: Offset,
+    horizontalSlopPx: Float,
+    verticalSlopPx: Float,
+): LinkAnnotation? {
+    val candidates = collectLinkRectCandidates(position.y, verticalSlopPx)
+    return pickNearestLinkRect(position.x, position.y, candidates, horizontalSlopPx, verticalSlopPx)
 }
 
 /**
