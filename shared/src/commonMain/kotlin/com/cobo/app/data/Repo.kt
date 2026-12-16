@@ -2920,45 +2920,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     /**
      * 多视频微博在不同通道的条目数并不一致：列表通道给全了视频条目却没有封面，
      * 详情通道通常只回前 10 条但都带封面。以条目最全的一份为基准，按 fid 逐条回填，
-     * 既不丢视频，也能拿到封面和时长。
+     * 既不丢视频和静图，也能拿到封面和时长。
      */
-    private fun mergeVideoPics(base: List<Pic>, extra: List<Pic>): List<Pic> {
-        val cleanBase = dedupeStatusPics(base)
-        val cleanExtra = dedupeStatusPics(extra)
-        if (cleanExtra.isEmpty()) return cleanBase
-        if (cleanBase.isEmpty()) return cleanExtra
-        val extraVideos = cleanExtra.filter { it.isVideo }
-        val byFid = HashMap<String, Pic>(extraVideos.size)
-        val byUrl = HashMap<String, Pic>(extraVideos.size)
-        val byCover = HashMap<String, Pic>(extraVideos.size)
-        extraVideos.forEach { pic ->
-            val fid = pic.resolvedVideoFid()
-            if (fid.isNotBlank() && fid !in byFid) byFid[fid] = pic
-            val urlKey = canonicalMediaUrl(pic.videoUrl)
-            if (urlKey.isNotBlank() && urlKey !in byUrl) byUrl[urlKey] = pic
-            val coverKey = canonicalVideoCoverKey(pic.large.ifBlank { pic.thumb })
-            if (coverKey.isNotBlank() && coverKey !in byCover) byCover[coverKey] = pic
-        }
-        var videoIndex = -1
-        return dedupeStatusPics(
-            cleanBase.map { pic ->
-                if (!pic.isVideo) return@map pic
-                videoIndex++
-                val fid = pic.resolvedVideoFid()
-                val urlKey = canonicalMediaUrl(pic.videoUrl)
-                val coverKey = canonicalVideoCoverKey(pic.large.ifBlank { pic.thumb })
-                val positional = extraVideos.getOrNull(videoIndex)?.takeIf { candidate ->
-                    val candidateFid = candidate.resolvedVideoFid()
-                    fid.isBlank() || candidateFid.isBlank() || fid == candidateFid
-                }
-                val match = (if (fid.isNotBlank()) byFid[fid] else null)
-                    ?: (if (urlKey.isNotBlank()) byUrl[urlKey] else null)
-                    ?: (if (coverKey.isNotBlank()) byCover[coverKey] else null)
-                    ?: positional
-                if (match == null) pic else mergeDuplicateVideoPic(pic, match)
-            },
-        )
-    }
+    private fun mergeVideoPics(base: List<Pic>, extra: List<Pic>): List<Pic> =
+        mergeMultiVideoPicEntries(base, extra)
 
     /**
      * 依次问客户端容器、`m.weibo.cn/statuses/show` 与 `weibo.com/ajax/statuses/show`，
@@ -2971,16 +2936,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             return videos >= 2 && videoCoverCount(pics) >= videos
         }
         fun absorb(rawPics: List<Pic>) {
-            val pics = dedupeStatusPics(rawPics)
-            if (pics.isEmpty()) return
-            val incoming = pics.count { it.isVideo }
-            val current = best.count { it.isVideo }
-            best = when {
-                best.isEmpty() -> pics
-                incoming > current -> mergeVideoPics(pics, best)
-                incoming == current && videoPicsScore(pics) > videoPicsScore(best) -> mergeVideoPics(pics, best)
-                else -> mergeVideoPics(best, pics)
-            }
+            best = absorbMultiVideoPicCandidate(best, rawPics, ::videoPicsScore)
         }
 
         suspend fun fromMobile(): List<Pic> = runCatching {
@@ -8211,4 +8167,74 @@ internal suspend fun resolveSearchProfilePage(
         encodeSearchProfileCursor(page = cursorState.page + 1, overrideEndSec = null, prevSignature = sig)
     }
     return FeedPage(firstTry, nextCursor)
+}
+
+private fun staticPhotoDedupKey(pic: Pic): String =
+    pic.resolvedPicId().ifBlank { canonicalMediaUrl(pic.large.ifBlank { pic.thumb }) }
+
+internal fun mergeMultiVideoPicEntries(base: List<Pic>, extra: List<Pic>): List<Pic> {
+    val cleanBase = dedupeStatusPics(base)
+    val cleanExtra = dedupeStatusPics(extra)
+    if (cleanExtra.isEmpty()) return cleanBase
+    if (cleanBase.isEmpty()) return cleanExtra
+    val extraVideos = cleanExtra.filter { it.isVideo }
+    val byFid = HashMap<String, Pic>(extraVideos.size)
+    val byUrl = HashMap<String, Pic>(extraVideos.size)
+    val byCover = HashMap<String, Pic>(extraVideos.size)
+    extraVideos.forEach { pic ->
+        val fid = pic.resolvedVideoFid()
+        if (fid.isNotBlank() && fid !in byFid) byFid[fid] = pic
+        val urlKey = canonicalMediaUrl(pic.videoUrl)
+        if (urlKey.isNotBlank() && urlKey !in byUrl) byUrl[urlKey] = pic
+        val coverKey = canonicalVideoCoverKey(pic.large.ifBlank { pic.thumb })
+        if (coverKey.isNotBlank() && coverKey !in byCover) byCover[coverKey] = pic
+    }
+    var videoIndex = -1
+    val merged = cleanBase.map { pic ->
+        if (!pic.isVideo) return@map pic
+        videoIndex++
+        val fid = pic.resolvedVideoFid()
+        val urlKey = canonicalMediaUrl(pic.videoUrl)
+        val coverKey = canonicalVideoCoverKey(pic.large.ifBlank { pic.thumb })
+        val positional = extraVideos.getOrNull(videoIndex)?.takeIf { candidate ->
+            val candidateFid = candidate.resolvedVideoFid()
+            fid.isBlank() || candidateFid.isBlank() || fid == candidateFid
+        }
+        val match = (if (fid.isNotBlank()) byFid[fid] else null)
+            ?: (if (urlKey.isNotBlank()) byUrl[urlKey] else null)
+            ?: (if (coverKey.isNotBlank()) byCover[coverKey] else null)
+            ?: positional
+        if (match == null) pic else mergeDuplicateVideoPic(pic, match)
+    }
+    val basePhotoKeys = merged.filterNot { it.isVideo }.mapNotNull {
+        staticPhotoDedupKey(it).takeIf(String::isNotBlank)
+    }.toHashSet()
+    val missingPhotos = cleanExtra.filter { pic ->
+        !pic.isVideo && staticPhotoDedupKey(pic).let { it.isBlank() || it !in basePhotoKeys }
+    }
+    return dedupeStatusPics(if (missingPhotos.isEmpty()) merged else merged + missingPhotos)
+}
+
+internal fun absorbMultiVideoPicCandidate(
+    currentBest: List<Pic>,
+    rawIncoming: List<Pic>,
+    scoreOf: (List<Pic>) -> Int = { list ->
+        videoCoverCount(list) * 1_000_000 +
+            list.count { it.isVideo && it.durationSec > 0 } * 1_000 +
+            list.count { it.isVideo }
+    },
+): List<Pic> {
+    val pics = dedupeStatusPics(rawIncoming)
+    if (pics.isEmpty()) return currentBest
+    if (currentBest.isEmpty()) return pics
+    val incomingVideos = pics.count { it.isVideo }
+    val currentVideos = currentBest.count { it.isVideo }
+    val incomingPhotos = pics.count { !it.isVideo }
+    val currentPhotos = currentBest.count { !it.isVideo }
+    return when {
+        incomingVideos > currentVideos -> mergeMultiVideoPicEntries(pics, currentBest)
+        incomingVideos == currentVideos && incomingPhotos >= currentPhotos && scoreOf(pics) > scoreOf(currentBest) ->
+            mergeMultiVideoPicEntries(pics, currentBest)
+        else -> mergeMultiVideoPicEntries(currentBest, pics)
+    }
 }

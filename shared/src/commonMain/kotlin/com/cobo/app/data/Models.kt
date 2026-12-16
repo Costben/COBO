@@ -357,13 +357,37 @@ private fun isVideoShowPageUrl(url: String): Boolean =
     url.contains("video.weibo.com/show", ignoreCase = true) ||
         url.contains("/s/video/index", ignoreCase = true)
 
-/** 合并同条视频的两个候选条目，保留首次出现位置并补全缺失的封面、时长、标题、fid 与直链。 */
-internal fun mergeDuplicateVideoPic(existing: Pic, incoming: Pic): Pic {
+private fun videoStreamQualityRank(url: String): Int {
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) return 0
+    if (isVideoShowPageUrl(trimmed)) return 1
+    val lower = trimmed.lowercase()
+    return when {
+        lower.contains("1080") || lower.contains("2160") || lower.contains("4k") -> 5
+        lower.contains("720") || lower.contains("_hd") || lower.contains("hd.") ||
+            lower.contains("hd_") || lower.contains("mp4_hd") -> 4
+        lower.contains("_ld") || lower.contains("ld.") || lower.contains("ld_") ||
+            lower.contains("mp4_ld") || lower.contains("_sd") || lower.contains("sd.") ||
+            lower.contains("360") || lower.contains("480") -> 2
+        else -> 3
+    }
+}
+
+/** 合并同条视频的两个候选条目，保留首次出现位置并补全缺失的封面、时长、标题、fid 与更高质量直链。 */
+internal fun mergeDuplicateVideoPic(
+    existing: Pic,
+    incoming: Pic,
+    preferIncomingUrl: Boolean = false,
+): Pic {
     val mergedThumb = existing.thumb.ifBlank { incoming.thumb }
     val mergedLarge = existing.large.ifBlank { incoming.large.ifBlank { mergedThumb } }
+    val existingRank = videoStreamQualityRank(existing.videoUrl)
+    val incomingRank = videoStreamQualityRank(incoming.videoUrl)
     val mergedUrl = when {
         existing.videoUrl.isBlank() -> incoming.videoUrl
-        isVideoShowPageUrl(existing.videoUrl) && incoming.videoUrl.isNotBlank() && !isVideoShowPageUrl(incoming.videoUrl) ->
+        incoming.videoUrl.isBlank() -> existing.videoUrl
+        incomingRank > existingRank -> incoming.videoUrl
+        preferIncomingUrl && incomingRank == existingRank && !isVideoShowPageUrl(incoming.videoUrl) ->
             incoming.videoUrl
         else -> existing.videoUrl
     }
@@ -871,9 +895,9 @@ internal fun extractVideoInfo(page: JSONObject, fallbackPics: List<Pic> = emptyL
     )
 }
 
-private val WeiboVideoFidPattern = Regex("""^\d+:[0-9a-zA-Z_-]+$""")
 private val DigitsOnlyPattern = Regex("""^\d{6,}$""")
 
+private val StrictWeiboVideoFidFullPattern = Regex("""^1034:[0-9a-zA-Z_-]{6,}$""")
 private val StrictWeiboVideoFidPattern = Regex("""\b(1034:[0-9a-zA-Z_-]{6,})\b""")
 
 internal fun extractExtraVideosFromUrlStruct(
@@ -882,24 +906,34 @@ internal fun extractExtraVideosFromUrlStruct(
     existingPics: List<Pic>,
     statusId: String,
     primaryOwnCoverUrl: String = "",
+    onMatchedFidless: ((fid: String, urlKey: String, coverKey: String) -> Unit)? = null,
 ): List<Pic> {
     val knownFids = HashSet<String>()
-    val knownUrlKeys = HashSet<String>()
-    val knownCoverKeys = HashSet<String>()
-    primaryVideo?.fid?.trim()?.takeIf { it.isNotBlank() }?.let(knownFids::add)
-    primaryVideo?.url?.let { raw ->
-        StrictWeiboVideoFidPattern.find(com.cobo.app.platform.urlDecode(raw))?.groupValues?.getOrNull(1)
-            ?.let(knownFids::add)
-        canonicalMediaUrl(raw).takeIf { it.isNotBlank() }?.let(knownUrlKeys::add)
+    val fidlessUrlKeys = HashSet<String>()
+    val fidlessCoverKeys = HashSet<String>()
+    val primaryFid = primaryVideo?.fid?.trim().orEmpty().ifBlank {
+        primaryVideo?.url?.let { raw ->
+            StrictWeiboVideoFidPattern.find(com.cobo.app.platform.urlDecode(raw))?.groupValues?.getOrNull(1)
+        }.orEmpty()
     }
-    canonicalVideoCoverKey(primaryOwnCoverUrl).takeIf { it.isNotBlank() }?.let(knownCoverKeys::add)
+    if (primaryFid.isNotBlank()) {
+        knownFids.add(primaryFid)
+    } else if (primaryVideo != null) {
+        canonicalMediaUrl(primaryVideo.url).takeIf { it.isNotBlank() }?.let(fidlessUrlKeys::add)
+        canonicalVideoCoverKey(primaryOwnCoverUrl).takeIf { it.isNotBlank() }?.let(fidlessCoverKeys::add)
+    }
     existingPics.forEach { p ->
         if (!p.isVideo) return@forEach
-        p.resolvedVideoFid().takeIf { it.isNotBlank() }?.let(knownFids::add)
-        StrictWeiboVideoFidPattern.find(com.cobo.app.platform.urlDecode(p.videoUrl))?.groupValues?.getOrNull(1)
-            ?.let(knownFids::add)
-        canonicalMediaUrl(p.videoUrl).takeIf { it.isNotBlank() }?.let(knownUrlKeys::add)
-        canonicalVideoCoverKey(p.large.ifBlank { p.thumb }).takeIf { it.isNotBlank() }?.let(knownCoverKeys::add)
+        val resolvedFid = p.resolvedVideoFid().ifBlank {
+            StrictWeiboVideoFidPattern.find(com.cobo.app.platform.urlDecode(p.videoUrl))?.groupValues?.getOrNull(1)
+                .orEmpty()
+        }
+        if (resolvedFid.isNotBlank()) {
+            knownFids.add(resolvedFid)
+        } else {
+            canonicalMediaUrl(p.videoUrl).takeIf { it.isNotBlank() }?.let(fidlessUrlKeys::add)
+            canonicalVideoCoverKey(p.large.ifBlank { p.thumb }).takeIf { it.isNotBlank() }?.let(fidlessCoverKeys::add)
+        }
     }
 
     val out = ArrayList<Pic>()
@@ -934,13 +968,12 @@ internal fun extractExtraVideosFromUrlStruct(
             ?: "https://video.weibo.com/show?fid=$fid"
         val urlKey = canonicalMediaUrl(url)
         val coverKey = canonicalVideoCoverKey(cover)
-        if ((urlKey.isNotBlank() && urlKey in knownUrlKeys) ||
-            (coverKey.isNotBlank() && coverKey in knownCoverKeys)
-        ) {
+        val matchesFidless = (urlKey.isNotBlank() && urlKey in fidlessUrlKeys) ||
+            (coverKey.isNotBlank() && coverKey in fidlessCoverKeys)
+        if (matchesFidless) {
+            onMatchedFidless?.invoke(fid, urlKey, coverKey)
             continue
         }
-        if (urlKey.isNotBlank()) knownUrlKeys.add(urlKey)
-        if (coverKey.isNotBlank()) knownCoverKeys.add(coverKey)
         out.add(
             Pic(
                 thumb = cover,
@@ -1002,6 +1035,7 @@ internal fun extractPageVideoFid(
     isActiveLive: Boolean,
 ): String {
     if (isActiveLive) return ""
+    // 只采纳微博视频对象前缀 1034:...，避免把 1022:... 超话/卡片容器 OID 误判为视频 fid。
     val directCandidates = listOf(
         page.str("object_id"),
         media?.str("object_id").orEmpty(),
@@ -1012,7 +1046,7 @@ internal fun extractPageVideoFid(
     )
     for (raw in directCandidates) {
         val trimmed = raw.trim()
-        if (trimmed.isNotBlank() && WeiboVideoFidPattern.matches(trimmed)) {
+        if (trimmed.isNotBlank() && StrictWeiboVideoFidFullPattern.matches(trimmed)) {
             return trimmed
         }
     }
@@ -1028,11 +1062,13 @@ internal fun extractPageVideoFid(
     )
     for (candidate in urlCandidates) {
         if (candidate.isBlank()) continue
-        com.cobo.app.screen.extractWeiboVideoFid(candidate)?.let { return it }
+        val decoded = runCatching { com.cobo.app.platform.urlDecode(candidate) }.getOrDefault(candidate)
+        StrictWeiboVideoFidPattern.find(decoded)?.groupValues?.getOrNull(1)?.let { return it }
+        StrictWeiboVideoFidPattern.find(candidate)?.groupValues?.getOrNull(1)?.let { return it }
     }
     val mediaId = media?.str("media_id")?.trim().orEmpty()
     return when {
-        WeiboVideoFidPattern.matches(mediaId) -> mediaId
+        StrictWeiboVideoFidFullPattern.matches(mediaId) -> mediaId
         DigitsOnlyPattern.matches(mediaId) -> "1034:$mediaId"
         else -> ""
     }
@@ -1459,9 +1495,14 @@ data class Status(
                     (picUrlKey.isNotBlank() && picUrlKey in pageUrlKeys) ||
                         (pageCoverKey.isNotBlank() && picCoverKey == pageCoverKey)
                 }
+                // 仅当 pics.first() 是静图时才允许借用封面，避免 page_info 缺自有封面时借用首条视频封面，
+                // 随后在 dedupeStatusPics 中把另一条不同视频按封面误合并掉。
+                val fallbackCover = pageOwnCoverUrl.ifBlank {
+                    if (pics.first().isVideo) "" else video.cover.ifBlank { pics.first().thumb }
+                }
                 val pagePic = Pic(
-                    thumb = pageOwnCoverUrl.ifBlank { video.cover.ifBlank { pics.first().thumb } },
-                    large = pageOwnCoverUrl.ifBlank { video.cover.ifBlank { pics.first().thumb } },
+                    thumb = fallbackCover,
+                    large = fallbackCover,
                     videoUrl = video.url,
                     videoTitle = video.title,
                     durationSec = video.durationSec,
@@ -1470,7 +1511,11 @@ data class Status(
                 )
                 if (matchedIdx >= 0) {
                     pics = pics.toMutableList().also { list ->
-                        list[matchedIdx] = mergeDuplicateVideoPic(list[matchedIdx], pagePic)
+                        list[matchedIdx] = mergeDuplicateVideoPic(
+                            existing = list[matchedIdx],
+                            incoming = pagePic,
+                            preferIncomingUrl = true,
+                        )
                     }
                     video = null
                 } else {
@@ -1483,13 +1528,46 @@ data class Status(
             // 同时在 url_struct 里挂出全部视频链接（每条带独立 1034:... fid）。发现额外视频时合并进 pics 网格，
             // 避免正文和个人主页视频墙只渲染出第 1 个视频。
             if (mixPics == null && retweeted == null && mergedUrlStruct != null && mergedUrlStruct.length() > 1) {
+                val backfilledFids = ArrayList<Triple<String, String, String>>()
                 val extraVideos = extractExtraVideosFromUrlStruct(
                     urlStruct = mergedUrlStruct,
                     primaryVideo = video,
                     existingPics = pics,
                     statusId = id,
                     primaryOwnCoverUrl = pageOwnCoverUrl,
+                    onMatchedFidless = { fid, urlKey, coverKey ->
+                        backfilledFids.add(Triple(fid, urlKey, coverKey))
+                    },
                 )
+                if (backfilledFids.isNotEmpty()) {
+                    backfilledFids.forEach { (fid, urlKey, coverKey) ->
+                        val curVideo = video
+                        if (curVideo != null && curVideo.fid.isBlank()) {
+                            val vUrl = canonicalMediaUrl(curVideo.url)
+                            val vCover = canonicalVideoCoverKey(pageOwnCoverUrl)
+                            if ((urlKey.isNotBlank() && vUrl == urlKey) ||
+                                (coverKey.isNotBlank() && vCover == coverKey)
+                            ) {
+                                video = curVideo.copy(fid = fid)
+                            }
+                        }
+                        pics = pics.map { p ->
+                            if (!p.isVideo || p.resolvedVideoFid().isNotBlank()) {
+                                p
+                            } else {
+                                val pUrl = canonicalMediaUrl(p.videoUrl)
+                                val pCover = canonicalVideoCoverKey(p.large.ifBlank { p.thumb })
+                                if ((urlKey.isNotBlank() && pUrl == urlKey) ||
+                                    (coverKey.isNotBlank() && pCover == coverKey)
+                                ) {
+                                    p.copy(videoFid = fid)
+                                } else {
+                                    p
+                                }
+                            }
+                        }
+                    }
+                }
                 if (extraVideos.isNotEmpty()) {
                     val merged = ArrayList<Pic>(pics.size + extraVideos.size + 1)
                     val baseVideo = video

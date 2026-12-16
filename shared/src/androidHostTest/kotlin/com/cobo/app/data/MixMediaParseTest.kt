@@ -187,6 +187,7 @@ class MixMediaParseTest {
         assertEquals(3, status.pics.size)
         assertTrue(status.pics[0].isVideo)
         assertEquals("1034:5004000001", status.pics[0].videoFid)
+        assertEquals("https://f.video.weibocdn.com/o0/v1_hd.mp4?Expires=200", status.pics[0].videoUrl)
         assertEquals("首条视频标题", status.pics[0].videoTitle)
         assertEquals(32, status.pics[0].durationSec)
         assertFalse(status.pics[1].isVideo)
@@ -242,6 +243,170 @@ class MixMediaParseTest {
         assertEquals(3, status.pics.size)
         assertFalse(status.pics[0].isVideo)
         assertEquals(2, status.pics.count { it.isVideo })
+        assertEquals("1034:5005000001", status.pics[1].videoFid)
+        assertEquals("1034:5005000002", status.pics[2].videoFid)
+    }
+
+    @Test
+    fun pageInfoWithoutOwnCoverDoesNotMergeIntoDifferentFirstVideo() {
+        val json = JSONObject().apply {
+            put("idstr", "5007")
+            put("text", "缺自有封面的不同视频不应借首条视频封面后被误合并")
+            put("pics", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("type", "video")
+                    put("url", "https://wx1.sinaimg.cn/orj360/006sharedcover.jpg")
+                    put("videoSrc", "https://f.video.weibocdn.com/o0/v_first.mp4?Expires=100")
+                })
+            })
+            put("page_info", JSONObject().apply {
+                put("type", "video")
+                put("object_id", "1034:5007000002")
+                put("title", "第二条不同视频")
+                put("media_info", JSONObject().apply {
+                    put("stream_url_hd", "https://f.video.weibocdn.com/o0/v_second_hd.mp4?Expires=200")
+                    put("duration", 19)
+                })
+            })
+        }
+
+        val status = Status.from(json)
+        assertNotNull(status)
+        assertNull(status!!.video)
+        assertEquals(2, status.pics.size)
+        assertEquals("https://f.video.weibocdn.com/o0/v_first.mp4?Expires=100", status.pics[0].videoUrl)
+        assertEquals("1034:5007000002", status.pics[1].videoFid)
+        assertEquals("https://f.video.weibocdn.com/o0/v_second_hd.mp4?Expires=200", status.pics[1].videoUrl)
+    }
+
+    @Test
+    fun extractExtraVideosFromUrlStructPreservesDistinctFidVideosSharingCover() {
+        val existingPics = listOf(
+            Pic(
+                thumb = "https://wx1.sinaimg.cn/orj360/006samecover123456.jpg",
+                large = "https://wx1.sinaimg.cn/large/006samecover123456.jpg",
+                videoUrl = "https://f.video.weibocdn.com/o0/v1.mp4",
+                videoFid = "1034:5008000001",
+            ),
+        )
+        val urlStruct = JSONArray().apply {
+            put(JSONObject().apply {
+                put("object_id", "1034:5008000001")
+                put("url_title", "视频一")
+            })
+            put(JSONObject().apply {
+                put("object_id", "1034:5008000002")
+                put("url_title", "视频二")
+                put("page_info", JSONObject().apply {
+                    put("type", "video")
+                    put("page_pic", JSONObject().apply {
+                        put("url", "https://wx2.sinaimg.cn/large/006samecover123456.jpg")
+                    })
+                    put("media_info", JSONObject().apply {
+                        put("stream_url_hd", "https://f.video.weibocdn.com/o0/v2_hd.mp4")
+                    })
+                })
+            })
+        }
+
+        val extras = extractExtraVideosFromUrlStruct(
+            urlStruct = urlStruct,
+            primaryVideo = null,
+            existingPics = existingPics,
+            statusId = "5008",
+        )
+        assertEquals(1, extras.size)
+        assertEquals("1034:5008000002", extras[0].videoFid)
+        assertEquals("https://f.video.weibocdn.com/o0/v2_hd.mp4", extras[0].videoUrl)
+    }
+
+    @Test
+    fun extractPageVideoFidRejectsNonVideo1022PrefixAndAccepts1034() {
+        val nonVideoPage = JSONObject().apply {
+            put("object_id", "1022:100808abcdef123456")
+            put("actionlog", JSONObject().apply {
+                put("oid", "1022:230444999999")
+            })
+            put("page_url", "https://weibo.com/p/1022:100808abcdef123456")
+            put("media_info", JSONObject().apply {
+                put("oid", "1022:100808abcdef123456")
+                put("media_id", "1022:100808abcdef123456")
+            })
+        }
+        assertEquals(
+            "",
+            extractPageVideoFid(
+                page = nonVideoPage,
+                media = nonVideoPage.optJSONObject("media_info"),
+                fallbackPageUrl = "https://weibo.com/p/1022:100808abcdef123456",
+                isActiveLive = false,
+            ),
+        )
+
+        val validPage = JSONObject().apply {
+            put("object_id", "1022:100808ignored")
+            put("actionlog", JSONObject().apply {
+                put("oid", "1034:5009123456")
+            })
+        }
+        assertEquals(
+            "1034:5009123456",
+            extractPageVideoFid(
+                page = validPage,
+                media = null,
+                fallbackPageUrl = "",
+                isActiveLive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun absorbMultiVideoPicCandidatePreservesStaticPhotosWhenIncomingHasHigherVideoScore() {
+        val currentWithPhoto = listOf(
+            Pic(
+                thumb = "https://wx1.sinaimg.cn/orj360/006staticphoto0001.jpg",
+                large = "https://wx1.sinaimg.cn/large/006staticphoto0001.jpg",
+                pid = "006staticphoto0001",
+            ),
+            Pic(
+                thumb = "",
+                large = "",
+                videoUrl = "https://video.weibo.com/show?fid=1034:5010000001",
+                videoFid = "1034:5010000001",
+            ),
+            Pic(
+                thumb = "",
+                large = "",
+                videoUrl = "https://video.weibo.com/show?fid=1034:5010000002",
+                videoFid = "1034:5010000002",
+            ),
+        )
+        val incomingVideosOnly = listOf(
+            Pic(
+                thumb = "https://wx1.sinaimg.cn/orj360/006vc1.jpg",
+                large = "https://wx1.sinaimg.cn/large/006vc1.jpg",
+                videoUrl = "https://f.video.weibocdn.com/o0/v1_hd.mp4",
+                durationSec = 25,
+                videoFid = "1034:5010000001",
+            ),
+            Pic(
+                thumb = "https://wx1.sinaimg.cn/orj360/006vc2.jpg",
+                large = "https://wx1.sinaimg.cn/large/006vc2.jpg",
+                videoUrl = "https://f.video.weibocdn.com/o0/v2_hd.mp4",
+                durationSec = 30,
+                videoFid = "1034:5010000002",
+            ),
+        )
+
+        val merged = absorbMultiVideoPicCandidate(currentWithPhoto, incomingVideosOnly)
+        assertEquals(3, merged.size)
+        assertFalse(merged[0].isVideo)
+        assertEquals("006staticphoto0001", merged[0].pid)
+        assertEquals("https://wx1.sinaimg.cn/orj360/006vc1.jpg", merged[1].thumb)
+        assertEquals("https://f.video.weibocdn.com/o0/v1_hd.mp4", merged[1].videoUrl)
+        assertEquals(25, merged[1].durationSec)
+        assertEquals("https://wx1.sinaimg.cn/orj360/006vc2.jpg", merged[2].thumb)
+        assertEquals(30, merged[2].durationSec)
     }
 
     @Test
