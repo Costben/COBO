@@ -3,6 +3,8 @@ package com.cobo.app.ui
 import com.cobo.app.platform.BackDispatcher
 import com.cobo.app.platform.LocalBackDispatcher
 import com.cobo.app.platform.LocalBackRouteIsTop
+import com.cobo.app.platform.copyToClipboard
+import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.parseUrlQueryParam
 
 import androidx.compose.foundation.background
@@ -837,9 +839,44 @@ private fun AppSnackbarHost(
 ) {
     val toastState = rememberToastHostState()
 
+    LaunchedEffect(App.likeCooldownUntilMs) {
+        val until = App.likeCooldownUntilMs
+        if (until <= 0L) {
+            App.syncLikeCooldownRemainingSec(0)
+            return@LaunchedEffect
+        }
+        while (true) {
+            val remMs = until - currentTimeMillis()
+            if (remMs <= 0L) {
+                App.clearLikeCooldown()
+                break
+            }
+            val remSec = ((remMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+            App.syncLikeCooldownRemainingSec(remSec)
+            val nextDelay = ((remMs - 1L) % 1000L) + 1L
+            delay(nextDelay.coerceIn(50L, 1000L))
+        }
+    }
+
     LaunchedEffect(toastState) {
         App.toastEvents.collect { message ->
-            toastState.showToast(message = message)
+            val diagMarker = "\n诊断："
+            val splitIdx = message.indexOf(diagMarker)
+            if (splitIdx >= 0) {
+                val headline = message.substring(0, splitIdx).trim().ifBlank { message }
+                toastState.showToast(
+                    message = headline,
+                    durationMillis = 5_000L,
+                    actionLabel = "复制报错",
+                    withDismissAction = true,
+                    onAction = {
+                        copyToClipboard(message, "error")
+                        App.toast("已复制报错信息")
+                    },
+                )
+            } else {
+                toastState.showToast(message = message)
+            }
         }
     }
 

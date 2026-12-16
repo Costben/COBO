@@ -58,12 +58,6 @@ private const val GSID_TTL_MS = 6 * 60 * 60 * 1000L
 /** 续签失败后的最小重试冷却，避免每次列表请求连续打登录接口。 */
 private const val CLIENT_REFRESH_COOLDOWN_MS = 60_000L
 
-/** 同一条微博两次点赞之间的最小间隔，低于这个值基本只会换来 20016。 */
-private const val LIKE_COOLDOWN_MS = 1500L
-
-/** 连续跨帖点赞的最小间隔，避免快速滑屏连赞把微博频控打满。 */
-private const val LIKE_PACING_MS = 400L
-
 /** 特别关注名单缓存时间：名单变动不频繁，翻页时不必每页重拉。 */
 private const val SPECIAL_UIDS_TTL_MS = 5 * 60 * 1000L
 
@@ -1002,6 +996,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         clientMobileRejectedAt = 0L
         hotflowCommentIds.clear()
         hotflowReplyCids.clear()
+        likeRateLimiter.reset()
+        App.clearLikeCooldown()
         statusLikeEvents.clear()
         likeVersion++
         followStateOverrides.clear()
@@ -3957,73 +3953,57 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private fun isClientLogin(): Boolean =
         session?.loginType == LOGIN_TYPE_CLIENT
 
+    private fun extractJsonErrorCode(root: JSONObject): String? =
+        listOf(
+            root.str("errno"),
+            root.str("error_code"),
+            root.str("code"),
+        ).firstOrNull { it.isNotBlank() && it != "0" }
+
     private fun checkDesktopOk(root: JSONObject, fallback: String): JSONObject {
         if (root.optInt("ok", 0) != 1) {
-            throw ApiException(root.str("msg").ifBlank { root.str("message", fallback) })
+            val msg = root.str("msg")
+                .ifBlank { root.str("errmsg") }
+                .ifBlank { root.str("message", fallback) }
+            throw ApiException(msg, extractJsonErrorCode(root))
         }
         return root
     }
 
     private suspend fun postOk(url: String, form: Map<String, String>): Boolean {
         val root = postJson(url, form)
-        if (root.optInt("ok", 0) != 1) throw ApiException(root.str("msg", "操作失败"))
+        if (root.optInt("ok", 0) != 1) {
+            val msg = root.str("msg")
+                .ifBlank { root.str("errmsg") }
+                .ifBlank { root.str("message", "操作失败") }
+            throw ApiException(msg, extractJsonErrorCode(root))
+        }
         return true
     }
 
     suspend fun likeComment(id: String, liked: Boolean): Boolean {
+        if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
         if (!commentLikeInFlight.add(id)) throw ApiException("正在处理点赞，请稍候")
         return try {
-            if (isClientChannel()) {
-                containerPost(
-                    if (liked) "like/destroy" else "like/update",
-                    form = mapOf("object_id" to id, "object_type" to "comment"),
-                )
-                true
-            } else {
-                try {
-                    postOk(
-                        if (liked) "https://m.weibo.cn/comment/dislike" else "https://m.weibo.cn/comment/like",
-                        mapOf("id" to id),
-                    )
-                } catch (e: Throwable) {
-                    if (e is CancellationException || !shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
-                        throw e
-                    }
-                    val body = JSONObject()
-                        .put("object_id", id)
-                        .put("object_type", "comment")
-                        .toString()
-                    checkDesktopOk(
-                        desktopPost(
-                            if (liked) "/ajax/statuses/destroyLike" else "/ajax/statuses/updateLike",
-                            json = body,
-                        ),
-                        "操作失败",
-                    )
-                    true
-                }
+            executeRateLimitedLike("c:$id") {
+                performCommentLike(id, liked)
             }
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            throw ApiException(formatLikeErrorMessage(t), (t as? ApiException)?.errno)
+            true
         } finally {
             commentLikeInFlight.remove(id)
         }
     }
 
-    /** 同一条微博连点两下会连着打两次接口，微博随即回 20016「update weibo too fast!」。 */
-    private val likeBusy = SynchronizedMap<String, Long>()
+    private val likeRateLimiter = LikeRateLimiter()
     private val likeInFlight = SynchronizedSet<String>()
     private val commentLikeInFlight = SynchronizedSet<String>()
     private val likeRateLock = Mutex()
 
-    @Volatile
-    private var lastLikeApiAt: Long = 0L
-
     fun isLikeInFlight(id: String): Boolean = id.isNotBlank() && likeInFlight.contains(id)
 
     fun isCommentLikeInFlight(id: String): Boolean = id.isNotBlank() && commentLikeInFlight.contains(id)
+
+    fun remainingLikeCooldownSeconds(): Int = likeRateLimiter.remainingCooldownSeconds(session?.uid)
 
     private fun hasDesktopCookie(): Boolean {
         val active = session ?: return false
@@ -4033,65 +4013,153 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return header.contains("SUB=")
     }
 
-    private suspend fun performLike(id: String, liked: Boolean) {
+    /** C13: 统一包装客户端/移动端点赞与桌面端回落，确保单通道异常与回落轨迹均携带脱敏诊断上下文。 */
+    private suspend fun performLikeWithFallback(
+        clientPath: String,
+        clientForm: Map<String, String>,
+        mobileUrl: String,
+        mobileForm: Map<String, String>,
+        desktopPath: String,
+        desktopJsonBody: String,
+    ) {
+        val mode = loginModeLabel()
+        suspend fun runDesktop() {
+            try {
+                checkDesktopOk(desktopPost(desktopPath, json = desktopJsonBody), "操作失败")
+            } catch (deskErr: Throwable) {
+                if (deskErr is CancellationException) throw deskErr
+                throw attachEndpointDiagnostic(deskErr, "桌面端", "https://weibo.com$desktopPath", mode)
+            }
+        }
         if (isClientChannel()) {
-            containerPost(
-                if (liked) "like/cancel_like" else "like/set_like",
-                form = mapOf("id" to id),
-            )
+            try {
+                containerPost(clientPath, form = clientForm)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                val primaryErr = attachEndpointDiagnostic(e, "客户端", "https://api.weibo.cn/2/$clientPath", mode)
+                if (!shouldFallbackClientLikeToDesktop(e) || !hasDesktopCookie()) throw primaryErr
+                try {
+                    runDesktop()
+                } catch (deskErr: Throwable) {
+                    if (deskErr is CancellationException) throw deskErr
+                    val lead = if (isLikeCooldownRateLimit(deskErr)) deskErr else primaryErr
+                    throw enrichFallbackFailure(lead, listOf("客户端" to primaryErr, "桌面端" to deskErr), mode)
+                }
+            }
             return
         }
         try {
-            postOk(
-                if (liked) "https://m.weibo.cn/api/attitudes/destroy"
-                else "https://m.weibo.cn/api/attitudes/create",
-                if (liked) mapOf("id" to id) else mapOf("id" to id, "attitude" to "heart"),
-            )
+            postOk(mobileUrl, mobileForm)
         } catch (e: Throwable) {
-            if (e is CancellationException || !shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
-                throw e
+            if (e is CancellationException) throw e
+            val primaryErr = attachEndpointDiagnostic(e, "移动端", mobileUrl, mode)
+            if (isLikeCooldownRateLimit(e) || !shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
+                throw primaryErr
             }
-            val body = JSONObject().put("id", id).toString()
-            checkDesktopOk(
-                desktopPost(
-                    if (liked) "/ajax/statuses/cancelLike" else "/ajax/statuses/setLike",
-                    json = body,
-                ),
-                "操作失败",
-            )
+            try {
+                runDesktop()
+            } catch (deskErr: Throwable) {
+                if (deskErr is CancellationException) throw deskErr
+                val lead = if (isLikeCooldownRateLimit(deskErr)) deskErr else primaryErr
+                throw enrichFallbackFailure(lead, listOf("移动端" to primaryErr, "桌面端" to deskErr), mode)
+            }
+        }
+    }
+
+    private suspend fun performCommentLike(id: String, liked: Boolean) {
+        performLikeWithFallback(
+            clientPath = if (liked) "like/destroy" else "like/update",
+            clientForm = mapOf("object_id" to id, "object_type" to "comment"),
+            mobileUrl = if (liked) "https://m.weibo.cn/comment/dislike" else "https://m.weibo.cn/comment/like",
+            mobileForm = mapOf("id" to id),
+            desktopPath = if (liked) "/ajax/statuses/destroyLike" else "/ajax/statuses/updateLike",
+            desktopJsonBody = JSONObject()
+                .put("object_id", id)
+                .put("object_type", "comment")
+                .toString(),
+        )
+    }
+
+    private suspend fun performLike(id: String, liked: Boolean) {
+        performLikeWithFallback(
+            clientPath = if (liked) "like/cancel_like" else "like/set_like",
+            clientForm = mapOf("id" to id),
+            mobileUrl = if (liked) "https://m.weibo.cn/api/attitudes/destroy" else "https://m.weibo.cn/api/attitudes/create",
+            mobileForm = if (liked) mapOf("id" to id) else mapOf("id" to id, "attitude" to "heart"),
+            desktopPath = if (liked) "/ajax/statuses/cancelLike" else "/ajax/statuses/setLike",
+            desktopJsonBody = JSONObject().put("id", id).toString(),
+        )
+    }
+
+    /** C13: 串行节流点赞请求，首次 20016 延迟 2–3s 自动重试，再失败或触发频控则进入 30–60s 本地冷却。 */
+    private suspend fun executeRateLimitedLike(targetKey: String, block: suspend () -> Unit) {
+        val activeUid = session?.uid
+        val preCooldown = likeRateLimiter.remainingCooldownSeconds(activeUid)
+        if (preCooldown > 0) {
+            val errno = likeRateLimiter.activeErrno()
+            throw ApiException(formatLikeCooldownMessage(preCooldown, errno), errno)
+        }
+        likeRateLock.withLock {
+            val lockCooldown = likeRateLimiter.remainingCooldownSeconds(activeUid)
+            if (lockCooldown > 0) {
+                val errno = likeRateLimiter.activeErrno()
+                throw ApiException(formatLikeCooldownMessage(lockCooldown, errno), errno)
+            }
+            val waitMs = likeRateLimiter.nextWaitMs(targetKey)
+            if (waitMs > 0L) delay(waitMs)
+            val postWaitCooldown = likeRateLimiter.remainingCooldownSeconds(activeUid)
+            if (postWaitCooldown > 0) {
+                val errno = likeRateLimiter.activeErrno()
+                throw ApiException(formatLikeCooldownMessage(postWaitCooldown, errno), errno)
+            }
+            var finalErr: Throwable? = null
+            try {
+                block()
+                likeRateLimiter.recordSuccess(targetKey)
+                App.clearLikeCooldown()
+            } catch (t: Throwable) {
+                if (t is CancellationException) throw t
+                if (likeRateLimiter.shouldAutoRetry20016(t, activeUid)) {
+                    delay(likeRateLimiter.nextRetryDelayMs())
+                    try {
+                        block()
+                        likeRateLimiter.recordSuccess(targetKey)
+                        App.clearLikeCooldown()
+                        finalErr = null
+                    } catch (retryErr: Throwable) {
+                        if (retryErr is CancellationException) throw retryErr
+                        finalErr = retryErr
+                    }
+                } else {
+                    finalErr = t
+                }
+            }
+            if (finalErr != null) {
+                val cooldownSec = likeRateLimiter.recordFailure(targetKey, activeUid, finalErr)
+                if (cooldownSec > 0) {
+                    App.updateLikeCooldown(likeRateLimiter.cooldownDeadlineMs(activeUid), cooldownSec)
+                }
+                throw ApiException(
+                    formatLikeErrorMessage(finalErr, cooldownRemainingSec = cooldownSec),
+                    extractLikeErrorCode(finalErr).ifBlank { null },
+                    finalErr,
+                )
+            }
         }
     }
 
     suspend fun like(id: String, liked: Boolean): Boolean {
+        if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
         if (!likeInFlight.add(id)) throw ApiException("正在处理点赞，请稍候")
         return try {
-            likeRateLock.withLock {
-                val now = currentTimeMillis()
-                val sameStatusWait = run {
-                    val last = likeBusy[id]
-                    if (last != null) (LIKE_COOLDOWN_MS - (now - last)).coerceAtLeast(0L) else 0L
-                }
-                val pacingWait = (LIKE_PACING_MS - (now - lastLikeApiAt)).coerceAtLeast(0L)
-                val waitMs = maxOf(sameStatusWait, pacingWait)
-                if (waitMs > 0L) delay(waitMs)
-                try {
-                    performLike(id, liked)
-                } finally {
-                    val finishedAt = currentTimeMillis()
-                    lastLikeApiAt = finishedAt
-                    run { likeBusy[id] = finishedAt }
-                }
+            executeRateLimitedLike("s:$id") {
+                performLike(id, liked)
             }
             App.cache.invalidate(
                 Api.url("https://m.weibo.cn/statuses/show", mapOf("id" to id)),
                 cookie(),
             )
             true
-        } catch (c: CancellationException) {
-            throw c
-        } catch (t: Throwable) {
-            run { likeBusy.remove(id) }
-            throw ApiException(formatLikeErrorMessage(t), (t as? ApiException)?.errno)
         } finally {
             likeInFlight.remove(id)
         }
@@ -7414,30 +7482,6 @@ internal fun shouldFallbackLikeToDesktop(err: Throwable): Boolean {
             msg == "操作失败"
     }
     return false
-}
-
-internal fun formatLikeErrorMessage(err: Throwable): String {
-    val errno = (err as? ApiException)?.errno.orEmpty()
-    val raw = err.message.orEmpty().trim()
-    if (errno == "20016" || raw.contains("too fast", ignoreCase = true) || raw.contains("out of limit", ignoreCase = true)) {
-        return "点赞太频繁了，请稍后再试"
-    }
-    if (errno == "20019" || raw.contains("too greedy", ignoreCase = true)) {
-        return "请勿重复操作"
-    }
-    if (err is ApiHttpException) {
-        val parsed = extractWeiboHttpErrorMessage(err.body)
-        if (parsed.isNotBlank()) return parsed
-        return when (err.code) {
-            429 -> "点赞太频繁了，请稍后再试"
-            432 -> err.message.orEmpty()
-            else -> {
-                val diag = err.diagnosticLine()
-                if (diag.isNotBlank()) "操作失败（HTTP ${err.code}）\n诊断：$diag" else "操作失败（HTTP ${err.code}）"
-            }
-        }
-    }
-    return raw.ifBlank { "操作失败" }
 }
 
 internal fun isAlreadyMatchingFavoriteState(err: Throwable, targetFavorited: Boolean): Boolean {

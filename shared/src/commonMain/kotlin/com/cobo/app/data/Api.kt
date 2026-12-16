@@ -338,6 +338,29 @@ internal fun enrichFallbackFailure(
     }
 }
 
+/** C13: 为单通道非 HTTP 异常补充渠道、脱敏接口路径与登录方式诊断上下文。 */
+internal fun attachEndpointDiagnostic(
+    err: Throwable,
+    channel: String,
+    url: String,
+    loginMode: String = "",
+): Throwable {
+    if (err is ApiHttpException) return err.withDiagnostic(loginMode)
+    val base = err.message.orEmpty().trim().ifBlank { "请求失败" }
+    if (base.contains("\n诊断：")) return err
+    val endpoint = sanitizeEndpointForDiagnostic(url)
+    val target = listOf(channel.trim(), endpoint).filter { it.isNotBlank() }.joinToString(" ")
+    val summary = compactThrowableSummary(err)
+    val diag = listOf(
+        loginMode.trim(),
+        target,
+        if (summary.isNotBlank()) "响应：$summary" else "",
+    ).filter { it.isNotBlank() }.joinToString(" · ")
+    if (diag.isBlank()) return err
+    val errno = (err as? ApiException)?.errno
+    return ApiException("$base\n诊断：$diag", errno, err)
+}
+
 object Api {
     const val WEB_UA =
         "Mozilla/5.0 (Linux; Android 13; MI 9) AppleWebKit/537.36 " +
@@ -738,6 +761,7 @@ object Api {
         val json: JSONObject,
         val setCookie: List<String>,
         val xValidator: String? = null,
+        val httpCode: Int = 200,
     )
 
     private fun containerHeaders(headers: Map<String, String>, ua: String): Map<String, String> = buildMap {
@@ -751,7 +775,7 @@ object Api {
         val trimmed = text.trimStart()
         if (trimmed.startsWith("{")) {
             val json = runCatching { JSONObject(trimmed) }.getOrNull()
-            if (json != null) return ContainerResponse(json, resp.setCookies, xValidator)
+            if (json != null) return ContainerResponse(json, resp.setCookies, xValidator, resp.code)
         }
         if (!resp.isSuccessful) {
             throw ApiHttpException(
@@ -765,7 +789,7 @@ object Api {
         if (text.isBlank()) throw ApiException("空响应")
         val parsed = parseJsonObjectOrArray(text)
             ?: throw ApiException("响应不是 JSON")
-        return ContainerResponse(parsed, resp.setCookies, xValidator)
+        return ContainerResponse(parsed, resp.setCookies, xValidator, resp.code)
     }
 
     suspend fun containerGetShare(

@@ -3,6 +3,7 @@ package com.cobo.app
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -337,6 +338,26 @@ object App {
 
     var pendingLikeConfirm by mutableStateOf<CompletableDeferred<Boolean>?>(null)
         private set
+
+    var likeCooldownUntilMs by mutableLongStateOf(0L)
+        private set
+
+    var likeCooldownRemainingSec by mutableIntStateOf(0)
+        private set
+
+    fun updateLikeCooldown(untilMs: Long, remainingSec: Int) {
+        likeCooldownUntilMs = untilMs
+        likeCooldownRemainingSec = remainingSec.coerceAtLeast(0)
+    }
+
+    fun syncLikeCooldownRemainingSec(remainingSec: Int) {
+        likeCooldownRemainingSec = remainingSec.coerceAtLeast(0)
+    }
+
+    fun clearLikeCooldown() {
+        likeCooldownUntilMs = 0L
+        likeCooldownRemainingSec = 0
+    }
 
     suspend fun confirmLike(cancelLike: Boolean): Boolean {
         if (!settings.confirmLike || cancelLike) return true

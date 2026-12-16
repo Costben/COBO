@@ -1744,20 +1744,17 @@ fun DetailScreen(
                             }
                         }
                     }
-                    DetailFloatingToolbarItem(
-                        icon = if (current?.liked == true) CoboIcons.HeartFill else CoboIcons.Heart,
-                        count = fmtCount(current?.attitudes ?: 0),
-                        contentDescription = if (current?.liked == true) "已赞" else "赞",
+                    DetailLikeToolbarItem(
+                        liked = current?.liked == true,
+                        attitudes = current?.attitudes ?: 0,
+                        enabled = !effectiveReadOnly && !detailBarHidden,
                         onClick = {
-                            val s = status ?: return@DetailFloatingToolbarItem
+                            val s = status ?: return@DetailLikeToolbarItem
                             haptic.performToggleFeedback(!s.liked)
                             scope.launch {
                                 App.toggleStatusLike(s)?.let { status = it }
                             }
                         },
-                        modifier = Modifier.testTag("detail_like"),
-                        active = current?.liked == true,
-                        enabled = !effectiveReadOnly && !detailBarHidden,
                     )
                 }
             }
@@ -2980,13 +2977,9 @@ internal fun CommentActionButtons(
     onLike: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
-    val haptic = LocalHapticFeedback.current
     val cornerRadius = if (compact) 10.dp else 11.dp
     val iconSize = if (compact) 12.dp else 14.dp
-    val fontSize = if (compact) 11.sp else 12.sp
-    val iconGap = if (compact) 3.dp else 4.dp
     val verticalPad = if (compact) 2.dp else 4.dp
-    val likeTint = if (liked) scheme.primary else scheme.onSurfaceSecondary
 
     Box(
         modifier = replyModifier
@@ -3006,11 +2999,47 @@ internal fun CommentActionButtons(
         )
     }
     Spacer(Modifier.width(if (compact) 4.dp else 6.dp))
+    CommentLikeButton(
+        likes = likes,
+        liked = liked,
+        enabled = enabled,
+        compact = compact,
+        likeModifier = likeModifier,
+        onLike = onLike,
+    )
+}
+
+/** C13: 评论点赞槽位独立读取冷却倒计时，冷却期内置灰并展示剩余秒数。 */
+@Composable
+private fun CommentLikeButton(
+    likes: Int,
+    liked: Boolean,
+    enabled: Boolean,
+    compact: Boolean,
+    likeModifier: Modifier,
+    onLike: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val cooldownSec = App.likeCooldownRemainingSec
+    val canClick = enabled && cooldownSec <= 0
+    val cornerRadius = if (compact) 10.dp else 11.dp
+    val iconSize = if (compact) 12.dp else 14.dp
+    val fontSize = if (compact) 11.sp else 12.sp
+    val iconGap = if (compact) 3.dp else 4.dp
+    val verticalPad = if (compact) 2.dp else 4.dp
+    val likeTint = if (liked) scheme.primary else scheme.onSurfaceSecondary
+    val countText = when {
+        cooldownSec > 0 -> "${cooldownSec}s"
+        likes > 0 -> fmtCount(likes)
+        else -> ""
+    }
+
     Row(
         modifier = likeModifier
             .clip(RoundedCornerShape(cornerRadius))
             .then(
-                if (enabled) Modifier.clickable {
+                if (canClick) Modifier.clickable {
                     haptic.performToggleFeedback(!liked)
                     onLike()
                 }
@@ -3021,14 +3050,14 @@ internal fun CommentActionButtons(
     ) {
         Icon(
             imageVector = if (liked) CoboIcons.HeartFill else CoboIcons.Heart,
-            contentDescription = if (liked) "取消点赞" else "点赞",
+            contentDescription = if (cooldownSec > 0) "点赞冷却中，${cooldownSec}秒后可重试" else if (liked) "取消点赞" else "点赞",
             modifier = Modifier.size(iconSize),
             tint = likeTint,
         )
-        if (likes > 0) {
+        if (countText.isNotEmpty()) {
             Spacer(Modifier.width(iconGap))
             Text(
-                text = fmtCount(likes),
+                text = countText,
                 fontSize = fontSize,
                 fontWeight = FontWeight.Medium,
                 color = likeTint,
@@ -3583,6 +3612,25 @@ private fun DetailFloatingToolbar(
             )
         }
     }
+}
+
+@Composable
+private fun DetailLikeToolbarItem(
+    liked: Boolean,
+    attitudes: Int,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val cooldownSec = App.likeCooldownRemainingSec
+    DetailFloatingToolbarItem(
+        icon = if (liked) CoboIcons.HeartFill else CoboIcons.Heart,
+        count = if (cooldownSec > 0) "${cooldownSec}s" else fmtCount(attitudes),
+        contentDescription = if (cooldownSec > 0) "点赞冷却中，${cooldownSec}秒后可重试" else if (liked) "已赞" else "赞",
+        onClick = onClick,
+        modifier = Modifier.testTag("detail_like"),
+        active = liked,
+        enabled = enabled && cooldownSec <= 0,
+    )
 }
 
 @Composable

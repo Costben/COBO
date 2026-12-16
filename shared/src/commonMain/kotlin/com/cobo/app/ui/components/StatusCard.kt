@@ -489,15 +489,11 @@ fun StatusCard(
                         onClick = onComment,
                         enabled = actionsEnabled,
                     )
-                    ActionIcon(
-                        icon = if (displayStatus.liked) CoboIcons.HeartFill else CoboIcons.Heart,
-                        text = fmtCount(displayStatus.attitudes),
-                        onClick = {
-                            haptic.performToggleFeedback(!displayStatus.liked)
-                            onLike()
-                        },
-                        tint = if (displayStatus.liked) scheme.primary else scheme.onSurfaceSecondary,
+                    StatusLikeActionButton(
+                        liked = displayStatus.liked,
+                        attitudes = displayStatus.attitudes,
                         enabled = actionsEnabled,
+                        onLike = onLike,
                     )
                 }
             }
@@ -567,6 +563,32 @@ fun StatusCard(
             onDismiss = { showShareSheet = false },
         )
     }
+}
+
+/** C13: 仅在点赞按钮槽位订阅冷却倒计时，避免倒计时期间整张卡片每秒重组。 */
+@Composable
+private fun StatusLikeActionButton(
+    liked: Boolean,
+    attitudes: Int,
+    enabled: Boolean,
+    onLike: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val cooldownSec = App.likeCooldownRemainingSec
+    val canClick = enabled && cooldownSec <= 0
+    val label = if (cooldownSec > 0) "${cooldownSec}s" else fmtCount(attitudes)
+    ActionIcon(
+        icon = if (liked) CoboIcons.HeartFill else CoboIcons.Heart,
+        text = label,
+        onClick = {
+            haptic.performToggleFeedback(!liked)
+            onLike()
+        },
+        tint = if (liked) scheme.primary else scheme.onSurfaceSecondary,
+        enabled = canClick,
+        contentDescription = if (cooldownSec > 0) "点赞冷却中，${cooldownSec}秒后可重试" else if (liked) "取消点赞" else "点赞",
+    )
 }
 
 @Composable

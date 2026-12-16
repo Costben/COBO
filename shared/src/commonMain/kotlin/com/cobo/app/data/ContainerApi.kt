@@ -120,6 +120,21 @@ object ContainerApi {
         return root
     }
 
+    private fun checkResponseSuccess(resp: Api.ContainerResponse, path: String): JSONObject {
+        if (resp.httpCode !in 200..299 &&
+            ClientLogin.errorCode(resp.json) == null &&
+            (!resp.json.has("ok") || resp.json.optInt("ok", 1) != 1)
+        ) {
+            throw ApiHttpException(
+                code = resp.httpCode,
+                body = resp.json.toString(),
+                url = "https://api.weibo.cn/2/$path",
+                channel = "客户端",
+            )
+        }
+        return checkSuccess(resp.json)
+    }
+
     suspend fun get(
         path: String,
         uid: String,
@@ -131,7 +146,7 @@ object ContainerApi {
         val query = buildQuery(path, uid, gsid, resolvedAid, extra)
         val resp = Api.containerGetShare(path, query, ClientLogin.validatorHeaders(uid))
         ClientLogin.recordValidator(resp.xValidator)
-        return checkSuccess(resp.json)
+        return checkResponseSuccess(resp, path)
     }
 
     suspend fun getRaw(
@@ -160,7 +175,7 @@ object ContainerApi {
         val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra)
         val resp = Api.containerPostShare(path, query, form, ClientLogin.validatorHeaders(uid))
         ClientLogin.recordValidator(resp.xValidator)
-        return checkSuccess(resp.json)
+        return checkResponseSuccess(resp, path)
     }
 
     suspend fun postMultipart(
@@ -183,7 +198,7 @@ object ContainerApi {
             multipart = true,
         )
         ClientLogin.recordValidator(resp.xValidator)
-        return checkSuccess(resp.json)
+        return checkResponseSuccess(resp, path)
     }
 
     suspend fun postFileMultipart(
@@ -213,7 +228,7 @@ object ContainerApi {
             headers = ClientLogin.validatorHeaders(uid),
         )
         ClientLogin.recordValidator(resp.xValidator)
-        return checkSuccess(resp.json)
+        return checkResponseSuccess(resp, path)
     }
 
     /** 上传并更换头像：走 Share 容器通道 `account/avatar_upload`。 */
