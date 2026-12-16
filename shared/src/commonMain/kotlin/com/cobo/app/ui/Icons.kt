@@ -174,6 +174,114 @@ object CoboIcons {
             1.6f to "M18.5 4.5 V7.5 M17 6 H20",
         )
     }
+
+    private const val HudSpeakerBodyPath =
+        "M10.4,5.4 C10.95,4.94 11.75,5.32 11.75,6.04 V17.96 C11.75,18.68 10.95,19.06 10.4,18.6 " +
+            "L6.8,15.55 C6.55,15.34 6.24,15.22 5.91,15.22 H4.15 C3.38,15.22 2.75,14.59 2.75,13.82 " +
+            "V10.18 C2.75,9.41 3.38,8.78 4.15,8.78 H5.91 C6.24,8.78 6.55,8.66 6.8,8.45 Z"
+    private const val HudWave1Path = "M14.6,9.4 C15.7,10.7 15.7,13.3 14.6,14.6"
+    private const val HudWave2Path = "M17.1,7.3 C19.0,9.7 19.0,14.3 17.1,16.7"
+    private const val HudWave3Path = "M19.6,5.2 C22.3,8.7 22.3,15.3 19.6,18.8"
+
+    /** 视频播放音量 HUD：静音（0%）。 */
+    val VolumeHudMute: ImageVector by lazy {
+        outlineVector(
+            "VolumeHudMute",
+            1.8f to HudSpeakerBodyPath,
+            1.8f to "M15.1,9.7 L19.5,14.3 M19.5,9.7 L15.1,14.3",
+        )
+    }
+
+    /** 视频播放音量 HUD：低音量（1 格声波）。 */
+    val VolumeHudLow: ImageVector by lazy {
+        outlineVector(
+            "VolumeHudLow",
+            1.8f to HudSpeakerBodyPath,
+            1.8f to HudWave1Path,
+        )
+    }
+
+    /** 视频播放音量 HUD：中音量（2 格声波）。 */
+    val VolumeHudMedium: ImageVector by lazy {
+        outlineVector(
+            "VolumeHudMedium",
+            1.8f to HudSpeakerBodyPath,
+            1.8f to HudWave1Path,
+            1.8f to HudWave2Path,
+        )
+    }
+
+    /** 视频播放音量 HUD：高音量（3 格声波）。 */
+    val VolumeHudHigh: ImageVector by lazy {
+        outlineVector(
+            "VolumeHudHigh",
+            1.8f to HudSpeakerBodyPath,
+            1.8f to HudWave1Path,
+            1.8f to HudWave2Path,
+            1.8f to HudWave3Path,
+        )
+    }
+
+    /** 视频播放亮度 HUD：低亮度（短射线）。 */
+    val BrightnessHudLow: ImageVector by lazy {
+        outlineVector(
+            "BrightnessHudLow",
+            1.8f to circlePath(12f, 12f, 3.4f),
+            1.8f to "M12,4.4 V5.8 M12,18.2 V19.6 M4.4,12 H5.8 M18.2,12 H19.6 " +
+                "M6.6,6.6 L7.6,7.6 M16.4,16.4 L17.4,17.4 M17.4,6.6 L16.4,7.6 M7.6,16.4 L6.6,17.4",
+        )
+    }
+
+    /** 视频播放亮度 HUD：中亮度（标准太阳）。 */
+    val BrightnessHudMedium: ImageVector by lazy {
+        outlineVector(
+            "BrightnessHudMedium",
+            1.8f to circlePath(12f, 12f, 3.8f),
+            1.8f to "M12,3.4 V5.3 M12,18.7 V20.6 M3.4,12 H5.3 M18.7,12 H20.6 " +
+                "M5.9,5.9 L7.3,7.3 M16.7,16.7 L18.1,18.1 M18.1,5.9 L16.7,7.3 M7.3,16.7 L5.9,18.1",
+        )
+    }
+
+    /** 视频播放亮度 HUD：高亮度（长射线 + 柔光芯）。 */
+    val BrightnessHudHigh: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BrightnessHudHigh",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).apply {
+            addPath(
+                pathData = addPathNodes(circlePath(12f, 12f, 4.1f)),
+                fill = SolidColor(Color.Black),
+                fillAlpha = 0.22f,
+            )
+            val rays = "M12,2.8 V5.0 M12,19.0 V21.2 M2.8,12 H5.0 M19.0,12 H21.2 " +
+                "M5.5,5.5 L7.05,7.05 M16.95,16.95 L18.5,18.5 M18.5,5.5 L16.95,7.05 M7.05,16.95 L5.5,18.5"
+            listOf(circlePath(12f, 12f, 4.1f), rays).forEach { pathData ->
+                addPath(
+                    pathData = addPathNodes(pathData),
+                    stroke = SolidColor(Color.Black),
+                    strokeLineWidth = 1.8f,
+                    strokeLineCap = StrokeCap.Round,
+                    strokeLineJoin = StrokeJoin.Round,
+                )
+            }
+        }.build()
+    }
+
+    fun volumeHudIcon(percent: Int): ImageVector = when (resolveVideoVolumeTier(percent)) {
+        VideoVolumeTier.Mute -> VolumeHudMute
+        VideoVolumeTier.Low -> VolumeHudLow
+        VideoVolumeTier.Medium -> VolumeHudMedium
+        VideoVolumeTier.High -> VolumeHudHigh
+    }
+
+    fun brightnessHudIcon(percent: Int): ImageVector = when (resolveVideoBrightnessTier(percent)) {
+        VideoBrightnessTier.Low -> BrightnessHudLow
+        VideoBrightnessTier.Medium -> BrightnessHudMedium
+        VideoBrightnessTier.High -> BrightnessHudHigh
+    }
 }
 
 /** 通知标签页与底栏「更多菜单」共用的分类图标映射。 */
@@ -211,6 +319,9 @@ fun bottomBarItemIcon(item: BottomBarItem, selected: Boolean = false): ImageVect
     BottomBarItem.About -> COUIIcons.Info
     BottomBarItem.Changelog -> CoboIcons.UpdateOutline
 }
+
+private fun circlePath(cx: Float, cy: Float, r: Float): String =
+    "M${cx - r},$cy A$r,$r 0 1,0 ${cx + r},$cy A$r,$r 0 1,0 ${cx - r},$cy Z"
 
 private fun outlineVector(name: String, vararg strokes: Pair<Float, String>): ImageVector =
     ImageVector.Builder(

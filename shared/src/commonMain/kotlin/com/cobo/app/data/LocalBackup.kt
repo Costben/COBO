@@ -97,6 +97,7 @@ data class SettingsBackup(
     val videoAutoCloseOnComplete: Boolean? = null,
     val videoCenterSwipeActions: Boolean? = null,
     val videoRotateControlsOnLandscape: Boolean? = null,
+    val videoGestureHaptic: Boolean? = null,
     val localMode: Boolean? = null,
     val localFollowUid: String? = null,
     val nearbyCustom: Boolean? = null,
@@ -539,6 +540,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.videoAutoCloseOnComplete?.let { put("videoAutoCloseOnComplete", it) }
     s.videoCenterSwipeActions?.let { put("videoCenterSwipeActions", it) }
     s.videoRotateControlsOnLandscape?.let { put("videoRotateControlsOnLandscape", it) }
+    s.videoGestureHaptic?.let { put("videoGestureHaptic", it) }
     s.localMode?.let { put("localMode", it) }
     s.localFollowUid?.let { put("localFollowUid", it) }
     s.nearbyCustom?.let { put("nearbyCustom", it) }
@@ -662,6 +664,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         videoAutoCloseOnComplete = optBoolOrNull("videoAutoCloseOnComplete"),
         videoCenterSwipeActions = optBoolOrNull("videoCenterSwipeActions"),
         videoRotateControlsOnLandscape = optBoolOrNull("videoRotateControlsOnLandscape"),
+        videoGestureHaptic = optBoolOrNull("videoGestureHaptic"),
         localMode = optBoolOrNull("localMode"),
         localFollowUid = optStrOrNull("localFollowUid"),
         nearbyCustom = optBoolOrNull("nearbyCustom"),

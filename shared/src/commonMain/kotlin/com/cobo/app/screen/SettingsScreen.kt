@@ -1711,6 +1711,21 @@ private fun mediaVideoEntries(): List<SettingsEntry> = listOf(
         )
     },
     SettingsEntry(
+        id = "video_gesture_haptic",
+        title = "亮度与音量滑动震动",
+        summary = "滑动调节亮度或音量时震动反馈",
+        keywords = "震动 触觉 反馈 亮度 音量 滑动 手势 视频 haptic vibrate",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.videoGestureHaptic,
+            onCheckedChange = { App.settings.applyVideoGestureHaptic(it) },
+            title = "亮度与音量滑动震动",
+            summary = "滑动调节亮度或音量时震动反馈",
+            modifier = Modifier.testTag("settings_video_gesture_haptic"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
         id = "video_rotate_controls_on_landscape",
         title = "横屏切换时带着控件一起旋转",
         summary = "关闭后切横屏时自动收起控件",

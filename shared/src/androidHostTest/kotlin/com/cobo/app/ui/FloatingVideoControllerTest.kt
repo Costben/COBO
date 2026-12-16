@@ -204,4 +204,44 @@ class FloatingVideoControllerTest {
         )
         assertEquals(1, fallbackCalls)
     }
+
+    // C1: 音量与亮度分级图标及滑动震动步进/边界判定应按约定档位精确触发。
+    @Test
+    fun resolvesVideoHudTiersAndAdjustmentHaptics() {
+        assertEquals(VideoVolumeTier.Mute, resolveVideoVolumeTier(0))
+        assertEquals(VideoVolumeTier.Low, resolveVideoVolumeTier(1))
+        assertEquals(VideoVolumeTier.Low, resolveVideoVolumeTier(33))
+        assertEquals(VideoVolumeTier.Medium, resolveVideoVolumeTier(34))
+        assertEquals(VideoVolumeTier.Medium, resolveVideoVolumeTier(66))
+        assertEquals(VideoVolumeTier.High, resolveVideoVolumeTier(67))
+        assertEquals(VideoVolumeTier.High, resolveVideoVolumeTier(100))
+
+        assertEquals(VideoBrightnessTier.Low, resolveBrightnessHudTierCheck(2))
+        assertEquals(VideoBrightnessTier.Medium, resolveBrightnessHudTierCheck(50))
+        assertEquals(VideoBrightnessTier.High, resolveBrightnessHudTierCheck(90))
+
+        // 未满 5% 不重复震动；跨越 5% 触发一次 Step；到达边界触发一次 Edge 后锁住直到离开边界。
+        assertEquals(
+            VideoAdjustmentHaptic.None to false,
+            resolveVideoAdjustmentHaptic(percent = 53, minPercent = 0, maxPercent = 100, lastHapticPercent = 50, edgeTriggered = false),
+        )
+        assertEquals(
+            VideoAdjustmentHaptic.Step to false,
+            resolveVideoAdjustmentHaptic(percent = 55, minPercent = 0, maxPercent = 100, lastHapticPercent = 50, edgeTriggered = false),
+        )
+        assertEquals(
+            VideoAdjustmentHaptic.Edge to true,
+            resolveVideoAdjustmentHaptic(percent = 100, minPercent = 0, maxPercent = 100, lastHapticPercent = 96, edgeTriggered = false),
+        )
+        assertEquals(
+            VideoAdjustmentHaptic.None to true,
+            resolveVideoAdjustmentHaptic(percent = 100, minPercent = 0, maxPercent = 100, lastHapticPercent = 100, edgeTriggered = true),
+        )
+        assertEquals(
+            VideoAdjustmentHaptic.None to false,
+            resolveVideoAdjustmentHaptic(percent = 98, minPercent = 0, maxPercent = 100, lastHapticPercent = 100, edgeTriggered = true),
+        )
+    }
+
+    private fun resolveBrightnessHudTierCheck(percent: Int): VideoBrightnessTier = resolveVideoBrightnessTier(percent)
 }

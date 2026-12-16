@@ -124,6 +124,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -193,12 +194,15 @@ import com.cobo.app.ui.LongImageAspect
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.ThumbBounds
+import com.cobo.app.ui.VideoAdjustmentHaptic
 import com.cobo.app.ui.VideoCenterGestureAction
 import com.cobo.app.ui.VideoCenterGestureDirection
 import com.cobo.app.ui.VideoCenterGestureSnapshot
+import com.cobo.app.ui.VideoHudKind
 import com.cobo.app.ui.VideoVerticalZone
 import com.cobo.app.ui.clampPipAspectRatio
 import com.cobo.app.ui.classifyVideoVerticalZone
+import com.cobo.app.ui.resolveVideoAdjustmentHaptic
 import com.cobo.app.ui.components.AvatarCropDialog
 import com.cobo.app.ui.components.CoboRefreshSpinner
 import com.cobo.app.ui.components.SaveImageItem
@@ -2587,6 +2591,7 @@ fun VideoScreen(
             var scrubMs by remember { mutableLongStateOf(0L) }
             var errorRefreshCount by remember { mutableIntStateOf(0) }
             var hudText by remember { mutableStateOf("") }
+            var hudAdjust by remember { mutableStateOf<Pair<VideoHudKind, Int>?>(null) }
             var hudJob by remember { mutableStateOf<Job?>(null) }
             var centerGestureSnapshot by remember { mutableStateOf(VideoCenterGestureSnapshot()) }
             var centerGestureAnchorYPx by remember { mutableFloatStateOf(0f) }
@@ -2596,6 +2601,7 @@ fun VideoScreen(
             val currentLiveMode by rememberUpdatedState(liveMode)
             val centerSwipeEnabled = App.settings.videoCenterSwipeActions
             val currentCenterSwipeEnabled by rememberUpdatedState(centerSwipeEnabled)
+            val currentGestureHapticEnabled by rememberUpdatedState(App.settings.videoGestureHaptic)
             val effectivePlaybackSpeed = if (liveMode) {
                 1f
             } else if (longPressSpeedActive || longPressSpeedLocked) {
@@ -2606,6 +2612,7 @@ fun VideoScreen(
 
             fun flash(message: String) {
                 hudJob?.cancel()
+                hudAdjust = null
                 hudText = message
                 hudJob = scope.launch {
                     delay(1400L)
@@ -3232,6 +3239,7 @@ fun VideoScreen(
                                     totalDx += dragAmount
                                     scrubMs = calculateHorizontalScrubTargetMs(startMs, totalDx, containerWidthPx, player.durationMs)
                                     hudJob?.cancel()
+                                    hudAdjust = null
                                     hudText = "${formatVideoTime(scrubMs)} / ${formatVideoTime(player.durationMs)}"
                                 },
                                 onDragEnd = {
@@ -3256,6 +3264,30 @@ fun VideoScreen(
                             var dragYTotal = 0f
                             var verticalActive = false
                             var lastArmed = VideoCenterGestureAction.None
+                            var lastAdjustHapticPct = 0
+                            var adjustEdgeTriggered = false
+                            fun maybePerformAdjustHaptic(nextPct: Int, minPct: Int, maxPct: Int) {
+                                if (!currentGestureHapticEnabled) return
+                                val (kind, nextEdge) = resolveVideoAdjustmentHaptic(
+                                    percent = nextPct,
+                                    minPercent = minPct,
+                                    maxPercent = maxPct,
+                                    lastHapticPercent = lastAdjustHapticPct,
+                                    edgeTriggered = adjustEdgeTriggered,
+                                )
+                                adjustEdgeTriggered = nextEdge
+                                when (kind) {
+                                    VideoAdjustmentHaptic.Edge -> {
+                                        lastAdjustHapticPct = nextPct
+                                        haptic.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                    }
+                                    VideoAdjustmentHaptic.Step -> {
+                                        lastAdjustHapticPct = nextPct
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    VideoAdjustmentHaptic.None -> Unit
+                                }
+                            }
                             detectVerticalDragGestures(
                                 onDragStart = { offset ->
                                     if (longPressSpeedActive) {
@@ -3270,8 +3302,18 @@ fun VideoScreen(
                                         currentCenterSwipeEnabled,
                                     )
                                     when (startZone) {
-                                        VideoVerticalZone.Brightness -> startBrightness = readScreenBrightness()
-                                        VideoVerticalZone.Volume -> startVolume = readSystemVolume()
+                                        VideoVerticalZone.Brightness -> {
+                                            startBrightness = readScreenBrightness()
+                                            val initPct = (startBrightness * 100).roundToInt().coerceIn(2, 100)
+                                            lastAdjustHapticPct = initPct
+                                            adjustEdgeTriggered = initPct <= 2 || initPct >= 100
+                                        }
+                                        VideoVerticalZone.Volume -> {
+                                            startVolume = readSystemVolume()
+                                            val initPct = (startVolume * 100).roundToInt().coerceIn(0, 100)
+                                            lastAdjustHapticPct = initPct
+                                            adjustEdgeTriggered = initPct <= 0 || initPct >= 100
+                                        }
                                         VideoVerticalZone.CenterActions -> {
                                             centerGestureDismissJob?.cancel()
                                             centerGestureDismissJob = null
@@ -3289,14 +3331,20 @@ fun VideoScreen(
                                         VideoVerticalZone.Brightness -> {
                                             val next = (startBrightness - dragYTotal / (containerHeightPx * 0.65f)).coerceIn(0.02f, 1f)
                                             writeScreenBrightness(next)
+                                            val nextPct = (next * 100).roundToInt().coerceIn(2, 100)
+                                            maybePerformAdjustHaptic(nextPct, minPct = 2, maxPct = 100)
                                             hudJob?.cancel()
-                                            hudText = "亮度 ${(next * 100).roundToInt()}%"
+                                            hudText = ""
+                                            hudAdjust = VideoHudKind.Brightness to nextPct
                                         }
                                         VideoVerticalZone.Volume -> {
                                             val next = (startVolume - dragYTotal / (containerHeightPx * 0.65f)).coerceIn(0f, 1f)
                                             writeSystemVolume(next)
+                                            val nextPct = (next * 100).roundToInt().coerceIn(0, 100)
+                                            maybePerformAdjustHaptic(nextPct, minPct = 0, maxPct = 100)
                                             hudJob?.cancel()
-                                            hudText = "音量 ${(next * 100).roundToInt()}%"
+                                            hudText = ""
+                                            hudAdjust = VideoHudKind.Volume to nextPct
                                         }
                                         VideoVerticalZone.CenterActions -> {
                                             val next = evaluateVideoCenterGesture(dragYTotal, density)
@@ -3338,12 +3386,14 @@ fun VideoScreen(
                                             }
                                         }
                                     } else {
+                                        hudAdjust = null
                                         hudText = ""
                                     }
                                 },
                                 onDragCancel = {
                                     if (!verticalActive) return@detectVerticalDragGestures
                                     verticalActive = false
+                                    hudAdjust = null
                                     hudText = ""
                                     if (startZone == VideoVerticalZone.CenterActions &&
                                         centerGestureSnapshot.direction != VideoCenterGestureDirection.None
@@ -4058,22 +4108,54 @@ fun VideoScreen(
                     ""
                 }
                 val activeSpeedLockToast = !liveMode && (longPressSpeedActive || longPressSpeedLocked)
+                val activeHudAdjust = if (activeGestureHint.isEmpty() && !activeSpeedLockToast) hudAdjust else null
                 val activeTopToastText = when {
                     activeGestureHint.isNotEmpty() -> activeGestureHint
                     activeSpeedLockToast -> if (longPressSpeedLocked) "3.0× 已锁定，长按解锁" else "3.0× 快进中，下滑锁定"
+                    activeHudAdjust != null -> ""
                     hudText.isNotEmpty() -> hudText
                     else -> ""
                 }
                 val activeTopToastLocked = activeGestureHint.isEmpty() && activeSpeedLockToast && longPressSpeedLocked
                 var lastTopToastText by remember { mutableStateOf("") }
                 var lastTopToastLocked by remember { mutableStateOf(false) }
-                if (activeTopToastText.isNotEmpty()) {
+                var lastHudAdjust by remember { mutableStateOf<Pair<VideoHudKind, Int>?>(null) }
+                if (activeHudAdjust != null) {
+                    lastHudAdjust = activeHudAdjust
+                    lastTopToastText = ""
+                    lastTopToastLocked = false
+                } else if (activeTopToastText.isNotEmpty()) {
                     lastTopToastText = activeTopToastText
                     lastTopToastLocked = activeTopToastLocked
+                    lastHudAdjust = null
                 }
-                val topToastVisible = activeTopToastText.isNotEmpty()
+                val topToastVisible = activeHudAdjust != null || activeTopToastText.isNotEmpty()
+                val displayHudAdjust = if (topToastVisible) activeHudAdjust else lastHudAdjust
                 val displayTopToastText = if (topToastVisible) activeTopToastText else lastTopToastText
                 val displayTopToastLocked = if (topToastVisible) activeTopToastLocked else lastTopToastLocked
+
+                val hudDensity = LocalDensity.current
+                val hudTextMeasurer = rememberTextMeasurer()
+                val hudTextStyle = remember {
+                    TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    )
+                }
+                val hudAdjustLabelWidth = remember(hudDensity) {
+                    with(hudDensity) {
+                        maxOf(
+                            hudTextMeasurer.measure("亮度", style = hudTextStyle).size.width,
+                            hudTextMeasurer.measure("音量", style = hudTextStyle).size.width,
+                        ).toDp()
+                    }
+                }
+                val hudAdjustPctWidth = remember(hudDensity) {
+                    with(hudDensity) {
+                        hudTextMeasurer.measure("100%", style = hudTextStyle).size.width.toDp()
+                    }
+                }
 
                 AnimatedVisibility(
                     visible = topToastVisible,
@@ -4093,23 +4175,63 @@ fun VideoScreen(
                             null
                         },
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (displayTopToastLocked) {
+                        if (displayHudAdjust != null) {
+                            val (kind, pct) = displayHudAdjust
+                            val adjustIcon = when (kind) {
+                                VideoHudKind.Brightness -> CoboIcons.brightnessHudIcon(pct)
+                                VideoHudKind.Volume -> CoboIcons.volumeHudIcon(pct)
+                            }
+                            val adjustLabel = when (kind) {
+                                VideoHudKind.Brightness -> "亮度"
+                                VideoHudKind.Volume -> "音量"
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(
-                                    imageVector = COUIIcons.Lock,
-                                    contentDescription = "已锁定倍速",
-                                    tint = COUITheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp),
+                                    imageVector = adjustIcon,
+                                    contentDescription = adjustLabel,
+                                    tint = LocalContentColor.current,
+                                    modifier = Modifier.size(17.dp),
                                 )
                                 Spacer(Modifier.width(5.dp))
+                                Box(modifier = Modifier.width(hudAdjustLabelWidth)) {
+                                    Text(
+                                        text = adjustLabel,
+                                        color = LocalContentColor.current,
+                                        style = hudTextStyle,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier.width(hudAdjustPctWidth),
+                                    contentAlignment = Alignment.CenterEnd,
+                                ) {
+                                    Text(
+                                        text = "${pct}%",
+                                        color = LocalContentColor.current,
+                                        style = hudTextStyle,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
-                            Text(
-                                text = displayTopToastText,
-                                color = if (displayTopToastLocked) COUITheme.colorScheme.primary else LocalContentColor.current,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                            )
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (displayTopToastLocked) {
+                                    Icon(
+                                        imageVector = COUIIcons.Lock,
+                                        contentDescription = "已锁定倍速",
+                                        tint = COUITheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                }
+                                Text(
+                                    text = displayTopToastText,
+                                    color = if (displayTopToastLocked) COUITheme.colorScheme.primary else LocalContentColor.current,
+                                    style = hudTextStyle,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }

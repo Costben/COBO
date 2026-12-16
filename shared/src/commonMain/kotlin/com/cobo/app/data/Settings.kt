@@ -783,6 +783,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var videoRotateControlsOnLandscape by mutableStateOf(sp.getBoolean("video_rotate_controls_on_landscape", false))
         private set
 
+    /** 滑动调节亮度与音量震动：开启后在全屏播放页上下滑动调节亮度或音量时提供触觉反馈。默认开。 */
+    var videoGestureHaptic by mutableStateOf(sp.getBoolean("video_gesture_haptic", true))
+        private set
+
     /** 视频播放页顶栏右侧按钮与顺序（空列表表示全部隐藏）。 */
     var videoTopBarButtons by mutableStateOf(VideoTopBarButton.parse(sp.getString("video_top_bar_buttons", null)))
         private set
@@ -1401,6 +1405,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("video_rotate_controls_on_landscape", value).apply()
     }
 
+    fun applyVideoGestureHaptic(value: Boolean) {
+        videoGestureHaptic = value
+        sp.edit().putBoolean("video_gesture_haptic", value).apply()
+    }
+
     fun applyVideoTopBarButtons(value: List<VideoTopBarButton>) {
         val normalized = value.distinct()
         videoTopBarButtons = normalized
@@ -1584,6 +1593,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         videoAutoCloseOnComplete = videoAutoCloseOnComplete,
         videoCenterSwipeActions = videoCenterSwipeActions,
         videoRotateControlsOnLandscape = videoRotateControlsOnLandscape,
+        videoGestureHaptic = videoGestureHaptic,
         localMode = localMode,
         localFollowUid = localFollowUid,
         nearbyCustom = nearbyCustom,
@@ -1730,6 +1740,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.videoAutoCloseOnComplete?.let(::applyVideoAutoCloseOnComplete)
         backup.videoCenterSwipeActions?.let(::applyVideoCenterSwipeActions)
         backup.videoRotateControlsOnLandscape?.let(::applyVideoRotateControlsOnLandscape)
+        backup.videoGestureHaptic?.let(::applyVideoGestureHaptic)
         backup.localMode?.let(::applyLocalMode)
         backup.localFollowUid?.let(::applyLocalFollowUid)
         if (backup.nearbyCustom == false) {

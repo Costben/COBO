@@ -55,7 +55,44 @@ import io.github.suqi8.coui.kmp.icon.extended.Play
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+internal enum class VideoHudKind { Brightness, Volume }
+internal enum class VideoVolumeTier { Mute, Low, Medium, High }
+internal enum class VideoBrightnessTier { Low, Medium, High }
+internal enum class VideoAdjustmentHaptic { None, Step, Edge }
+
+/** 根据 0~100 音量百分比解析 4 档喇叭状态（静音 + 低/中/高三档有声）。 */
+internal fun resolveVideoVolumeTier(percent: Int): VideoVolumeTier = when {
+    percent <= 0 -> VideoVolumeTier.Mute
+    percent <= 33 -> VideoVolumeTier.Low
+    percent <= 66 -> VideoVolumeTier.Medium
+    else -> VideoVolumeTier.High
+}
+
+/** 根据 0~100 亮度百分比解析 3 档太阳图标状态。 */
+internal fun resolveVideoBrightnessTier(percent: Int): VideoBrightnessTier = when {
+    percent <= 33 -> VideoBrightnessTier.Low
+    percent <= 66 -> VideoBrightnessTier.Medium
+    else -> VideoBrightnessTier.High
+}
+
+/** 计算滑动调节亮度或音量时是否应触发步进/边界触觉反馈。 */
+internal fun resolveVideoAdjustmentHaptic(
+    percent: Int,
+    minPercent: Int,
+    maxPercent: Int,
+    lastHapticPercent: Int,
+    edgeTriggered: Boolean,
+): Pair<VideoAdjustmentHaptic, Boolean> {
+    val isAtEdge = percent <= minPercent || percent >= maxPercent
+    if (isAtEdge) {
+        return if (!edgeTriggered) VideoAdjustmentHaptic.Edge to true else VideoAdjustmentHaptic.None to true
+    }
+    val crossed = abs(percent - lastHapticPercent) >= 5
+    return if (crossed) VideoAdjustmentHaptic.Step to false else VideoAdjustmentHaptic.None to false
+}
 
 internal const val MinPipAspectRatio = 0.42f
 internal const val MaxPipAspectRatio = 2.38f

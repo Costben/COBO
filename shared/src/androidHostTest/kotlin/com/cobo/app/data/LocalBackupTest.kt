@@ -90,6 +90,7 @@ class LocalBackupTest {
             videoAutoCloseOnComplete = false,
             videoCenterSwipeActions = false,
             videoRotateControlsOnLandscape = true,
+            videoGestureHaptic = false,
             localMode = true,
             localFollowUid = "1001",
             nearbyCustom = true,
