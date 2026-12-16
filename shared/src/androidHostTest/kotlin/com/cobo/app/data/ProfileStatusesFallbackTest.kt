@@ -9,13 +9,14 @@ import org.junit.Test
 
 class ProfileStatusesFallbackTest {
 
-    private fun statusOf(id: String, uid: String = "2803301701"): Status = Status(
+    private fun statusOf(id: String, uid: String = "2803301701", isTop: Boolean = false): Status = Status(
         id = id,
         mid = id,
         textHtml = "微博 $id",
         createdAt = "",
         source = "",
         user = User(id = uid, name = "央视新闻", avatar = ""),
+        isTop = isTop,
     )
 
     @Test
@@ -201,5 +202,177 @@ class ProfileStatusesFallbackTest {
             """{"data":{"cardlistInfo":{"since_id":"5123456789","page":2}}}""",
         )
         assertEquals("5123456789", extractContainerPageFallbackCursor(validSince, currentPage = 1, hasItems = true))
+    }
+
+    // C12
+    @Test
+    fun firstPageEmptyClientFallsBackToMobileAndDesktop() = runBlocking {
+        var desktopCalled = 0
+        val page = resolveUserStatusesWithFallback(
+            uid = "2803301701",
+            sinceId = null,
+            isClientChannel = true,
+            preferDesktopForClient = true,
+            fetchClient = { FeedPage(emptyList(), null) },
+            fetchMobile = { FeedPage(listOf(statusOf("1001"), statusOf("1002")), "pg:2") },
+            fetchDesktop = {
+                desktopCalled++
+                FeedPage(listOf(statusOf("2001")), "wb:2:2001")
+            },
+        )
+
+        assertEquals(0, desktopCalled)
+        assertEquals(listOf("1001", "1002"), page.items.map { it.id })
+        assertEquals("pg:2", page.sinceId)
+    }
+
+    @Test
+    fun truncatedPageWithoutNextCursorMergesDesktopContinuation() = runBlocking {
+        val mobileTruncatedFirstPage = resolveUserStatusesWithFallback(
+            uid = "2803301701",
+            sinceId = null,
+            isClientChannel = false,
+            preferDesktopForClient = false,
+            allowDesktopFallbackOnContinuation = true,
+            fetchClient = { error("not used") },
+            fetchMobile = { FeedPage(listOf(statusOf("1010"), statusOf("1009")), null) },
+            fetchDesktop = {
+                FeedPage(
+                    listOf(statusOf("1010"), statusOf("1009"), statusOf("1008")),
+                    "wb:2:1008",
+                )
+            },
+        )
+
+        assertEquals(listOf("1010", "1009", "1008"), mobileTruncatedFirstPage.items.map { it.id })
+        assertEquals("wb:2:1008", mobileTruncatedFirstPage.sinceId)
+
+        val clientContinuationTruncated = resolveUserStatusesWithFallback(
+            uid = "2803301701",
+            sinceId = "pg:2",
+            isClientChannel = true,
+            preferDesktopForClient = true,
+            allowDesktopFallbackOnContinuation = true,
+            fetchClient = {
+                FeedPage(
+                    listOf(
+                        statusOf("1007"),
+                        statusOf("9991", uid = "other"),
+                        statusOf("9992", uid = "other"),
+                    ),
+                    "pg:3",
+                )
+            },
+            fetchMobile = { FeedPage(emptyList(), null) },
+            fetchDesktop = {
+                FeedPage(listOf(statusOf("1006"), statusOf("1005")), "wb:2:1005")
+            },
+        )
+
+        assertEquals(listOf("1007", "1006", "1005"), clientContinuationTruncated.items.map { it.id })
+        assertEquals("wb:2:1005", clientContinuationTruncated.sinceId)
+    }
+
+    @Test
+    fun desktopCursorErrorIsEnrichedWithDiagnosticContext() = runBlocking {
+        val thrown = runCatching {
+            resolveUserStatusesWithFallback(
+                uid = "2803301701",
+                sinceId = "wb:2:1005",
+                isClientChannel = true,
+                preferDesktopForClient = true,
+                loginMode = "客户端登录",
+                fetchClient = { error("not used") },
+                fetchMobile = { error("not used") },
+                fetchDesktop = { throw ApiHttpException(432, "blocked", url = "https://weibo.com/ajax/statuses/mymblog") },
+            )
+        }.exceptionOrNull() as? ApiHttpException
+
+        assertEquals(432, thrown?.code)
+        assertTrue(thrown?.message.orEmpty().contains("客户端登录"))
+    }
+
+    // C12
+    @Test
+    fun continuationWithOnlyAlreadyKnownItemsFallsBackToDesktop() = runBlocking {
+        var desktopCalled = 0
+        val page = resolveUserStatusesWithFallback(
+            uid = "2803301701",
+            sinceId = "pg:2",
+            isClientChannel = false,
+            preferDesktopForClient = false,
+            allowDesktopFallbackOnContinuation = true,
+            excludeIds = setOf("5100", "5099"),
+            fetchClient = { error("not used") },
+            fetchMobile = { FeedPage(listOf(statusOf("5100"), statusOf("5099")), "pg:3") },
+            fetchDesktop = {
+                desktopCalled++
+                FeedPage(listOf(statusOf("5098"), statusOf("5097")), "wb:2:5097")
+            },
+        )
+
+        assertEquals(1, desktopCalled)
+        assertEquals(listOf("5098", "5097"), page.items.map { it.id })
+        assertEquals("wb:2:5097", page.sinceId)
+    }
+
+    // C12
+    @Test
+    fun desktopCutoffScanSkipsOldPinnedPostAndKnownIdsUntilNewOlderPostsFound() = runBlocking {
+        var calls = 0
+        val page = collectDesktopUserStatusesAfterCutoff(
+            cutoffId = 5100L,
+            excludeIds = setOf("4000", "5102", "5101", "5100"),
+            fetchPage = { cursor ->
+                calls++
+                when (cursor) {
+                    null -> FeedPage(
+                        items = listOf(
+                            statusOf("4000", isTop = true),
+                            statusOf("5102"),
+                            statusOf("5101"),
+                            statusOf("5100"),
+                        ),
+                        sinceId = "wb:2:5100",
+                    )
+                    "wb:2:5100" -> FeedPage(
+                        items = listOf(
+                            statusOf("5099"),
+                            statusOf("5098"),
+                        ),
+                        sinceId = "wb:3:5098",
+                    )
+                    else -> null
+                }
+            },
+        )
+
+        assertEquals(2, calls)
+        assertEquals(listOf("5099", "5098"), page?.items?.map { it.id })
+        assertEquals("wb:3:5098", page?.sinceId)
+    }
+
+    // C12
+    @Test
+    fun continuationEmptyPrimaryDoesNotSwallowDesktopFallbackFailure() = runBlocking {
+        val diag = ArrayList<String>()
+        val thrown = runCatching {
+            resolveUserStatusesWithFallback(
+                uid = "2803301701",
+                sinceId = "pg:2",
+                isClientChannel = false,
+                preferDesktopForClient = false,
+                allowDesktopFallbackOnContinuation = true,
+                loginMode = "网页登录",
+                onDiag = { diag.add(it) },
+                fetchClient = { error("not used") },
+                fetchMobile = { FeedPage(emptyList(), null) },
+                fetchDesktop = { throw ApiHttpException(432, "blocked", url = "https://weibo.com/ajax/statuses/mymblog") },
+            )
+        }.exceptionOrNull() as? ApiHttpException
+
+        assertEquals(432, thrown?.code)
+        assertTrue(thrown?.message.orEmpty().contains("网页登录"))
+        assertTrue(diag.any { it.contains("mobile->desktop err=") })
     }
 }

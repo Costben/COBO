@@ -1129,6 +1129,7 @@ data class Status(
      * 需要靠该值显示 `+X` 并按需补拉详情。
      */
     val picNum: Int = 0,
+    val isTop: Boolean = false,
 ) {
     val plainText: String get() = stripHtml(textHtml)
 
@@ -1411,6 +1412,11 @@ data class Status(
             )
             val picNum = if (pics.isEmpty()) 0 else maxOf(rawPicCount, pics.size)
 
+            val isTop = o.int("isTop") == 1 ||
+                o.optBoolean("isTop", false) ||
+                o.int("mblogtype") == 2 ||
+                o.optJSONObject("title")?.str("text")?.trim()?.contains("置顶") == true
+
             return Status(
                 id = id,
                 mid = o.str("mid").ifBlank { id },
@@ -1435,6 +1441,7 @@ data class Status(
                 isLongText = longTextFlag || foldedHtml != null,
                 foldedTextHtml = foldedHtml,
                 picNum = picNum,
+                isTop = isTop,
             )
         }
     }

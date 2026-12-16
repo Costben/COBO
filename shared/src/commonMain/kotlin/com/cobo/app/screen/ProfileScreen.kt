@@ -1,10 +1,19 @@
 package com.cobo.app.screen
 
 import com.cobo.app.platform.PlatformBackHandler
+import com.cobo.app.platform.SynchronizedMap
 import com.cobo.app.platform.copyToClipboard
+import com.cobo.app.platform.currentAppVersionCode
+import com.cobo.app.platform.currentAppVersionName
 import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.platform.formatEpochMillis
+import com.cobo.app.platform.logDebug
+import com.cobo.app.platform.platformDeviceManufacturer
+import com.cobo.app.platform.platformDeviceModel
+import com.cobo.app.platform.platformOsVersion
 import com.cobo.app.platform.setStatusBarDarkIcons
 import com.cobo.app.platform.urlEncode
+import com.cobo.app.data.compactThrowableSummary
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -504,6 +513,15 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                         haptic.performToggleFeedback(picked != null)
                                         FollowTags.set(key, picked)
                                     },
+                                    onCopyDiagLog = {
+                                        val report = tabState.exportDiagText(
+                                            targetUid = tabState.resolvedUid ?: uid,
+                                            appInfo = "${currentAppVersionName()}(${currentAppVersionCode()}) ${platformDeviceManufacturer()} ${platformDeviceModel()} OS ${platformOsVersion()}",
+                                            sessionSummary = App.repo.profileSessionDiagnosticSummary(),
+                                        )
+                                        copyToClipboard(report, "profile_diag")
+                                        App.toast("已复制主页加载日志")
+                                    },
                                 )
                             },
                         )
@@ -537,6 +555,7 @@ private fun ProfileMoreAction(
     user: User?,
     nav: NavState,
     onSelect: (FollowTag?) -> Unit,
+    onCopyDiagLog: (() -> Unit)? = null,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var groupSelection by remember(uid) { mutableStateOf<ProfileGroupSelection?>(null) }
@@ -664,6 +683,9 @@ private fun ProfileMoreAction(
                             }
                             add(DropdownItem(text = "复制链接", onClick = { copyLink() }))
                             add(DropdownItem(text = "二维码", onClick = { qrOpen = true }))
+                            if (onCopyDiagLog != null) {
+                                add(DropdownItem(text = "复制加载日志", onClick = onCopyDiagLog))
+                            }
                         },
                     )
                 )
@@ -943,6 +965,44 @@ class ProfileTabState {
     var filterSheetOpen by mutableStateOf(false)
     var searchExpanded by mutableStateOf(false)
     var searchInput by mutableStateOf("")
+
+    // C12: 仅在进入个人主页时记录脱敏分页诊断日志，便于用户复制反馈。
+    private val diagEntries = SynchronizedMap<Int, String>()
+    private var diagSeq = 0
+
+    fun clearDiag(header: String? = null) {
+        diagEntries.clear()
+        diagSeq = 0
+        if (!header.isNullOrBlank()) recordDiag(header)
+    }
+
+    fun recordDiag(message: String) {
+        val ts = formatEpochMillis(currentTimeMillis(), "HH:mm:ss.SSS")
+        val seq = diagSeq++
+        diagEntries[seq] = "[$ts] $message"
+        val stale = seq - 160
+        if (stale >= 0) diagEntries.remove(stale)
+        logDebug("CoboProfileDiag", message)
+    }
+
+    fun exportDiagText(
+        targetUid: String?,
+        appInfo: String,
+        sessionSummary: String,
+    ): String {
+        val snapshot = diagEntries.toMap().entries.sortedBy { it.key }.map { it.value }
+        return buildString {
+            appendLine("Cobo 主页加载诊断日志")
+            appendLine("app=$appInfo")
+            appendLine("targetUid=${targetUid.orEmpty()} items=${items.size} sinceId=${sinceId ?: "null"} end=$end filterActive=${filter.active} paused=$filterScanPaused error=${error?.substringBefore('\n') ?: "none"}")
+            appendLine("session=$sessionSummary")
+            if (snapshot.isEmpty()) {
+                append("(暂无记录)")
+            } else {
+                snapshot.forEach { appendLine(it) }
+            }
+        }.trimEnd()
+    }
 
     fun openSearch() {
         searchExpanded = true
@@ -1335,20 +1395,28 @@ fun ProfileContent(
         try {
             val filter = tabState.filter
             if (reset) {
+                tabState.clearDiag("enter target=$target reset=true force=$force")
                 tabState.items.clear()
                 tabState.sinceId = null
                 tabState.end = false
             }
             val known = tabState.items.mapTo(HashSet()) { it.id }
             var cursor = if (reset) null else tabState.sinceId
+            tabState.recordDiag(
+                "loadStatuses start reset=$reset cursor=${cursor ?: "<first>"} " +
+                    "known=${known.size} filterActive=${filter.active} feature=${filter.serverFeature}",
+            )
             val seenCursors = HashSet<String>().apply {
                 if (!cursor.isNullOrBlank()) add(cursor)
             }
             var added = 0
             var pages = 0
             var ended = false
+            var lastRawId: String? = null
             while (true) {
-                val beforeId = if (reset) null else tabState.items.lastOrNull()?.id
+                val beforeId = lastRawId ?: if (reset) null else {
+                    tabState.items.lastOrNull { !it.isTop }?.id ?: tabState.items.lastOrNull()?.id
+                }
                 var usedServerSearch = false
                 val page = if (filter.publish.fromLikes) {
                     App.repo.likedStatuses(target, cursor, force = force && pages == 0)
@@ -1368,10 +1436,16 @@ fun ProfileContent(
                             force = force && pages == 0,
                             feature = filter.serverFeature,
                             fallbackBeforeId = beforeId,
+                            excludeIds = known,
+                            onDiag = { tabState.recordDiag(it) },
                         )
                     }
                 }
                 pages++
+                (page.items.lastOrNull { !it.isTop } ?: page.items.lastOrNull())
+                    ?.id
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { lastRawId = it }
                 page.items.forEach { status ->
                     if (!filter.matches(status, matchQuery = !usedServerSearch)) return@forEach
                     if (known.add(status.id)) {
@@ -1382,6 +1456,10 @@ fun ProfileContent(
                 val rawNext = page.sinceId?.takeIf { it.isNotBlank() && it != cursor }
                 val advanced = rawNext != null && seenCursors.add(rawNext)
                 val pageEnded = page.items.isEmpty() || !advanced
+                tabState.recordDiag(
+                    "batchPage#$pages raw=${page.items.size} added=$added " +
+                        "rawNext=${rawNext ?: "null"} advanced=$advanced pageEnded=$pageEnded",
+                )
                 cursor = if (advanced) rawNext else null
                 if (pageEnded) {
                     ended = true
@@ -1403,10 +1481,15 @@ fun ProfileContent(
             tabState.filterScanPaused = outcome.filterScanPaused
             tabState.error = null
             tabState.loadedUid = target
+            tabState.recordDiag(
+                "loadStatuses done added=$added total=${tabState.items.size} " +
+                    "nextSince=${tabState.sinceId ?: "null"} end=${tabState.end} paused=${tabState.filterScanPaused}",
+            )
             persistProfileCache(target)
             return true
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
+            tabState.recordDiag("loadStatuses error=${compactThrowableSummary(t)}")
             tabState.error = t.message ?: "加载失败"
             return false
         } finally {
@@ -1542,8 +1625,13 @@ fun ProfileContent(
                 tabState.items.addAll(liveItems)
                 tabState.sinceId = cached.sinceId
                 tabState.end = cached.end
+                tabState.filterScanPaused = false
                 tabState.error = null
                 tabState.loadedUid = target
+                tabState.clearDiag(
+                    "enter target=$target cacheHit=true items=${liveItems.size} " +
+                        "since=${cached.sinceId ?: "null"} end=${cached.end}",
+                )
                 tabState.albumWall.apply {
                     items.clear()
                     items.addAll(cached.albumWall.items.filterNot { it.status.id in deleted })

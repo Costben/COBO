@@ -771,7 +771,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      * 只读请求的统一入口。登录态直接走 [Api.get]；登录态的公开接口遇 `ok:-100` 或 432 时，
      * 客户端会话先尝试续签，仍被拒或网页登录态被风控拦截时回落到访客身份读取，避免误伤公开页面。
      */
-    private suspend fun get(url: String, cookie: String?, force: Boolean = false): JSONObject {
+    private suspend fun get(
+        url: String,
+        cookie: String?,
+        force: Boolean = false,
+        allowVisitorFallback: Boolean = true,
+    ): JSONObject {
         val active = session
         if (active != null && active.loginType == LOGIN_TYPE_CLIENT && active.gsid.isNotBlank()) {
             val current = session ?: active
@@ -817,8 +822,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             } else if (skipClientMobile) {
                 refreshNote = "移动端凭证近期受限"
             }
-            fetchPublicMobileWithVisitorFallback(url, force)?.let { return it }
-            val fallbackNote = if (isPrivate) "私有接口不支持访客回落" else "访客回落也失败"
+            if (allowVisitorFallback) {
+                fetchPublicMobileWithVisitorFallback(url, force)?.let { return it }
+            }
+            val fallbackNote = when {
+                isPrivate -> "私有接口不支持访客回落"
+                !allowVisitorFallback -> "已阻止登录态静默降级访客预览"
+                else -> "访客回落也失败"
+            }
             val diagExtra = listOf("客户端登录", refreshNote, fallbackNote)
                 .filter { it.isNotBlank() }
                 .joinToString(" · ")
@@ -847,10 +858,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             } catch (e: ApiHttpException) {
                 if (e.code != 432) throw e.withDiagnostic(mode)
                 if (isPrivate) throw e.withDiagnostic("$mode · 私有接口不支持访客回落")
+                if (!allowVisitorFallback) throw e.withDiagnostic("$mode · 已阻止降级访客预览")
                 return fetchPublicMobileWithVisitorFallback(url, force)
                     ?: throw e.withDiagnostic("$mode · 访客回落也失败")
             }
-            if (root.optInt("ok", 1) == -100 && active != null && !isPrivate) {
+            if (allowVisitorFallback && root.optInt("ok", 1) == -100 && active != null && !isPrivate) {
                 fetchPublicMobileWithVisitorFallback(url, force)?.let { return it }
             }
             return root
@@ -1698,7 +1710,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         force: Boolean = false,
         cookie: String? = this.cookie(),
         allowClientChannel: Boolean = true,
+        fallbackPage: Int? = null,
+        allowVisitorFallback: Boolean = true,
     ): FeedPage {
+        fun applyPageFallback(parsed: FeedPage, root: JSONObject?): FeedPage {
+            if (parsed.sinceId != null || fallbackPage == null) return parsed
+            val nextCursor = extractContainerPageFallbackCursor(root, fallbackPage, parsed.items.isNotEmpty())
+            return if (nextCursor != null) parsed.copy(sinceId = nextCursor) else parsed
+        }
         if (allowClientChannel && isClientChannel() && (cookie == null || cookie == this.cookie())) {
             if (cid == "102803" && extra.isEmpty()) {
                 val hot = try {
@@ -1723,7 +1742,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 }
                 if (root != null) {
                     applyCachedLongTextCardsRoot(root)
-                    return parseContainerCards(root)
+                    return applyPageFallback(parseContainerCards(root), root)
                 }
             }
         }
@@ -1732,8 +1751,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
         params.putAll(extra)
         val mobileResult = runCatching {
-            val root = get(Api.url("https://m.weibo.cn/api/container/getIndex", params), cookie, force)
-            val page = parseCards(root)
+            val root = get(
+                url = Api.url("https://m.weibo.cn/api/container/getIndex", params),
+                cookie = cookie,
+                force = force,
+                allowVisitorFallback = allowVisitorFallback,
+            )
+            val page = applyPageFallback(parseCards(root), root)
             if (page.items.isEmpty() && root.optInt("ok", 1) != 1) {
                 val message = root.str("msg", "加载失败")
                 if (message.contains("还没有内容") || message.contains("暂无")) {
@@ -6259,12 +6283,19 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return updated
     }
 
+    internal fun profileSessionDiagnosticSummary(): String =
+        "mode=${loginModeLabel()} guest=$guest hasSession=${hasSession()} " +
+            "clientCh=${isClientChannel()} hasDeskSub=${hasAuthenticatedDesktopCookie()} " +
+            "hasGsid=${!session?.gsid.isNullOrBlank()} clientMobRej=${isClientMobileRejected(session?.cookie)}"
+
     suspend fun userStatuses(
         uid: String,
         sinceId: String? = null,
         force: Boolean = false,
         feature: Int? = null,
         fallbackBeforeId: String? = null,
+        excludeIds: Set<String> = emptySet(),
+        onDiag: ((String) -> Unit)? = null,
     ): FeedPage {
         val currentPage = sinceId
             ?.takeIf { it.startsWith("pg:") }
@@ -6272,6 +6303,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             ?.toIntOrNull()
             ?.coerceAtLeast(1)
             ?: 1
+        onDiag?.invoke(
+            "userStatuses uid=$uid cursor=${sinceId ?: "<first>"} feature=$feature " +
+                "beforeId=${fallbackBeforeId ?: "null"} exclude=${excludeIds.size} ${profileSessionDiagnosticSummary()}",
+        )
         fun applyContainerPageFallback(parsed: FeedPage, root: JSONObject?): FeedPage {
             if (parsed.sinceId != null) return parsed
             val fallbackCursor = extractContainerPageFallbackCursor(root, currentPage, parsed.items.isNotEmpty())
@@ -6282,8 +6317,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             sinceId = sinceId,
             isClientChannel = isClientChannel(),
             preferDesktopForClient = session?.loginType == LOGIN_TYPE_CLIENT,
-            allowDesktopFallbackOnContinuation = hasAuthenticatedDesktopCookie(),
+            allowDesktopFallbackOnContinuation = hasAuthenticatedDesktopCookie() || isClientLogin(),
+            excludeIds = excludeIds,
             loginMode = loginModeLabel(),
+            onDiag = onDiag,
             fetchClient = {
                 val params = LinkedHashMap<String, String?>()
                 params["containerid"] = "107603$uid"
@@ -6298,21 +6335,31 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 val root = containerGet("profile/statuses", params)
                 applyCachedLongTextCardsRoot(root)
                 val cardParsed = applyContainerPageFallback(parseContainerCards(root), root)
-                val parsed = if (cardParsed.items.isNotEmpty() || root.optJSONArray("cards") != null) {
+                // C12: 避免空 cards 数组遮蔽 statuses 字段，且跳过 max_id=0 再回落 since_id/next_cursor。
+                val parsed = if (cardParsed.items.isNotEmpty() || root.optJSONArray("statuses") == null) {
                     cardParsed
                 } else {
                     val arr = root.optJSONArray("statuses")
                     applyCachedLongTextArray(arr)
                     if (arr != null) {
-                        val next = root.str("max_id")
-                            .ifBlank { root.str("since_id") }
-                            .ifBlank { root.str("next_cursor") }
-                            .takeIf { it.isNotBlank() && it != "0" }
-                        FeedPage(statusesOf(arr), next)
+                        val next = listOf(
+                            root.str("since_id"),
+                            root.str("next_cursor"),
+                            root.str("max_id"),
+                            root.optJSONObject("cardlistInfo")?.str("since_id").orEmpty(),
+                        ).map { it.trim() }
+                            .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+                        applyContainerPageFallback(FeedPage(statusesOf(arr), next), root)
                     } else {
                         cardParsed
                     }
                 }
+                onDiag?.invoke(
+                    "fetchClient raw=${parsed.items.size} cards=${root.optJSONArray("cards") != null} " +
+                        "statuses=${root.optJSONArray("statuses") != null} " +
+                        "cardInfoPage=${root.optJSONObject("cardlistInfo")?.int("page", 0) ?: 0} " +
+                        "nextSince=${parsed.sinceId ?: "null"}",
+                )
                 parsed
             },
             fetchMobile = {
@@ -6322,16 +6369,33 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     extra["page"] = currentPage.toString()
                 }
                 val cursorArg = if (sinceId?.startsWith("pg:") == true) null else sinceId
-                container("107603$uid", cursorArg, extra = extra, force = force, allowClientChannel = false)
+                val allowVisitor = !(hasSession() && (hasAuthenticatedDesktopCookie() || isClientLogin()))
+                // C12: 已登录态若可切桌面端，禁止移动端静默降级为访客单页预览
+                val page = container(
+                    cid = "107603$uid",
+                    sinceId = cursorArg,
+                    extra = extra,
+                    force = force,
+                    allowClientChannel = false,
+                    fallbackPage = currentPage,
+                    allowVisitorFallback = allowVisitor,
+                )
+                onDiag?.invoke(
+                    "fetchMobile allowVisitor=$allowVisitor curPage=$currentPage " +
+                        "raw=${page.items.size} nextSince=${page.sinceId ?: "null"}",
+                )
+                page
             },
             fetchDesktop = {
                 if (sinceId == null || sinceId.startsWith("wb:")) {
-                    desktopUserStatusesWithVisitorFallback(uid, sinceId, feature)
+                    desktopUserStatusesWithVisitorFallback(uid, sinceId, feature, onDiag)
                 } else {
                     desktopUserStatusesAfterCutoff(
                         uid = uid,
                         cutoffId = fallbackBeforeId?.toLongOrNull() ?: sinceId.toLongOrNull(),
                         feature = feature,
+                        excludeIds = excludeIds,
+                        onDiag = onDiag,
                     )
                 }
             },
@@ -6349,53 +6413,64 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         uid: String,
         cutoffId: Long?,
         feature: Int? = null,
+        excludeIds: Set<String> = emptySet(),
+        onDiag: ((String) -> Unit)? = null,
     ): FeedPage? {
-        if (!hasAuthenticatedDesktopCookie()) return null
-        var cursor: String? = null
-        val collected = ArrayList<Status>()
-        val seenIds = HashSet<String>()
-        var lastNextCursor: String? = null
-        for (attempt in 0 until 5) {
-            val page = desktopUserStatusesAuthed(uid, cursor, feature) ?: break
-            page.items.forEach { status ->
-                val idNum = status.id.toLongOrNull()
-                val olderThanCutoff = cutoffId == null || idNum == null || idNum < cutoffId
-                if (olderThanCutoff && seenIds.add(status.id)) {
-                    collected.add(status)
-                }
-            }
-            lastNextCursor = page.sinceId
-            if (collected.isNotEmpty() || lastNextCursor.isNullOrBlank() || lastNextCursor == cursor) break
-            cursor = lastNextCursor
+        if (!hasAuthenticatedDesktopCookie() && !isClientLogin()) {
+            onDiag?.invoke("desktopCutoff skipped(noAuthDesktop)")
+            return null
         }
-        if (collected.isEmpty()) return null
-        return FeedPage(collected, lastNextCursor)
+        val res = collectDesktopUserStatusesAfterCutoff(
+            cutoffId = cutoffId,
+            excludeIds = excludeIds,
+            maxPages = 15,
+            fetchPage = { cursor -> desktopUserStatusesAuthed(uid, cursor, feature, onDiag) },
+        )
+        onDiag?.invoke("desktopCutoff cutoff=$cutoffId collected=${res?.items?.size ?: 0} nextSince=${res?.sinceId ?: "null"}")
+        return res
     }
 
     private suspend fun desktopUserStatusesAuthed(
         uid: String,
         cursor: String?,
         feature: Int? = null,
+        onDiag: ((String) -> Unit)? = null,
     ): FeedPage? {
         if (isClientLogin()) {
             ensureClientSession()
         }
         val primary = desktopCookieOrNull()?.takeIf { session != null && it.contains("SUB=") }
+        var lastError: Throwable? = null
         if (!primary.isNullOrBlank()) {
-            val authed = runCatching { desktopUserStatuses(uid, cursor, primary, feature) }
+            val authedRes = runCatching { desktopUserStatuses(uid, cursor, primary, feature, onDiag) }
                 .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()
-            if (authed != null) return authed
+            authedRes.getOrNull()?.let { return it }
+            lastError = authedRes.exceptionOrNull()
+            onDiag?.invoke("desktopAuthed primaryFail=${lastError?.let(::compactThrowableSummary)}")
+            // C12: 桌面端 400/403 可能因 XSRF 失效，刷新桌面认证后补重试一次。
+            if (lastError is ApiHttpException && (lastError.code == 400 || lastError.code == 403)) {
+                runCatching { refreshDesktopAuth() }
+                    .onFailure { if (it is CancellationException) throw it }
+                val xsrfCookie = desktopCookieOrNull()?.takeIf { session != null && it.contains("SUB=") } ?: primary
+                val xsrfRes = runCatching { desktopUserStatuses(uid, cursor, xsrfCookie, feature, onDiag) }
+                    .onFailure { if (it is CancellationException) throw it }
+                xsrfRes.getOrNull()?.let { return it }
+                lastError = xsrfRes.exceptionOrNull() ?: lastError
+            }
+        } else {
+            onDiag?.invoke("desktopAuthed missingPrimarySub")
         }
-        if (isClientLogin() && refreshClientSession(force = true)) {
+        if (isClientLogin() && refreshClientSession(force = true, bypassCooldown = cursor?.startsWith("wb:") == true)) {
             val refreshed = desktopCookieOrNull()?.takeIf { it.contains("SUB=") }
             if (!refreshed.isNullOrBlank()) {
-                val retried = runCatching { desktopUserStatuses(uid, cursor, refreshed, feature) }
+                val retriedRes = runCatching { desktopUserStatuses(uid, cursor, refreshed, feature, onDiag) }
                     .onFailure { if (it is CancellationException) throw it }
-                    .getOrNull()
-                if (retried != null) return retried
+                retriedRes.getOrNull()?.let { return it }
+                lastError = retriedRes.exceptionOrNull()
+                onDiag?.invoke("desktopAuthed refreshedFail=${lastError?.let(::compactThrowableSummary)}")
             }
         }
+        lastError?.let { throw it }
         return null
     }
 
@@ -6403,18 +6478,30 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         uid: String,
         cursor: String?,
         feature: Int? = null,
+        onDiag: ((String) -> Unit)? = null,
     ): FeedPage? {
-        desktopUserStatusesAuthed(uid, cursor, feature)?.let { return it }
-        if (session != null && cursor != null) return null
+        var authError: Throwable? = null
+        try {
+            desktopUserStatusesAuthed(uid, cursor, feature, onDiag)?.let { return it }
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            authError = e
+        }
+        // C12: 已登录态不再降级为桌面访客接口，避免首屏拿到不可续翻的访客 wb: 游标。
+        if (session != null) {
+            authError?.let { throw it }
+            return null
+        }
         val visitor = runCatching { visitorFor(null) }
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
         if (!visitor.isNullOrBlank()) {
-            val guestPage = runCatching { desktopUserStatuses(uid, cursor, visitor, feature) }
+            val guestPage = runCatching { desktopUserStatuses(uid, cursor, visitor, feature, onDiag) }
                 .onFailure { if (it is CancellationException) throw it }
                 .getOrNull()
             if (guestPage != null && guestPage.items.isNotEmpty()) return guestPage
         }
+        authError?.let { throw it }
         return null
     }
 
@@ -6423,6 +6510,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         cursor: String?,
         desk: String? = desktopCookieOrNull(),
         feature: Int? = null,
+        onDiag: ((String) -> Unit)? = null,
     ): FeedPage? {
         if (desk.isNullOrBlank()) return null
         var page = 1
@@ -6438,20 +6526,37 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         params["page"] = page.toString()
         params["feature"] = (feature ?: 0).toString()
         if (since.isNotBlank()) params["since_id"] = since
+        val xsrf = if (session != null && desk != visitorCookie) desktopXsrf() else null
         val root = Api.getDesktop(
-            Api.url("https://weibo.com/ajax/statuses/mymblog", params),
-            desk,
+            url = Api.url("https://weibo.com/ajax/statuses/mymblog", params),
+            cookie = desk,
+            referer = "https://weibo.com/u/$uid",
+            xsrfToken = xsrf,
         )
-        if (root.optInt("ok", 0) != 1) return null
+        val ok = root.optInt("ok", 0)
+        val code = root.optInt("code", 0)
+        if (ok == -100 || code == 100003) {
+            val msg = root.str("msg").ifBlank { root.str("message", "桌面端登录态失效") }
+            throw ApiException(msg, if (ok == -100) "-100" else code.toString())
+        }
+        if (ok != 1) {
+            val msg = root.str("msg").ifBlank { root.str("message", "加载失败") }
+            val errno = root.str("errno").ifBlank { ok.toString() }
+            if (msg.contains("登录")) throw ApiException(msg, "-100")
+            throw ApiException(msg, errno)
+        }
         val data = root.optJSONObject("data") ?: return null
         val list = data.optJSONArray("list") ?: JSONArray()
-        val items = statusesOf(list)
+        val items = statusesOf(list).distinctBy { it.id }
         val nextSince = data.str("since_id")
-        val nextCursor = if (items.isNotEmpty() && nextSince.isNotBlank() && nextSince != "0") {
+            .trim()
+            .takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+        val nextCursor = if (items.isNotEmpty() && nextSince != null) {
             "wb:${page + 1}:$nextSince"
         } else {
             null
         }
+        onDiag?.invoke("mymblog page=$page ok=$ok items=${items.size} nextSince=${nextSince ?: "null"}")
         return FeedPage(items, nextCursor)
     }
 
@@ -7393,20 +7498,97 @@ internal fun formatFavoriteErrorMessage(err: Throwable): String {
     return raw.ifBlank { "操作失败" }
 }
 
+internal suspend fun collectDesktopUserStatusesAfterCutoff(
+    cutoffId: Long?,
+    excludeIds: Set<String> = emptySet(),
+    maxPages: Int = 15,
+    fetchPage: suspend (cursor: String?) -> FeedPage?,
+): FeedPage? {
+    var cursor: String? = null
+    val collected = ArrayList<Status>()
+    val seenIds = HashSet<String>(excludeIds)
+    var lastNextCursor: String? = null
+    for (attempt in 0 until maxPages) {
+        val page = try {
+            fetchPage(cursor)
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            if (collected.isNotEmpty()) break
+            throw e
+        } ?: break
+        page.items.forEach { status ->
+            // C12: 置顶微博常为更早历史 ID，跨通道续翻切桌面时跳过置顶和已展示条目避免误停。
+            if (cutoffId != null && status.isTop) return@forEach
+            val idNum = status.id.toLongOrNull()
+            val olderThanCutoff = cutoffId == null || idNum == null || idNum < cutoffId
+            if (olderThanCutoff && seenIds.add(status.id)) {
+                collected.add(status)
+            }
+        }
+        lastNextCursor = page.sinceId
+        if (collected.isNotEmpty() || lastNextCursor.isNullOrBlank() || lastNextCursor == cursor) break
+        cursor = lastNextCursor
+    }
+    if (collected.isEmpty()) return null
+    return FeedPage(collected, lastNextCursor)
+}
+
 internal suspend fun resolveUserStatusesWithFallback(
     uid: String,
     sinceId: String?,
     isClientChannel: Boolean,
     preferDesktopForClient: Boolean,
     allowDesktopFallbackOnContinuation: Boolean = false,
+    excludeIds: Set<String> = emptySet(),
     loginMode: String? = null,
+    onDiag: ((String) -> Unit)? = null,
     fetchClient: suspend () -> FeedPage,
     fetchMobile: suspend () -> FeedPage,
     fetchDesktop: suspend () -> FeedPage?,
 ): FeedPage {
+    fun diagResult(route: String, page: FeedPage): FeedPage {
+        onDiag?.invoke(
+            "resolve route=$route items=${page.items.size} " +
+                "range=${page.items.firstOrNull()?.id ?: "-"}..${page.items.lastOrNull()?.id ?: "-"} " +
+                "nextSince=${page.sinceId ?: "null"}",
+        )
+        return page
+    }
     if (sinceId?.startsWith("wb:") == true) {
-        val page = fetchDesktop() ?: throw ApiException("加载失败")
-        return filterUserStatusesPage(uid, page)
+        val page = try {
+            fetchDesktop() ?: throw ApiException("加载失败")
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            onDiag?.invoke("resolve wb: err=${compactThrowableSummary(e)}")
+            throw enrichFallbackFailure(e, listOf("桌面端" to e), loginMode)
+        }
+        return diagResult("desktop(wb)", filterUserStatusesPage(uid, page))
+    }
+    fun hasNewItems(page: FeedPage?): Boolean {
+        if (page == null || page.items.isEmpty()) return false
+        if (excludeIds.isEmpty()) return true
+        return page.items.any { it.id !in excludeIds }
+    }
+    fun mergeWithDesktopFallback(primary: FeedPage, desktop: FeedPage?): FeedPage {
+        if (desktop == null) return primary
+        if (primary.items.isEmpty()) return desktop
+        val merged = ArrayList<Status>(primary.items.size + desktop.items.size)
+        val seen = HashSet<String>(primary.items.size + desktop.items.size)
+        primary.items.forEach { if (seen.add(it.id)) merged.add(it) }
+        var addedFromDesktop = 0
+        desktop.items.forEach {
+            if (seen.add(it.id)) {
+                merged.add(it)
+                addedFromDesktop++
+            }
+        }
+        if (addedFromDesktop == 0 && desktop.sinceId.isNullOrBlank()) return primary
+        return FeedPage(
+            items = merged,
+            sinceId = desktop.sinceId ?: primary.sinceId,
+            recommendedUsers = primary.recommendedUsers.ifEmpty { desktop.recommendedUsers },
+            featuredUsers = primary.featuredUsers.ifEmpty { desktop.featuredUsers },
+        )
     }
     val canTryDesktop = sinceId == null || allowDesktopFallbackOnContinuation
     if (isClientChannel) {
@@ -7418,54 +7600,112 @@ internal suspend fun resolveUserStatusesWithFallback(
             if (e is CancellationException) throw e
             primaryError = e
             attempts.add("客户端" to e)
+            onDiag?.invoke("client err=${compactThrowableSummary(e)}")
             null
         }
-        if (clientPage != null && (clientPage.items.isNotEmpty() || sinceId == null)) {
-            return clientPage
+        if (clientPage != null) {
+            onDiag?.invoke("client filtered=${clientPage.items.size} hasNew=${hasNewItems(clientPage)} nextSince=${clientPage.sinceId ?: "null"}")
+        }
+        if (hasNewItems(clientPage)) {
+            val resolvedClient = clientPage!!
+            if (resolvedClient.sinceId != null) return diagResult("client", resolvedClient)
+            if (canTryDesktop) {
+                val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
+                    .onFailure { if (it is CancellationException) throw it }
+                deskRes.exceptionOrNull()?.let { onDiag?.invoke("client->desktopMerge err=${compactThrowableSummary(it)}") }
+                val desktopFallback = deskRes.getOrNull()
+                if (desktopFallback != null && (hasNewItems(desktopFallback) || !desktopFallback.sinceId.isNullOrBlank())) {
+                    return diagResult("client+desktop", mergeWithDesktopFallback(resolvedClient, desktopFallback))
+                }
+            }
+            return diagResult("client(noCursor)", resolvedClient)
         }
         val mobileRes = runCatching { filterUserStatusesPage(uid, fetchMobile()) }
             .onFailure { if (it is CancellationException) throw it }
         val mobileFallback = mobileRes.getOrNull()
-        mobileRes.exceptionOrNull()?.let { attempts.add("移动端" to it) }
-        if (mobileFallback != null && mobileFallback.items.isNotEmpty()) {
-            return mobileFallback
+        mobileRes.exceptionOrNull()?.let {
+            attempts.add("移动端" to it)
+            onDiag?.invoke("mobileFallback err=${compactThrowableSummary(it)}")
+        }
+        if (mobileFallback != null) {
+            onDiag?.invoke("mobileFallback filtered=${mobileFallback.items.size} hasNew=${hasNewItems(mobileFallback)} nextSince=${mobileFallback.sinceId ?: "null"}")
+        }
+        if (hasNewItems(mobileFallback)) {
+            val resolvedMobile = mobileFallback!!
+            if (resolvedMobile.sinceId != null) return diagResult("mobileFallback", resolvedMobile)
+            if (canTryDesktop) {
+                val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
+                    .onFailure { if (it is CancellationException) throw it }
+                deskRes.exceptionOrNull()?.let { onDiag?.invoke("mobile->desktopMerge err=${compactThrowableSummary(it)}") }
+                val desktopFallback = deskRes.getOrNull()
+                if (desktopFallback != null && (hasNewItems(desktopFallback) || !desktopFallback.sinceId.isNullOrBlank())) {
+                    return diagResult("mobile+desktop", mergeWithDesktopFallback(resolvedMobile, desktopFallback))
+                }
+            }
+            return diagResult("mobileFallback(noCursor)", resolvedMobile)
         }
         if (canTryDesktop) {
             val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
             val desktopFallback = deskRes.getOrNull()
-            deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
-            if (desktopFallback != null && desktopFallback.items.isNotEmpty()) {
-                return desktopFallback
+            deskRes.exceptionOrNull()?.let {
+                attempts.add("桌面端" to it)
+                onDiag?.invoke("desktopFallback err=${compactThrowableSummary(it)}")
+            }
+            if (desktopFallback != null) {
+                onDiag?.invoke("desktopFallback filtered=${desktopFallback.items.size} hasNew=${hasNewItems(desktopFallback)} nextSince=${desktopFallback.sinceId ?: "null"}")
+            }
+            if (hasNewItems(desktopFallback)) {
+                return diagResult("desktopFallback", desktopFallback!!)
             }
         }
-        if (clientPage != null) return clientPage
-        if (mobileFallback != null) return mobileFallback
+        if (sinceId != null && attempts.isNotEmpty()) {
+            throw enrichFallbackFailure(primaryError ?: attempts.first().second, attempts, loginMode)
+        }
+        if (clientPage != null) return diagResult("client(end)", clientPage)
+        if (mobileFallback != null) return diagResult("mobile(end)", mobileFallback)
         throw enrichFallbackFailure(primaryError ?: ApiException("加载失败"), attempts, loginMode)
     }
     if (preferDesktopForClient && sinceId == null) {
         val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
-        if (desktop != null) return desktop
+        if (desktop != null) return diagResult("preferDesktop", desktop)
     }
     return try {
         val mobilePage = filterUserStatusesPage(uid, fetchMobile())
-        if (canTryDesktop && mobilePage.items.isEmpty()) {
-            val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
+        onDiag?.invoke("mobile filtered=${mobilePage.items.size} hasNew=${hasNewItems(mobilePage)} nextSince=${mobilePage.sinceId ?: "null"}")
+        if (canTryDesktop && (!hasNewItems(mobilePage) || mobilePage.sinceId == null)) {
+            val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
-                .getOrNull()
-            if (desktop != null && desktop.items.isNotEmpty()) return desktop
+            val desktop = deskRes.getOrNull()
+            val deskErr = deskRes.exceptionOrNull()
+            if (deskErr != null) onDiag?.invoke("mobile->desktop err=${compactThrowableSummary(deskErr)}")
+            if (desktop != null && (hasNewItems(desktop) || !desktop.sinceId.isNullOrBlank())) {
+                return if (!hasNewItems(mobilePage)) {
+                    diagResult("desktopAfterEmptyMobile", desktop)
+                } else {
+                    diagResult("mobile+desktop", mergeWithDesktopFallback(mobilePage, desktop))
+                }
+            }
+            // C12: 续翻时主通道无新增且桌面兜底抛出异常，向上抛错触发可重试状态，避免误判为「没有更多了」。
+            if (sinceId != null && !hasNewItems(mobilePage) && deskErr != null) {
+                throw enrichFallbackFailure(deskErr, listOf("桌面端" to deskErr), loginMode)
+            }
         }
-        mobilePage
+        diagResult("mobile", mobilePage)
     } catch (e: Throwable) {
         if (e is CancellationException) throw e
+        onDiag?.invoke("mobile err=${compactThrowableSummary(e)}")
         val attempts = mutableListOf("移动端" to e)
         if (canTryDesktop) {
             val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
-            deskRes.getOrNull()?.let { return it }
-            deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
+            deskRes.getOrNull()?.let { return diagResult("desktopOnMobileErr", it) }
+            deskRes.exceptionOrNull()?.let {
+                attempts.add("桌面端" to it)
+                onDiag?.invoke("desktopOnMobileErr err=${compactThrowableSummary(it)}")
+            }
         }
         throw enrichFallbackFailure(e, attempts, loginMode)
     }
