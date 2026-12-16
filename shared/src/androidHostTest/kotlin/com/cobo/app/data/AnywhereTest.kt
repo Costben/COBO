@@ -74,6 +74,9 @@ class AnywhereTest {
 
         assertTrue(AnywherePageTarget.SettingsDisplay.matches(Route.SettingsDetail(SettingsGroup.Display)))
         assertFalse(AnywherePageTarget.SettingsDisplay.matches(Route.SettingsDetail(SettingsGroup.Feed)))
+        assertTrue(AnywherePageTarget.SettingsMedia.matches(Route.SettingsDetail(SettingsGroup.Media)))
+        assertTrue(AnywherePageTarget.SettingsMedia.matches(Route.SettingsSubDetail(SettingsSubPage.MediaPlayback)))
+        assertTrue(AnywherePageTarget.SettingsUpdate.matches(Route.SettingsDetail(SettingsGroup.Other)))
         assertTrue(AnywherePageTarget.SettingsBars.matches(Route.SettingsSubDetail(SettingsSubPage.BarsAndNavigation)))
         assertTrue(AnywherePageTarget.Favorites.matches(Route.Container("230267", "收藏")))
 

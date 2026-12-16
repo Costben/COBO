@@ -289,6 +289,21 @@ internal object MeIcons {
         )
     }
 
+    /** 图片与视频：圆角画框底托 + 实心播放三角。 */
+    val MediaSettings: ImageVector by lazy {
+        val frame = roundedRectPath(2.6f, 4.0f, 18.8f, 16.0f, 4.2f)
+        val play = "M9.95,8.45C9.45,8.16 8.85,8.52 8.85,9.1V14.9" +
+            "C8.85,15.48 9.45,15.84 9.95,15.55L15.1,12.65" +
+            "C15.6,12.36 15.6,11.64 15.1,11.35L9.95,8.45Z"
+        dualToneVector(
+            name = "MeMediaSettings",
+            layers = listOf(
+                MeLayer(path = frame + play, alpha = SECONDARY_ALPHA, evenOdd = true),
+                MeLayer(path = play),
+            ),
+        )
+    }
+
     /** 账号与内容：实心头像 + 柔透肩部。 */
     val AccountSettings: ImageVector by lazy {
         dualToneVector(

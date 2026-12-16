@@ -188,6 +188,7 @@ import com.cobo.app.ui.LocalFloatingVideoController
 import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalRouteTransition
 import com.cobo.app.ui.LocalScreenConfig
+import com.cobo.app.ui.resolveAppOrientation
 import com.cobo.app.ui.LongImageAspect
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.Route
@@ -2772,8 +2773,11 @@ fun VideoScreen(
             val seamlessStage = supportsAppDrivenSeamlessRotation
             fun restoreAppOrientation() {
                 setScreenOrientation(
-                    if (App.settings.allowLandscape) PlatformOrientation.Unspecified
-                    else PlatformOrientation.Portrait,
+                    resolveAppOrientation(
+                        allowLandscape = App.settings.allowLandscape,
+                        foldableMode = App.settings.foldableMode,
+                        isLargeDisplay = screenConfig.isLargeDisplay,
+                    ),
                 )
             }
             // 播放器单独跟随重力感应自动横竖屏，不受「允许横屏」设置与系统自动旋转开关限制；

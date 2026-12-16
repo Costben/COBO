@@ -1047,7 +1047,7 @@ fun MainShell(nav: NavState) {
     val feedPanelCovering = tab == 0 && panelMounted
     val autoHideFloatingBars = App.settings.autoHideFloatingBars
     val isWaterfall = shouldUseWaterfallFeed(
-        isLandscape = LocalScreenConfig.current.isLandscape,
+        isLandscape = LocalScreenConfig.current.isWide,
         mode = App.settings.landscapeLayoutMode,
     )
     var feedFilterMenuExpanded by remember { mutableStateOf(false) }

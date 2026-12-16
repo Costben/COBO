@@ -890,7 +890,7 @@ fun TimelineScreen(
 ) {
     val screenConfig = LocalScreenConfig.current
     val isWaterfall = shouldUseWaterfallFeed(
-        isLandscape = screenConfig.isLandscape,
+        isLandscape = screenConfig.isWide,
         mode = App.settings.landscapeLayoutMode,
     )
     val waterfallColumns = resolveWaterfallColumns(App.settings.landscapeFeedColumns)

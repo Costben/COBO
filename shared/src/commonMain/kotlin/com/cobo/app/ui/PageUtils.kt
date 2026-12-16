@@ -18,7 +18,10 @@ import androidx.compose.ui.unit.dp
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.MaxLandscapeFeedColumns
 import com.cobo.app.data.MinLandscapeFeedColumns
+import com.cobo.app.platform.PlatformOrientation
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
+
+const val WideLayoutMinWidthDp = 600
 
 /**
  * The page surface the system apps paint behind their cards: the theme's surface in the light
@@ -35,6 +38,7 @@ data class ScreenConfig(
     val screenHeight: Dp = 844.dp,
     val isLandscape: Boolean = false,
     val isWide: Boolean = false,
+    val isLargeDisplay: Boolean = false,
 )
 
 val LocalScreenConfig = staticCompositionLocalOf { ScreenConfig() }
@@ -64,7 +68,7 @@ fun rememberSingleColumnHorizontalPadding(
     val safe = rememberHorizontalSafePadding()
     val direction = LocalLayoutDirection.current
     val config = LocalScreenConfig.current
-    val extra = if (config.isLandscape && config.screenWidth > maxContentWidth) {
+    val extra = if ((config.isWide || config.isLandscape) && config.screenWidth > maxContentWidth) {
         (config.screenWidth - maxContentWidth) / 2f
     } else {
         0.dp
@@ -75,7 +79,30 @@ fun rememberSingleColumnHorizontalPadding(
     )
 }
 
-/** 夹紧横屏瀑布流列数到有效范围（1~4 列）。 */
+/** 根据宽屏布局与折叠屏模式解析默认屏幕方向。 */
+fun resolveAppOrientation(
+    allowLandscape: Boolean,
+    foldableMode: Boolean,
+    isLargeDisplay: Boolean,
+): PlatformOrientation = when {
+    !allowLandscape -> PlatformOrientation.Portrait
+    foldableMode && !isLargeDisplay -> PlatformOrientation.Portrait
+    else -> PlatformOrientation.Unspecified
+}
+
+/** 根据窗口宽度、宽屏布局开关与折叠屏模式判断是否启用宽屏排版。 */
+fun resolveEffectiveWide(
+    windowWidthDp: Float,
+    allowLandscape: Boolean,
+    foldableMode: Boolean,
+    isLargeDisplay: Boolean,
+): Boolean {
+    if (!allowLandscape) return false
+    if (foldableMode && !isLargeDisplay) return false
+    return windowWidthDp >= WideLayoutMinWidthDp
+}
+
+/** 夹紧宽屏瀑布流列数到有效范围（1~4 列）。 */
 internal fun resolveWaterfallColumns(configuredColumns: Int): Int =
     configuredColumns.coerceIn(MinLandscapeFeedColumns, MaxLandscapeFeedColumns)
 

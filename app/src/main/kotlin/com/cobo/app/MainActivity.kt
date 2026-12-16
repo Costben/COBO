@@ -29,11 +29,14 @@ import com.cobo.app.data.stageSharedImageUris
 import com.cobo.app.notifications.UnreadNotificationManager
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformContext
+import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.ui.CoboRoot
 import com.cobo.app.ui.CoboTheme
 import com.cobo.app.ui.FloatingVideoController
+import com.cobo.app.ui.WideLayoutMinWidthDp
 import com.cobo.app.ui.clampPipAspectRatio
 import com.cobo.app.ui.isDarkTheme
+import com.cobo.app.ui.resolveAppOrientation
 import com.cobo.app.ui.shouldAutoEnterSystemPip
 import io.github.suqi8.coui.kmp.basic.ScrollToTopHost
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +52,7 @@ class MainActivity : ComponentActivity() {
     private var inPictureInPicture by mutableStateOf(false)
     private var lastCheckedClipTimestamp: Long = -1L
     private var pendingClipboardCheck: Boolean = true
+    private var lastSmallestScreenWidthDp: Int = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AndroidPlatformHolder.initApplication(applicationContext)
@@ -57,7 +61,8 @@ class MainActivity : ComponentActivity() {
         App.startRoute = intent?.getStringExtra("cobo.route")
         handleIncomingIntent(intent)
         super.onCreate(savedInstanceState)
-        applyOrientation()
+        lastSmallestScreenWidthDp = resources.configuration.smallestScreenWidthDp
+        applyOrientation(resources.configuration)
         enableEdgeToEdge()
         AndroidPlatformHolder.onRequestSystemPip = { ratio -> enterVideoPictureInPicture(ratio) }
         floatingVideoController.requestSystemPipCallback = { ratio -> enterVideoPictureInPicture(ratio) }
@@ -65,8 +70,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             CoboTheme {
                 val dark = isDarkTheme()
-                // 设置里改「允许横屏」时立刻生效，不用等下次冷启动。
-                LaunchedEffect(App.settings.allowLandscape) { applyOrientation() }
+                // 设置里改「宽屏布局 / 折叠屏模式」时立刻生效，不用等下次冷启动。
+                LaunchedEffect(App.settings.allowLandscape, App.settings.foldableMode) {
+                    applyOrientation(resources.configuration)
+                }
                 DisposableEffect(dark) {
                     window.setBackgroundDrawable(
                         ColorDrawable(
@@ -275,11 +282,25 @@ class MainActivity : ComponentActivity() {
         App.offerClipboardLink(signature, detected)
     }
 
-    private fun applyOrientation() {
-        requestedOrientation = if (App.settings.allowLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val wasLarge = lastSmallestScreenWidthDp >= WideLayoutMinWidthDp
+        val nowLarge = newConfig.smallestScreenWidthDp >= WideLayoutMinWidthDp
+        lastSmallestScreenWidthDp = newConfig.smallestScreenWidthDp
+        if (wasLarge != nowLarge) {
+            applyOrientation(newConfig)
+        }
+    }
+
+    private fun applyOrientation(config: Configuration = resources.configuration) {
+        val target = resolveAppOrientation(
+            allowLandscape = App.settings.allowLandscape,
+            foldableMode = App.settings.foldableMode,
+            isLargeDisplay = config.smallestScreenWidthDp >= WideLayoutMinWidthDp,
+        )
+        requestedOrientation = when (target) {
+            PlatformOrientation.Portrait -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
 }

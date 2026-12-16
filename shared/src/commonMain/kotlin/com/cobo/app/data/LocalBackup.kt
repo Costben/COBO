@@ -25,6 +25,7 @@ data class SettingsBackup(
     val meIconStyleKey: String? = null,
     val blurEffects: Boolean? = null,
     val allowLandscape: Boolean? = null,
+    val foldableMode: Boolean? = null,
     val landscapeLayoutModeKey: String? = null,
     val landscapeFeedColumns: Int? = null,
     val animationSpeedKey: String? = null,
@@ -458,6 +459,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.meIconStyleKey?.let { put("meIconStyleKey", it) }
     s.blurEffects?.let { put("blurEffects", it) }
     s.allowLandscape?.let { put("allowLandscape", it) }
+    s.foldableMode?.let { put("foldableMode", it) }
     s.landscapeLayoutModeKey?.let { put("landscapeLayoutModeKey", it) }
     s.landscapeFeedColumns?.let { put("landscapeFeedColumns", it) }
     s.animationSpeedKey?.let { put("animationSpeedKey", it) }
@@ -588,6 +590,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         meIconStyleKey = optStrOrNull("meIconStyleKey"),
         blurEffects = optBoolOrNull("blurEffects"),
         allowLandscape = optBoolOrNull("allowLandscape"),
+        foldableMode = optBoolOrNull("foldableMode"),
         landscapeLayoutModeKey = optStrOrNull("landscapeLayoutModeKey"),
         landscapeFeedColumns = optIntOrNull("landscapeFeedColumns"),
         animationSpeedKey = optStrOrNull("animationSpeedKey"),

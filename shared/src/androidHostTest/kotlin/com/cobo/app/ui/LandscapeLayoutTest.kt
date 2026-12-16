@@ -9,6 +9,7 @@ import com.cobo.app.data.decodeLocalBackupJson
 import com.cobo.app.data.encodeLocalBackupJson
 import com.cobo.app.data.LocalBackupBundle
 import com.cobo.app.data.LocalBackupSchemaVersion
+import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.screen.SettingsGroup
 import com.cobo.app.screen.SettingsSubPage
 import org.junit.Assert.assertEquals
@@ -94,13 +95,42 @@ class LandscapeLayoutTest {
             exportedAt = 1_795_660_000_000L,
             appVersion = "1.2.10-pre",
             settings = SettingsBackup(
+                foldableMode = true,
                 landscapeLayoutModeKey = LandscapeLayoutMode.DualPane.key,
                 landscapeFeedColumns = 4,
             ),
         )
         val decoded = decodeLocalBackupJson(encodeLocalBackupJson(bundle))
+        assertEquals(true, decoded.settings?.foldableMode)
         assertEquals(LandscapeLayoutMode.DualPane.key, decoded.settings?.landscapeLayoutModeKey)
         assertEquals(4, decoded.settings?.landscapeFeedColumns)
+    }
+
+    // C1: 宽屏布局与折叠屏模式在窄屏外屏禁用横屏、展开大屏恢复宽屏显示。
+    @Test
+    fun foldableModeLocksPortraitOnOuterScreenAndAllowsWideWhenUnfolded() {
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveAppOrientation(allowLandscape = false, foldableMode = false, isLargeDisplay = true),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveAppOrientation(allowLandscape = true, foldableMode = true, isLargeDisplay = false),
+        )
+        assertEquals(
+            PlatformOrientation.Unspecified,
+            resolveAppOrientation(allowLandscape = true, foldableMode = true, isLargeDisplay = true),
+        )
+        assertEquals(
+            PlatformOrientation.Unspecified,
+            resolveAppOrientation(allowLandscape = true, foldableMode = false, isLargeDisplay = false),
+        )
+
+        assertFalse(resolveEffectiveWide(844f, allowLandscape = false, foldableMode = false, isLargeDisplay = true))
+        assertFalse(resolveEffectiveWide(844f, allowLandscape = true, foldableMode = true, isLargeDisplay = false))
+        assertTrue(resolveEffectiveWide(710f, allowLandscape = true, foldableMode = true, isLargeDisplay = true))
+        assertTrue(resolveEffectiveWide(844f, allowLandscape = true, foldableMode = false, isLargeDisplay = false))
+        assertFalse(resolveEffectiveWide(390f, allowLandscape = true, foldableMode = false, isLargeDisplay = false))
     }
 
     @Test

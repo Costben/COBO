@@ -334,7 +334,7 @@ fun DetailScreen(
     val haptic = LocalHapticFeedback.current
     val inDetailPane = LocalInDetailPane.current
     val isSplitLandscape = shouldSplitDetailScreen(
-        isLandscape = screenConfig.isLandscape,
+        isLandscape = screenConfig.isWide,
         inDetailPane = inDetailPane,
         mode = App.settings.landscapeLayoutMode,
     )

@@ -2787,16 +2787,16 @@ private fun HubRowIcon(imageVector: ImageVector, colorfulTint: MeIconTint) {
 internal fun SettingsGroup.hubIcon(): ImageVector = when (this) {
     SettingsGroup.Display -> MeIcons.DisplaySettings
     SettingsGroup.Feed -> MeIcons.FeedSettings
+    SettingsGroup.Media -> MeIcons.MediaSettings
     SettingsGroup.AccountAndContent -> MeIcons.AccountSettings
-    SettingsGroup.Update -> MeIcons.UpdateSettings
     SettingsGroup.Other -> MeIcons.OtherSettings
 }
 
 internal fun SettingsGroup.hubTint(): MeIconTint = when (this) {
     SettingsGroup.Display -> MeIconTint.Orange
     SettingsGroup.Feed -> MeIconTint.Green
+    SettingsGroup.Media -> MeIconTint.Yellow
     SettingsGroup.AccountAndContent -> MeIconTint.Blue
-    SettingsGroup.Update -> MeIconTint.Neutral
     SettingsGroup.Other -> MeIconTint.Neutral
 }
 

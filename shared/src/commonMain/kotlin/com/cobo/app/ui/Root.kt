@@ -201,9 +201,6 @@ import kotlin.time.TimeSource
  */
 internal const val LandedProgress = 0.2f
 
-/** Width at which the next page is read beside the list instead of over it. */
-private const val WideLayoutMinWidthDp = 600
-
 /**
  * The list's share of a wide window. Weights are relative: 0.72 against the pane's 1 leaves the
  * list about 42% — roughly 250dp on a 600dp window, 350dp on a phone in landscape.
@@ -423,14 +420,21 @@ fun CoboRoot(
             val widthPx = constraints.maxWidth.toFloat()
             val windowWidth = maxWidth
             val windowHeight = maxHeight
-            val wide = windowWidth >= WideLayoutMinWidthDp.dp
+            val isLargeDisplay = minOf(windowWidth, windowHeight) >= WideLayoutMinWidthDp.dp
+            val wide = resolveEffectiveWide(
+                windowWidthDp = windowWidth.value,
+                allowLandscape = App.settings.allowLandscape,
+                foldableMode = App.settings.foldableMode,
+                isLargeDisplay = isLargeDisplay,
+            )
             val isLandscape = windowWidth > windowHeight
-            val screenConfig = remember(windowWidth, windowHeight, wide, isLandscape) {
+            val screenConfig = remember(windowWidth, windowHeight, wide, isLandscape, isLargeDisplay) {
                 ScreenConfig(
                     screenWidth = windowWidth,
                     screenHeight = windowHeight,
                     isLandscape = isLandscape,
                     isWide = wide,
+                    isLargeDisplay = isLargeDisplay,
                 )
             }
             val dualPaneMode = resolveDualPane(wide, App.settings.landscapeLayoutMode, nav.mainTab)

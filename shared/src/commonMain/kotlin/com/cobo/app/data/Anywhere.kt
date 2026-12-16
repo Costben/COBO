@@ -183,7 +183,7 @@ enum class AnywherePageTarget(
     ),
     SettingsDisplay(
         key = "settings_display",
-        label = "设置 → 显示与交互",
+        label = "设置 → 外观与导航",
         group = "设置二级 / 三级页",
     ),
     SettingsFeed(
@@ -193,27 +193,27 @@ enum class AnywherePageTarget(
     ),
     SettingsAccount(
         key = "settings_account",
-        label = "设置 → 账号与内容",
+        label = "设置 → 账号与通知",
         group = "设置二级 / 三级页",
     ),
     SettingsUpdate(
         key = "settings_update",
-        label = "设置 → 更新",
+        label = "设置 → 更新与关于",
         group = "设置二级 / 三级页",
     ),
     SettingsOther(
         key = "settings_other",
-        label = "设置 → 其他",
+        label = "设置 → 更新与关于（兼容）",
         group = "设置二级 / 三级页",
     ),
     SettingsAppearance(
         key = "settings_appearance",
-        label = "设置三级 → 外观与界面",
+        label = "设置三级 → 宽屏模式",
         group = "设置二级 / 三级页",
     ),
     SettingsBars(
         key = "settings_bars",
-        label = "设置三级 → 栏位与导航",
+        label = "设置三级 → 顶栏与底栏",
         group = "设置二级 / 三级页",
     ),
     SettingsGestures(
@@ -223,7 +223,7 @@ enum class AnywherePageTarget(
     ),
     SettingsMedia(
         key = "settings_media",
-        label = "设置三级 → 图片与视频",
+        label = "设置 → 图片与视频",
         group = "设置二级 / 三级页",
     ),
     BottomBarOrder(
@@ -307,12 +307,13 @@ enum class AnywherePageTarget(
             SettingsDisplay -> route is Route.SettingsDetail && route.group == SettingsGroup.Display
             SettingsFeed -> route is Route.SettingsDetail && route.group == SettingsGroup.Feed
             SettingsAccount -> route is Route.SettingsDetail && route.group == SettingsGroup.AccountAndContent
-            SettingsUpdate -> route is Route.SettingsDetail && route.group == SettingsGroup.Update
+            SettingsUpdate -> route is Route.SettingsDetail && route.group == SettingsGroup.Other
             SettingsOther -> route is Route.SettingsDetail && route.group == SettingsGroup.Other
             SettingsAppearance -> route is Route.SettingsSubDetail && route.page == SettingsSubPage.AppearanceLayout
             SettingsBars -> route is Route.SettingsSubDetail && route.page == SettingsSubPage.BarsAndNavigation
             SettingsGestures -> route is Route.SettingsSubDetail && route.page == SettingsSubPage.GesturesAndMotion
-            SettingsMedia -> route is Route.SettingsSubDetail && route.page == SettingsSubPage.MediaPlayback
+            SettingsMedia -> (route is Route.SettingsDetail && route.group == SettingsGroup.Media) ||
+                (route is Route.SettingsSubDetail && route.page == SettingsSubPage.MediaPlayback)
             BottomBarOrder -> route is Route.BottomBarOrderSettings
             ContentFilter -> route is Route.ContentFilterSettings
             PredictiveBack -> route is Route.PredictiveBackSettings
@@ -1418,12 +1419,12 @@ object AnywhereEngine {
             AnywherePageTarget.SettingsDisplay -> pushRouteUnique(nav, Route.SettingsDetail(SettingsGroup.Display))
             AnywherePageTarget.SettingsFeed -> pushRouteUnique(nav, Route.SettingsDetail(SettingsGroup.Feed))
             AnywherePageTarget.SettingsAccount -> pushRouteUnique(nav, Route.SettingsDetail(SettingsGroup.AccountAndContent))
-            AnywherePageTarget.SettingsUpdate -> pushRouteUnique(nav, Route.SettingsDetail(SettingsGroup.Update))
+            AnywherePageTarget.SettingsUpdate -> pushRouteUnique(nav, Route.SettingsDetail(SettingsGroup.Other))
             AnywherePageTarget.SettingsOther -> pushRouteUnique(nav, Route.SettingsDetail(SettingsGroup.Other))
             AnywherePageTarget.SettingsAppearance -> pushRouteUnique(nav, Route.SettingsSubDetail(SettingsSubPage.AppearanceLayout))
             AnywherePageTarget.SettingsBars -> pushRouteUnique(nav, Route.SettingsSubDetail(SettingsSubPage.BarsAndNavigation))
             AnywherePageTarget.SettingsGestures -> pushRouteUnique(nav, Route.SettingsSubDetail(SettingsSubPage.GesturesAndMotion))
-            AnywherePageTarget.SettingsMedia -> pushRouteUnique(nav, Route.SettingsSubDetail(SettingsSubPage.MediaPlayback))
+            AnywherePageTarget.SettingsMedia -> pushRouteUnique(nav, Route.SettingsDetail(SettingsGroup.Media))
             AnywherePageTarget.BottomBarOrder -> pushRouteUnique(nav, Route.BottomBarOrderSettings)
             AnywherePageTarget.ContentFilter -> pushRouteUnique(nav, Route.ContentFilterSettings)
             AnywherePageTarget.PredictiveBack -> pushRouteUnique(nav, Route.PredictiveBackSettings)

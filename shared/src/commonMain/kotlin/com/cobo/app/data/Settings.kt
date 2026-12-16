@@ -529,9 +529,15 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         private set
 
     /**
-     * 允许横屏：关掉之后 Activity 钉死竖屏，也就不会进入横屏排版或左右双栏。默认开，跟随系统方向。
+     * 宽屏布局：关掉之后锁定竖屏，也不再进入宽屏双栏或瀑布流排版。默认开。
      */
     var allowLandscape by mutableStateOf(sp.getBoolean("allow_landscape", true))
+        private set
+
+    /**
+     * 折叠屏模式：开启后外屏（竖屏窄屏）禁用横屏旋转，展开大屏后自动恢复宽屏显示。默认关。
+     */
+    var foldableMode by mutableStateOf(sp.getBoolean("foldable_mode", false))
         private set
 
     /** 横屏微博页排版模式：瀑布流（主页多列 + 详情左文右评）或双栏（左微博列表 + 右详情）。 */
@@ -1099,6 +1105,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("allow_landscape", value).apply()
     }
 
+    fun applyFoldableMode(value: Boolean) {
+        foldableMode = value
+        sp.edit().putBoolean("foldable_mode", value).apply()
+    }
+
     fun applyLandscapeLayoutMode(value: LandscapeLayoutMode) {
         landscapeLayoutMode = value
         sp.edit().putString("landscape_layout_mode", value.key).apply()
@@ -1501,6 +1512,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         meIconStyleKey = meIconStyle.key,
         blurEffects = blurEffects,
         allowLandscape = allowLandscape,
+        foldableMode = foldableMode,
         landscapeLayoutModeKey = landscapeLayoutMode.key,
         landscapeFeedColumns = landscapeFeedColumns,
         animationSpeedKey = animationSpeed.key,
@@ -1593,6 +1605,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.blurEffects?.let(::applyBlurEffects)
         backup.allowLandscape?.let(::applyAllowLandscape)
+        backup.foldableMode?.let(::applyFoldableMode)
         backup.landscapeLayoutModeKey?.let { key ->
             LandscapeLayoutMode.entries.firstOrNull { it.key == key }?.let(::applyLandscapeLayoutMode)
         }
