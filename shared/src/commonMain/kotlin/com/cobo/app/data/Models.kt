@@ -1865,6 +1865,10 @@ private fun enrichHtmlShortUrls(
     return out.toString()
 }
 
+private val HtmlPlainEntityOrTokenRegex = Regex(
+    """(&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);)|(https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+)|(#[^#\n]+?#)|(@[\p{L}\p{N}_\-\u4e00-\u9fa5·]+)"""
+)
+
 private fun replaceBareTokensInPlainHtmlSegment(
     segment: String,
     shortUrls: Map<String, Pair<String, String>>,
@@ -1878,12 +1882,17 @@ private fun replaceBareTokensInPlainHtmlSegment(
 
     val out = StringBuilder(segment.length + 24)
     var cursor = 0
-    for (match in ContainerRichTokenRegex.findAll(segment)) {
+    for (match in HtmlPlainEntityOrTokenRegex.findAll(segment)) {
         if (match.range.first < cursor) continue
         if (match.range.first > cursor) out.append(segment.substring(cursor, match.range.first))
         val token = match.value
         when {
             match.groups[1] != null -> {
+                // 先完整跳过 HTML 实体（如 &#39; / &#x23; / &amp;），防止其中的 # 与后续真实 #话题# 误配。
+                out.append(token)
+            }
+
+            match.groups[2] != null -> {
                 val (urlToken, trailing) = splitUrlAndTrailingPunctuation(token, shortUrls)
                 val mapped = lookupShortUrl(shortUrls, urlToken)
                 if (mapped != null) {
@@ -1900,7 +1909,7 @@ private fun replaceBareTokensInPlainHtmlSegment(
                 }
             }
 
-            match.groups[2] != null -> {
+            match.groups[3] != null -> {
                 val prevChar = segment.getOrNull(match.range.first - 1)
                 val inner = token.substring(1, token.length - 1)
                 val looksLikeEntityFragment = prevChar == '&' ||
@@ -1932,7 +1941,7 @@ private fun replaceBareTokensInPlainHtmlSegment(
                 }
             }
 
-            match.groups[3] != null -> {
+            match.groups[4] != null -> {
                 val prevChar = segment.getOrNull(match.range.first - 1)
                 val looksLikeEmail = prevChar != null &&
                     isAsciiEmailLocalChar(prevChar) &&

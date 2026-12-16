@@ -91,4 +91,111 @@ class RichTextLinkTest {
         assertTrue(formatted.contains("&#39;引号&#39;"))
         assertFalse(formatted.contains("example.com</a>"))
     }
+
+    @Test
+    fun formatContainerTextToHtmlLinksTopicsAfterOddDecimalAndHexEntities() {
+        val raw = "It&#39;s #单引号后话题# 和 &#x23;1 #十六进制实体后话题# &amp; @测试人名<br/>结束"
+        val formatted = formatContainerTextToHtml(raw)
+        assertTrue(formatted.contains("It&#39;s "))
+        assertTrue(formatted.contains(">#单引号后话题#</a>"))
+        assertTrue(formatted.contains("&#x23;1 "))
+        assertTrue(formatted.contains(">#十六进制实体后话题#</a>"))
+        assertTrue(formatted.contains("&amp; "))
+        assertTrue(formatted.contains(">@测试人名</a>"))
+    }
+
+    @Test
+    fun buildLinkRectCandidateIgnoresEmojiZeroWidthAndNonFiniteBoxes() {
+        // 模拟「前缀普通文本 #🔥话题#」中 Emoji 低代理项返回 Rect.Zero (0f..0f) 与非法坐标
+        val candidate = buildLinkRectCandidate(
+            value = "emoji_topic",
+            top = 0f,
+            bottom = 36f,
+            horizontalBoxes = listOf(
+                180f to 200f,
+                0f to 0f,
+                Float.NaN to 220f,
+                200f to Float.POSITIVE_INFINITY,
+                200f to 260f,
+            ),
+        )
+        assertEquals(LinkRectCandidate("emoji_topic", left = 180f, top = 0f, right = 260f, bottom = 36f), candidate)
+
+        val candidates = listOf(candidate!!)
+        // 点击左侧普通正文（远离 180f 超过容错半径）绝不能被拉伸到 0f 而误命中
+        assertNull(pickNearestLinkRect(40f, 18f, candidates, horizontalSlopPx = 20f, verticalSlopPx = 12f))
+        assertNull(pickNearestLinkRect(150f, 18f, candidates, horizontalSlopPx = 20f, verticalSlopPx = 12f))
+        // 点击 Emoji 话题本身及容错边缘正常命中
+        assertEquals("emoji_topic", pickNearestLinkRect(172f, 18f, candidates, horizontalSlopPx = 20f, verticalSlopPx = 12f))
+        assertEquals("emoji_topic", pickNearestLinkRect(220f, 18f, candidates, horizontalSlopPx = 20f, verticalSlopPx = 12f))
+    }
+
+    @Test
+    fun forgivingLinkTapRejectsFlingStopLongPressDragAndConsumedUp() {
+        // 惯性滚动刹停（down 已被滚动容器消费）绝不触发链接
+        assertFalse(
+            shouldTriggerForgivingLinkTap(
+                downConsumed = true,
+                lifted = true,
+                moved = false,
+                upConsumed = false,
+                pressDurationMs = 80L,
+                longPressTimeoutMs = 400L,
+            ),
+        )
+        // 长按不触发短按容错
+        assertFalse(
+            shouldTriggerForgivingLinkTap(
+                downConsumed = false,
+                lifted = true,
+                moved = false,
+                upConsumed = false,
+                pressDurationMs = 400L,
+                longPressTimeoutMs = 400L,
+            ),
+        )
+        // 拖拽或已消费的抬手不触发
+        assertFalse(
+            shouldTriggerForgivingLinkTap(
+                downConsumed = false,
+                lifted = true,
+                moved = true,
+                upConsumed = false,
+                pressDurationMs = 80L,
+                longPressTimeoutMs = 400L,
+            ),
+        )
+        assertFalse(
+            shouldTriggerForgivingLinkTap(
+                downConsumed = false,
+                lifted = true,
+                moved = false,
+                upConsumed = true,
+                pressDurationMs = 80L,
+                longPressTimeoutMs = 400L,
+            ),
+        )
+        // 正常短按允许触发
+        assertTrue(
+            shouldTriggerForgivingLinkTap(
+                downConsumed = false,
+                lifted = true,
+                moved = false,
+                upConsumed = false,
+                pressDurationMs = 120L,
+                longPressTimeoutMs = 400L,
+            ),
+        )
+    }
+
+    @Test
+    fun linkTapDedupGuardAlsoSuppressesDuplicateClickableAnnotationKey() {
+        var now = 2_000L
+        val guard = LinkTapDedupGuard(clock = { now })
+        assertFalse(guard.shouldIgnore("clickable:fold_expand"))
+        now = 2_050L
+        assertTrue(guard.shouldIgnore("clickable:fold_expand"))
+        now = 2_300L
+        assertFalse(guard.shouldIgnore("clickable:fold_expand"))
+    }
 }

@@ -411,8 +411,15 @@ fun WeiboText(
         )
     }
     val expandAction by rememberUpdatedState(onExpand)
+    val guardedExpandAction = remember(linkTapDedupGuard) {
+        {
+            if (!linkTapDedupGuard.shouldIgnore("clickable:fold_expand")) {
+                expandAction?.invoke()
+            }
+        }
+    }
     val display = if (expandLabel != null && onExpand != null) {
-        remember(text, expandLabel, linkColor) {
+        remember(text, expandLabel, linkColor, guardedExpandAction) {
             buildAnnotatedString {
                 append(text)
                 append("…")
@@ -422,7 +429,7 @@ fun WeiboText(
                     LinkAnnotation.Clickable(
                         tag = "fold_expand",
                         styles = linkStyles(linkColor),
-                        linkInteractionListener = LinkInteractionListener { expandAction?.invoke() },
+                        linkInteractionListener = LinkInteractionListener { guardedExpandAction() },
                     ),
                     start,
                     length,
@@ -488,6 +495,7 @@ fun WeiboText(
     val forgivingLinkTapModifier = Modifier.pointerInput(tapHSlopPx, tapVSlopPx) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            if (down.isConsumed) return@awaitEachGesture
             var moved = false
             var upChange = down
             var lifted = false
@@ -507,14 +515,31 @@ fun WeiboText(
                     break
                 }
             }
-            if (!lifted || moved || upChange.isConsumed) return@awaitEachGesture
-            if (upChange.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) return@awaitEachGesture
+            if (
+                !shouldTriggerForgivingLinkTap(
+                    downConsumed = down.isConsumed,
+                    lifted = lifted,
+                    moved = moved,
+                    upConsumed = upChange.isConsumed,
+                    pressDurationMs = upChange.uptimeMillis - down.uptimeMillis,
+                    longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis,
+                )
+            ) {
+                return@awaitEachGesture
+            }
             val layout = layoutHolder.value ?: return@awaitEachGesture
             val nearLink = layout.findLinkNear(upChange.position, tapHSlopPx, tapVSlopPx) ?: return@awaitEachGesture
             upChange.consume()
             when (nearLink) {
                 is LinkAnnotation.Url -> guardedLinkHandler(nearLink.url)
-                is LinkAnnotation.Clickable -> nearLink.linkInteractionListener?.onClick(nearLink)
+                is LinkAnnotation.Clickable -> {
+                    val listener = nearLink.linkInteractionListener
+                    if (nearLink.tag == "fold_expand") {
+                        listener?.onClick(nearLink)
+                    } else if (!linkTapDedupGuard.shouldIgnore("clickable:${nearLink.tag}")) {
+                        listener?.onClick(nearLink)
+                    }
+                }
             }
         }
     }
@@ -591,6 +616,38 @@ internal data class LinkRectCandidate<T>(
     val bottom: Float,
 )
 
+/** 判断本次容错短按是否允许触发链接：拦截惯性滚动刹停（down 已消费）、拖拽、长按与已被消费的抬手。 */
+internal fun shouldTriggerForgivingLinkTap(
+    downConsumed: Boolean,
+    lifted: Boolean,
+    moved: Boolean,
+    upConsumed: Boolean,
+    pressDurationMs: Long,
+    longPressTimeoutMs: Long,
+): Boolean {
+    if (downConsumed || !lifted || moved || upConsumed) return false
+    return pressDurationMs in 0L until longPressTimeoutMs
+}
+
+/** 聚合字符包围盒的水平范围，自动忽略 Emoji 低代理项 / 零宽字符产生的空盒与非有限坐标。 */
+internal fun <T> buildLinkRectCandidate(
+    value: T,
+    top: Float,
+    bottom: Float,
+    horizontalBoxes: List<Pair<Float, Float>>,
+): LinkRectCandidate<T>? {
+    if (!top.isFinite() || !bottom.isFinite() || bottom < top) return null
+    var minLeft = Float.POSITIVE_INFINITY
+    var maxRight = Float.NEGATIVE_INFINITY
+    for ((left, right) in horizontalBoxes) {
+        if (!left.isFinite() || !right.isFinite() || right <= left) continue
+        if (left < minLeft) minLeft = left
+        if (right > maxRight) maxRight = right
+    }
+    if (!minLeft.isFinite() || !maxRight.isFinite() || maxRight <= minLeft) return null
+    return LinkRectCandidate(value, minLeft, top, maxRight, bottom)
+}
+
 /** 在给定的容错半径内挑选距离触点最近的链接矩形；严格命中的候选直接优先返回。 */
 internal fun <T> pickNearestLinkRect(
     x: Float,
@@ -658,16 +715,12 @@ private fun TextLayoutResult.collectLinkRectCandidates(
             val segStart = maxOf(span.start, lineStart)
             val segEnd = minOf(span.end, lineEnd)
             if (segStart >= segEnd) continue
-            var minLeft = Float.POSITIVE_INFINITY
-            var maxRight = Float.NEGATIVE_INFINITY
+            val horizontalBoxes = ArrayList<Pair<Float, Float>>(segEnd - segStart)
             for (charIdx in segStart until segEnd) {
                 val box = getBoundingBox(charIdx)
-                if (box.left < minLeft) minLeft = box.left
-                if (box.right > maxRight) maxRight = box.right
+                horizontalBoxes.add(box.left to box.right)
             }
-            if (minLeft.isFinite() && maxRight.isFinite() && maxRight >= minLeft) {
-                out.add(LinkRectCandidate(span.item, minLeft, lineTop, maxRight, lineBottom))
-            }
+            buildLinkRectCandidate(span.item, lineTop, lineBottom, horizontalBoxes)?.let(out::add)
         }
     }
     return out
