@@ -2183,6 +2183,7 @@ fun RetweetBlock(
     hideMedia: Boolean = false,
 ) {
     val scheme = COUITheme.colorScheme
+    val linkHandler = LocalLinkHandler.current
     remember(status) { StatusMemory.remember(status) }
     // The quoted post is a page of its own: it opens from the block it is drawn in and comes back
     // into it, so the block carries the same expand origin a whole card does.
@@ -2194,6 +2195,15 @@ fun RetweetBlock(
     )
     SideEffect {
         quotedOrigin.originKey = "quoted:$parentStatusId:${status.id}"
+    }
+    val quotedUser = status.user
+    val quotedAuthorName = UserRemarks.displayName(quotedUser?.id, quotedUser?.name.orEmpty())
+    val openQuotedAuthor: (() -> Unit)? = when {
+        quotedUser != null && quotedUser.id.isNotBlank() -> ({ onUser(quotedUser) })
+        quotedUser != null && quotedUser.name.isNotBlank() -> ({
+            linkHandler("https://m.weibo.cn/n/${urlEncode(quotedUser.name)}")
+        })
+        else -> null
     }
     Column(
         modifier = Modifier
@@ -2211,12 +2221,25 @@ fun RetweetBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "@${UserRemarks.displayName(status.user?.id, status.user?.name.orEmpty())}：",
+                text = "@$quotedAuthorName：",
                 color = scheme.primary,
                 fontSize = 13.sp,
+                lineHeight = 19.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(4.dp))
+                    .then(
+                        if (openQuotedAuthor != null) {
+                            Modifier
+                                .clickable(onClick = openQuotedAuthor)
+                                .padding(vertical = 3.dp, horizontal = 2.dp)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .testTag("retweet_author"),
             )
             val retweetVisibility = status.visibility
             if (retweetVisibility != null && !retweetVisibility.isPublic) {
@@ -2230,7 +2253,7 @@ fun RetweetBlock(
                 status = status,
                 fold = foldLongText,
                 fontSize = 13.sp,
-                lineHeight = 18.sp,
+                lineHeight = 19.sp,
                 selectable = selectable,
             )
         }

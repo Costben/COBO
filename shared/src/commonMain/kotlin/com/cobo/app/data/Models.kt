@@ -1562,12 +1562,21 @@ private fun resolveShortUrlLabel(
 private fun enrichHtmlShortUrls(
     raw: String,
     shortUrls: Map<String, Pair<String, String>>,
+    topicUrls: Map<String, String> = emptyMap(),
+    superTopicUrls: Map<String, String> = emptyMap(),
 ): String {
     val out = StringBuilder(raw.length + 32)
     var cursor = 0
     for (match in HtmlSegmentRegex.findAll(raw)) {
         if (match.range.first > cursor) {
-            out.append(replaceBareUrlsInPlainHtmlSegment(raw.substring(cursor, match.range.first), shortUrls))
+            out.append(
+                replaceBareTokensInPlainHtmlSegment(
+                    segment = raw.substring(cursor, match.range.first),
+                    shortUrls = shortUrls,
+                    topicUrls = topicUrls,
+                    superTopicUrls = superTopicUrls,
+                ),
+            )
         }
         val attrs = match.groups[1]?.value
         val inner = match.groups[2]?.value
@@ -1611,37 +1620,104 @@ private fun enrichHtmlShortUrls(
         cursor = match.range.last + 1
     }
     if (cursor < raw.length) {
-        out.append(replaceBareUrlsInPlainHtmlSegment(raw.substring(cursor), shortUrls))
+        out.append(
+            replaceBareTokensInPlainHtmlSegment(
+                segment = raw.substring(cursor),
+                shortUrls = shortUrls,
+                topicUrls = topicUrls,
+                superTopicUrls = superTopicUrls,
+            ),
+        )
     }
     return out.toString()
 }
 
-private val BareHttpUrlRegex = Regex("""https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+""")
-
-private fun replaceBareUrlsInPlainHtmlSegment(
+private fun replaceBareTokensInPlainHtmlSegment(
     segment: String,
     shortUrls: Map<String, Pair<String, String>>,
+    topicUrls: Map<String, String>,
+    superTopicUrls: Map<String, String>,
 ): String {
-    if (!segment.contains("http://", ignoreCase = true) && !segment.contains("https://", ignoreCase = true)) {
-        return segment
-    }
-    val out = StringBuilder(segment.length + 16)
+    val hasUrl = segment.contains("http://", ignoreCase = true) || segment.contains("https://", ignoreCase = true)
+    val hasTopic = segment.contains('#')
+    val hasMention = segment.contains('@')
+    if (!hasUrl && !hasTopic && !hasMention) return segment
+
+    val out = StringBuilder(segment.length + 24)
     var cursor = 0
-    for (match in BareHttpUrlRegex.findAll(segment)) {
+    for (match in ContainerRichTokenRegex.findAll(segment)) {
+        if (match.range.first < cursor) continue
         if (match.range.first > cursor) out.append(segment.substring(cursor, match.range.first))
-        val (urlToken, trailing) = splitUrlAndTrailingPunctuation(match.value, shortUrls)
-        val mapped = lookupShortUrl(shortUrls, urlToken)
-        if (mapped != null) {
-            val target = mapped.second
-            val label = mapped.first.takeIf { it.isNotBlank() } ?: urlToken
-            out.append("<a href=\"")
-                .append(escapeHtmlAttr(target))
-                .append("\">")
-                .append(escapeHtmlText(label))
-                .append("</a>")
-                .append(trailing)
-        } else {
-            out.append(match.value)
+        val token = match.value
+        when {
+            match.groups[1] != null -> {
+                val (urlToken, trailing) = splitUrlAndTrailingPunctuation(token, shortUrls)
+                val mapped = lookupShortUrl(shortUrls, urlToken)
+                if (mapped != null) {
+                    val target = mapped.second
+                    val label = mapped.first.takeIf { it.isNotBlank() } ?: urlToken
+                    out.append("<a href=\"")
+                        .append(escapeHtmlAttr(target))
+                        .append("\">")
+                        .append(escapeHtmlText(label))
+                        .append("</a>")
+                        .append(trailing)
+                } else {
+                    out.append(token)
+                }
+            }
+
+            match.groups[2] != null -> {
+                val prevChar = segment.getOrNull(match.range.first - 1)
+                val inner = token.substring(1, token.length - 1)
+                val looksLikeEntityFragment = prevChar == '&' ||
+                    inner.isBlank() ||
+                    inner.contains('&') ||
+                    inner.contains('<') ||
+                    inner.contains('>')
+                if (looksLikeEntityFragment) {
+                    out.append(token)
+                } else if (inner.endsWith("[超话]")) {
+                    val name = inner.removeSuffix("[超话]").trim()
+                    val encoded = runCatching { urlEncode(name) }.getOrDefault(name)
+                    val target = superTopicUrls[name]
+                        ?: superTopicUrls["${name}超话"]
+                        ?: "https://m.weibo.cn/k/$encoded"
+                    out.append("<a href=\"")
+                        .append(escapeHtmlAttr(target))
+                        .append("\">")
+                        .append(escapeHtmlText(name))
+                        .append("</a>")
+                } else {
+                    val encoded = runCatching { urlEncode(inner) }.getOrDefault(inner)
+                    val target = topicUrls[inner] ?: "https://m.weibo.cn/k/$encoded"
+                    out.append("<a href=\"")
+                        .append(escapeHtmlAttr(target))
+                        .append("\">#")
+                        .append(escapeHtmlText(inner))
+                        .append("#</a>")
+                }
+            }
+
+            match.groups[3] != null -> {
+                val prevChar = segment.getOrNull(match.range.first - 1)
+                val looksLikeEmail = prevChar != null &&
+                    isAsciiEmailLocalChar(prevChar) &&
+                    EmailDomainSuffixRegex.containsMatchIn(segment.substring(match.range.last + 1))
+                if (looksLikeEmail) {
+                    out.append(token)
+                } else {
+                    val name = token.substring(1)
+                    val encoded = runCatching { urlEncode(name) }.getOrDefault(name)
+                    out.append("<a href=\"/n/")
+                        .append(escapeHtmlAttr(encoded))
+                        .append("\">@")
+                        .append(escapeHtmlText(name))
+                        .append("</a>")
+                }
+            }
+
+            else -> out.append(token)
         }
         cursor = match.range.last + 1
     }
@@ -1730,18 +1806,6 @@ internal fun formatContainerTextToHtml(
         }
     }
 
-    if (WeiboHtmlTagRegex.containsMatchIn(raw)) {
-        return if (shortUrls.isNotEmpty() || raw.contains("t.cn/", ignoreCase = true)) {
-            enrichHtmlShortUrls(raw, shortUrls)
-        } else {
-            raw
-        }
-    }
-    val hasRichHints = urlStruct != null || topicStruct != null ||
-        raw.contains('\n') || raw.contains('@') || raw.contains('#') ||
-        raw.contains("http://", ignoreCase = true) || raw.contains("https://", ignoreCase = true)
-    if (!hasRichHints) return raw
-
     val topicUrls = HashMap<String, String>()
     if (topicStruct != null) {
         for (i in 0 until topicStruct.length()) {
@@ -1753,6 +1817,18 @@ internal fun formatContainerTextToHtml(
             }
         }
     }
+
+    if (WeiboHtmlTagRegex.containsMatchIn(raw)) {
+        return if (shortUrls.isNotEmpty() || raw.contains("t.cn/", ignoreCase = true) || raw.contains('#') || raw.contains('@')) {
+            enrichHtmlShortUrls(raw, shortUrls, topicUrls, superTopicUrls)
+        } else {
+            raw
+        }
+    }
+    val hasRichHints = urlStruct != null || topicStruct != null ||
+        raw.contains('\n') || raw.contains('@') || raw.contains('#') ||
+        raw.contains("http://", ignoreCase = true) || raw.contains("https://", ignoreCase = true)
+    if (!hasRichHints) return raw
 
     val out = StringBuilder(raw.length + 64)
     fun appendFormattedSegment(segment: String) {
