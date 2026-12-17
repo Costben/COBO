@@ -57,10 +57,12 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
+import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -101,12 +103,12 @@ fun ContentFilterSettingsScreen(nav: NavState) {
     var showAddTopic by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -135,6 +137,7 @@ fun ContentFilterSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
@@ -179,6 +182,7 @@ fun ContentFilterSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         if (rules.keywords.isEmpty()) {
@@ -215,6 +219,7 @@ fun ContentFilterSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         if (rules.topics.isEmpty()) {
@@ -248,6 +253,7 @@ fun ContentFilterSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         if (rules.mutedUsers.isEmpty()) {
@@ -289,6 +295,7 @@ fun ContentFilterSettingsScreen(nav: NavState) {
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = CardDefaults.GroupCornerRadius,
                             insideMargin = PaddingValues(0.dp),
+                            colors = wallpaperCardColors(),
                             weight = CardDefaults.GroupWeight,
                         ) {
                             Box(

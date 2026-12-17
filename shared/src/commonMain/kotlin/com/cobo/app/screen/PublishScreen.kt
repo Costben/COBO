@@ -70,6 +70,7 @@ import com.cobo.app.ui.components.VisibilityPickerDialog
 import com.cobo.app.ui.components.VisibilityPill
 import com.cobo.app.ui.components.WeiboEmojiPanel
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Scaffold
@@ -285,7 +286,7 @@ fun PublishScreen(
         (field.text.isNotBlank() || mediaItems.isNotEmpty() || (isEditMode && editingStatus?.retweeted != null))
 
     Scaffold(
-        containerColor = pageContainerColor(),
+        containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
                 SmallTopAppBar(

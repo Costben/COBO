@@ -38,8 +38,10 @@ import kotlinx.cinterop.usePinned
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.Rect as SkiaRect
 import org.jetbrains.skia.RuntimeEffect
 import org.jetbrains.skia.RuntimeShaderBuilder
+import org.jetbrains.skia.Surface as SkiaSurface
 import platform.AVFAudio.AVAudioSession
 import platform.AVFAudio.outputVolume
 import platform.CoreGraphics.CGAffineTransformMakeScale
@@ -252,6 +254,62 @@ actual fun loadAppIconBitmap(darkTheme: Boolean): ImageBitmap? = runCatching {
 actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
     if (bytes.isEmpty()) return null
     Image.makeFromEncoded(bytes).toComposeImageBitmap()
+}.getOrNull()
+
+actual fun decodeBoundedImageBitmap(bytes: ByteArray, maxDimensionPx: Int): ImageBitmap? = runCatching {
+    if (bytes.isEmpty() || maxDimensionPx <= 0) return null
+    val img = Image.makeFromEncoded(bytes)
+    val maxEdge = maxOf(img.width, img.height)
+    if (maxEdge <= maxDimensionPx) {
+        return img.toComposeImageBitmap()
+    }
+    val scale = maxDimensionPx.toFloat() / maxEdge.toFloat()
+    val dstW = (img.width * scale).toInt().coerceAtLeast(1)
+    val dstH = (img.height * scale).toInt().coerceAtLeast(1)
+    val surface = SkiaSurface.makeRasterN32Premul(dstW, dstH)
+    surface.canvas.drawImageRect(
+        img,
+        SkiaRect.makeWH(img.width.toFloat(), img.height.toFloat()),
+        SkiaRect.makeWH(dstW.toFloat(), dstH.toFloat()),
+    )
+    surface.makeImageSnapshot().toComposeImageBitmap()
+}.getOrNull()
+
+actual fun blurWallpaperBitmap(
+    bitmap: ImageBitmap,
+    blurDp: Float,
+    maxDimensionPx: Int,
+): ImageBitmap? = runCatching {
+    if (blurDp <= 0.5f || maxDimensionPx <= 0) return bitmap
+    val srcImg = Image.makeFromBitmap(bitmap.asSkiaBitmap())
+    val srcW = srcImg.width
+    val srcH = srcImg.height
+    if (srcW <= 0 || srcH <= 0) return null
+    val scale = minOf(1f, maxDimensionPx.toFloat() / maxOf(srcW, srcH).toFloat())
+    val dstW = (srcW * scale).toInt().coerceAtLeast(1)
+    val dstH = (srcH * scale).toInt().coerceAtLeast(1)
+    val downscaled = if (dstW != srcW || dstH != srcH) {
+        val dsSurface = SkiaSurface.makeRasterN32Premul(dstW, dstH)
+        dsSurface.canvas.drawImageRect(
+            srcImg,
+            SkiaRect.makeWH(srcW.toFloat(), srcH.toFloat()),
+            SkiaRect.makeWH(dstW.toFloat(), dstH.toFloat()),
+        )
+        dsSurface.makeImageSnapshot()
+    } else {
+        srcImg
+    }
+    val sigma = (blurDp * (minOf(dstW, dstH) / 400f) * 0.55f).coerceIn(0.5f, 36f)
+    val blurSurface = SkiaSurface.makeRasterN32Premul(dstW, dstH)
+    val paint = org.jetbrains.skia.Paint().apply {
+        imageFilter = org.jetbrains.skia.ImageFilter.makeBlur(
+            sigma,
+            sigma,
+            org.jetbrains.skia.FilterTileMode.CLAMP,
+        )
+    }
+    blurSurface.canvas.drawImage(downscaled, 0f, 0f, paint)
+    blurSurface.makeImageSnapshot().toComposeImageBitmap()
 }.getOrNull()
 
 actual fun coilImageToImageBitmap(image: coil3.Image): ImageBitmap? = runCatching {

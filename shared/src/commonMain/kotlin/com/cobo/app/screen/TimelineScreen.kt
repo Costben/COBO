@@ -50,6 +50,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -85,9 +86,11 @@ import com.cobo.app.ui.LocalFeedVideoRouteActive
 import com.cobo.app.ui.LocalScreenConfig
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.FeedTitleRowHeight
+import com.cobo.app.ui.LocalFeedWallpaperActive
 import com.cobo.app.ui.attachToGridRow
 import com.cobo.app.ui.attachToRow
 import com.cobo.app.ui.rememberExpandOrigin
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.rememberHorizontalSafePadding
 import com.cobo.app.ui.rememberSingleColumnHorizontalPadding
 import com.cobo.app.ui.resolveWaterfallColumns
@@ -1721,7 +1724,9 @@ private fun TimelinePage(
         modifier = Modifier.fillMaxSize().testTag("feed_page_$page"),
         state = pullState,
         contentPadding = PaddingValues(top = topInset),
-        colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+        colors = fullPagePullToRefreshColors(
+            backgroundColor = if (LocalFeedWallpaperActive.current) Color.Transparent else pageContainerColor(),
+        ),
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {

@@ -79,7 +79,10 @@ import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
+import com.cobo.app.ui.LocalFeedCardAlpha
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
@@ -451,13 +454,14 @@ fun NotificationsScreen(
     )
     val listBottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor()).testTag("notifications_page")) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("notifications_page")) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blur, backdrop)
-                .background(pageContainerColor()),
+                .background(pageSurfaceColor()),
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                 HorizontalPager(
                     state = pagerState,
@@ -517,7 +521,7 @@ fun NotificationsScreen(
                             modifier = Modifier.fillMaxSize().testTag("notifications_tab_${tab.name}"),
                             state = pullState,
                             contentPadding = PaddingValues(top = topBarHeight),
-                            colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+                            colors = fullPagePullToRefreshColors(backgroundColor = pageSurfaceColor()),
                             refreshTexts = FullPageRefreshTexts,
                             completeHoldDurationMillis = FullPageRefreshHoldMillis,
                         ) {
@@ -831,11 +835,15 @@ private fun NotificationRow(
                 }
                 if (item.replyTextHtml.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
+                    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+                    val quoteBg = pageContainerColor().let { c ->
+                        if (cardAlpha < 0.999f) c.copy(alpha = c.alpha * cardAlpha) else c
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(pageContainerColor())
+                            .background(quoteBg)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {
                         val prefix = if (item.replyUserName.isNotBlank()) {
@@ -859,11 +867,15 @@ private fun NotificationRow(
                 }
                 if (target != null) {
                     Spacer(Modifier.height(8.dp))
+                    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+                    val quoteBg = pageContainerColor().let { c ->
+                        if (cardAlpha < 0.999f) c.copy(alpha = c.alpha * cardAlpha) else c
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(pageContainerColor())
+                            .background(quoteBg)
                             .clickable { onOpenStatus(target) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                     ) {

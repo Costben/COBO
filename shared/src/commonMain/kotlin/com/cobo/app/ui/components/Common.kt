@@ -82,6 +82,7 @@ import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.cobo.app.data.Membership
 import com.cobo.app.data.VerifiedKind
+import com.cobo.app.ui.LocalFeedCardAlpha
 import com.cobo.app.ui.isDarkTheme
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -136,7 +137,14 @@ fun CoboFeedCardSurface(
     } else {
         remember { mutableStateOf(false) }
     }
-    val bgColor = if (pressed) scheme.surfaceContainerHigh else scheme.surfaceContainer
+    val baseColor = if (pressed) scheme.surfaceContainerHigh else scheme.surfaceContainer
+    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+    val bgColor = if (cardAlpha < 0.999f) {
+        val effectiveAlpha = if (pressed) (cardAlpha + 0.08f).coerceAtMost(1f) else cardAlpha
+        baseColor.copy(alpha = baseColor.alpha * effectiveAlpha)
+    } else {
+        baseColor
+    }
     CompositionLocalProvider(LocalContentColor provides scheme.onSurfaceContainer) {
         Column(
             modifier = modifier

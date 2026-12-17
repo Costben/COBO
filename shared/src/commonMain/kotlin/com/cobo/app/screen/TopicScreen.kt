@@ -115,11 +115,13 @@ import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.resolveWeiboLink
 import com.cobo.app.ui.topBarOverscroll
+import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.Card
@@ -671,12 +673,12 @@ fun TopicScreen(nav: NavState, initial: String = "") {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             // 外层正在向 backdrop 录制，列表内部必须隔离 LocalBackdrop 并禁用模糊采样，避免递归自采样导致 RenderThread 栈溢出。
@@ -804,6 +806,7 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                                             modifier = Modifier.fillMaxWidth(),
                                             cornerRadius = CardDefaults.GroupCornerRadius,
                                             insideMargin = PaddingValues(0.dp),
+                                            colors = wallpaperCardColors(),
                                             weight = CardDefaults.GroupWeight,
                                         ) {
                                             list.forEachIndexed { index, topic ->
@@ -972,6 +975,7 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                                                 modifier = Modifier.fillMaxWidth(),
                                                 cornerRadius = CardDefaults.GroupCornerRadius,
                                                 insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                                colors = wallpaperCardColors(),
                                                 weight = CardDefaults.GroupWeight,
                                             ) {
                                                 Row(
@@ -1385,6 +1389,7 @@ private fun TopicSkeletonListCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(0.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         rows.forEachIndexed { index, (titleFraction, subFraction) ->
@@ -1453,6 +1458,7 @@ private fun TopicSkeletonGrid(count: Int = 6) {
                         modifier = Modifier.weight(1f),
                         cornerRadius = 18.dp,
                         insideMargin = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         Column(
@@ -1748,6 +1754,7 @@ private fun TopicBatchCheckInCard(
         modifier = Modifier.fillMaxWidth().testTag("topic_batch_checkin_card"),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         Column(
@@ -1944,6 +1951,7 @@ private fun FollowedSuperTopicListCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(0.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         list.forEachIndexed { index, topic ->
@@ -2017,6 +2025,7 @@ private fun FollowedSuperTopicGridRow(
                     .testTag("followed_supertopic_${topic.id}"),
                 cornerRadius = 18.dp,
                 insideMargin = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
+                colors = wallpaperCardColors(),
                 weight = CardDefaults.GroupWeight,
                 onClick = { onOpen(topic) },
             ) {
@@ -2145,6 +2154,7 @@ private fun TopicWebFallbackCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
         onClick = onClick,
     ) {
@@ -2214,6 +2224,7 @@ private fun TopicStateCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(horizontal = 20.dp, vertical = 26.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         Column(

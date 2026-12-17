@@ -34,6 +34,7 @@ import com.cobo.app.ui.components.rememberCoboShimmerColors
 import com.cobo.app.ui.components.rememberCoboShimmerProgress
 import com.cobo.app.ui.components.shimmerPlaceholder
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 
 private const val NotificationSkeletonRevealDurationMs = 220
 
@@ -367,7 +368,7 @@ private fun DirectMessageSkeletonRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(pageContainerColor())
+            .background(pageSurfaceColor())
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -84,8 +84,13 @@ import com.cobo.app.ui.components.rememberCoboShimmerColors
 import com.cobo.app.ui.components.rememberCoboShimmerProgress
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.components.CoboRefreshSpinner
+import com.cobo.app.ui.FeedWallpaperBackdrop
+import com.cobo.app.ui.LocalFeedCardAlpha
+import com.cobo.app.ui.LocalFeedWallpaperActive
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.rememberActiveFeedWallpaper
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
@@ -362,7 +367,9 @@ private fun CommentDetailSheetContent(
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val backdrop = rememberLayerBackdrop()
     val overlayBackdrop = rememberLayerBackdrop()
-    val nestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+    val baseNestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    val nestedTone = if (cardAlpha < 0.999f) baseNestedTone.copy(alpha = baseNestedTone.alpha * cardAlpha) else baseNestedTone
     val showSubSkeleton = rawReplies.isEmpty() && (loading || (!end && error == null))
     val subRevealAlpha = remember(initialRoot.id) { Animatable(if (showSubSkeleton) 0f else 1f) }
     val subCrossfading by remember(subRevealAlpha) {
@@ -382,6 +389,7 @@ private fun CommentDetailSheetContent(
         }
     }
 
+    val activeWallpaper = if (LocalFeedWallpaperActive.current) rememberActiveFeedWallpaper() else null
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -392,11 +400,19 @@ private fun CommentDetailSheetContent(
                 onClick = {},
             ),
     ) {
+        if (activeWallpaper != null) {
+            FeedWallpaperBackdrop(
+                bitmap = activeWallpaper,
+                scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                blurDp = App.settings.feedWallpaperBlurDp,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
-                .background(pageContainerColor()),
+                .background(pageSurfaceColor()),
         ) {
             CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {
                 LazyColumn(

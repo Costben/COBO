@@ -39,6 +39,7 @@ import com.cobo.app.ui.components.cleanMobileChromeUserAgent
 import com.cobo.app.ui.components.rememberExternalAppPromptHandler
 import com.cobo.app.ui.openExternalUrl
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Scaffold
@@ -71,7 +72,7 @@ fun WebScreen(nav: NavState, url: String, title: String) {
     }
 
     Scaffold(
-        containerColor = pageContainerColor(),
+        containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
                 SmallTopAppBar(
@@ -182,7 +183,7 @@ fun LoginScreen(nav: NavState, addAccount: Boolean, fresh: Boolean = false, relo
     }
 
     Scaffold(
-        containerColor = pageContainerColor(),
+        containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
                 SmallTopAppBar(

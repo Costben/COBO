@@ -46,6 +46,8 @@ import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
+import com.cobo.app.ui.wallpaperCardColors
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
@@ -93,12 +95,12 @@ fun EditHistoryScreen(nav: NavState, mid: String) {
     val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor())) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
-                .background(pageContainerColor())
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -179,6 +181,7 @@ private fun VersionCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

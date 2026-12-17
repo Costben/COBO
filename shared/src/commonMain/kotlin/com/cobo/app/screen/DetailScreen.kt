@@ -175,10 +175,14 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.rememberFloatingBarScrollController
 import com.cobo.app.ui.rememberHorizontalSafePadding
 import com.cobo.app.ui.shouldSplitDetailScreen
+import com.cobo.app.ui.LocalFeedCardAlpha
 import com.cobo.app.ui.PinnedBarDensity
+import com.cobo.app.ui.WallpaperBackdropLayer
+import com.cobo.app.ui.wallpaperCardColors
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.pinnedRowsHeight
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.TopBarBounds
 import com.cobo.app.ui.attachToRow
@@ -1049,6 +1053,7 @@ fun DetailScreen(
                         .fillMaxWidth()
                         .testTag("detail_edit_history"),
                     insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    colors = wallpaperCardColors(),
                     onClick = { nav.push(Route.EditHistory(effectiveMid())) },
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1405,8 +1410,9 @@ fun DetailScreen(
                 .fillMaxSize()
                 .nestedScroll(detailBarScroll.connection)
                 .layerBackdropIf(liveBackdropEnabled, backdrop)
-                .background(pageContainerColor())
+                .background(pageSurfaceColor())
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (liveBackdropEnabled) backdrop else null) {
                 if (isSplitLandscape && status != null) {
                     val safePadding = rememberHorizontalSafePadding()
@@ -2307,7 +2313,9 @@ private fun CommentCard(
     val scheme = COUITheme.colorScheme
     // 楼中楼、引用回复这些嵌套块的底色：在卡片面上用页面灰，卡片拆掉后要用卡片白，
     // 否则和外框一起消失，看不出还是一个独立的块。
-    val nestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+    val baseNestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    val nestedTone = if (cardAlpha < 0.999f) baseNestedTone.copy(alpha = baseNestedTone.alpha * cardAlpha) else baseNestedTone
     val scope = rememberCoroutineScope()
     val replies = remember(comment.id) {
         mutableStateListOf<Comment>().apply { addAll(comment.replies) }
@@ -2651,7 +2659,9 @@ internal fun CommentSkeletonBody(
     modifier: Modifier = Modifier,
 ) {
     val scheme = COUITheme.colorScheme
-    val nestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+    val baseNestedTone = if (keepFrame) pageContainerColor() else scheme.surfaceContainer
+    val nestedTone = if (cardAlpha < 0.999f) baseNestedTone.copy(alpha = baseNestedTone.alpha * cardAlpha) else baseNestedTone
     Row(
         modifier = modifier
             .fillMaxWidth()

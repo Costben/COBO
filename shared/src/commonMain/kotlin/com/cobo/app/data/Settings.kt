@@ -515,6 +515,34 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var blurEffects by mutableStateOf(sp.getBoolean("blur_effects", true))
         private set
 
+    /** 微博首页全屏自定义背景壁纸开关与调参。 */
+    var feedWallpaperEnabled by mutableStateOf(sp.getBoolean("feed_wallpaper_enabled", false))
+        private set
+
+    var feedWallpaperVersion by mutableIntStateOf(sp.getInt("feed_wallpaper_version", 0))
+        private set
+
+    var feedWallpaperScrimAlpha by mutableFloatStateOf(
+        FeedWallpaperStore.clampScrimAlpha(
+            sp.getFloat("feed_wallpaper_scrim_alpha", FeedWallpaperStore.DefaultScrimAlpha),
+        ),
+    )
+        private set
+
+    var feedWallpaperBlurDp by mutableFloatStateOf(
+        FeedWallpaperStore.clampBlurDp(
+            sp.getFloat("feed_wallpaper_blur_dp", FeedWallpaperStore.DefaultBlurDp),
+        ),
+    )
+        private set
+
+    var feedWallpaperCardAlpha by mutableFloatStateOf(
+        FeedWallpaperStore.clampCardAlpha(
+            sp.getFloat("feed_wallpaper_card_alpha", FeedWallpaperStore.DefaultCardAlpha),
+        ),
+    )
+        private set
+
     /**
      * 滑动自动隐藏浮动栏：开启后向下浏览时自动收起顶部分段栏、悬浮底栏与详情页底部工具栏，
      * 向上滑动或回到顶部时恢复。默认关。
@@ -1353,6 +1381,56 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun applyProfileBottomLeftSearch(value: Boolean) {
         profileBottomLeftSearch = value
         sp.edit().putBoolean("profile_bottom_left_search", value).apply()
+    }
+
+    fun applyFeedWallpaperEnabled(value: Boolean) {
+        feedWallpaperEnabled = value
+        sp.edit().putBoolean("feed_wallpaper_enabled", value).apply()
+    }
+
+    fun markFeedWallpaperUpdated(enable: Boolean = true): Int {
+        val nextVersion = feedWallpaperVersion + 1
+        feedWallpaperVersion = nextVersion
+        feedWallpaperEnabled = enable
+        sp.edit()
+            .putInt("feed_wallpaper_version", nextVersion)
+            .putBoolean("feed_wallpaper_enabled", enable)
+            .apply()
+        return nextVersion
+    }
+
+    fun applyFeedWallpaperScrimAlpha(value: Float) {
+        val clamped = FeedWallpaperStore.clampScrimAlpha(value)
+        feedWallpaperScrimAlpha = clamped
+        sp.edit().putFloat("feed_wallpaper_scrim_alpha", clamped).apply()
+    }
+
+    fun applyFeedWallpaperBlurDp(value: Float) {
+        val clamped = FeedWallpaperStore.clampBlurDp(value)
+        feedWallpaperBlurDp = clamped
+        sp.edit().putFloat("feed_wallpaper_blur_dp", clamped).apply()
+    }
+
+    fun applyFeedWallpaperCardAlpha(value: Float) {
+        val clamped = FeedWallpaperStore.clampCardAlpha(value)
+        feedWallpaperCardAlpha = clamped
+        sp.edit().putFloat("feed_wallpaper_card_alpha", clamped).apply()
+    }
+
+    fun resetFeedWallpaperParameters() {
+        applyFeedWallpaperScrimAlpha(FeedWallpaperStore.DefaultScrimAlpha)
+        applyFeedWallpaperBlurDp(FeedWallpaperStore.DefaultBlurDp)
+        applyFeedWallpaperCardAlpha(FeedWallpaperStore.DefaultCardAlpha)
+    }
+
+    fun clearFeedWallpaper() {
+        val nextVersion = feedWallpaperVersion + 1
+        feedWallpaperVersion = nextVersion
+        feedWallpaperEnabled = false
+        sp.edit()
+            .putInt("feed_wallpaper_version", nextVersion)
+            .putBoolean("feed_wallpaper_enabled", false)
+            .apply()
     }
 
     fun applyAnywhereEnabled(value: Boolean) {

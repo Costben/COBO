@@ -337,6 +337,7 @@ sealed interface Route {
     data class SettingsDetail(val group: SettingsGroup) : Route
     data class SettingsSubDetail(val page: SettingsSubPage) : Route
     data object PredictiveBackSettings : Route
+    data object WallpaperSettings : Route
     data object MediaTopBarSettings : Route
     data object BottomBarOrderSettings : Route
     data object CenterMenuSettings : Route

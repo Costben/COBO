@@ -50,6 +50,7 @@ import com.cobo.app.ui.components.UserRow
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
@@ -123,7 +124,7 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
             }
     }
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor())) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(Modifier.fillMaxSize().layerBackdropIf(blurEffectsEnabled(), backdrop)) {
             CoboFullPagePullToRefresh(
                 isRefreshing = refreshing,
@@ -131,7 +132,7 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
                 modifier = Modifier.fillMaxSize(),
                 state = pullState,
                 contentPadding = PaddingValues(top = topBarHeight),
-                colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+                colors = fullPagePullToRefreshColors(backgroundColor = pageSurfaceColor()),
                 refreshTexts = FullPageRefreshTexts,
                 completeHoldDurationMillis = FullPageRefreshHoldMillis,
             ) {

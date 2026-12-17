@@ -67,7 +67,9 @@ import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
@@ -294,19 +296,21 @@ fun MessagesRouteScreen(
     }
     val blur = blurEffectsEnabled()
     val pageColor = pageContainerColor()
+    val surfaceColor = pageSurfaceColor()
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
     val state = remember { MessagesTabState() }
     val topBarOverscroll = rememberTopBarOverscrollTracker(state.listState)
 
-    Box(Modifier.fillMaxSize().background(pageColor).testTag("messages_route_page")) {
+    Box(Modifier.fillMaxSize().background(surfaceColor).testTag("messages_route_page")) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blur, backdrop)
-                .background(pageColor)
+                .background(surfaceColor)
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             if (guest) {
                 LocalMessagesPlaceholder(nav, topInset = topBarHeight)
             } else {
@@ -432,7 +436,7 @@ fun MessagesListContent(
         modifier = modifier,
         state = pullState,
         contentPadding = PaddingValues(top = topInset),
-        colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+        colors = fullPagePullToRefreshColors(backgroundColor = pageSurfaceColor()),
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
@@ -588,7 +592,7 @@ private fun MessageRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(pageContainerColor())
+            .background(pageSurfaceColor())
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick?.let { action ->

@@ -59,6 +59,7 @@ import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.rememberExpandOrigin
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.expandOrigin
@@ -175,12 +176,12 @@ fun NearbyScreen(nav: NavState) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor())) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
-                .background(pageContainerColor())
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {

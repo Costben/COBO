@@ -52,10 +52,12 @@ import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.openExternalUrl
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
+import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -175,12 +177,12 @@ fun AboutScreen(nav: NavState) {
     val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -231,6 +233,7 @@ fun AboutScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
@@ -391,6 +394,7 @@ private fun UpstreamGroupCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(0.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         items.forEachIndexed { index, item ->

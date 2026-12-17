@@ -52,6 +52,7 @@ import com.cobo.app.ui.TopBarOverscrollTracker
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.topBarOverscroll
+import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
@@ -172,6 +173,7 @@ internal fun SettingsGroupCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(0.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         entries.forEachIndexed { index, entry ->
@@ -208,6 +210,7 @@ internal fun SettingsSearchResultGroupCard(
     SearchResultGroupCard(
         title = headerText,
         modifier = modifier.testTag("settings_search_group_${section.headerGroupKey}"),
+        colors = SearchResultGroupCardDefaults.colors(cardColors = wallpaperCardColors()),
         icon = section.group?.let { settingsGroup ->
             { SettingsSearchGroupIcon(settingsGroup) }
         },

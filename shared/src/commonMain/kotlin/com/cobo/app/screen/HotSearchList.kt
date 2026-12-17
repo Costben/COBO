@@ -80,12 +80,14 @@ import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.components.fmtCount
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.resolveWeiboLink
 import com.cobo.app.ui.topBarOverscroll
+import com.cobo.app.ui.WallpaperBackdropLayer
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -188,7 +190,7 @@ internal fun HotListRefreshContainer(target: HotListContent?, topInset: Dp, cont
         onRefresh = { scope.launch { target.refresh() } },
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = topInset),
-        colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+        colors = fullPagePullToRefreshColors(backgroundColor = pageSurfaceColor()),
         refreshTexts = if (target.error == null) FullPageRefreshTexts else FullPageRefreshTexts.copy(complete = "刷新失败"),
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
         content = content,
@@ -623,14 +625,15 @@ fun HotSearchScreen(
         subPages.removeAt(subPages.lastIndex)
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor).testTag("hot_search_screen")) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("hot_search_screen")) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blur, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                 HotListRefreshContainer(
                     target = activeContent,

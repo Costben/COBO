@@ -71,6 +71,7 @@ import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
@@ -138,12 +139,12 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
         fallbackTopHeight
     }
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor()).testTag("topic_feed_screen")) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("topic_feed_screen")) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blur, backdrop)
-                .background(pageContainerColor()),
+                .background(pageSurfaceColor()),
         ) {
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                 HorizontalPager(
@@ -178,7 +179,7 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                     modifier = Modifier.fillMaxSize().testTag("topic_page_${channel.type}"),
                     state = pullState,
                     contentPadding = PaddingValues(top = topBarHeight),
-                    colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+                    colors = fullPagePullToRefreshColors(backgroundColor = pageSurfaceColor()),
                     refreshTexts = FullPageRefreshTexts,
                     completeHoldDurationMillis = FullPageRefreshHoldMillis,
                 ) {

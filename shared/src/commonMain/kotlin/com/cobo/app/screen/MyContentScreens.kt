@@ -84,6 +84,7 @@ import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
 import com.cobo.app.ui.rememberListScrollFraction
@@ -215,13 +216,13 @@ fun FavoritesScreen(
         query = ""
     }
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor()).testTag("favorites_page")) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("favorites_page")) {
         CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .layerBackdropIf(blur, backdrop)
-                    .background(pageContainerColor()),
+                    .background(pageSurfaceColor()),
             ) {
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     HorizontalPager(
@@ -594,13 +595,13 @@ private fun SimpleStatusFeedScreen(
     var albumMode by remember { mutableStateOf(false) }
     var albumFilter by remember { mutableStateOf(MediaWallFilter.All) }
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor()).testTag(testTag)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag(testTag)) {
         CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .layerBackdropIf(blur, backdrop)
-                    .background(pageContainerColor())
+                    .background(pageSurfaceColor())
                     .topBarOverscroll(topBarOverscroll),
             ) {
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
@@ -742,7 +743,7 @@ private fun StatusFeedList(
         modifier = Modifier.fillMaxSize(),
         state = pullState,
         contentPadding = PaddingValues(top = topInset + extraTopInset),
-        colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+        colors = fullPagePullToRefreshColors(backgroundColor = pageSurfaceColor()),
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {

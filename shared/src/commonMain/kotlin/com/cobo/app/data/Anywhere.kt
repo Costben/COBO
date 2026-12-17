@@ -782,6 +782,7 @@ internal fun isSameLogicalRoute(
     is Route.SettingsDetail -> b is Route.SettingsDetail && a.group == b.group
     is Route.SettingsSubDetail -> b is Route.SettingsSubDetail && a.page == b.page
     Route.PredictiveBackSettings -> b is Route.PredictiveBackSettings
+    Route.WallpaperSettings -> b is Route.WallpaperSettings
     Route.MediaTopBarSettings -> b is Route.MediaTopBarSettings
     Route.BottomBarOrderSettings -> b is Route.BottomBarOrderSettings
     Route.CenterMenuSettings -> b is Route.CenterMenuSettings

@@ -85,6 +85,7 @@ import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.FeedTabItem
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FeedTopBarStyle
+import com.cobo.app.data.FeedWallpaperStore
 import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.ForegroundUnreadInterval
 import com.cobo.app.data.HotBoard
@@ -139,6 +140,11 @@ import com.cobo.app.ui.AccentHueCycle
 import com.cobo.app.ui.AccentPresets
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.FeedWallpaperBackdrop
+import com.cobo.app.ui.LocalFeedCardAlpha
+import com.cobo.app.ui.WallpaperBackdropLayer
+import com.cobo.app.ui.wallpaperCardColors
+import com.cobo.app.ui.rememberFeedWallpaperBitmap
 import com.cobo.app.ui.bottomBarItemIcon
 import com.cobo.app.ui.DefaultAccentSwatchColor
 import com.cobo.app.ui.NavState
@@ -158,11 +164,13 @@ import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.openExternalUrl
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.parseHexColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
+import io.github.suqi8.coui.kmp.basic.BasicComponentDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -912,8 +920,9 @@ private fun SettingsScaffold(
         searchExpanded = false
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
-        Box(Modifier.fillMaxSize().layerBackdropIf(state.blurEffects, backdrop).background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
+        Box(Modifier.fillMaxSize().layerBackdropIf(state.blurEffects, backdrop).background(pageSurfaceColor())) {
+            WallpaperBackdropLayer()
             if (searchTransition.isContentVisible) {
                 LazyColumn(
                     state = mainListState,
@@ -1005,6 +1014,12 @@ private fun displayCoreEntries(
     }
     val accentSummary = accentColorSummary(state.accentColor)
     val fontSummary = "${(state.fontScale * 100).toInt()}%"
+    val wallpaperHasFile = remember(App.settings.feedWallpaperVersion) { FeedWallpaperStore.hasSavedFile() }
+    val wallpaperSummary = when {
+        !wallpaperHasFile -> "未设置"
+        App.settings.feedWallpaperEnabled -> "已开启 · 遮罩 ${(App.settings.feedWallpaperScrimAlpha * 100).roundToInt()}%"
+        else -> "已关闭"
+    }
     return listOf(
         SettingsEntry(
             id = "dark_mode",
@@ -1093,6 +1108,20 @@ private fun displayCoreEntries(
                 summary = "关闭后顶栏与玻璃面改为纯色",
                 modifier = Modifier.testTag("settings_blur"),
                 cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "feed_wallpaper",
+            title = "自定义背景",
+            summary = wallpaperSummary,
+            keywords = "壁纸 自定义背景 微博背景 页面背景 主题 图片 模糊 透明度 wallpaper background",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "自定义背景",
+                summary = wallpaperSummary,
+                modifier = Modifier.testTag("settings_feed_wallpaper"),
+                cardListPosition = pos,
+                onClick = { nav.push(Route.WallpaperSettings) },
             )
         },
     )
@@ -4259,14 +4288,15 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
         if (needsBlur && !blurEffects) "$base（当前全局模糊已关闭，将自动降级为压暗）" else base
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -4293,6 +4323,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
@@ -4318,6 +4349,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
@@ -4339,6 +4371,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                                 modifier = Modifier.fillMaxWidth(),
                                 cornerRadius = CardDefaults.GroupCornerRadius,
                                 insideMargin = PaddingValues(0.dp),
+                                colors = wallpaperCardColors(),
                                 weight = CardDefaults.GroupWeight,
                             ) {
                                 SwitchPreference(
@@ -4433,14 +4466,15 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
     val showCounter = App.settings.imageTopBarShowCounter
     var draggingAny by remember { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 userScrollEnabled = !draggingAny,
@@ -4496,6 +4530,7 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
@@ -4585,6 +4620,7 @@ private fun <T : Any> TopBarOrderEditorCard(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
         insideMargin = PaddingValues(vertical = 4.dp),
+        colors = wallpaperCardColors(),
         weight = CardDefaults.GroupWeight,
     ) {
         orderedRows.forEach { item ->
@@ -4741,14 +4777,15 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
     var previewOrder by remember(savedOrder) { mutableStateOf(savedOrder) }
     var draggingAny by remember { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 userScrollEnabled = !draggingAny,
@@ -4818,6 +4855,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                                 modifier = Modifier.fillMaxWidth(),
                                 cornerRadius = CardDefaults.GroupCornerRadius,
                                 insideMargin = PaddingValues(0.dp),
+                                colors = wallpaperCardColors(),
                                 weight = CardDefaults.GroupWeight,
                             ) {
                                 categoryItems.forEachIndexed { idx, option ->
@@ -4875,6 +4913,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
@@ -5299,14 +5338,15 @@ fun CenterMenuSettingsScreen(nav: NavState) {
     val removedBuiltins = FeedTabItem.DefaultCenterMenuItems.filter { it !in savedItems }
     val canRemoveBuiltin = savedItems.size > 1
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 userScrollEnabled = !draggingAny,
@@ -5586,6 +5626,340 @@ fun CenterMenuSettingsScreen(nav: NavState) {
                 }
             },
         )
+    }
+}
+
+@Composable
+fun WallpaperSettingsScreen(nav: NavState) {
+    val scheme = COUITheme.colorScheme
+    val blurEffects = blurEffectsEnabled()
+    val pageColor = pageContainerColor()
+    val backdrop = rememberLayerBackdrop()
+    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
+    BindScrollToTop(listState)
+
+    val scope = rememberCoroutineScope()
+    val enabled = App.settings.feedWallpaperEnabled
+    val version = App.settings.feedWallpaperVersion
+    val scrimAlpha = App.settings.feedWallpaperScrimAlpha
+    val blurDp = App.settings.feedWallpaperBlurDp
+    val cardAlpha = App.settings.feedWallpaperCardAlpha
+    val hasFile = remember(version, enabled) { FeedWallpaperStore.hasSavedFile() }
+    val previewBitmap = rememberFeedWallpaperBitmap(requireEnabled = false)
+    var saving by remember { mutableStateOf(false) }
+
+    val pickWallpaper = rememberPhotoPicker(maxSelection = 1) { picked ->
+        val media = picked.firstOrNull() ?: return@rememberPhotoPicker
+        if (saving) return@rememberPhotoPicker
+        saving = true
+        scope.launch {
+            try {
+                val targetVersion = App.settings.feedWallpaperVersion + 1
+                val saved = FeedWallpaperStore.save(media.bytes, nextVersion = targetVersion)
+                if (saved != null) {
+                    App.settings.markFeedWallpaperUpdated(enable = true)
+                    App.toast("已设为微博页面背景")
+                } else {
+                    App.toast("图片格式不支持或已损坏")
+                }
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageSurfaceColor())
+                .topBarOverscroll(topBarOverscroll),
+        ) {
+            WallpaperBackdropLayer()
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = glassBarContentTop(topBarHeight, 10.dp),
+                    end = 12.dp,
+                    bottom = 24.dp + navBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    SectionTitle("效果预览")
+                }
+
+                item {
+                    FeedWallpaperPreviewCard(
+                        bitmap = previewBitmap,
+                        hasFile = hasFile,
+                        enabled = enabled,
+                        scrimAlpha = scrimAlpha,
+                        blurDp = blurDp,
+                        cardAlpha = cardAlpha,
+                    )
+                }
+
+                item {
+                    SectionTitle("壁纸图片")
+                }
+
+                item {
+                    val rowCount = if (hasFile) 3 else 1
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
+                        insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
+                        weight = CardDefaults.GroupWeight,
+                    ) {
+                        ArrowPreference(
+                            title = if (hasFile) "更换壁纸" else "上传壁纸",
+                            summary = if (saving) "正在处理图片…" else "从相册选择图片，作为全局页面背景",
+                            enabled = !saving,
+                            modifier = Modifier.testTag("wallpaper_pick_image"),
+                            cardListPosition = cardListPositionOf(0, rowCount),
+                            onClick = { pickWallpaper() },
+                        )
+                        if (hasFile) {
+                            SwitchPreference(
+                                checked = enabled,
+                                onCheckedChange = { App.settings.applyFeedWallpaperEnabled(it) },
+                                title = "启用自定义背景",
+                                summary = "开启后显示在各页面底层",
+                                modifier = Modifier.testTag("wallpaper_enabled_switch"),
+                                cardListPosition = cardListPositionOf(1, rowCount),
+                            )
+                            ArrowPreference(
+                                title = "清除壁纸",
+                                summary = "删除已上传的壁纸并恢复默认背景",
+                                titleColor = BasicComponentDefaults.titleColor(color = scheme.error),
+                                modifier = Modifier.testTag("wallpaper_clear_image"),
+                                cardListPosition = cardListPositionOf(2, rowCount),
+                                onClick = {
+                                    scope.launch {
+                                        FeedWallpaperStore.clear()
+                                        App.settings.clearFeedWallpaper()
+                                        App.toast("已清除自定义背景")
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+
+                if (hasFile && enabled) {
+                    item {
+                        SectionTitle("显示效果")
+                    }
+
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = CardDefaults.GroupCornerRadius,
+                            insideMargin = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            colors = wallpaperCardColors(),
+                            weight = CardDefaults.GroupWeight,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                AccentSliderRow(
+                                    label = "背景遮罩浓度",
+                                    valueText = "${(scrimAlpha * 100).roundToInt()}%",
+                                    value = scrimAlpha,
+                                    valueRange = 0f..0.85f,
+                                    accentColor = scheme.primary,
+                                    onValueChange = { App.settings.applyFeedWallpaperScrimAlpha(it) },
+                                )
+                                AccentSliderRow(
+                                    label = "背景模糊度",
+                                    valueText = "${blurDp.roundToInt()} dp",
+                                    value = blurDp,
+                                    valueRange = 0f..24f,
+                                    accentColor = scheme.primary,
+                                    onValueChange = { App.settings.applyFeedWallpaperBlurDp(it) },
+                                )
+                                AccentSliderRow(
+                                    label = "卡片不透明度",
+                                    valueText = "${(cardAlpha * 100).roundToInt()}%",
+                                    value = cardAlpha,
+                                    valueRange = 0.45f..1f,
+                                    accentColor = scheme.primary,
+                                    onValueChange = { App.settings.applyFeedWallpaperCardAlpha(it) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blurEffects) backdrop else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                AppBarSurface(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
+                ) {
+                    SmallTopAppBar(
+                        title = "自定义背景",
+                        color = Color.Transparent,
+                        showDivider = false,
+                        gradientGlass = false,
+                        navigationIcon = { BackIconButton { nav.pop() } },
+                        actions = {
+                            if (hasFile && enabled) {
+                                TextButton(
+                                    text = "重置参数",
+                                    onClick = { App.settings.resetFeedWallpaperParameters() },
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeedWallpaperPreviewCard(
+    bitmap: ImageBitmap?,
+    hasFile: Boolean,
+    enabled: Boolean,
+    scrimAlpha: Float,
+    blurDp: Float,
+    cardAlpha: Float,
+) {
+    val scheme = COUITheme.colorScheme
+    val pageColor = pageContainerColor()
+    val previewShape = RoundedCornerShape(CardDefaults.GroupCornerRadius)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(224.dp)
+            .clip(previewShape)
+            .background(pageColor)
+            .border(1.dp, scheme.dividerLine, previewShape),
+    ) {
+        if (enabled && bitmap != null) {
+            FeedWallpaperBackdrop(
+                bitmap = bitmap,
+                scrimAlpha = scrimAlpha,
+                blurDp = blurDp,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "微博",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        text = "关注 · 推荐",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceSecondary,
+                    )
+                }
+
+                CompositionLocalProvider(
+                    LocalFeedCardAlpha provides (if (enabled && bitmap != null) cardAlpha else 1f),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(2) { idx ->
+                            CoboFeedCardSurface(
+                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(scheme.primary.copy(alpha = if (idx == 0) 0.25f else 0.16f)),
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .width(if (idx == 0) 88.dp else 72.dp)
+                                                .height(8.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(scheme.onSurface.copy(alpha = 0.2f)),
+                                        )
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth(if (idx == 0) 0.85f else 0.65f)
+                                                .height(7.dp)
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(scheme.onSurfaceSecondary.copy(alpha = 0.18f)),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(120.dp)
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .background(scheme.surfaceContainer.copy(alpha = 0.88f))
+                        .border(0.5.dp, scheme.dividerLine, CircleShape),
+                )
+            }
+        }
+
+        if (!hasFile || !enabled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 42.dp)
+                    .clip(CircleShape)
+                    .background(scheme.surfaceContainerHigh.copy(alpha = 0.9f))
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+            ) {
+                Text(
+                    text = if (!hasFile) "尚未上传壁纸" else "自定义背景已关闭",
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceSecondary,
+                )
+            }
+        }
     }
 }
 

@@ -51,10 +51,12 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
+import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.BasicComponentDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
@@ -309,12 +311,12 @@ fun AnywhereSettingsScreen(nav: NavState) {
     val enabled = App.settings.anywhereEnabled
     val rules = App.settings.anywhereRules
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -333,12 +335,13 @@ fun AnywhereSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
                             checked = enabled,
                             onCheckedChange = { App.settings.applyAnywhereEnabled(it) },
-                            title = "开启 anywhere",
+                            title = "开启 Anywhere",
                             summary = if (enabled) {
                                 "在左侧融合球或设置触发条件后使用"
                             } else {
@@ -359,6 +362,7 @@ fun AnywhereSettingsScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         val totalRows = rules.size + 1
@@ -514,12 +518,12 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
         return null
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -547,13 +551,22 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
-                        ArrowPreference(
+                        OverlayDropdownPreference(
+                            items = TriggerKindChoice.entries.map { it.label },
+                            selectedIndex = session.triggerKind.ordinal,
                             title = "触发方式",
-                            summary = session.triggerKind.label,
                             cardListPosition = listPositionAt(rowIdx++, rowCount),
-                            onClick = { pickTriggerKind = true },
+                            onSelectedIndexChange = { index ->
+                                val picked = TriggerKindChoice.entries.getOrElse(index) { TriggerKindChoice.FusionBall }
+                                if (picked != session.triggerKind) {
+                                    session.triggerKind = picked
+                                    session.triggerFilter = ""
+                                    session.sanitizeActionsForTrigger()
+                                }
+                            },
                         )
                         when (session.triggerKind) {
                             TriggerKindChoice.FusionBall -> Unit
@@ -617,6 +630,7 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
@@ -707,6 +721,7 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = CardDefaults.GroupCornerRadius,
                             insideMargin = PaddingValues(0.dp),
+                            colors = wallpaperCardColors(),
                             weight = CardDefaults.GroupWeight,
                         ) {
                             ArrowPreference(
@@ -892,12 +907,12 @@ fun AnywherePageSelectScreen(nav: NavState) {
         nav.pop()
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -916,6 +931,7 @@ fun AnywherePageSelectScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         Row(
@@ -952,6 +968,7 @@ fun AnywherePageSelectScreen(nav: NavState) {
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = CardDefaults.GroupCornerRadius,
                             insideMargin = PaddingValues(0.dp),
+                            colors = wallpaperCardColors(),
                             weight = CardDefaults.GroupWeight,
                         ) {
                             pages.forEachIndexed { idx, page ->
@@ -1030,12 +1047,12 @@ fun AnywhereActionSelectScreen(nav: NavState) {
         nav.pop()
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -1055,6 +1072,7 @@ fun AnywhereActionSelectScreen(nav: NavState) {
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = CardDefaults.GroupCornerRadius,
                             insideMargin = PaddingValues(0.dp),
+                            colors = wallpaperCardColors(),
                             weight = CardDefaults.GroupWeight,
                         ) {
                             ArrowPreference(
@@ -1081,6 +1099,7 @@ fun AnywhereActionSelectScreen(nav: NavState) {
                             modifier = Modifier.fillMaxWidth(),
                             cornerRadius = CardDefaults.GroupCornerRadius,
                             insideMargin = PaddingValues(0.dp),
+                            colors = wallpaperCardColors(),
                             weight = CardDefaults.GroupWeight,
                         ) {
                             types.forEachIndexed { idx, type ->
@@ -1166,12 +1185,12 @@ fun AnywhereSuperTopicSelectScreen(nav: NavState) {
         nav.pop()
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffects, backdrop)
-                .background(pageColor)
+                .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
             LazyColumn(
@@ -1190,6 +1209,7 @@ fun AnywhereSuperTopicSelectScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         if (allowCurrentContext) {
@@ -1223,6 +1243,7 @@ fun AnywhereSuperTopicSelectScreen(nav: NavState) {
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         when {

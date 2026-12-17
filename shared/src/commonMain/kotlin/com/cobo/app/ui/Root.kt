@@ -131,6 +131,7 @@ import com.cobo.app.screen.MediaTopBarSettingsScreen
 import com.cobo.app.screen.BottomBarOrderSettingsScreen
 import com.cobo.app.screen.CenterMenuSettingsScreen
 import com.cobo.app.screen.PredictiveBackSettingsScreen
+import com.cobo.app.screen.WallpaperSettingsScreen
 import com.cobo.app.screen.ProfileScreen
 import com.cobo.app.screen.PublishScreen
 import com.cobo.app.screen.ReadLaterScreen
@@ -529,7 +530,17 @@ fun CoboRoot(
                     }
                     .layerBackdropIf(blur, rootBackdrop)
             ) {
-                Box(Modifier.fillMaxSize().background(pageSurface))
+                val activeWallpaperBitmap = rememberActiveFeedWallpaper()
+                Box(Modifier.fillMaxSize().background(pageSurface)) {
+                    if (activeWallpaperBitmap != null) {
+                        FeedWallpaperBackdrop(
+                            bitmap = activeWallpaperBitmap,
+                            scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                            blurDp = App.settings.feedWallpaperBlurDp,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                }
                 val dualPaneLayout = dualPaneMode &&
                     nav.stack.isNotEmpty() &&
                     nav.stack[0].route is Route.Main
@@ -599,6 +610,14 @@ fun CoboRoot(
                                 .testTag("dual_pane_empty_placeholder"),
                             contentAlignment = Alignment.Center,
                         ) {
+                            if (activeWallpaperBitmap != null) {
+                                FeedWallpaperBackdrop(
+                                    bitmap = activeWallpaperBitmap,
+                                    scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                                    blurDp = App.settings.feedWallpaperBlurDp,
+                                    modifier = Modifier.matchParentSize(),
+                                )
+                            }
                             val (placeholderText, placeholderIcon) = when (nav.mainTab) {
                                 1 -> "请在左边选择会话或通知查看" to COUIIcons.Messages
                                 2 -> "请在左边选择功能或设置" to COUIIcons.Settings
@@ -1261,6 +1280,7 @@ private fun RouteLayer(
                     },
                     style = if (driver?.expand == true) cardBackdropStyle else pageBackdropStyle,
                     surfaceColor = pageContainerColor(),
+                    hasWallpaper = rememberActiveFeedWallpaper() != null,
                     freezeKey = driver?.belowFrozen == true,
                     covered = covered,
                     frozenBitmapRef = frozenBitmapRef,
@@ -1597,6 +1617,8 @@ private fun ExpandLayer(
         WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
     }
     val surface = pageContainerColor()
+    val hasWallpaper = (entry.route !is Route.Images && entry.route !is Route.Video) &&
+        rememberActiveFeedWallpaper() != null
     val squircleEnabled = isSquircleEnabled() && origin.squircle
     val exiting = entry.exiting || entry.previewing
     // C7: 手势阶段已在 RootEdgeSwipe/Root.android.kt 映射完 LandedProgress，这里直接保留原始 p（含 <0 回弹）。
@@ -1673,8 +1695,20 @@ private fun ExpandLayer(
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val pClamped = frameProgress(progress()).coerceIn(0f, 1f)
+                        val p = frameProgress(progress())
+                        val pClamped = p.coerceIn(0f, 1f)
                         translationY = -statusBarTop * (1f - pClamped)
+                        if (hasWallpaper) {
+                            val ca = contentAlpha(p)
+                            val warming = warmingPush()
+                            val preCapture = !exiting && !entry.previewing && p <= 0.01f
+                            compositingStrategy = if (ca in 0.001f..0.999f) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
+                            }
+                            alpha = if (warming || preCapture) 0.001f else ca
+                        }
                     }
                     .drawWithContent {
                         val p = frameProgress(progress())
@@ -1684,13 +1718,19 @@ private fun ExpandLayer(
                         if (ca > 0.001f || warming || preCapture) {
                             drawContent()
                         }
-                        val overlayAlpha = if (warming) 1f else (1f - ca).coerceIn(0f, 1f)
-                        if (overlayAlpha > 0.001f) {
-                            drawRect(surface.copy(alpha = overlayAlpha))
+                        if (!hasWallpaper) {
+                            val overlayAlpha = if (warming) 1f else (1f - ca).coerceIn(0f, 1f)
+                            if (overlayAlpha > 0.001f) {
+                                drawRect(surface.copy(alpha = overlayAlpha))
+                            }
                         }
                     },
             ) {
-                Box(Modifier.fillMaxSize().background(surface)) { content() }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(if (hasWallpaper) Color.Transparent else surface),
+                ) { content() }
             }
         }
         // 原卡片快照：在屏幕坐标系里按「当前落位矩形」裁剪后绘制。
@@ -1803,6 +1843,50 @@ private fun DrawScope.drawCardSnapshot(
 
 @Composable
 private fun RouteContent(route: Route, nav: NavState) {
+    val activeWallpaperBitmap = rememberActiveFeedWallpaper()
+    val showWallpaper = activeWallpaperBitmap != null && route !is Route.Images && route !is Route.Video
+    val cardAlpha = if (showWallpaper) App.settings.feedWallpaperCardAlpha else 1f
+    val routeRendersInsideBackdrop = when (route) {
+        Route.Main,
+        is Route.Detail,
+        is Route.Profile,
+        is Route.Notifications,
+        is Route.Messages,
+        is Route.Chat,
+        Route.Settings,
+        Route.SettingsSearch,
+        is Route.SettingsDetail,
+        is Route.SettingsSubDetail,
+        Route.PredictiveBackSettings,
+        Route.WallpaperSettings,
+        Route.MediaTopBarSettings,
+        Route.BottomBarOrderSettings,
+        Route.CenterMenuSettings,
+        -> true
+        is Route.Container -> route.cid.startsWith("106003")
+        else -> false
+    }
+    CompositionLocalProvider(
+        LocalFeedWallpaperActive provides showWallpaper,
+        LocalActiveFeedWallpaper provides if (showWallpaper) activeWallpaperBitmap else null,
+        LocalFeedCardAlpha provides cardAlpha,
+    ) {
+        Box(Modifier.fillMaxSize()) {
+            if (showWallpaper && activeWallpaperBitmap != null && !routeRendersInsideBackdrop) {
+                FeedWallpaperBackdrop(
+                    bitmap = activeWallpaperBitmap,
+                    scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                    blurDp = App.settings.feedWallpaperBlurDp,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+            RouteContentBody(route, nav)
+        }
+    }
+}
+
+@Composable
+private fun RouteContentBody(route: Route, nav: NavState) {
     when (route) {
         Route.Main -> MainShell(nav)
         is Route.Login -> LoginScreen(nav, route.addAccount, route.fresh, route.relogin)
@@ -1841,6 +1925,7 @@ private fun RouteContent(route: Route, nav: NavState) {
         is Route.SettingsDetail -> SettingsGroupScreen(nav, route.group)
         is Route.SettingsSubDetail -> SettingsSubPageScreen(nav, route.page)
         Route.PredictiveBackSettings -> PredictiveBackSettingsScreen(nav)
+        Route.WallpaperSettings -> WallpaperSettingsScreen(nav)
         Route.MediaTopBarSettings -> MediaTopBarSettingsScreen(nav)
         Route.BottomBarOrderSettings -> BottomBarOrderSettingsScreen(nav)
         Route.CenterMenuSettings -> CenterMenuSettingsScreen(nav)
@@ -2201,6 +2286,7 @@ private fun Modifier.fastTransitionBackdrop(
     progress: () -> Float,
     style: CardExpandBackdropStyle,
     surfaceColor: Color,
+    hasWallpaper: Boolean,
     freezeKey: Boolean,
     covered: Boolean,
     frozenBitmapRef: Array<ImageBitmap?>,
@@ -2334,7 +2420,7 @@ private fun Modifier.fastTransitionBackdrop(
             }
         }
 
-        if (infiniteBackdropScale && scale < 0.999f) {
+        if (!hasWallpaper && infiniteBackdropScale && scale < 0.999f) {
             drawRect(surfaceColor)
         }
 
@@ -2344,7 +2430,7 @@ private fun Modifier.fastTransitionBackdrop(
             drawBackdropLayers(p, canBlur, captureState, midLayer, heavyLayer) {
                 this@drawWithContent.drawContent()
             }
-            if (infiniteBackdropScale && scale < 0.999f) {
+            if (!hasWallpaper && infiniteBackdropScale && scale < 0.999f) {
                 captureState.drawEdgeFeathers(
                     scope = this,
                     drawSize = size,

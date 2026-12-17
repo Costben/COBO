@@ -145,9 +145,13 @@ import com.cobo.app.ui.TopBarBounds
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalFeedWallpaperActive
 import com.cobo.app.ui.PinnedBarDensity
+import com.cobo.app.ui.WallpaperBackdropLayer
+import com.cobo.app.ui.wallpaperCardColors
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.rememberBarDensity
 import com.cobo.app.ui.reportTopBarBottom
 import com.cobo.app.ui.topBarScrollPx
@@ -391,10 +395,11 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         label = "profileTitleColor",
     )
     PlatformBackHandler(enabled = tabState.searchExpanded) { tabState.cancelSearch() }
-    Box(Modifier.fillMaxSize().background(pageContainerColor())) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         // 内容铺到顶栏底下，滚动后顶栏的渐变玻璃才渐入；未滑动时完全透明不模糊封面。
         CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
             Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop)) {
+                WallpaperBackdropLayer()
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     ProfileContent(
                         nav = nav,
@@ -1951,13 +1956,14 @@ fun ProfileContent(
         contentPadding = PaddingValues(top = topInset),
         // 下拉时不让整页往下走，而是把封面往下拉长；自带的提示会被封面盖住，改由封面自己显示。
         colors = fullPagePullToRefreshColors(
-            backgroundColor = pageContainerColor(),
+            backgroundColor = pageSurfaceColor(),
             textColor = Color.Transparent,
             indicatorColor = Color.Transparent,
         ),
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
+        val wallpaperActive = LocalFeedWallpaperActive.current
         val listTopPadding = with(density) {
             effectiveDockedBottomPx.toDp()
         } + 4.dp
@@ -1987,8 +1993,15 @@ fun ProfileContent(
                             dockCollapsePx = dock,
                             rampPx = dockRampPx,
                         )
-                        val clipTop = ((1f - dockFrac) * effectiveDockedBottomPx)
+                        val baseClipTop = ((1f - dockFrac) * effectiveDockedBottomPx)
                             .coerceAtLeast(0f)
+                        val headerBottom = if (wallpaperActive && tabState.baseHeaderHeightPx > 0) {
+                            (tabState.baseHeaderHeightPx + pullState.dragOffset + tabState.topBouncePx -
+                                tabState.headerCollapsePx - tabState.headerTailOffsetPx).coerceAtLeast(0f)
+                        } else {
+                            0f
+                        }
+                        val clipTop = maxOf(baseClipTop, headerBottom)
                         if (clipTop > 0.5f) {
                             clipRect(top = clipTop) { this@drawWithContent.drawContent() }
                         } else {
@@ -2112,7 +2125,7 @@ fun ProfileContent(
                         },
                     ),
             ) {
-                Column(Modifier.fillMaxWidth().background(pageContainerColor())) {
+                Column(Modifier.fillMaxWidth().background(pageSurfaceColor())) {
                     val haptic = LocalHapticFeedback.current
                     val currentUser = tabState.user
                     val tag = FollowTags[currentUser?.id ?: uid]
@@ -2557,6 +2570,7 @@ fun ProfileHubContent(
                             .padding(horizontal = 12.dp),
                         cornerRadius = CardDefaults.GroupCornerRadius,
                         insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
                         ArrowPreference(
@@ -2638,6 +2652,7 @@ fun ProfileHubContent(
                         .padding(horizontal = 12.dp),
                     cornerRadius = CardDefaults.GroupCornerRadius,
                     insideMargin = PaddingValues(0.dp),
+                    colors = wallpaperCardColors(),
                     weight = CardDefaults.GroupWeight,
                 ) {
                     if (guest) {
@@ -2709,6 +2724,7 @@ fun ProfileHubContent(
                         .padding(horizontal = 12.dp),
                     cornerRadius = CardDefaults.GroupCornerRadius,
                     insideMargin = PaddingValues(0.dp),
+                    colors = wallpaperCardColors(),
                     weight = CardDefaults.GroupWeight,
                 ) {
                     val groups = SettingsGroup.entries
@@ -2756,7 +2772,7 @@ fun ProfileHubContent(
             state = pullState,
             contentPadding = PaddingValues(top = topInset),
             colors = fullPagePullToRefreshColors(
-                backgroundColor = pageContainerColor(),
+                backgroundColor = pageSurfaceColor(),
                 textColor = Color.Transparent,
                 indicatorColor = Color.Transparent,
             ),

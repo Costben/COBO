@@ -29,6 +29,7 @@ import com.cobo.app.data.FollowTags
 import com.cobo.app.data.User
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.wallpaperCardColors
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.navBottomPadding
@@ -102,6 +103,7 @@ fun LocalHome(
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                colors = wallpaperCardColors(),
             ) {
                 Text("纯本地模式", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(6.dp))
@@ -132,6 +134,7 @@ fun LocalHome(
                     modifier = Modifier.fillMaxWidth(),
                     cornerRadius = CardDefaults.GroupCornerRadius,
                     insideMargin = PaddingValues(0.dp),
+                    colors = wallpaperCardColors(),
                     weight = CardDefaults.GroupWeight,
                 ) {
                     uids.forEachIndexed { index, uid ->
@@ -151,6 +154,7 @@ fun LocalHome(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = CardDefaults.GroupCornerRadius,
                 insideMargin = PaddingValues(0.dp),
+                colors = wallpaperCardColors(),
                 weight = CardDefaults.GroupWeight,
             ) {
                 ArrowPreference(

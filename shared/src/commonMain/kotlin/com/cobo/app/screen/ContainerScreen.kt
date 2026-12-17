@@ -32,6 +32,7 @@ import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
 import com.cobo.app.ui.components.BackIconButton
@@ -92,12 +93,12 @@ fun ContainerScreen(nav: NavState, cid: String, title: String) {
         }
     }
 
-    Box(Modifier.fillMaxSize().background(pageContainerColor())) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blur, backdrop)
-                .background(pageContainerColor()),
+                .background(pageSurfaceColor()),
         ) {
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                 CoboFullPagePullToRefresh(
@@ -106,7 +107,7 @@ fun ContainerScreen(nav: NavState, cid: String, title: String) {
                 modifier = Modifier.fillMaxSize(),
                 state = pullState,
                 contentPadding = PaddingValues(top = topBarHeight),
-                colors = fullPagePullToRefreshColors(backgroundColor = pageContainerColor()),
+                colors = fullPagePullToRefreshColors(backgroundColor = pageSurfaceColor()),
                 refreshTexts = FullPageRefreshTexts,
                 completeHoldDurationMillis = FullPageRefreshHoldMillis,
             ) {

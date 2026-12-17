@@ -111,7 +111,9 @@ import com.cobo.app.ui.components.inputCapsuleGlass
 import com.cobo.app.ui.components.navBottomPadding
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
@@ -392,13 +394,14 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
         (composerHeight.takeIf { it > 0.dp } ?: (ChatComposerHeight + 24.dp + navPad)) + 8.dp
     }
 
-    Box(Modifier.fillMaxSize().background(pageColor)) {
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
         Column(Modifier.fillMaxSize().imePadding()) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 // 只把消息列表录进 backdrop：输入胶囊浮在它上面，磨到的就是消息本身。
                 // 录制层必须自带不透明底色——layerBackdrop 不包含父级背景，透明像素模糊后会泛白，
                 // 胶囊就会糊出一圈白边。
-                Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop).background(pageColor)) {
+                Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop).background(pageSurfaceColor())) {
+                    WallpaperBackdropLayer()
                     when {
                         // 状态页都从顶栏下面开始，否则会被顶栏的毛玻璃糊成一团黑影。
                         messages.isEmpty() && loading -> Box(

@@ -267,6 +267,52 @@ actual fun decodeImageBitmap(bytes: ByteArray): ImageBitmap? = runCatching {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
 }.getOrNull()
 
+actual fun decodeBoundedImageBitmap(bytes: ByteArray, maxDimensionPx: Int): ImageBitmap? = runCatching {
+    if (bytes.isEmpty() || maxDimensionPx <= 0) return null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val srcW = bounds.outWidth
+    val srcH = bounds.outHeight
+    if (srcW <= 0 || srcH <= 0) return null
+    var sampleSize = 1
+    while (maxOf(srcW / sampleSize, srcH / sampleSize) > maxDimensionPx) {
+        sampleSize *= 2
+    }
+    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+}.getOrNull()
+
+actual fun blurWallpaperBitmap(
+    bitmap: ImageBitmap,
+    blurDp: Float,
+    maxDimensionPx: Int,
+): ImageBitmap? = runCatching {
+    if (blurDp <= 0.5f || maxDimensionPx <= 0) return bitmap
+    val raw = bitmap.asAndroidBitmap()
+    val src = if (raw.config == Bitmap.Config.HARDWARE) {
+        raw.copy(Bitmap.Config.ARGB_8888, false) ?: return null
+    } else {
+        raw
+    }
+    val srcW = src.width
+    val srcH = src.height
+    if (srcW <= 0 || srcH <= 0) return null
+    val scale = minOf(1f, maxDimensionPx.toFloat() / maxOf(srcW, srcH).toFloat())
+    val dstW = (srcW * scale).toInt().coerceAtLeast(1)
+    val dstH = (srcH * scale).toInt().coerceAtLeast(1)
+    val scaled = if (dstW != srcW || dstH != srcH) {
+        Bitmap.createScaledBitmap(src, dstW, dstH, true)
+    } else {
+        src.copy(Bitmap.Config.ARGB_8888, true) ?: return null
+    }
+    val radiusPx = (blurDp * (minOf(dstW, dstH) / 400f)).toInt().coerceIn(1, 64)
+    val pixels = IntArray(dstW * dstH)
+    scaled.getPixels(pixels, 0, dstW, 0, 0, dstW, dstH)
+    if (scaled !== src) scaled.recycle()
+    com.cobo.app.data.stackBlurArgb(pixels, dstW, dstH, radiusPx)
+    Bitmap.createBitmap(pixels, dstW, dstH, Bitmap.Config.ARGB_8888).asImageBitmap()
+}.getOrNull()
+
 actual fun coilImageToImageBitmap(image: coil3.Image): ImageBitmap? = runCatching {
     val bmp = (image as? BitmapImage)?.bitmap ?: image.toBitmap()
     val soft = if (bmp.config == Bitmap.Config.HARDWARE) {

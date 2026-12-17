@@ -31,6 +31,13 @@ const val WideLayoutMinWidthDp = 600
 @Composable
 fun pageContainerColor(): Color = AppBarBlurOverlayDefaults.containerColor()
 
+/**
+ * 整页背景画布底色：自定义壁纸启用后透出下层壁纸，否则与 [pageContainerColor] 一致。
+ */
+@Composable
+fun pageSurfaceColor(): Color =
+    if (LocalFeedWallpaperActive.current) Color.Transparent else pageContainerColor()
+
 /** 根窗口尺寸与横竖屏配置，供瀑布流首页与左右分栏详情页读取。 */
 @Immutable
 data class ScreenConfig(

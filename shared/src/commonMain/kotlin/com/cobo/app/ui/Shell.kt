@@ -1177,9 +1177,10 @@ fun MainShell(nav: NavState) {
                     .drawWithContent { if (!hideMainBehindSearch) drawContent() }
                     .nestedScroll(mainBarScroll.connection)
                     .layerBackdropIf(blur && !hideMainBehindSearch, backdrop)
-                    .background(pageContainerColor())
+                    .background(pageSurfaceColor())
                     .then(if (feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
+                WallpaperBackdropLayer()
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     // The bottom bar only switches on tap, so the page carries the transition itself:
                     // both tabs stay composed through the same state holder and cross-fade.
@@ -2056,7 +2057,7 @@ private fun HomeSearchOverlay(
     onSelectKeyword: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val surfaceColor = pageContainerColor()
+    val surfaceColor = pageSurfaceColor()
     var locationGranted by remember { mutableStateOf(hasLocationPermission()) }
     // 权限既能在同城页授予，也能在系统设置中更改；两种返回都要更新缓存榜单的显示。
     LifecycleResumeEffect(nav.current, searchExpanded) {
@@ -2151,6 +2152,7 @@ private fun HomeSearchOverlay(
                         },
                     ),
             ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blur) searchBackdrop else null) {
                 // 结果态列表顶沿与加载球顶沿要给第二行筛选胶囊让出位置；
                 // 列表内容读的是 shownResults，避免提交瞬间发现页在淡出前往下跳一截。

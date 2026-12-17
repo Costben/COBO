@@ -105,6 +105,7 @@ import com.cobo.app.data.videoPicsMissingCovers
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.ExpandOrigin
 import com.cobo.app.ui.FeedInlineVideoPreview
+import com.cobo.app.ui.LocalFeedCardAlpha
 import com.cobo.app.ui.LocalFeedVideoAutoPlay
 import com.cobo.app.ui.LocalFeedVideoRouteActive
 import com.cobo.app.ui.LocalLinkHandler
@@ -2979,11 +2980,13 @@ private fun VoteFooter(
 @Composable
 private fun nestedBlockTone(onCard: Boolean): Color {
     val scheme = COUITheme.colorScheme
-    return if (scheme.background.luminance() < 0.5f || !onCard) {
+    val base = if (scheme.background.luminance() < 0.5f || !onCard) {
         scheme.surfaceContainer
     } else {
         scheme.background
     }
+    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+    return if (cardAlpha < 0.999f) base.copy(alpha = base.alpha * cardAlpha) else base
 }
 
 internal data class NoImageMediaSummary(

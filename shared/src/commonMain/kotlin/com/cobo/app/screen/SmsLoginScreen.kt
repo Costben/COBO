@@ -52,6 +52,7 @@ import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.WeiboWebView
 import com.cobo.app.ui.components.extractWebViewFallbackUrl
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -287,7 +288,7 @@ fun SmsLoginScreen(nav: NavState, addAccount: Boolean, relogin: String? = null) 
     }
 
     Scaffold(
-        containerColor = pageContainerColor(),
+        containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
                 SmallTopAppBar(
