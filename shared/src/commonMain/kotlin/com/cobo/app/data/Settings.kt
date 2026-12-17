@@ -168,6 +168,35 @@ enum class ImageBrowseQuality(val key: String, val label: String) {
     }
 }
 
+/** 视频播放默认清晰度。 */
+enum class VideoDefaultQuality(val key: String, val label: String) {
+    Auto("auto", "自动"),
+    Original("original", "原画"),
+    High("high", "高清"),
+    Standard("standard", "标清"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): VideoDefaultQuality {
+            return entries.firstOrNull { it.key == key } ?: Auto
+        }
+    }
+}
+
+/** 非直播视频播放完毕后的动作。 */
+enum class VideoCompleteAction(val key: String, val label: String) {
+    None("none", "什么都不做"),
+    Exit("exit", "退出播放"),
+    Loop("loop", "循环播放"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): VideoCompleteAction {
+            return entries.firstOrNull { it.key == key } ?: Exit
+        }
+    }
+}
+
 /** 超过 9 张图片的微博在卡片网格中的显示方式。 */
 enum class OverNineImageDisplayMode(val key: String, val label: String) {
     CollapseNine("collapse_nine", "折叠成 9 张"),
@@ -800,9 +829,37 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var videoAutoFloatOnBack by mutableStateOf(sp.getBoolean("video_auto_float_on_back", false))
         private set
 
-    /** 视频播完自动返回：非直播视频播放结束后自动关闭并返回上一页，默认开。 */
-    var videoAutoCloseOnComplete by mutableStateOf(sp.getBoolean("video_auto_close_on_complete", true))
+    /** 个人主页相册与视频页签是否按月份分组展示，默认关。 */
+    var profileMediaGroupByTime by mutableStateOf(sp.getBoolean("profile_media_group_by_time", false))
         private set
+
+    /** C23: 个人主页相册与视频页签是否开启微博维度的瀑布流聚合展示，默认关。 */
+    var profileMediaWaterfallAggregate by mutableStateOf(sp.getBoolean("profile_media_waterfall_aggregate", false))
+        private set
+
+    /** 视频默认清晰度：自动（按网络调节） / 原画 / 高清 / 标清，默认自动。 */
+    var videoDefaultQuality by mutableStateOf(
+        VideoDefaultQuality.fromKey(sp.getString("video_default_quality", null)),
+    )
+        private set
+
+    /**
+     * 视频播放完毕后的行为：什么都不做 / 退出播放 / 循环播放。
+     * 兼容旧版 `video_auto_close_on_complete` 布尔键（true -> 退出播放，false -> 什么都不做）。
+     */
+    var videoCompleteAction by mutableStateOf(
+        sp.getString("video_complete_action", null)?.let(VideoCompleteAction::fromKey)
+            ?: if (sp.getBoolean("video_auto_close_on_complete", true)) {
+                VideoCompleteAction.Exit
+            } else {
+                VideoCompleteAction.None
+            },
+    )
+        private set
+
+    /** 兼容旧调用方：当前播完动作是否为「退出播放」。 */
+    val videoAutoCloseOnComplete: Boolean
+        get() = videoCompleteAction == VideoCompleteAction.Exit
 
     /** 视频中区上下滑手势：开启后播放视频时在屏幕中间区域上滑可呼出应用内小窗与系统画中画，下滑可关闭视频；关闭后恢复左半调亮度、右半调音量。默认开。 */
     var videoCenterSwipeActions by mutableStateOf(sp.getBoolean("video_center_swipe_actions", true))
@@ -1469,9 +1526,31 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("video_auto_float_on_back", value).apply()
     }
 
+    fun applyProfileMediaGroupByTime(value: Boolean) {
+        profileMediaGroupByTime = value
+        sp.edit().putBoolean("profile_media_group_by_time", value).apply()
+    }
+
+    fun applyProfileMediaWaterfallAggregate(value: Boolean) {
+        profileMediaWaterfallAggregate = value
+        sp.edit().putBoolean("profile_media_waterfall_aggregate", value).apply()
+    }
+
+    fun applyVideoDefaultQuality(value: VideoDefaultQuality) {
+        videoDefaultQuality = value
+        sp.edit().putString("video_default_quality", value.key).apply()
+    }
+
+    fun applyVideoCompleteAction(value: VideoCompleteAction) {
+        videoCompleteAction = value
+        sp.edit()
+            .putString("video_complete_action", value.key)
+            .putBoolean("video_auto_close_on_complete", value == VideoCompleteAction.Exit)
+            .apply()
+    }
+
     fun applyVideoAutoCloseOnComplete(value: Boolean) {
-        videoAutoCloseOnComplete = value
-        sp.edit().putBoolean("video_auto_close_on_complete", value).apply()
+        applyVideoCompleteAction(if (value) VideoCompleteAction.Exit else VideoCompleteAction.None)
     }
 
     fun applyVideoCenterSwipeActions(value: Boolean) {
@@ -1661,6 +1740,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         quickSwitchAccount = quickSwitchAccount,
         profileTabAvatar = profileTabAvatar,
         profileShowStatuses = profileShowStatuses,
+        profileMediaGroupByTime = profileMediaGroupByTime,
+        profileMediaWaterfallAggregate = profileMediaWaterfallAggregate,
         imageBrowseQualityKey = imageBrowseQuality.key,
         noImageMode = noImageMode,
         retweetImageCompact = retweetImageCompact,
@@ -1668,8 +1749,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         overNineImageDisplayModeKey = overNineImageDisplayMode.key,
         livePhotoAutoPlay = livePhotoAutoPlay,
         livePhotoSound = livePhotoSound,
+        videoDefaultQualityKey = videoDefaultQuality.key,
         videoAutoFloatOnBack = videoAutoFloatOnBack,
         videoAutoCloseOnComplete = videoAutoCloseOnComplete,
+        videoCompleteActionKey = videoCompleteAction.key,
         videoCenterSwipeActions = videoCenterSwipeActions,
         videoRotateControlsOnLandscape = videoRotateControlsOnLandscape,
         videoGestureHaptic = videoGestureHaptic,
@@ -1804,6 +1887,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.quickSwitchAccount?.let(::applyQuickSwitchAccount)
         backup.profileTabAvatar?.let(::applyProfileTabAvatar)
         backup.profileShowStatuses?.let(::applyProfileShowStatuses)
+        backup.profileMediaGroupByTime?.let(::applyProfileMediaGroupByTime)
+        backup.profileMediaWaterfallAggregate?.let(::applyProfileMediaWaterfallAggregate)
         backup.imageBrowseQualityKey?.let { key ->
             ImageBrowseQuality.entries.firstOrNull { it.key == key }?.let(::applyImageBrowseQuality)
         }
@@ -1815,8 +1900,20 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.livePhotoAutoPlay?.let(::applyLivePhotoAutoPlay)
         backup.livePhotoSound?.let(::applyLivePhotoSound)
+        backup.videoDefaultQualityKey?.let { key ->
+            VideoDefaultQuality.entries.firstOrNull { it.key == key }?.let(::applyVideoDefaultQuality)
+        }
         backup.videoAutoFloatOnBack?.let(::applyVideoAutoFloatOnBack)
-        backup.videoAutoCloseOnComplete?.let(::applyVideoAutoCloseOnComplete)
+        when {
+            backup.videoCompleteActionKey != null -> {
+                VideoCompleteAction.entries
+                    .firstOrNull { it.key == backup.videoCompleteActionKey }
+                    ?.let(::applyVideoCompleteAction)
+            }
+            backup.videoAutoCloseOnComplete != null -> {
+                applyVideoAutoCloseOnComplete(backup.videoAutoCloseOnComplete)
+            }
+        }
         backup.videoCenterSwipeActions?.let(::applyVideoCenterSwipeActions)
         backup.videoRotateControlsOnLandscape?.let(::applyVideoRotateControlsOnLandscape)
         backup.videoGestureHaptic?.let(::applyVideoGestureHaptic)

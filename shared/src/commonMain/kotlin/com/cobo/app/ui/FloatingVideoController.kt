@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.cobo.app.App
+import com.cobo.app.data.VideoCompleteAction
 import com.cobo.app.platform.PlatformVideoPlayer
 import com.cobo.app.platform.PlatformVideoSurface
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
@@ -197,6 +198,19 @@ internal fun shouldAutoCloseVideoOnComplete(
     autoCloseSetting: Boolean,
     hasPlayed: Boolean,
 ): Boolean = !isLive && autoCloseSetting && hasPlayed
+
+/** C16: 仅非直播视频在播完动作选为「退出播放」且已真实出帧后才自动退出。 */
+internal fun shouldAutoCloseVideoOnComplete(
+    isLive: Boolean,
+    completeAction: VideoCompleteAction,
+    hasPlayed: Boolean,
+): Boolean = !isLive && completeAction == VideoCompleteAction.Exit && hasPlayed
+
+/** C16: 非直播视频在播完动作选为「循环播放」时开启循环。 */
+internal fun shouldLoopVideoOnComplete(
+    isLive: Boolean,
+    completeAction: VideoCompleteAction,
+): Boolean = !isLive && completeAction == VideoCompleteAction.Loop
 
 fun clampPipAspectRatio(rawRatio: Float): Float {
     if (!rawRatio.isFinite() || rawRatio <= 0f) return 16f / 9f
@@ -364,13 +378,23 @@ fun FloatingVideoOverlay(
             }
         }
     }
-    LaunchedEffect(player.isPlaying, player.isBuffering, player.isEnded, player.videoWidth, player.videoHeight) {
+    LaunchedEffect(player, session.request.isLive, App.settings.videoCompleteAction) {
+        player.setLooping(shouldLoopVideoOnComplete(session.request.isLive, App.settings.videoCompleteAction))
+    }
+    LaunchedEffect(
+        player.isPlaying,
+        player.isBuffering,
+        player.isEnded,
+        player.videoWidth,
+        player.videoHeight,
+        App.settings.videoCompleteAction,
+    ) {
         session.isPlaying = player.isPlaying
         session.isBuffering = player.isBuffering
         if (player.videoWidth > 0 && player.videoHeight > 0) {
             session.aspectRatio = clampPipAspectRatio(player.videoWidth.toFloat() / player.videoHeight.toFloat())
         }
-        if (shouldAutoCloseVideoOnComplete(session.request.isLive, App.settings.videoAutoCloseOnComplete, player.hasRenderedFirstFrame) && player.isEnded) {
+        if (shouldAutoCloseVideoOnComplete(session.request.isLive, App.settings.videoCompleteAction, player.hasRenderedFirstFrame) && player.isEnded) {
             controller.dismiss()
         }
     }

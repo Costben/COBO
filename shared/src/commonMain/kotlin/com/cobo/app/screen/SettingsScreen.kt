@@ -106,6 +106,8 @@ import com.cobo.app.data.ReadLater
 import com.cobo.app.data.RecommendSeenRetention
 import com.cobo.app.data.SearchPanelAnimation
 import com.cobo.app.data.Updater
+import com.cobo.app.data.VideoCompleteAction
+import com.cobo.app.data.VideoDefaultQuality
 import com.cobo.app.data.VideoTopBarButton
 import com.cobo.app.data.applyFullBackup
 import com.cobo.app.data.applyLocalBackup
@@ -319,6 +321,8 @@ private class SettingsUiState(context: PlatformContext) {
     var pickFeedRight by mutableStateOf(false)
     var imageBrowseQuality by mutableStateOf(App.settings.imageBrowseQuality)
     var overNineImageDisplayMode by mutableStateOf(App.settings.overNineImageDisplayMode)
+    var videoDefaultQuality by mutableStateOf(App.settings.videoDefaultQuality)
+    var videoCompleteAction by mutableStateOf(App.settings.videoCompleteAction)
     var checkingNotificationsNow by mutableStateOf(false)
     var pickHotBoards by mutableStateOf(false)
     var pickAccentColor by mutableStateOf(false)
@@ -391,6 +395,8 @@ private class SettingsUiState(context: PlatformContext) {
         feedRightTab = App.settings.feedRightTab
         imageBrowseQuality = App.settings.imageBrowseQuality
         overNineImageDisplayMode = App.settings.overNineImageDisplayMode
+        videoDefaultQuality = App.settings.videoDefaultQuality
+        videoCompleteAction = App.settings.videoCompleteAction
     }
 }
 
@@ -1695,7 +1701,29 @@ private fun mediaImageEntries(
 )
 
 @Composable
-private fun mediaVideoEntries(): List<SettingsEntry> = listOf(
+private fun mediaVideoEntries(
+    state: SettingsUiState,
+): List<SettingsEntry> = listOf(
+    SettingsEntry(
+        id = "video_default_quality",
+        title = "视频默认清晰度",
+        summary = state.videoDefaultQuality.label,
+        keywords = "视频 默认 清晰度 画质 自动 原画 高清 标清 1080p 720p 网络 video quality",
+    ) { pos ->
+        SettingsDropdownRow(
+            items = VideoDefaultQuality.entries.map { it.label },
+            selectedIndex = state.videoDefaultQuality.ordinal,
+            title = "视频默认清晰度",
+            summary = "自动模式在 Wi-Fi 下优先最高画质",
+            modifier = Modifier.testTag("settings_video_default_quality"),
+            cardListPosition = pos,
+            onSelectedIndexChange = { index ->
+                val picked = VideoDefaultQuality.entries.getOrElse(index) { VideoDefaultQuality.Auto }
+                state.videoDefaultQuality = picked
+                App.settings.applyVideoDefaultQuality(picked)
+            },
+        )
+    },
     SettingsEntry(
         id = "feed_video_auto_play",
         title = "信息流视频自动播放",
@@ -1727,16 +1755,22 @@ private fun mediaVideoEntries(): List<SettingsEntry> = listOf(
         )
     },
     SettingsEntry(
-        id = "video_auto_close_on_complete",
-        title = "视频播完自动返回",
-        keywords = "播放结束 自动关闭 退出 video",
+        id = "video_complete_action",
+        title = "视频播完后",
+        summary = state.videoCompleteAction.label,
+        keywords = "播放结束 自动关闭 退出 循环播放 什么都不做 video loop complete",
     ) { pos ->
-        SettingsSwitchRow(
-            checked = App.settings.videoAutoCloseOnComplete,
-            onCheckedChange = { App.settings.applyVideoAutoCloseOnComplete(it) },
-            title = "视频播完自动返回",
+        SettingsDropdownRow(
+            items = VideoCompleteAction.entries.map { it.label },
+            selectedIndex = state.videoCompleteAction.ordinal,
+            title = "视频播完后",
             modifier = Modifier.testTag("settings_video_auto_close_on_complete"),
             cardListPosition = pos,
+            onSelectedIndexChange = { index ->
+                val picked = VideoCompleteAction.entries.getOrElse(index) { VideoCompleteAction.Exit }
+                state.videoCompleteAction = picked
+                App.settings.applyVideoCompleteAction(picked)
+            },
         )
     },
     SettingsEntry(
@@ -1806,7 +1840,7 @@ private fun mediaOverviewSections(
     SettingsGroupSection(
         key = "media_videos",
         title = "视频",
-        entries = mediaVideoEntries(),
+        entries = mediaVideoEntries(state = state),
         group = SettingsGroup.Media,
     ),
 )
@@ -1818,7 +1852,7 @@ private fun mediaAllSearchableEntries(
 ): List<SettingsEntry> =
     mediaTopBarEntries(nav = nav) +
         mediaImageEntries(state = state) +
-        mediaVideoEntries()
+        mediaVideoEntries(state = state)
 
 @Composable
 private fun displayLinkOpenEntries(

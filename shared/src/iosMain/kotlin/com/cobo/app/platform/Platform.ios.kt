@@ -110,6 +110,11 @@ import platform.Security.kSecMatchLimitOne
 import platform.Security.kSecRandomDefault
 import platform.Security.kSecReturnData
 import platform.Security.kSecValueData
+import platform.SystemConfiguration.SCNetworkReachabilityCreateWithName
+import platform.SystemConfiguration.SCNetworkReachabilityFlagsVar
+import platform.SystemConfiguration.SCNetworkReachabilityGetFlags
+import platform.SystemConfiguration.kSCNetworkReachabilityFlagsIsWWAN
+import platform.SystemConfiguration.kSCNetworkReachabilityFlagsReachable
 import platform.UIKit.UIDevice
 import platform.UIKit.UIScreen
 import platform.posix.memcpy
@@ -909,7 +914,17 @@ actual fun platformDeviceManufacturer(): String = "Apple"
 
 actual fun platformOsVersion(): String = UIDevice.currentDevice.systemVersion
 
-actual fun platformNetworkType(): String = "wifi"
+actual fun platformNetworkType(): String = memScoped {
+    val reachability = SCNetworkReachabilityCreateWithName(null, "weibo.com") ?: return "wifi"
+    val flags = alloc<SCNetworkReachabilityFlagsVar>()
+    val ok = SCNetworkReachabilityGetFlags(reachability, flags.ptr)
+    CFRelease(reachability)
+    if (!ok) return "wifi"
+    val value = flags.value
+    val reachable = (value and kSCNetworkReachabilityFlagsReachable) != 0u
+    val isWwan = (value and kSCNetworkReachabilityFlagsIsWWAN) != 0u
+    if (reachable && isWwan) "4g" else "wifi"
+}
 
 actual fun platformDeviceId(): String =
     UIDevice.currentDevice.identifierForVendor?.UUIDString ?: "cobo-ios"

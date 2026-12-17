@@ -2,6 +2,7 @@ package com.cobo.app.screen
 
 import com.cobo.app.data.Pic
 import com.cobo.app.data.Status
+import com.cobo.app.data.VideoDefaultQuality
 import com.cobo.app.data.VideoInfo
 import com.cobo.app.data.VideoTopBarButton
 import com.cobo.app.json.JSONObject
@@ -533,5 +534,67 @@ class VideoSupportTest {
             videoHeight = 1080,
         )
         assertEquals(0.45f, ultraWideStart.scale, 0.0001f)
+    }
+
+    // C1, C2: 竖屏锚定舞台变换在 p=0 保持 1.0x/0°、p=1 精准匹配横屏渲染尺寸且不重设播放器视图物理宽高
+    @Test
+    fun computesPortraitAnchoredStageTransformForZeroRelayoutRotation() {
+        val start = computePortraitAnchoredStageTransform(
+            progress = 0f,
+            stageAngleDegrees = stageAngleDegreesForSide(1),
+            portraitWidthPx = 1080f,
+            portraitHeightPx = 2400f,
+            videoWidth = 1920,
+            videoHeight = 1080,
+        )
+        assertEquals(1f, start.scale, 0.0001f)
+        assertEquals(0f, start.rotationDegrees, 0.0001f)
+
+        val end = computePortraitAnchoredStageTransform(
+            progress = 1f,
+            stageAngleDegrees = stageAngleDegreesForSide(1),
+            portraitWidthPx = 1080f,
+            portraitHeightPx = 2400f,
+            videoWidth = 1920,
+            videoHeight = 1080,
+        )
+        assertEquals(1920f / 1080f, end.scale, 0.0001f)
+        assertEquals(90f, end.rotationDegrees, 0.0001f)
+    }
+
+    // C15: 清晰度列表按高到低排序，并按默认清晰度与网络类型（自动/原画/高清/标清）匹配流地址
+    @Test
+    fun buildsSortedQualityOptionsAndPicksPreferredByNetwork() {
+        val unsorted = buildQualityOptions(
+            listOf(
+                "标清" to "https://f.video.weibocdn.com/ld.mp4?label=mp4_ld",
+                "高清" to "https://f.video.weibocdn.com/hd.mp4?label=mp4_hd",
+                "720P" to "https://f.video.weibocdn.com/720.mp4?label=mp4_720p",
+                "1080P" to "https://f.video.weibocdn.com/1080.mp4?label=mp4_1080p",
+                "原画" to "https://f.video.weibocdn.com/origin.mp4?label=mp4_origin",
+            ),
+        )
+        assertEquals(listOf("原画", "1080P", "720P", "高清", "标清"), unsorted.map { it.label })
+
+        assertEquals(
+            "原画",
+            pickPreferredVideoQuality(unsorted, VideoDefaultQuality.Auto, isWifi = true)?.label,
+        )
+        assertEquals(
+            "720P",
+            pickPreferredVideoQuality(unsorted, VideoDefaultQuality.Auto, isWifi = false)?.label,
+        )
+        assertEquals(
+            "原画",
+            pickPreferredVideoQuality(unsorted, VideoDefaultQuality.Original, isWifi = false)?.label,
+        )
+        assertEquals(
+            "720P",
+            pickPreferredVideoQuality(unsorted, VideoDefaultQuality.High, isWifi = true)?.label,
+        )
+        assertEquals(
+            "标清",
+            pickPreferredVideoQuality(unsorted, VideoDefaultQuality.Standard, isWifi = true)?.label,
+        )
     }
 }

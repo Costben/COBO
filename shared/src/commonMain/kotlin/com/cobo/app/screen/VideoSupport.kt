@@ -3,12 +3,14 @@ package com.cobo.app.screen
 import com.cobo.app.App
 import com.cobo.app.data.Api
 import com.cobo.app.data.Status
+import com.cobo.app.data.VideoDefaultQuality
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformHttp
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.ioDispatcher
 import com.cobo.app.platform.parseUrlHost
+import com.cobo.app.platform.platformNetworkType
 import com.cobo.app.platform.resolveRelativeUrl
 import com.cobo.app.platform.saveVideoBytesToGallery
 import com.cobo.app.platform.urlDecode
@@ -57,8 +59,25 @@ internal fun qualityLabelFromKey(key: String): String? {
     }
 }
 
+/** C15: 为清晰度标签赋予由高到低的排序权重，保证无论接口返回键序如何都能稳定识别最高与最低档位。 */
+internal fun videoQualityRank(label: String, url: String = ""): Int {
+    val normalized = label.trim().lowercase()
+    return when {
+        normalized == "原画" || normalized.contains("origin") -> 600
+        normalized == "4k" || normalized.contains("2160") -> 500
+        normalized == "1080p" || normalized.contains("1080") -> 400
+        normalized == "720p" || normalized.contains("720") -> 300
+        normalized == "高清" || normalized == "hd" -> 200
+        normalized == "标清" || normalized == "ld" || normalized == "sd" || normalized.contains("360") || normalized.contains("480") -> 100
+        else -> {
+            val inferred = qualityLabelFromUrl(url)
+            if (inferred != null && inferred != label) videoQualityRank(inferred, "") else 50
+        }
+    }
+}
+
 /**
- * 合并多个候选地址：按地址去重，再按清晰度标签去重（先出现的优先），
+ * 合并多个候选地址：按地址去重，再按清晰度标签去重并按画质由高到低排序，
  * 只有全部候选都没有可识别标签时才用「源 N」兜底，避免菜单里出现看不懂的条目。
  */
 internal fun buildQualityOptions(
@@ -83,8 +102,58 @@ internal fun buildQualityOptions(
         if (!seenLabels.add(finalLabel.lowercase())) return@forEachIndexed
         out.add(VideoQualityOption(finalLabel, url))
     }
-    return out
+    return out.sortedWith(compareByDescending { videoQualityRank(it.label, it.url) })
 }
+
+/**
+ * C15: 根据用户设置的默认清晰度与当前网络类型匹配最佳可用清晰度：
+ * - 自动：Wi-Fi 下优先最高清晰度（原画/4K/1080P），移动网络下优先高清（720P/高清/1080P）；
+ * - 原画：优先最高清晰度；
+ * - 高清：优先 720P / 高清 / 1080P；
+ * - 标清：优先最低清晰度（标清）。
+ */
+internal fun pickPreferredVideoQuality(
+    options: List<VideoQualityOption>,
+    preference: VideoDefaultQuality,
+    isWifi: Boolean,
+): VideoQualityOption? {
+    if (options.isEmpty()) return null
+    val effective = if (preference == VideoDefaultQuality.Auto) {
+        if (isWifi) VideoDefaultQuality.Original else VideoDefaultQuality.High
+    } else {
+        preference
+    }
+    return when (effective) {
+        VideoDefaultQuality.Original, VideoDefaultQuality.Auto ->
+            options.maxByOrNull { videoQualityRank(it.label, it.url) }
+        VideoDefaultQuality.High -> {
+            val priority = listOf(300, 200, 400, 600, 500, 100, 50)
+            priority.firstNotNullOfOrNull { targetRank ->
+                options.firstOrNull { videoQualityRank(it.label, it.url) == targetRank }
+            } ?: options.firstOrNull()
+        }
+        VideoDefaultQuality.Standard ->
+            options.minByOrNull { videoQualityRank(it.label, it.url) }
+    }
+}
+
+internal fun applyPreferredVideoQuality(
+    stream: ResolvedVideo.DirectStream,
+    preference: VideoDefaultQuality,
+    isWifi: Boolean,
+): ResolvedVideo.DirectStream {
+    if (stream.qualityOptions.isEmpty()) return stream
+    val preferred = pickPreferredVideoQuality(stream.qualityOptions, preference, isWifi) ?: return stream
+    val fallback = stream.qualityOptions.firstOrNull { it.url != preferred.url }?.url
+        ?: stream.fallbackUrl.takeIf { it != preferred.url }.orEmpty()
+    return stream.copy(
+        url = preferred.url,
+        fallbackUrl = fallback,
+    )
+}
+
+private fun isWifiNetworkNow(): Boolean =
+    platformNetworkType().equals("wifi", ignoreCase = true)
 
 /**
  * 让当前正在播放的地址一定能出现在清晰度里，否则菜单会高亮错误的档位。
@@ -216,6 +285,33 @@ private fun collectUniqueHttpUrls(vararg rawCandidates: String?): List<String> {
         ) {
             out.add(candidate)
         }
+    }
+    return out
+}
+
+private fun playbackListQualityCandidates(arr: com.cobo.app.json.JSONArray?): List<Pair<String?, String>> {
+    if (arr == null) return emptyList()
+    val out = ArrayList<Pair<String?, String>>()
+    for (i in 0 until arr.length()) {
+        val entry = arr.optJSONObject(i) ?: continue
+        val play = entry.optJSONObject("play_info") ?: entry
+        val url = play.optString("url").trim()
+        if (url.isBlank()) continue
+        val desc = play.optString("quality_desc")
+            .ifBlank { play.optString("quality_label") }
+            .ifBlank { play.optString("label") }
+        val inferred = desc.takeIf { it.isNotBlank() }?.let { qualityLabelFromKey(it) ?: it }
+            ?: play.optInt("height", 0).takeIf { it > 0 }?.let { h ->
+                when {
+                    h >= 2160 -> "4K"
+                    h >= 1080 -> "1080P"
+                    h >= 720 -> "720P"
+                    h >= 480 -> "高清"
+                    else -> "标清"
+                }
+            }
+            ?: qualityLabelFromUrl(url)
+        out.add(inferred to url)
     }
     return out
 }
@@ -612,23 +708,31 @@ private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
             liveStatus != 3 &&
             info.optString("replay_hd").isBlank() &&
             info.optString("replay_origin_url").isBlank()
-        val raw = ResolvedVideo.DirectStream(
-            url = best,
-            fallbackUrl = fallback,
-            referer = "https://weibo.com/",
-            title = title,
-            isLive = isLivePlay,
-            qualityOptions = buildQualityOptions(
-                keyedCandidates + listOf(
+        val options = buildQualityOptions(
+            keyedCandidates +
+                playbackListQualityCandidates(info.optJSONArray("playback_list")) +
+                listOf(
                     "原画" to info.optString("replay_origin_url"),
                     "高清" to info.optString("replay_hd"),
                     "标清" to info.optString("replay_ld"),
                     "高清" to info.optString("stream_url_hd"),
                     null to info.optString("stream_url"),
-                ) + preferred.map { null to it },
-            ),
+                ) +
+                preferred.map { null to it },
         )
-        return probeStreamMedia(raw) ?: fallback.takeIf { it.isNotBlank() }?.let {
+        val raw = applyPreferredVideoQuality(
+            stream = ResolvedVideo.DirectStream(
+                url = best,
+                fallbackUrl = fallback,
+                referer = "https://weibo.com/",
+                title = title,
+                isLive = isLivePlay,
+                qualityOptions = options,
+            ),
+            preference = App.settings.videoDefaultQuality,
+            isWifi = isWifiNetworkNow(),
+        )
+        return probeStreamMedia(raw) ?: raw.fallbackUrl.takeIf { it.isNotBlank() }?.let {
             probeStreamMedia(raw.copy(url = it, fallbackUrl = ""))
         }
     }
@@ -674,13 +778,24 @@ private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
         if (best != null) {
             val isLiveObj = obj.optString("object_type").equals("live", ignoreCase = true) ||
                 stream?.optInt("live_status", -1) == 1
-            val raw = ResolvedVideo.DirectStream(
-                url = best,
-                fallbackUrl = candidates.getOrNull(1).orEmpty(),
-                referer = "https://m.weibo.cn/",
-                title = obj.optString("summary"),
-                isLive = isLiveObj,
-                qualityOptions = buildQualityOptions(candidates.map { null to it }),
+            val options = buildQualityOptions(
+                listOf(
+                    "高清" to stream?.optString("hd_url").orEmpty(),
+                    null to stream?.optString("url").orEmpty(),
+                    "标清" to stream?.optString("ld_url").orEmpty(),
+                ) + candidates.map { null to it },
+            )
+            val raw = applyPreferredVideoQuality(
+                stream = ResolvedVideo.DirectStream(
+                    url = best,
+                    fallbackUrl = candidates.getOrNull(1).orEmpty(),
+                    referer = "https://m.weibo.cn/",
+                    title = obj.optString("summary"),
+                    isLive = isLiveObj,
+                    qualityOptions = options,
+                ),
+                preference = App.settings.videoDefaultQuality,
+                isWifi = isWifiNetworkNow(),
             )
             return probeStreamMedia(raw) ?: raw
         }
@@ -736,7 +851,9 @@ private suspend fun resolveWeiboLive(rawUrl: String): ResolvedVideo? {
         val resp = runCatching { PlatformHttp.get(endpoint, headers) }.getOrNull() ?: continue
         val root = runCatching { JSONObject(resp.bodyText) }.getOrNull() ?: continue
         when (val parsed = parseWeiboLiveRoomJson(root, rawUrl)) {
-            is ResolvedVideo.DirectStream -> verifyCandidateStream(parsed)?.let { return it }
+            is ResolvedVideo.DirectStream -> verifyCandidateStream(
+                applyPreferredVideoQuality(parsed, App.settings.videoDefaultQuality, isWifiNetworkNow()),
+            )?.let { return it }
             is ResolvedVideo.LiveUnavailable -> if (unavailableFallback == null) unavailableFallback = parsed
             else -> Unit
         }
@@ -1116,6 +1233,47 @@ internal fun computeVideoStageTransform(
     }
     val fromScale = (portContentWidth / landContentWidth.coerceAtLeast(1f)).coerceIn(0.25f, 2.5f)
     val scale = fromScale + (1f - fromScale) * p
+    return VideoStageTransform(
+        scale = scale,
+        rotationDegrees = stageAngleDegrees * p,
+    )
+}
+
+/**
+ * C1, C2: 在保持竖屏播放容器物理尺寸不变（避免重设 TextureView 尺寸引起停帧与卡顿）的前提下，
+ * 计算纯 GPU 图层从竖屏尺寸缩放并旋转到横屏目标可视尺寸的变换参数。
+ */
+internal fun computePortraitAnchoredStageTransform(
+    progress: Float,
+    stageAngleDegrees: Float,
+    portraitWidthPx: Float,
+    portraitHeightPx: Float,
+    videoWidth: Int = 0,
+    videoHeight: Int = 0,
+): VideoStageTransform {
+    val p = progress.coerceIn(0f, 1f)
+    if (portraitWidthPx <= 0f || portraitHeightPx <= 0f) {
+        return VideoStageTransform(scale = 1f, rotationDegrees = 0f)
+    }
+    val landscapeWidthPx = portraitHeightPx
+    val landscapeHeightPx = portraitWidthPx
+    val aspect = if (videoWidth > 0 && videoHeight > 0) {
+        videoWidth.toFloat() / videoHeight.toFloat()
+    } else {
+        16f / 9f
+    }
+    val portContentWidth = if (aspect >= portraitWidthPx / portraitHeightPx) {
+        portraitWidthPx
+    } else {
+        portraitHeightPx * aspect
+    }
+    val landContentWidth = if (aspect >= landscapeWidthPx / landscapeHeightPx) {
+        landscapeWidthPx
+    } else {
+        landscapeHeightPx * aspect
+    }
+    val targetScale = (landContentWidth / portContentWidth.coerceAtLeast(1f)).coerceIn(0.4f, 4f)
+    val scale = 1f + (targetScale - 1f) * p
     return VideoStageTransform(
         scale = scale,
         rotationDegrees = stageAngleDegrees * p,

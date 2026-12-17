@@ -2,6 +2,7 @@ package com.cobo.app.ui
 
 import com.cobo.app.platform.resolveAndroidScreenBrightness
 import com.cobo.app.screen.shouldAutoHideVideoControls
+import com.cobo.app.data.VideoCompleteAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -141,6 +142,20 @@ class FloatingVideoControllerTest {
         assertFalse(shouldAutoCloseVideoOnComplete(isLive = false, autoCloseSetting = false, hasPlayed = true))
         assertFalse(shouldAutoCloseVideoOnComplete(isLive = false, autoCloseSetting = true, hasPlayed = false))
         assertFalse(shouldAutoCloseVideoOnComplete(isLive = true, autoCloseSetting = true, hasPlayed = true))
+    }
+
+    // C16: 播完动作分别控制「退出播放」「循环播放」「什么都不做」，且直播流不触发退出或循环
+    @Test
+    fun videoCompleteActionControlsExitAndLoopBehavior() {
+        assertTrue(shouldAutoCloseVideoOnComplete(isLive = false, completeAction = VideoCompleteAction.Exit, hasPlayed = true))
+        assertFalse(shouldAutoCloseVideoOnComplete(isLive = false, completeAction = VideoCompleteAction.None, hasPlayed = true))
+        assertFalse(shouldAutoCloseVideoOnComplete(isLive = false, completeAction = VideoCompleteAction.Loop, hasPlayed = true))
+        assertFalse(shouldAutoCloseVideoOnComplete(isLive = true, completeAction = VideoCompleteAction.Exit, hasPlayed = true))
+
+        assertTrue(shouldLoopVideoOnComplete(isLive = false, completeAction = VideoCompleteAction.Loop))
+        assertFalse(shouldLoopVideoOnComplete(isLive = false, completeAction = VideoCompleteAction.Exit))
+        assertFalse(shouldLoopVideoOnComplete(isLive = false, completeAction = VideoCompleteAction.None))
+        assertFalse(shouldLoopVideoOnComplete(isLive = true, completeAction = VideoCompleteAction.Loop))
     }
 
     @Test

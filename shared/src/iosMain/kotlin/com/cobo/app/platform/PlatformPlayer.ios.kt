@@ -481,6 +481,8 @@ actual class PlatformVideoPlayer actual constructor() {
                 self.avPlayer.seekToTime(CMTimeMakeWithSeconds(0.0, 600))
                 self.avPlayer.playImmediatelyAtRate(self.desiredSpeed)
                 self._isEnded = false
+                self._isPlaying = true
+                self.updateNowPlaying()
             } else {
                 self._isEnded = true
                 self._isPlaying = false
@@ -652,7 +654,9 @@ actual class PlatformVideoPlayer actual constructor() {
     }
 
     actual fun setLooping(looping: Boolean) {
-        desiredLooping = looping
+        dispatch_async(dispatch_get_main_queue()) {
+            if (!released) desiredLooping = looping
+        }
     }
 
     actual fun stop() {

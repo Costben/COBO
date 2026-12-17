@@ -86,6 +86,8 @@ data class SettingsBackup(
     val quickSwitchAccount: Boolean? = null,
     val profileTabAvatar: Boolean? = null,
     val profileShowStatuses: Boolean? = null,
+    val profileMediaGroupByTime: Boolean? = null,
+    val profileMediaWaterfallAggregate: Boolean? = null,
     val imageBrowseQualityKey: String? = null,
     val noImageMode: Boolean? = null,
     val retweetImageCompact: Boolean? = null,
@@ -93,8 +95,10 @@ data class SettingsBackup(
     val overNineImageDisplayModeKey: String? = null,
     val livePhotoAutoPlay: Boolean? = null,
     val livePhotoSound: Boolean? = null,
+    val videoDefaultQualityKey: String? = null,
     val videoAutoFloatOnBack: Boolean? = null,
     val videoAutoCloseOnComplete: Boolean? = null,
+    val videoCompleteActionKey: String? = null,
     val videoCenterSwipeActions: Boolean? = null,
     val videoRotateControlsOnLandscape: Boolean? = null,
     val videoGestureHaptic: Boolean? = null,
@@ -529,6 +533,8 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.quickSwitchAccount?.let { put("quickSwitchAccount", it) }
     s.profileTabAvatar?.let { put("profileTabAvatar", it) }
     s.profileShowStatuses?.let { put("profileShowStatuses", it) }
+    s.profileMediaGroupByTime?.let { put("profileMediaGroupByTime", it) }
+    s.profileMediaWaterfallAggregate?.let { put("profileMediaWaterfallAggregate", it) }
     s.imageBrowseQualityKey?.let { put("imageBrowseQualityKey", it) }
     s.noImageMode?.let { put("noImageMode", it) }
     s.retweetImageCompact?.let { put("retweetImageCompact", it) }
@@ -536,8 +542,10 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.overNineImageDisplayModeKey?.let { put("overNineImageDisplayModeKey", it) }
     s.livePhotoAutoPlay?.let { put("livePhotoAutoPlay", it) }
     s.livePhotoSound?.let { put("livePhotoSound", it) }
+    s.videoDefaultQualityKey?.let { put("videoDefaultQualityKey", it) }
     s.videoAutoFloatOnBack?.let { put("videoAutoFloatOnBack", it) }
     s.videoAutoCloseOnComplete?.let { put("videoAutoCloseOnComplete", it) }
+    s.videoCompleteActionKey?.let { put("videoCompleteActionKey", it) }
     s.videoCenterSwipeActions?.let { put("videoCenterSwipeActions", it) }
     s.videoRotateControlsOnLandscape?.let { put("videoRotateControlsOnLandscape", it) }
     s.videoGestureHaptic?.let { put("videoGestureHaptic", it) }
@@ -653,6 +661,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         quickSwitchAccount = optBoolOrNull("quickSwitchAccount"),
         profileTabAvatar = optBoolOrNull("profileTabAvatar"),
         profileShowStatuses = optBoolOrNull("profileShowStatuses"),
+        profileMediaGroupByTime = optBoolOrNull("profileMediaGroupByTime"),
+        profileMediaWaterfallAggregate = optBoolOrNull("profileMediaWaterfallAggregate"),
         imageBrowseQualityKey = optStrOrNull("imageBrowseQualityKey"),
         noImageMode = optBoolOrNull("noImageMode"),
         retweetImageCompact = optBoolOrNull("retweetImageCompact"),
@@ -660,8 +670,10 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         overNineImageDisplayModeKey = optStrOrNull("overNineImageDisplayModeKey"),
         livePhotoAutoPlay = optBoolOrNull("livePhotoAutoPlay"),
         livePhotoSound = optBoolOrNull("livePhotoSound"),
+        videoDefaultQualityKey = optStrOrNull("videoDefaultQualityKey"),
         videoAutoFloatOnBack = optBoolOrNull("videoAutoFloatOnBack"),
         videoAutoCloseOnComplete = optBoolOrNull("videoAutoCloseOnComplete"),
+        videoCompleteActionKey = optStrOrNull("videoCompleteActionKey"),
         videoCenterSwipeActions = optBoolOrNull("videoCenterSwipeActions"),
         videoRotateControlsOnLandscape = optBoolOrNull("videoRotateControlsOnLandscape"),
         videoGestureHaptic = optBoolOrNull("videoGestureHaptic"),
