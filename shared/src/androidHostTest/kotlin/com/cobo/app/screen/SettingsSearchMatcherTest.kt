@@ -35,7 +35,7 @@ class SettingsSearchMatcherTest {
             key = "feed",
             title = "微博浏览",
             entries = listOf(
-                entry("reverse_browse", "倒序浏览", "刷新不回顶，从当前位置往上补看新微博", "时间线 不回顶 reverse"),
+                entry("reverse_browse", "倒序浏览", "刷新先回顶，新微博补在上方，便于向上补看", "时间线 回顶 不回顶 补看 新微博 reverse"),
                 entry("fold_long_text", "长文折叠", "长微博及较长简介默认折叠", "展开全文 收纳 截断 fold long text"),
                 entry("show_vip_level", "显示 VIP 等级", "开启后在昵称旁显示 VIP / SVIP / VVIP 及等级标识", "会员 svip vvip 标识 badge"),
             ),

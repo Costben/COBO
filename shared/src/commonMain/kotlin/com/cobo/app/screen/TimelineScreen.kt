@@ -188,7 +188,7 @@ class FeedStore(
      * 只给首页那几栏开：别的地方进来应该是一条新流，不该沿用上次的列表。
      */
     val resumable: Boolean = false,
-    /** 时间排序流才支持「倒序浏览」（刷新时在原位置上方插新微博与断点）。 */
+    /** 时间排序流才支持「倒序浏览」（刷新时将新微博补在上方，补齐后不回顶并支持断点补拉）。 */
     val supportsReverseBrowse: Boolean = false,
     /** 是否追踪并持久化信息流曝光记录（仅推荐流开启）。 */
     val tracksSeen: Boolean = false,
@@ -1145,22 +1145,16 @@ fun TimelineScreen(
             val store = currentStores.getOrNull(page) ?: return@collect
             val hasState = if (isWaterfall) gridStates.getOrNull(page) != null else listStates.getOrNull(page) != null
             val memory = pageMemory.getOrNull(page)
-            val reverse = App.isReverseBrowseEnabled() && store.supportsReverseBrowse
-            val atTop = !hasState ||
-                isFeedAtTop(firstIndexFor(page), firstOffsetFor(page))
+            val atTop = !hasState || isFeedAtTop(firstIndexFor(page), firstOffsetFor(page))
             val effect = resolveFeedTopEffect(
                 action = action,
                 atTop = atTop,
                 hasSavedAnchor = memory?.returnAnchor != null,
-                reverseBrowse = reverse,
             )
             if (effect == FeedTopEffect.NoOp) return@collect
             topActionJob = refreshScope.launch {
                 when (effect) {
                     FeedTopEffect.NoOp -> Unit
-                    FeedTopEffect.GlideToTopOnly -> {
-                        runProgrammaticScroll { glideToTopFor(page) }
-                    }
                     FeedTopEffect.GlideToTopAndSaveAnchor -> {
                         if (hasState && memory != null) {
                             memory.returnAnchor = FeedScrollAnchor(
@@ -1180,18 +1174,16 @@ fun TimelineScreen(
                             }
                         }
                     }
-                    FeedTopEffect.RefreshInPlace, FeedTopEffect.GlideToTopThenRefresh -> {
+                    FeedTopEffect.GlideToTopThenRefresh -> {
                         memory?.returnAnchor = null
                         if (store.refreshing) {
-                            if (effect == FeedTopEffect.GlideToTopThenRefresh) {
-                                runProgrammaticScroll { glideToTopFor(page) }
-                            }
+                            runProgrammaticScroll { glideToTopFor(page) }
                             return@launch
                         }
                         val pull = pullStates.getOrNull(page)
                         val choreographyDone = CompletableDeferred<Long>()
                         // 点融合球/标签页刷新时立刻并行发起网络请求，不等待回顶与下拉动画结束；
-                        // 提交列表仍等动画落位并略转一下后再切换，避免中途截断动画。
+                        // 提交列表仍等回顶与下拉动画落位后再切换（倒序浏览先回顶再把新内容补在原顶部上方，补齐后停在原顶部）。
                         refreshScope.launch {
                             try {
                                 store.refresh(
@@ -1204,9 +1196,7 @@ fun TimelineScreen(
                             }
                         }
                         try {
-                            if (effect == FeedTopEffect.GlideToTopThenRefresh) {
-                                runProgrammaticScroll { glideToTopFor(page) }
-                            }
+                            runProgrammaticScroll { glideToTopFor(page) }
                             if (pull != null) {
                                 waitForPullSettle(pull)
                             }
@@ -2230,7 +2220,7 @@ private const val DefaultRefreshMinimumSpinMillis = 48L
 private const val GestureRefreshMinSpinMillis = 200L
 private const val TopActionRefreshMinSpinMillis = 220L
 private const val RefreshPostSettleSpinMillis = 80L
-private const val RefreshBarrierTimeoutMillis = 1_200L
+private const val RefreshBarrierTimeoutMillis = 2_500L
 
 private suspend fun waitForPullSettle(
     pull: FullPagePullToRefreshState,
@@ -2266,35 +2256,25 @@ internal fun isFeedAtTop(
 
 internal enum class FeedTopEffect {
     NoOp,
-    GlideToTopOnly,
     GlideToTopAndSaveAnchor,
     ReturnToSavedAnchor,
     GlideToTopThenRefresh,
-    RefreshInPlace,
 }
 
 internal fun resolveFeedTopEffect(
     action: FeedTopAction,
     atTop: Boolean,
     hasSavedAnchor: Boolean,
-    reverseBrowse: Boolean,
+    @Suppress("UNUSED_PARAMETER") reverseBrowse: Boolean = false,
 ): FeedTopEffect = when (action) {
     FeedTopAction.ToggleTopOrReturn -> when {
         !atTop -> FeedTopEffect.GlideToTopAndSaveAnchor
         hasSavedAnchor -> FeedTopEffect.ReturnToSavedAnchor
         else -> FeedTopEffect.NoOp
     }
-    FeedTopAction.RefreshFromTab -> {
-        if (reverseBrowse) FeedTopEffect.RefreshInPlace else FeedTopEffect.GlideToTopThenRefresh
-    }
-    FeedTopAction.LegacyDoubleTap -> when {
-        reverseBrowse && !atTop -> FeedTopEffect.GlideToTopOnly
-        reverseBrowse -> FeedTopEffect.RefreshInPlace
-        else -> FeedTopEffect.GlideToTopThenRefresh
-    }
-    FeedTopAction.RefreshFromAccessory -> {
-        if (reverseBrowse) FeedTopEffect.RefreshInPlace else FeedTopEffect.GlideToTopThenRefresh
-    }
+    FeedTopAction.RefreshFromTab,
+    FeedTopAction.LegacyDoubleTap,
+    FeedTopAction.RefreshFromAccessory -> FeedTopEffect.GlideToTopThenRefresh
 }
 
 private const val GlideSeconds = 0.3f

@@ -68,7 +68,7 @@ class FeedTopActionTest {
             ),
         )
         assertEquals(
-            FeedTopEffect.RefreshInPlace,
+            FeedTopEffect.GlideToTopThenRefresh,
             resolveFeedTopEffect(
                 action = FeedTopAction.RefreshFromTab,
                 atTop = false,
@@ -79,7 +79,7 @@ class FeedTopActionTest {
     }
 
     @Test
-    fun legacyDoubleTapKeepsUpstreamBehavior() {
+    fun legacyDoubleTapAlwaysGlidesToTopAndRefreshes() {
         assertEquals(
             FeedTopEffect.GlideToTopThenRefresh,
             resolveFeedTopEffect(
@@ -90,7 +90,7 @@ class FeedTopActionTest {
             ),
         )
         assertEquals(
-            FeedTopEffect.GlideToTopOnly,
+            FeedTopEffect.GlideToTopThenRefresh,
             resolveFeedTopEffect(
                 action = FeedTopAction.LegacyDoubleTap,
                 atTop = false,
@@ -99,7 +99,7 @@ class FeedTopActionTest {
             ),
         )
         assertEquals(
-            FeedTopEffect.RefreshInPlace,
+            FeedTopEffect.GlideToTopThenRefresh,
             resolveFeedTopEffect(
                 action = FeedTopAction.LegacyDoubleTap,
                 atTop = true,
@@ -110,7 +110,7 @@ class FeedTopActionTest {
     }
 
     @Test
-    fun bottomLeftAccessoryKeepsUpstreamBehavior() {
+    fun bottomLeftAccessoryAlwaysGlidesToTopAndRefreshes() {
         assertEquals(
             FeedTopEffect.GlideToTopThenRefresh,
             resolveFeedTopEffect(
@@ -130,7 +130,7 @@ class FeedTopActionTest {
             ),
         )
         assertEquals(
-            FeedTopEffect.RefreshInPlace,
+            FeedTopEffect.GlideToTopThenRefresh,
             resolveFeedTopEffect(
                 action = FeedTopAction.RefreshFromAccessory,
                 atTop = false,
@@ -139,7 +139,7 @@ class FeedTopActionTest {
             ),
         )
         assertEquals(
-            FeedTopEffect.RefreshInPlace,
+            FeedTopEffect.GlideToTopThenRefresh,
             resolveFeedTopEffect(
                 action = FeedTopAction.RefreshFromAccessory,
                 atTop = true,

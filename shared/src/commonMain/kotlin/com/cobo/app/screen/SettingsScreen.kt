@@ -2320,8 +2320,8 @@ private fun feedReadingInteractionEntries(
     SettingsEntry(
         id = "reverse_browse",
         title = "倒序浏览",
-        summary = "刷新不回顶，向上补看新微博",
-        keywords = "时间线 不回顶 补看 新微博 reverse",
+        summary = "刷新先回顶，新微博补在上方，便于向上补看",
+        keywords = "时间线 回顶 不回顶 补看 新微博 reverse",
     ) { pos ->
         SettingsSwitchRow(
             checked = state.reverseBrowse,
@@ -2330,7 +2330,7 @@ private fun feedReadingInteractionEntries(
                 App.settings.applyReverseBrowse(it)
             },
             title = "倒序浏览",
-            summary = "刷新不回顶，向上补看新微博",
+            summary = "刷新先回顶，新微博补在上方，便于向上补看",
             modifier = Modifier.testTag("settings_reverse_browse"),
             cardListPosition = pos,
         )

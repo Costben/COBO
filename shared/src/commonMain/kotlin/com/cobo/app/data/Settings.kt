@@ -662,7 +662,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var showVerifiedBadge by mutableStateOf(sp.getBoolean("show_verified_badge", true))
         private set
 
-    /** 倒序浏览：刷新时停在原阅读位置，将新微博插入上方并支持断点补拉。默认关。 */
+    /** 倒序浏览：刷新先回顶，再将新微博补在原顶部上方，补齐后停在原顶部不回顶并支持断点补拉。默认关。 */
     var reverseBrowse by mutableStateOf(sp.getBoolean("reverse_browse", false))
         private set
 
