@@ -56,6 +56,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -130,6 +131,7 @@ import com.cobo.app.platform.isIgnoringBatteryOptimizations
 import com.cobo.app.platform.rememberJsonExportLauncher
 import com.cobo.app.platform.rememberJsonImportLauncher
 import com.cobo.app.platform.rememberNotificationPermissionLauncher
+import com.cobo.app.platform.rememberPhotoPicker
 import com.cobo.app.platform.requestIgnoreBatteryOptimizations
 import com.cobo.app.platform.supportsBackgroundNotifications
 import com.cobo.app.platform.triggerImmediateBackgroundNotificationCheck
@@ -208,6 +210,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private const val MaxBackupImportBytes = 20L * 1024L * 1024L
 
@@ -308,11 +311,6 @@ private class SettingsUiState(context: PlatformContext) {
     var pickFeedRight by mutableStateOf(false)
     var imageBrowseQuality by mutableStateOf(App.settings.imageBrowseQuality)
     var overNineImageDisplayMode by mutableStateOf(App.settings.overNineImageDisplayMode)
-    var pickSearchPanelAnimation by mutableStateOf(false)
-    var pickBottomLeftAction by mutableStateOf(false)
-    var pickRecommendSeenRetention by mutableStateOf(false)
-    var pickMessagesTabContent by mutableStateOf(false)
-    var pickUnreadInterval by mutableStateOf(false)
     var checkingNotificationsNow by mutableStateOf(false)
     var pickHotBoards by mutableStateOf(false)
     var pickAccentColor by mutableStateOf(false)
@@ -997,6 +995,7 @@ private fun SettingsScaffold(
 
 @Composable
 private fun displayCoreEntries(
+    nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> {
     val darkSummary = when (state.darkMode) {
@@ -1261,12 +1260,19 @@ private fun displayTabPresentationSubEntries(
                     summary = tabContent.label,
                     keywords = "消息 通知 私信 底栏 显示 直接 切换 messages notifications",
                 ) { pos ->
-                    SettingsArrowRow(
+                    SettingsDropdownRow(
+                        items = MessagesTabContent.entries.map { it.label },
+                        selectedIndex = tabContent.ordinal,
                         title = "底栏「消息」显示内容",
-                        summary = tabContent.label,
                         modifier = Modifier.testTag("settings_messages_tab_content"),
                         cardListPosition = pos,
-                        onClick = { state.pickMessagesTabContent = true },
+                        onSelectedIndexChange = { index ->
+                            val picked = MessagesTabContent.entries.getOrElse(index) {
+                                MessagesTabContent.DirectMessages
+                            } == MessagesTabContent.Notifications
+                            App.settings.applyMessagesShowNotifications(picked)
+                            state.messagesShowNotifications = picked
+                        },
                     )
                 },
             )
@@ -1382,12 +1388,16 @@ private fun displayBarsSubEntries(
             summary = App.settings.bottomLeftAction.label,
             keywords = "底部 悬浮栏 快捷 按钮 搜索 刷新 bottom",
         ) { pos ->
-            SettingsArrowRow(
+            SettingsDropdownRow(
+                items = BottomLeftAction.entries.map { it.label },
+                selectedIndex = App.settings.bottomLeftAction.ordinal,
                 title = "底栏左下角按钮",
                 modifier = Modifier.testTag("settings_bottom_left_action"),
-                summary = App.settings.bottomLeftAction.label,
                 cardListPosition = pos,
-                onClick = { state.pickBottomLeftAction = true },
+                onSelectedIndexChange = { index ->
+                    val picked = BottomLeftAction.entries.getOrElse(index) { BottomLeftAction.Refresh }
+                    App.settings.applyBottomLeftAction(picked)
+                },
             )
         },
         SettingsEntry(
@@ -1504,12 +1514,17 @@ private fun displayGesturesSubEntries(
             summary = state.searchPanelAnimation.label,
             keywords = "搜索 弹出 动效 样式 search animation",
         ) { pos ->
-            SettingsArrowRow(
+            SettingsDropdownRow(
+                items = SearchPanelAnimation.entries.map { it.label },
+                selectedIndex = state.searchPanelAnimation.ordinal,
                 title = "搜索面板动画",
                 modifier = Modifier.testTag("settings_search_panel_anim"),
-                summary = state.searchPanelAnimation.label,
                 cardListPosition = pos,
-                onClick = { state.pickSearchPanelAnimation = true },
+                onSelectedIndexChange = { index ->
+                    val picked = SearchPanelAnimation.entries.getOrElse(index) { SearchPanelAnimation.Fade }
+                    App.settings.applySearchPanelAnimation(picked)
+                    state.searchPanelAnimation = picked
+                },
             )
         },
     )
@@ -1825,7 +1840,7 @@ private fun displayOverviewSections(
         state.foldableMode -> "折叠屏模式 · ${state.landscapeLayoutMode.label}"
         else -> state.landscapeLayoutMode.label
     }
-    val visualEntries = displayCoreEntries(state) + SettingsEntry(
+    val visualEntries = displayCoreEntries(nav, state) + SettingsEntry(
         id = "sub_appearance_layout",
         title = SettingsSubPage.AppearanceLayout.title,
         summary = wideModeSummary,
@@ -1905,12 +1920,12 @@ private fun anywhereOverviewEntry(nav: NavState): SettingsEntry {
     }
     return SettingsEntry(
         id = "anywhere",
-        title = "anywhere",
+        title = "Anywhere",
         summary = summaryText,
-        keywords = "anywhere 融合球 触发 动作 快捷 超话 签到 二级页面 三级页面",
+        keywords = "Anywhere anywhere 融合球 触发 动作 快捷 超话 签到 二级页面 三级页面",
     ) { pos ->
         SettingsArrowRow(
-            title = "anywhere",
+            title = "Anywhere",
             summary = summaryText,
             modifier = Modifier.testTag("settings_anywhere"),
             endActions = {
@@ -1930,7 +1945,7 @@ private fun displayAllSearchableEntries(
     nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> =
-    displayCoreEntries(state) +
+    displayCoreEntries(nav, state) +
         displayAppearanceSubEntries(state) +
         displayTopBarSubEntries(state) +
         displayBarsSubEntries(nav, state) +
@@ -2455,12 +2470,19 @@ private fun feedFilterCoreEntries(
                         summary = retention.label,
                         keywords = "推荐 已看 保留 时长 天数 recommend seen retention",
                     ) { pos ->
-                        SettingsArrowRow(
+                        SettingsDropdownRow(
+                            items = RecommendSeenRetention.entries.map { it.label },
+                            selectedIndex = retention.ordinal,
                             title = "推荐已看记录保留时长",
-                            summary = retention.label,
                             modifier = Modifier.testTag("settings_recommend_seen_retention"),
                             cardListPosition = pos,
-                            onClick = { state.pickRecommendSeenRetention = true },
+                            onSelectedIndexChange = { index ->
+                                val picked = RecommendSeenRetention.entries.getOrElse(index) {
+                                    RecommendSeenRetention.Days7
+                                }
+                                App.settings.applyRecommendSeenRetentionDays(picked.days)
+                                state.recommendSeenRetentionDays = picked.days
+                            },
                         )
                     },
                 )
@@ -2634,12 +2656,19 @@ private fun notificationsForegroundSubEntries(
                 summary = "每 ${intervalOption.label}",
                 keywords = "间隔 频率 秒 分钟 轮询 unread interval",
             ) { pos ->
-                SettingsArrowRow(
+                SettingsDropdownRow(
+                    items = ForegroundUnreadInterval.entries.map { it.label },
+                    selectedIndex = intervalOption.ordinal,
                     title = "前台同步间隔",
-                    summary = "每 ${intervalOption.label}",
                     modifier = Modifier.testTag("settings_unread_foreground_interval"),
                     cardListPosition = pos,
-                    onClick = { state.pickUnreadInterval = true },
+                    onSelectedIndexChange = { index ->
+                        val picked = ForegroundUnreadInterval.entries.getOrElse(index) {
+                            ForegroundUnreadInterval.Sec30
+                        }
+                        App.settings.applyUnreadForegroundIntervalSec(picked.seconds)
+                        state.unreadForegroundIntervalSec = picked.seconds
+                    },
                 )
             },
         )
@@ -3589,92 +3618,6 @@ private fun SettingsDialogs(
                 App.settings.applyFeedRightTab(selection)
                 state.feedRightTab = selection
                 state.pickFeedRight = false
-            },
-        )
-    }
-
-    if (state.pickSearchPanelAnimation) {
-        OptionPicker(
-            title = "搜索面板动画",
-            options = SearchPanelAnimation.entries.map { it.key to it.label },
-            selectedKey = state.searchPanelAnimation.key,
-            tagPrefix = "search_panel_anim",
-            groupKey = "search-panel-anim",
-            onDismiss = { state.pickSearchPanelAnimation = false },
-            onPick = { key ->
-                val picked = SearchPanelAnimation.fromKey(key)
-                App.settings.applySearchPanelAnimation(picked)
-                state.searchPanelAnimation = picked
-                state.pickSearchPanelAnimation = false
-            },
-        )
-    }
-
-    if (state.pickBottomLeftAction) {
-        OptionPicker(
-            title = "底栏左下角按钮",
-            options = BottomLeftAction.entries.map { it.key to it.label },
-            selectedKey = App.settings.bottomLeftAction.key,
-            tagPrefix = "bottom_left_action",
-            groupKey = "bottom-left-action",
-            onDismiss = { state.pickBottomLeftAction = false },
-            onPick = { key ->
-                val picked = BottomLeftAction.fromKey(key)
-                App.settings.applyBottomLeftAction(picked)
-                state.pickBottomLeftAction = false
-            },
-        )
-    }
-
-    if (state.pickRecommendSeenRetention) {
-        OptionPicker(
-            title = "推荐已看记录保留时长",
-            options = RecommendSeenRetention.entries.map { it.days.toString() to it.label },
-            selectedKey = RecommendSeenRetention.fromDays(state.recommendSeenRetentionDays).days.toString(),
-            tagPrefix = "recommend_seen_retention",
-            groupKey = "recommend-seen-retention",
-            onDismiss = { state.pickRecommendSeenRetention = false },
-            onPick = { key ->
-                val picked = RecommendSeenRetention.fromDays(key.toIntOrNull() ?: RecommendSeenRetention.Days7.days)
-                App.settings.applyRecommendSeenRetentionDays(picked.days)
-                state.recommendSeenRetentionDays = picked.days
-                state.pickRecommendSeenRetention = false
-            },
-        )
-    }
-
-    if (state.pickMessagesTabContent) {
-        OptionPicker(
-            title = "底栏「消息」显示内容",
-            options = MessagesTabContent.entries.map { it.key to it.label },
-            selectedKey = MessagesTabContent.fromShowNotifications(state.messagesShowNotifications).key,
-            tagPrefix = "messages_tab_content",
-            groupKey = "messages-tab-content",
-            onDismiss = { state.pickMessagesTabContent = false },
-            onPick = { key ->
-                val picked = MessagesTabContent.fromKey(key) == MessagesTabContent.Notifications
-                App.settings.applyMessagesShowNotifications(picked)
-                state.messagesShowNotifications = picked
-                state.pickMessagesTabContent = false
-            },
-        )
-    }
-
-    if (state.pickUnreadInterval) {
-        OptionPicker(
-            title = "前台同步间隔",
-            options = ForegroundUnreadInterval.entries.map { it.seconds.toString() to it.label },
-            selectedKey = ForegroundUnreadInterval.fromSeconds(state.unreadForegroundIntervalSec).seconds.toString(),
-            tagPrefix = "unread_foreground_interval",
-            groupKey = "unread-foreground-interval",
-            onDismiss = { state.pickUnreadInterval = false },
-            onPick = { key ->
-                val picked = ForegroundUnreadInterval.fromSeconds(
-                    key.toIntOrNull() ?: ForegroundUnreadInterval.Sec30.seconds,
-                )
-                App.settings.applyUnreadForegroundIntervalSec(picked.seconds)
-                state.unreadForegroundIntervalSec = picked.seconds
-                state.pickUnreadInterval = false
             },
         )
     }

@@ -187,7 +187,7 @@ enum class BottomLeftAction(val key: String, val label: String) {
     Refresh("refresh", "回到顶部刷新"),
     Search("search", "搜索"),
     Favorites("favorites", "打开收藏夹"),
-    Anywhere("anywhere", "anywhere"),
+    Anywhere("anywhere", "Anywhere"),
     ;
 
     companion object {

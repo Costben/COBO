@@ -81,13 +81,14 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.preference.OverlayDropdownPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 
 private enum class TriggerKindChoice(val key: String, val label: String) {
-    FusionBall("fusion_ball", "点击左侧融合球 anywhere"),
+    FusionBall("fusion_ball", "点击左侧融合球 Anywhere"),
     EnterPage("enter_page", "进入二级 / 三级页面"),
     ButtonClick("button_click", "点击页面按钮"),
     ;
@@ -413,7 +414,7 @@ fun AnywhereSettingsScreen(nav: NavState) {
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
                     SmallTopAppBar(
-                        title = "anywhere",
+                        title = "Anywhere",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
@@ -455,7 +456,6 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
     val session = AnywhereEditorSession
     val currentTrigger = session.currentTrigger()
     val isEditingExisting = session.editingRuleId != null
-    var pickTriggerKind by remember { mutableStateOf(false) }
     var pickButtonTarget by remember { mutableStateOf(false) }
     var editTriggerFilterDialog by remember { mutableStateOf(false) }
     var editActionTargetStep by remember { mutableStateOf<Int?>(null) }
@@ -756,9 +756,9 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
                                         App.toast(err)
                                     } else {
                                         val message = when (saveRuleToSettings(session.buildRule())) {
-                                            SaveRuleOutcome.MergedDuplicate -> "已合并重复的 anywhere 规则"
+                                            SaveRuleOutcome.MergedDuplicate -> "已合并重复的 Anywhere 规则"
                                             SaveRuleOutcome.DeactivatedSameTriggerConflict -> "已保存，同一触发条件只保持打开一个"
-                                            SaveRuleOutcome.Saved -> "已保存 anywhere 规则"
+                                            SaveRuleOutcome.Saved -> "已保存 Anywhere 规则"
                                         }
                                         App.toast(message)
                                         nav.pop()
@@ -771,22 +771,6 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
                 }
             }
         }
-    }
-
-    if (pickTriggerKind) {
-        AnywhereOptionPickerDialog(
-            title = "触发方式",
-            options = TriggerKindChoice.entries.map { it.key to it.label },
-            selectedKey = session.triggerKind.key,
-            groupKey = "anywhere_trigger_kind",
-            onDismiss = { pickTriggerKind = false },
-            onPick = { key ->
-                session.triggerKind = TriggerKindChoice.fromKey(key)
-                session.triggerFilter = ""
-                session.sanitizeActionsForTrigger()
-                pickTriggerKind = false
-            },
-        )
     }
 
     if (pickButtonTarget) {
@@ -841,7 +825,7 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
         val ruleId = session.editingRuleId
         ConfirmDialog(
             title = "删除规则",
-            message = "确定删除这条 anywhere 规则吗？",
+            message = "确定删除这条 Anywhere 规则吗？",
             confirmText = "删除",
             onDismiss = { confirmDelete = false },
             onConfirm = {
@@ -1347,7 +1331,7 @@ fun AnywhereQuickPickerDialog() {
 
     OverlayDialog(
         show = show,
-        title = "选择要触发的 anywhere",
+        title = "选择要触发的 Anywhere",
         outsideMargin = DpSize(16.dp, 8.dp),
         onDismissRequest = { show = false },
         onDismissFinished = {

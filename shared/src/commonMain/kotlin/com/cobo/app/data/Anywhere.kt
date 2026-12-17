@@ -423,7 +423,7 @@ sealed interface AnywhereTrigger {
     ) : AnywhereTrigger
 
     fun summaryText(): String = when (this) {
-        is FusionBall -> "点击左侧融合球 anywhere"
+        is FusionBall -> "点击左侧融合球 Anywhere"
         is EnterPage -> {
             val detail = targetFilter.trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
             "进入「${page.label}$detail」"
@@ -577,7 +577,7 @@ enum class AnywhereActionType(
     ),
     ShowQuickMenu(
         key = "show_quick_menu",
-        label = "弹出 anywhere 快捷菜单",
+        label = "弹出 Anywhere 快捷菜单",
         group = "提示与流程",
     ),
     Delay(
@@ -660,7 +660,7 @@ data class AnywhereAction(
             val extra = label.ifBlank { target }.trim()
             if (extra.isNotEmpty()) "签到超话「$extra」" else "签到当前超话"
         }
-        AnywhereActionType.ShowToast -> "提示：${target.ifBlank { "已触发 anywhere" }}"
+        AnywhereActionType.ShowToast -> "提示：${target.ifBlank { "已触发 Anywhere" }}"
         AnywhereActionType.Delay -> "等待 ${target.toIntOrNull()?.coerceIn(100, 10_000) ?: 500}ms"
         else -> {
             val extra = label.ifBlank { target }.trim()
@@ -1025,7 +1025,7 @@ object AnywhereEngine {
     fun onFusionBallClick(context: AnywhereContext = AnywhereContext()) {
         val merged = mergeContext(context)
         if (!App.isSettingsReady() || !App.settings.anywhereEnabled) {
-            App.toast("请先开启 anywhere")
+            App.toast("请先开启 Anywhere")
             val top = boundNav?.stack?.lastOrNull { !it.exiting }?.route
             if (top !is Route.AnywhereSettings) {
                 boundNav?.push(Route.AnywhereSettings)
@@ -1161,7 +1161,7 @@ object AnywhereEngine {
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
-                App.toast(t.message ?: "anywhere 执行失败")
+                App.toast(t.message ?: "Anywhere 执行失败")
             } finally {
                 suppressDepth = (suppressDepth - 1).coerceAtLeast(0)
             }
@@ -1305,7 +1305,7 @@ object AnywhereEngine {
                 }
             }
             AnywhereActionType.ShowToast -> {
-                App.toast(action.target.ifBlank { "anywhere 已触发" })
+                App.toast(action.target.ifBlank { "Anywhere 已触发" })
             }
             AnywhereActionType.ShowQuickMenu -> {
                 val enabled = App.settings.anywhereRules.filter { it.enabled && it.actions.isNotEmpty() }
