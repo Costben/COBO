@@ -27,6 +27,7 @@ import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -52,6 +54,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -121,12 +128,16 @@ import com.cobo.app.data.FollowTag
 import com.cobo.app.data.FollowTags
 import com.cobo.app.data.MeIconStyle
 import com.cobo.app.data.MediaWallItem
+import com.cobo.app.data.MediaWallMonthGroup
+import com.cobo.app.data.MediaWallPostCluster
+import com.cobo.app.data.MediaWallYearMonth
 import com.cobo.app.data.Membership
 import com.cobo.app.data.MuteUserMode
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
 import com.cobo.app.data.ProfileDetail
 import com.cobo.app.data.ProfileGroupSelection
+import com.cobo.app.data.ProfileMediaAccessWindow
 import com.cobo.app.data.ProfileRenameRecord
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.RelationKind
@@ -136,7 +147,13 @@ import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.WEIBO_PROFILE_EDIT_URL
 import com.cobo.app.data.computeProfileRenameStatus
+import com.cobo.app.data.findMediaWallJumpTarget
+import com.cobo.app.data.groupMediaWallItemsByMonth
 import com.cobo.app.data.mediaWallDedupToken
+import com.cobo.app.data.prepareMediaWallData
+import com.cobo.app.data.resolveEffectiveMediaAccessRange
+import com.cobo.app.data.resolveMediaWallItemYearMonth
+import com.cobo.app.data.resolveStickyMediaMonthSectionFast
 import com.cobo.app.ui.MeIconTint
 import com.cobo.app.ui.MeIcons
 import com.cobo.app.ui.NavState
@@ -182,12 +199,21 @@ import com.cobo.app.ui.components.VerifiedBadge
 import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
+import com.cobo.app.ui.components.MediaClusterSheet
+import com.cobo.app.ui.components.MediaMonthPickerDialog
+import com.cobo.app.ui.components.MediaStickyMonthPill
 import com.cobo.app.ui.components.MediaWallFooter
 import com.cobo.app.ui.components.MediaWallFooterState
 import com.cobo.app.ui.components.mediaAlbumGridItems
+import com.cobo.app.ui.components.mediaAlbumStaggeredItems
+import com.cobo.app.ui.components.mediaWallGridSkeletonItems
+import com.cobo.app.ui.components.mediaWallWaterfallSkeletonItems
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.components.fmtCount
 import com.cobo.app.ui.components.performToggleFeedback
+import com.cobo.app.ui.components.rememberCoboShimmerColors
+import com.cobo.app.ui.components.rememberCoboShimmerProgress
+import com.cobo.app.ui.components.shimmerPlaceholder
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Button
@@ -227,6 +253,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.offset
@@ -928,6 +956,17 @@ private fun profileCacheKey(targetUid: String): String {
     return "$viewer:$targetUid"
 }
 
+/**
+ * C22: 个人主页相册/视频月跳状态快照，用于往返切换月份与「回到最新」时直接恢复而不重复请求。
+ */
+data class ProfileMediaJumpSnapshot(
+    val items: List<MediaWallItem>,
+    val cursor: String?,
+    val end: Boolean,
+    val jumpedToLabel: String? = null,
+    val jumpedHint: String? = null,
+)
+
 @Stable
 class ProfileMediaWallState {
     val items = mutableStateListOf<MediaWallItem>()
@@ -937,6 +976,53 @@ class ProfileMediaWallState {
     var loaded by mutableStateOf(false)
     var end by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    var jumpedToLabel by mutableStateOf<String?>(null)
+    var jumpedHint by mutableStateOf<String?>(null)
+    var jumping by mutableStateOf(false)
+    var activeJumpedYearMonth by mutableStateOf<MediaWallYearMonth?>(null)
+    var defaultTopSnapshot by mutableStateOf<ProfileMediaJumpSnapshot?>(null)
+    val jumpedSnapshots = HashMap<MediaWallYearMonth, ProfileMediaJumpSnapshot>()
+    var knownPopulatedYears by mutableStateOf<Set<Int>?>(null)
+    var probingAvailability by mutableStateOf(false)
+
+    fun saveCurrentViewSnapshot() {
+        if (!loaded || items.isEmpty()) return
+        val activeYm = activeJumpedYearMonth
+        if (jumpedToLabel == null || activeYm == null) {
+            defaultTopSnapshot = ProfileMediaJumpSnapshot(
+                items = items.toList(),
+                cursor = cursor,
+                end = end,
+                jumpedToLabel = null,
+                jumpedHint = null,
+            )
+        } else {
+            jumpedSnapshots[activeYm] = ProfileMediaJumpSnapshot(
+                items = items.toList(),
+                cursor = cursor,
+                end = end,
+                jumpedToLabel = jumpedToLabel,
+                jumpedHint = jumpedHint,
+            )
+        }
+    }
+
+    fun applySnapshot(
+        snapshot: ProfileMediaJumpSnapshot,
+        targetJumpedYearMonth: MediaWallYearMonth? = null,
+    ) {
+        items.clear()
+        items.addAll(snapshot.items)
+        cursor = snapshot.cursor
+        seenCursors.clear()
+        snapshot.cursor?.let { seenCursors.add(it) }
+        end = snapshot.end
+        loaded = true
+        error = null
+        jumpedToLabel = snapshot.jumpedToLabel
+        jumpedHint = snapshot.jumpedHint
+        activeJumpedYearMonth = if (snapshot.jumpedToLabel != null) targetJumpedYearMonth else null
+    }
 
     fun reset() {
         items.clear()
@@ -946,12 +1032,59 @@ class ProfileMediaWallState {
         loaded = false
         end = false
         error = null
+        jumpedToLabel = null
+        jumpedHint = null
+        jumping = false
+        activeJumpedYearMonth = null
+        defaultTopSnapshot = null
+        jumpedSnapshots.clear()
+        knownPopulatedYears = null
+        probingAvailability = false
     }
 }
 
 /**
  * 个人主页内容状态，供主壳在切换底部 Tab 时保留已加载的资料、分页与折叠偏移，避免切回时重置。
  */
+@Stable
+internal sealed interface ProfileScrollTarget {
+    val scrollable: ScrollableState
+    fun firstVisibleIndex(): Int
+    fun firstVisibleOffsetPx(): Int
+    fun topBarScrollPx(): Float
+    fun nearBottom(threshold: Int = 3): Boolean
+    suspend fun scrollToItem(index: Int)
+    suspend fun animateScrollToItem(index: Int)
+
+    class ListTarget(val state: LazyListState) : ProfileScrollTarget {
+        override val scrollable: ScrollableState get() = state
+        override fun firstVisibleIndex(): Int = state.firstVisibleItemIndex
+        override fun firstVisibleOffsetPx(): Int = state.firstVisibleItemScrollOffset
+        override fun topBarScrollPx(): Float = state.topBarScrollPx()
+        override fun nearBottom(threshold: Int): Boolean {
+            val info = state.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            return info.totalItemsCount > 0 && last >= info.totalItemsCount - threshold
+        }
+        override suspend fun scrollToItem(index: Int) = state.scrollToItem(index)
+        override suspend fun animateScrollToItem(index: Int) = state.animateScrollToItem(index)
+    }
+
+    class StaggeredTarget(val state: LazyStaggeredGridState) : ProfileScrollTarget {
+        override val scrollable: ScrollableState get() = state
+        override fun firstVisibleIndex(): Int = state.firstVisibleItemIndex
+        override fun firstVisibleOffsetPx(): Int = state.firstVisibleItemScrollOffset
+        override fun topBarScrollPx(): Float = state.topBarScrollPx()
+        override fun nearBottom(threshold: Int): Boolean {
+            val info = state.layoutInfo
+            val last = info.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
+            return info.totalItemsCount > 0 && last >= info.totalItemsCount - threshold
+        }
+        override suspend fun scrollToItem(index: Int) = state.scrollToItem(index)
+        override suspend fun animateScrollToItem(index: Int) = state.animateScrollToItem(index)
+    }
+}
+
 @Stable
 class ProfileTabState {
     var user by mutableStateOf<User?>(null)
@@ -966,6 +1099,7 @@ class ProfileTabState {
     var loadedUid by mutableStateOf<String?>(null)
     val albumWall = ProfileMediaWallState()
     val videoWall = ProfileMediaWallState()
+    var mediaAccessWindow by mutableStateOf<ProfileMediaAccessWindow?>(null)
     val filter = ProfileFilterState()
     var filterSheetOpen by mutableStateOf(false)
     var searchExpanded by mutableStateOf(false)
@@ -1032,7 +1166,7 @@ class ProfileTabState {
     var topBouncePx by mutableFloatStateOf(0f)
     var baseHeaderHeightPx by mutableIntStateOf(0)
     var usingTabbedLayout by mutableStateOf(false)
-    internal var pagerListStates: Map<Int, LazyListState> = emptyMap()
+    internal var pagerScrollTargets: Map<Int, ProfileScrollTarget> = emptyMap()
     internal var pullDragPxProvider: () -> Float = { 0f }
     internal var onSelectTab: (Int) -> Unit = {}
 
@@ -1045,17 +1179,22 @@ class ProfileTabState {
     fun tabCurrentTopPx(tabBandTopPx: Float, tabDockedTopPx: Float): Float =
         (baseHeaderHeightPx + tabBandTopPx - headerCollapsePx + pullDragPxProvider()).coerceAtLeast(tabDockedTopPx)
 
-    fun activeListStateOrNull(): LazyListState? =
-        if (usingTabbedLayout) pagerListStates[selectedTabIndex] else null
+    internal fun activeScrollTargetOrNull(): ProfileScrollTarget? =
+        if (usingTabbedLayout) pagerScrollTargets[selectedTabIndex] else null
 
     fun effectiveScrollOffsetPx(fallbackListState: LazyListState): Float {
         if (!usingTabbedLayout) {
             return if (fallbackListState.firstVisibleItemIndex > 0) Float.MAX_VALUE
             else fallbackListState.firstVisibleItemScrollOffset.toFloat()
         }
-        val activeList = pagerListStates[selectedTabIndex] ?: fallbackListState
-        val subOffset = if (activeList.firstVisibleItemIndex > 0) Float.MAX_VALUE
-        else activeList.firstVisibleItemScrollOffset.toFloat()
+        val activeTarget = pagerScrollTargets[selectedTabIndex]
+        val subOffset = if (activeTarget != null) {
+            if (activeTarget.firstVisibleIndex() > 0) Float.MAX_VALUE
+            else activeTarget.firstVisibleOffsetPx().toFloat()
+        } else {
+            if (fallbackListState.firstVisibleItemIndex > 0) Float.MAX_VALUE
+            else fallbackListState.firstVisibleItemScrollOffset.toFloat()
+        }
         return maxOf(headerCollapsePx + headerTailOffsetPx, headerCollapsePx + subOffset)
     }
 }
@@ -1253,6 +1392,12 @@ fun ProfileContent(
     val selectedTab = tabs[pagerState.currentPage.coerceIn(0, tabs.lastIndex)]
     val albumListState = rememberLazyListState()
     val videoListState = rememberLazyListState()
+    val albumGridState = rememberLazyStaggeredGridState()
+    val videoGridState = rememberLazyStaggeredGridState()
+    val waterfallAggregate = App.settings.profileMediaWaterfallAggregate
+    var monthPickerTab by remember(uid) { mutableStateOf<ProfileContentTab?>(null) }
+    var monthPickerInitial by remember(uid) { mutableStateOf<MediaWallYearMonth?>(null) }
+    var selectedMediaCluster by remember(uid) { mutableStateOf<MediaWallPostCluster?>(null) }
     val pullState = rememberFullPagePullToRefreshState()
     val density = LocalDensity.current
     val barDensity = rememberBarDensity()
@@ -1276,12 +1421,31 @@ fun ProfileContent(
     }
     val tabBandTopPx = with(density) { ProfileTabBandTop.toPx() }
 
-    val pagerStatesMap = remember(listState, albumListState, videoListState) {
-        mapOf(0 to listState, 1 to albumListState, 2 to videoListState)
+    val pagerTargetsMap = remember(
+        listState,
+        albumListState,
+        videoListState,
+        albumGridState,
+        videoGridState,
+        waterfallAggregate,
+    ) {
+        mapOf(
+            0 to ProfileScrollTarget.ListTarget(listState),
+            1 to if (waterfallAggregate) {
+                ProfileScrollTarget.StaggeredTarget(albumGridState)
+            } else {
+                ProfileScrollTarget.ListTarget(albumListState)
+            },
+            2 to if (waterfallAggregate) {
+                ProfileScrollTarget.StaggeredTarget(videoGridState)
+            } else {
+                ProfileScrollTarget.ListTarget(videoListState)
+            },
+        )
     }
 
     fun autoRetractHeaderIfNeeded(pageIndex: Int) {
-        val targetState = pagerStatesMap[pageIndex] ?: return
+        val targetState = pagerTargetsMap[pageIndex] ?: return
         val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
         val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
         val target = ProfileHeaderCollapseMath.retractTargetForScrolledTab(
@@ -1325,8 +1489,8 @@ fun ProfileContent(
         }
     }
 
-    DisposableEffect(tabState, pagerStatesMap, pagerState, pullState, scope, tabBandTopPx, effectiveDockedTopPx) {
-        tabState.pagerListStates = pagerStatesMap
+    DisposableEffect(tabState, pagerTargetsMap, pagerState, pullState, scope, tabBandTopPx, effectiveDockedTopPx) {
+        tabState.pagerScrollTargets = pagerTargetsMap
         tabState.usingTabbedLayout = true
         tabState.pullDragPxProvider = { pullState.dragOffset + tabState.topBouncePx }
         tabState.onSelectTab = { idx ->
@@ -1334,7 +1498,7 @@ fun ProfileContent(
             scope.launch { pagerState.animateScrollToPage(idx) }
         }
         onDispose {
-            if (tabState.pagerListStates === pagerStatesMap) {
+            if (tabState.pagerScrollTargets === pagerTargetsMap) {
                 tabState.usingTabbedLayout = false
                 tabState.pullDragPxProvider = { 0f }
                 tabState.onSelectTab = {}
@@ -1362,6 +1526,31 @@ fun ProfileContent(
         // 筛选后的列表不是这个人的全量主页，写进缓存会在退出重进时串味。
         if (tabState.filter.active) return
         if (tabState.items.isEmpty() && !tabState.albumWall.loaded && !tabState.videoWall.loaded) return
+        val existingCache = SharedProfileStatusesCache.get(profileCacheKey(target))
+        val albumCache = when {
+            tabState.albumWall.jumpedToLabel == null -> CachedProfileMediaWall(
+                items = tabState.albumWall.items.toList(),
+                cursor = tabState.albumWall.cursor,
+                end = tabState.albumWall.end,
+                loaded = tabState.albumWall.loaded,
+            )
+            tabState.albumWall.defaultTopSnapshot != null -> tabState.albumWall.defaultTopSnapshot!!.let {
+                CachedProfileMediaWall(items = it.items, cursor = it.cursor, end = it.end, loaded = true)
+            }
+            else -> existingCache?.albumWall ?: CachedProfileMediaWall()
+        }
+        val videoCache = when {
+            tabState.videoWall.jumpedToLabel == null -> CachedProfileMediaWall(
+                items = tabState.videoWall.items.toList(),
+                cursor = tabState.videoWall.cursor,
+                end = tabState.videoWall.end,
+                loaded = tabState.videoWall.loaded,
+            )
+            tabState.videoWall.defaultTopSnapshot != null -> tabState.videoWall.defaultTopSnapshot!!.let {
+                CachedProfileMediaWall(items = it.items, cursor = it.cursor, end = it.end, loaded = true)
+            }
+            else -> existingCache?.videoWall ?: CachedProfileMediaWall()
+        }
         SharedProfileStatusesCache.put(
             key = profileCacheKey(target),
             value = CachedProfileStatuses(
@@ -1370,18 +1559,8 @@ fun ProfileContent(
                 sinceId = tabState.sinceId,
                 end = tabState.end,
                 cachedAtMs = cachedAtMs,
-                albumWall = CachedProfileMediaWall(
-                    items = tabState.albumWall.items.toList(),
-                    cursor = tabState.albumWall.cursor,
-                    end = tabState.albumWall.end,
-                    loaded = tabState.albumWall.loaded,
-                ),
-                videoWall = CachedProfileMediaWall(
-                    items = tabState.videoWall.items.toList(),
-                    cursor = tabState.videoWall.cursor,
-                    end = tabState.videoWall.end,
-                    loaded = tabState.videoWall.loaded,
-                ),
+                albumWall = albumCache,
+                videoWall = videoCache,
             ),
         )
     }
@@ -1563,6 +1742,13 @@ fun ProfileContent(
                 wall.items.clear()
                 wall.seenCursors.clear()
                 wall.end = false
+                wall.jumpedToLabel = null
+                wall.jumpedHint = null
+                wall.activeJumpedYearMonth = null
+                if (force) {
+                    wall.defaultTopSnapshot = null
+                    wall.jumpedSnapshots.clear()
+                }
             }
             val knownKeys = wall.items.mapTo(HashSet()) { it.key }
             val knownTokens = wall.items.mapTo(HashSet()) { mediaWallDedupToken(it) }
@@ -1597,6 +1783,218 @@ fun ProfileContent(
         } finally {
             wall.loading = false
             if (reset && showRefresh) tabState.refreshing = false
+        }
+    }
+
+    /**
+     * C17 / C22: 从月份选择器快速跳转到指定年月的相册/视频位置。
+     * 优先在当前视图、默认首屏快照或已缓存的单月快照里瞬时定位，命中则不发任何网络请求；
+     * 未缓存时再走 `searchProfile` 直跳该月或顺序翻页兜底，并记录快照供后续往返秒切。
+     */
+    suspend fun jumpMediaWallToMonth(
+        tab: ProfileContentTab,
+        year: Int,
+        month: Int,
+    ) {
+        if (tab == ProfileContentTab.Posts) return
+        val target = tabState.resolvedUid ?: return
+        val wall = mediaWallStateFor(tab)
+        if (wall.loading || wall.jumping) return
+        val targetYm = MediaWallYearMonth(year, month)
+        val targetLabel = targetYm.label()
+        val targetScrollState = when (tab) {
+            ProfileContentTab.Videos -> if (waterfallAggregate) {
+                ProfileScrollTarget.StaggeredTarget(videoGridState)
+            } else {
+                ProfileScrollTarget.ListTarget(videoListState)
+            }
+            else -> if (waterfallAggregate) {
+                ProfileScrollTarget.StaggeredTarget(albumGridState)
+            } else {
+                ProfileScrollTarget.ListTarget(albumListState)
+            }
+        }
+        val currentOffset = if (wall.jumpedToLabel != null || wall.jumping) 1 else 0
+        val currentGroups = groupMediaWallItemsByMonth(wall.items)
+        val localHit = findMediaWallJumpTarget(
+            groups = currentGroups,
+            target = targetYm,
+            headerOffsetInList = currentOffset,
+            waterfallAggregate = waterfallAggregate,
+        )
+        val oldestLocal = currentGroups.mapNotNull { it.yearMonth }.minOrNull()
+        val localCoversTarget = localHit != null && (
+            localHit.exact ||
+                (wall.jumpedToLabel == null && (wall.end || (oldestLocal != null && oldestLocal < targetYm)))
+            )
+        if (localCoversTarget) {
+            targetScrollState.animateScrollToItem(localHit.listItemIndex)
+            if (!localHit.exact) {
+                App.toast("${targetLabel}暂无内容，已定位到附近月份")
+            }
+            return
+        }
+
+        // 先保存当前视角快照，再检查默认时间线快照或历史分月缓存是否可直接恢复。
+        wall.saveCurrentViewSnapshot()
+
+        val topSnap = wall.defaultTopSnapshot
+        if (topSnap != null && wall.jumpedToLabel != null) {
+            val topGroups = groupMediaWallItemsByMonth(topSnap.items)
+            val topHit = findMediaWallJumpTarget(
+                groups = topGroups,
+                target = targetYm,
+                headerOffsetInList = 0,
+                waterfallAggregate = waterfallAggregate,
+            )
+            val oldestTop = topGroups.mapNotNull { it.yearMonth }.minOrNull()
+            val topCoversTarget = topHit != null && (
+                topHit.exact || topSnap.end || (oldestTop != null && oldestTop < targetYm)
+                )
+            if (topCoversTarget) {
+                wall.applySnapshot(topSnap)
+                targetScrollState.scrollToItem(topHit.listItemIndex)
+                if (!topHit.exact) {
+                    App.toast("${targetLabel}暂无内容，已定位到附近月份")
+                }
+                return
+            }
+        }
+
+        val cachedMonthMatch = wall.jumpedSnapshots[targetYm]?.let { targetYm to it }
+            ?: wall.jumpedSnapshots.entries.firstOrNull { (_, snap) ->
+                findMediaWallJumpTarget(
+                    groups = groupMediaWallItemsByMonth(snap.items),
+                    target = targetYm,
+                    headerOffsetInList = 1,
+                    waterfallAggregate = waterfallAggregate,
+                )?.exact == true
+            }?.let { it.key to it.value }
+        if (cachedMonthMatch != null) {
+            val (snapKey, cachedMonthSnap) = cachedMonthMatch
+            wall.applySnapshot(cachedMonthSnap, targetJumpedYearMonth = snapKey)
+            val hit = findMediaWallJumpTarget(
+                groups = groupMediaWallItemsByMonth(wall.items),
+                target = targetYm,
+                headerOffsetInList = 1,
+                waterfallAggregate = waterfallAggregate,
+            )
+            targetScrollState.scrollToItem(hit?.listItemIndex ?: 0)
+            return
+        }
+
+        wall.jumping = true
+        wall.error = null
+        try {
+            val jumpedPage = App.repo.jumpUserMediaWallToMonth(
+                uid = target,
+                isVideo = tab == ProfileContentTab.Videos,
+                year = year,
+                month = month,
+            )
+            if (jumpedPage != null && jumpedPage.items.isNotEmpty()) {
+                wall.items.clear()
+                wall.seenCursors.clear()
+                wall.end = false
+                val knownKeys = HashSet<String>()
+                val knownTokens = HashSet<String>()
+                jumpedPage.items.forEach { entry ->
+                    val token = mediaWallDedupToken(entry)
+                    if (knownTokens.add(token)) {
+                        val finalKey = if (knownKeys.add(entry.key)) entry.key else "${entry.key}#${wall.items.size}"
+                        val uniqueEntry = if (finalKey == entry.key) entry else when (entry) {
+                            is MediaWallItem.Photo -> entry.copy(key = finalKey)
+                            is MediaWallItem.Video -> entry.copy(key = finalKey)
+                        }
+                        wall.items.add(uniqueEntry)
+                    }
+                }
+                val candidateCursor = jumpedPage.nextCursor?.takeIf { it.isNotBlank() && wall.seenCursors.add(it) }
+                if (candidateCursor == null) {
+                    wall.cursor = null
+                    wall.end = true
+                } else {
+                    wall.cursor = candidateCursor
+                }
+                wall.loaded = true
+                wall.error = null
+                wall.jumpedToLabel = targetLabel
+                wall.activeJumpedYearMonth = targetYm
+                val jumpedGroups = groupMediaWallItemsByMonth(wall.items)
+                val jumpedHit = findMediaWallJumpTarget(
+                    groups = jumpedGroups,
+                    target = targetYm,
+                    headerOffsetInList = 1,
+                    waterfallAggregate = waterfallAggregate,
+                )
+                wall.jumpedHint = if (jumpedHit != null && jumpedHit.exact) {
+                    null
+                } else {
+                    "${targetLabel}暂无内容，已定位到附近月份"
+                }
+                wall.saveCurrentViewSnapshot()
+                targetScrollState.scrollToItem(jumpedHit?.listItemIndex ?: 0)
+                return
+            }
+
+            if (wall.jumpedToLabel == null && !wall.end && !wall.cursor.isNullOrBlank()) {
+                var fetchedPages = 0
+                while (fetchedPages < 10 && !wall.end && wall.error == null) {
+                    val ok = loadMediaWall(tab, reset = false)
+                    fetchedPages++
+                    if (!ok) break
+                    val groups = groupMediaWallItemsByMonth(wall.items)
+                    val hit = findMediaWallJumpTarget(
+                        groups = groups,
+                        target = targetYm,
+                        headerOffsetInList = 0,
+                        waterfallAggregate = waterfallAggregate,
+                    )
+                    val oldest = groups.mapNotNull { it.yearMonth }.minOrNull()
+                    if (hit != null && (hit.exact || (oldest != null && oldest < targetYm) || wall.end)) {
+                        wall.jumping = false
+                        targetScrollState.animateScrollToItem(hit.listItemIndex)
+                        if (!hit.exact) {
+                            App.toast("${targetLabel}暂无内容，已定位到附近月份")
+                        }
+                        return
+                    }
+                }
+            }
+            App.toast("${targetLabel}暂无可定位内容")
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            App.toast(t.message ?: "跳转失败")
+        } finally {
+            wall.jumping = false
+        }
+    }
+
+    /** C22: 「回到最新」优先从默认时间线快照瞬时恢复，不重复拉取网络。 */
+    suspend fun resetMediaJumpToLatest(tab: ProfileContentTab) {
+        if (tab == ProfileContentTab.Posts) return
+        val wall = mediaWallStateFor(tab)
+        val targetScrollState = when (tab) {
+            ProfileContentTab.Videos -> if (waterfallAggregate) {
+                ProfileScrollTarget.StaggeredTarget(videoGridState)
+            } else {
+                ProfileScrollTarget.ListTarget(videoListState)
+            }
+            else -> if (waterfallAggregate) {
+                ProfileScrollTarget.StaggeredTarget(albumGridState)
+            } else {
+                ProfileScrollTarget.ListTarget(albumListState)
+            }
+        }
+        wall.saveCurrentViewSnapshot()
+        val topSnap = wall.defaultTopSnapshot
+        if (topSnap != null) {
+            wall.applySnapshot(topSnap)
+            targetScrollState.scrollToItem(0)
+            return
+        }
+        if (loadMediaWall(tab, reset = true, force = true, showRefresh = false)) {
+            targetScrollState.scrollToItem(0)
         }
     }
 
@@ -1644,6 +2042,9 @@ fun ProfileContent(
                     end = cached.albumWall.end
                     loaded = cached.albumWall.loaded
                     error = null
+                    jumpedToLabel = null
+                    jumpedHint = null
+                    jumping = false
                 }
                 tabState.videoWall.apply {
                     items.clear()
@@ -1652,6 +2053,9 @@ fun ProfileContent(
                     end = cached.videoWall.end
                     loaded = cached.videoWall.loaded
                     error = null
+                    jumpedToLabel = null
+                    jumpedHint = null
+                    jumping = false
                 }
                 if (cached.user == null && tabState.user != null || liveItems.size != cached.items.size) {
                     persistProfileCache(target, cachedAtMs = cached.cachedAtMs)
@@ -1665,13 +2069,70 @@ fun ProfileContent(
         loadStatuses(true, force = false)
     }
 
-    // 切到「相册」或「视频」页签时按需拉取官方专用相册/视频首屏。
+    suspend fun ensureMediaYearsResolved(
+        targetTab: ProfileContentTab,
+        showIndicator: Boolean,
+    ) {
+        val target = tabState.resolvedUid ?: return
+        if (targetTab == ProfileContentTab.Posts) return
+        val wall = mediaWallStateFor(targetTab)
+        if ((wall.end && wall.jumpedToLabel == null) || wall.knownPopulatedYears != null) return
+        val isVideo = targetTab == ProfileContentTab.Videos
+        val window = tabState.mediaAccessWindow ?: App.repo.profileMediaAccessWindow(target).also {
+            tabState.mediaAccessWindow = it
+        }
+        val today = todayDateValue()
+        val loadedYms = wall.items.mapNotNull { resolveMediaWallItemYearMonth(it) }.toSet()
+        val baseRange = resolveEffectiveMediaAccessRange(
+            todayYear = today.year,
+            todayMonth = today.month,
+            loadedYearMonths = loadedYms,
+            accessWindow = window,
+            minLoadedYearMonthWhenEnded = null,
+        )
+        val loadedYears = loadedYms.map { it.year }.toSet()
+        App.repo.cachedPopulatedMediaYears(target, isVideo, baseRange.years, loadedYears)?.let { cached ->
+            wall.knownPopulatedYears = cached
+            return
+        }
+        if (showIndicator) wall.probingAvailability = true
+        try {
+            val years = App.repo.discoverPopulatedMediaYears(
+                uid = target,
+                isVideo = isVideo,
+                candidateYears = baseRange.years,
+                loadedYearMonths = loadedYms,
+                minBound = baseRange.minYearMonth,
+                maxBound = baseRange.maxYearMonth,
+            )
+            if (years != null) {
+                wall.knownPopulatedYears = years
+            }
+        } finally {
+            if (showIndicator) wall.probingAvailability = false
+        }
+    }
+
+    // C18 / C20 / C22: 切到「相册」或「视频」页签时按需拉取首屏，并提前在后台静默完成年份可用性确认，点开选择器零等待。
     LaunchedEffect(tabState.resolvedUid, selectedTab) {
         if (selectedTab == ProfileContentTab.Posts) return@LaunchedEffect
         val wall = mediaWallStateFor(selectedTab)
-        if (!wall.loaded && !wall.loading && !tabState.resolvedUid.isNullOrBlank()) {
+        if (!wall.loaded && !wall.loading) {
             loadMediaWall(selectedTab, reset = true)
         }
+        if (!wall.end && wall.jumpedToLabel == null && selectedTab == ProfileContentTab.Videos) {
+            var autoPages = 0
+            while (autoPages < 2 && wall.items.size < 8 && !wall.end && wall.error == null && !wall.loading) {
+                autoPages++
+                if (!loadMediaWall(selectedTab, reset = false)) break
+            }
+        }
+        ensureMediaYearsResolved(selectedTab, showIndicator = false)
+    }
+
+    LaunchedEffect(tabState.resolvedUid, monthPickerTab) {
+        val openTab = monthPickerTab ?: return@LaunchedEffect
+        ensureMediaYearsResolved(openTab, showIndicator = true)
     }
 
     // 顶栏菜单要用头像和昵称，资料加载完就往上同步一份。
@@ -1693,17 +2154,23 @@ fun ProfileContent(
         }
     }
 
-    val activeListState = when (selectedTab) {
-        ProfileContentTab.Posts -> listState
-        ProfileContentTab.Album -> albumListState
-        ProfileContentTab.Videos -> videoListState
+    val activeScrollTarget = when (selectedTab) {
+        ProfileContentTab.Posts -> ProfileScrollTarget.ListTarget(listState)
+        ProfileContentTab.Album -> if (waterfallAggregate) {
+            ProfileScrollTarget.StaggeredTarget(albumGridState)
+        } else {
+            ProfileScrollTarget.ListTarget(albumListState)
+        }
+        ProfileContentTab.Videos -> if (waterfallAggregate) {
+            ProfileScrollTarget.StaggeredTarget(videoGridState)
+        } else {
+            ProfileScrollTarget.ListTarget(videoListState)
+        }
     }
 
-    LaunchedEffect(activeListState, selectedTab, tabState.resolvedUid) {
+    LaunchedEffect(activeScrollTarget, selectedTab, tabState.resolvedUid) {
         snapshotFlow {
-            val info = activeListState.layoutInfo
-            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-            val total = info.totalItemsCount
+            val nearBottom = activeScrollTarget.nearBottom()
             val readyForMore = when (selectedTab) {
                 ProfileContentTab.Posts -> tabState.items.isNotEmpty() && !tabState.loading && !tabState.end && !tabState.filterScanPaused && tabState.error == null
                 else -> {
@@ -1715,7 +2182,7 @@ fun ProfileContent(
                 ProfileContentTab.Posts -> tabState.items.size
                 else -> mediaWallStateFor(selectedTab).items.size
             }
-            Triple(last >= total - 3 && total > 0, readyForMore, itemCount)
+            Triple(nearBottom, readyForMore, itemCount)
         }.collect { (nearBottom, readyForMore, _) ->
             if (!nearBottom || !readyForMore) return@collect
             if (selectedTab == ProfileContentTab.Posts) {
@@ -1738,9 +2205,9 @@ fun ProfileContent(
         }
     }
 
-    LaunchedEffect(activeListState, tabState, tabBandTopPx, effectiveDockedTopPx) {
+    LaunchedEffect(activeScrollTarget, tabState, tabBandTopPx, effectiveDockedTopPx) {
         var prevScrollPx: Float? = null
-        snapshotFlow { activeListState.topBarScrollPx() }.collect { scrollPx ->
+        snapshotFlow { activeScrollTarget.topBarScrollPx() }.collect { scrollPx ->
             val prev = prevScrollPx
             prevScrollPx = scrollPx
             if (prev == null || scrollPx == prev) return@collect
@@ -1749,7 +2216,7 @@ fun ProfileContent(
             if (tabState.headerCollapsePx >= dock - 1f && tailMax > 0f) {
                 if (scrollPx > prev) {
                     tabState.headerTailOffsetPx = maxOf(tabState.headerTailOffsetPx, scrollPx).coerceIn(0f, tailMax)
-                } else if (activeListState.isScrollInProgress) {
+                } else if (activeScrollTarget.scrollable.isScrollInProgress) {
                     tabState.headerTailOffsetPx = minOf(tabState.headerTailOffsetPx, scrollPx).coerceIn(0f, tailMax)
                 }
             }
@@ -1908,7 +2375,7 @@ fun ProfileContent(
     }
 
     val headerNestedDispatcher = remember { NestedScrollDispatcher() }
-    val currentActiveListState by rememberUpdatedState(activeListState)
+    val currentActiveScrollTarget by rememberUpdatedState(activeScrollTarget)
     val headerDecay = rememberSplineBasedDecay<Float>()
     val headerDraggableState = rememberDraggableState { delta ->
         headerAutoRetractJob?.cancel()
@@ -1919,14 +2386,14 @@ fun ProfileContent(
         )
         val afterPre = delta - preConsumed.y
         val listConsumed = if (abs(afterPre) > 0.5f) {
-            -currentActiveListState.dispatchRawDelta(-afterPre)
+            -currentActiveScrollTarget.scrollable.dispatchRawDelta(-afterPre)
         } else {
             0f
         }
         if (listConsumed > 0f) {
             val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
             val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
-            val curScroll = currentActiveListState.topBarScrollPx()
+            val curScroll = currentActiveScrollTarget.topBarScrollPx()
             if (tabState.headerCollapsePx >= dock - 1f && curScroll < tabState.headerTailOffsetPx) {
                 tabState.headerTailOffsetPx = curScroll.coerceIn(0f, tailMax)
             }
@@ -2015,12 +2482,21 @@ fun ProfileContent(
                     1 -> albumListState
                     else -> videoListState
                 }
-                BindScrollToTop(pageListState, enabled = pagerState.settledPage == page)
+                val pageGridState = when (page) {
+                    1 -> albumGridState
+                    else -> videoGridState
+                }
+                if (page > 0 && waterfallAggregate) {
+                    BindScrollToTop(pageGridState, enabled = pagerState.settledPage == page)
+                } else {
+                    BindScrollToTop(pageListState, enabled = pagerState.settledPage == page)
+                }
                 ProfileContentPagerPage(
                     nav = nav,
                     tab = pageTab,
                     tabState = tabState,
                     listState = pageListState,
+                    gridState = pageGridState,
                     topPadding = listTopPadding,
                     extraBottom = extraBottom,
                     onRefreshStatuses = {
@@ -2048,6 +2524,14 @@ fun ProfileContent(
                             loadMediaWall(targetTab, reset = false)
                         }
                     },
+                    onMonthHeaderClick = { targetTab, group ->
+                        monthPickerInitial = group.yearMonth
+                        monthPickerTab = targetTab
+                    },
+                    onResetMediaJump = { targetTab ->
+                        scope.launch { resetMediaJumpToLatest(targetTab) }
+                    },
+                    onMediaClusterClick = { selectedMediaCluster = it },
                 )
             }
 
@@ -2094,14 +2578,14 @@ fun ProfileContent(
                                             )
                                             val afterPre = step - pre.y
                                             val listConsumed = if (abs(afterPre) > 0.5f) {
-                                                -currentActiveListState.dispatchRawDelta(-afterPre)
+                                                -currentActiveScrollTarget.scrollable.dispatchRawDelta(-afterPre)
                                             } else {
                                                 0f
                                             }
                                             if (listConsumed > 0f) {
                                                 val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
                                                 val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
-                                                val curScroll = currentActiveListState.topBarScrollPx()
+                                                val curScroll = currentActiveScrollTarget.topBarScrollPx()
                                                 if (tabState.headerCollapsePx >= dock - 1f && curScroll < tabState.headerTailOffsetPx) {
                                                     tabState.headerTailOffsetPx = curScroll.coerceIn(0f, tailMax)
                                                 }
@@ -2255,6 +2739,43 @@ fun ProfileContent(
             }
         }
     }
+
+    val pickerWall = monthPickerTab?.let(::mediaWallStateFor)
+    val loadedPickerYearMonths = remember(pickerWall?.items?.toList()) {
+        pickerWall?.items?.mapNotNull { resolveMediaWallItemYearMonth(it) }?.toSet().orEmpty()
+    }
+    MediaMonthPickerDialog(
+        show = monthPickerTab != null,
+        initialYearMonth = monthPickerInitial,
+        loadedYearMonths = loadedPickerYearMonths,
+        feedEnded = pickerWall != null && pickerWall.end && pickerWall.jumpedToLabel == null,
+        accessWindow = tabState.mediaAccessWindow,
+        knownYears = pickerWall?.knownPopulatedYears,
+        probingAvailability = pickerWall?.probingAvailability == true,
+        hasJumpedRange = pickerWall?.jumpedToLabel != null,
+        onSelectMonth = { year, month ->
+            val targetTab = monthPickerTab ?: return@MediaMonthPickerDialog
+            scope.launch { jumpMediaWallToMonth(targetTab, year, month) }
+        },
+        onResetToLatest = {
+            val targetTab = monthPickerTab ?: return@MediaMonthPickerDialog
+            scope.launch { resetMediaJumpToLatest(targetTab) }
+        },
+        onDismissRequest = {
+            monthPickerTab = null
+        },
+    )
+    MediaClusterSheet(
+        cluster = selectedMediaCluster,
+        onPhotoClick = { pics, idx -> nav.push(Route.Images(pics, idx)) },
+        onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
+        onOpenPost = {
+            if (it.id.isNotBlank() || it.mid.isNotBlank()) {
+                nav.push(Route.Detail(it.id, it.mid))
+            }
+        },
+        onDismissRequest = { selectedMediaCluster = null },
+    )
 }
 
 @Composable
@@ -2263,61 +2784,214 @@ private fun ProfileContentPagerPage(
     tab: ProfileContentTab,
     tabState: ProfileTabState,
     listState: LazyListState,
+    gridState: LazyStaggeredGridState,
     topPadding: Dp,
     extraBottom: Dp,
     onRefreshStatuses: () -> Unit,
     onLoadMoreStatuses: () -> Unit,
     onRetryMediaWall: (ProfileContentTab) -> Unit,
     onLoadMoreMediaWall: (ProfileContentTab) -> Unit,
+    onMonthHeaderClick: (ProfileContentTab, MediaWallMonthGroup) -> Unit,
+    onResetMediaJump: (ProfileContentTab) -> Unit,
+    onMediaClusterClick: (MediaWallPostCluster) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .scrollEndHaptic()
-            .overScrollVertical(),
-        contentPadding = PaddingValues(
-            top = topPadding,
-            bottom = 16.dp + navBottomPadding() + extraBottom,
-        ),
-        verticalArrangement = Arrangement.spacedBy(if (tab == ProfileContentTab.Posts) 8.dp else 3.dp),
+    val groupByTime = App.settings.profileMediaGroupByTime
+    val waterfallAggregate = App.settings.profileMediaWaterfallAggregate
+    val useWaterfallGrid = tab != ProfileContentTab.Posts && waterfallAggregate
+    val mediaWall = if (tab != ProfileContentTab.Posts) {
+        if (tab == ProfileContentTab.Videos) tabState.videoWall else tabState.albumWall
+    } else {
+        null
+    }
+    val wallItemsSnapshot by remember(mediaWall) {
+        derivedStateOf { mediaWall?.items?.toList().orEmpty() }
+    }
+    val hasMediaJumpBanner = mediaWall != null && (mediaWall.jumping || mediaWall.jumpedToLabel != null)
+    val preparedMediaWall = remember(tab, wallItemsSnapshot, groupByTime, useWaterfallGrid, hasMediaJumpBanner) {
+        if (tab != ProfileContentTab.Posts && wallItemsSnapshot.isNotEmpty()) {
+            prepareMediaWallData(
+                items = wallItemsSnapshot,
+                groupByTime = groupByTime,
+                waterfallAggregate = useWaterfallGrid,
+                headerOffsetInList = if (hasMediaJumpBanner) 1 else 0,
+            )
+        } else {
+            null
+        }
+    }
+    val stickyMonthSection by remember(
+        preparedMediaWall,
+        useWaterfallGrid,
+        listState,
+        gridState,
     ) {
+        derivedStateOf {
+            val sections = preparedMediaWall?.sections.orEmpty()
+            if (sections.isEmpty()) {
+                null
+            } else if (useWaterfallGrid) {
+                val topVisible = gridState.layoutInfo.visibleItemsInfo
+                    .filter { it.offset.y + it.size.height > 0 }
+                    .minByOrNull { it.offset.y }
+                resolveStickyMediaMonthSectionFast(
+                    sections = sections,
+                    topVisibleIndex = topVisible?.index ?: gridState.firstVisibleItemIndex,
+                    topVisibleOffsetPx = topVisible?.offset?.y ?: -gridState.firstVisibleItemScrollOffset,
+                )
+            } else {
+                val topVisible = listState.layoutInfo.visibleItemsInfo
+                    .firstOrNull { it.offset + it.size > 0 }
+                resolveStickyMediaMonthSectionFast(
+                    sections = sections,
+                    topVisibleIndex = topVisible?.index ?: listState.firstVisibleItemIndex,
+                    topVisibleOffsetPx = topVisible?.offset ?: -listState.firstVisibleItemScrollOffset,
+                )
+            }
+        }
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        if (useWaterfallGrid && mediaWall != null) {
+            val wallInitialLoading = !mediaWall.loaded && mediaWall.error == null
+            val wallFooterMode = when {
+                mediaWall.loading -> MediaWallFooterState.Loading
+                mediaWall.error != null -> MediaWallFooterState.ErrorRetry
+                mediaWall.end -> MediaWallFooterState.End
+                else -> MediaWallFooterState.Hidden
+            }
+            LazyVerticalStaggeredGrid(
+                columns = StaggeredGridCells.Fixed(2),
+                state = gridState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .scrollEndHaptic()
+                    .overScrollVertical(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = topPadding,
+                    end = 12.dp,
+                    bottom = 16.dp + navBottomPadding() + extraBottom,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalItemSpacing = 12.dp,
+            ) {
+                if (hasMediaJumpBanner) {
+                    item(
+                        key = "profile_wall_jump_banner_${tab.name}",
+                        contentType = "profile_wall_jump_banner",
+                        span = StaggeredGridItemSpan.FullLine,
+                    ) {
+                        MediaWallJumpBanner(
+                            wall = mediaWall,
+                            horizontalPadding = 0.dp,
+                            onResetToLatest = { onResetMediaJump(tab) },
+                        )
+                    }
+                }
+                if (wallItemsSnapshot.isEmpty()) {
+                    if (mediaWall.loading || wallInitialLoading || tabState.refreshing) {
+                        mediaWallWaterfallSkeletonItems(
+                            groupByTime = groupByTime,
+                            isVideo = tab == ProfileContentTab.Videos,
+                        )
+                    } else {
+                        item(
+                            key = "profile_wall_empty_${tab.name}",
+                            span = StaggeredGridItemSpan.FullLine,
+                        ) {
+                            MediaWallEmptyBlock(
+                                tab = tab,
+                                wall = mediaWall,
+                                wallInitialLoading = false,
+                                tabRefreshing = false,
+                                onRetry = { onRetryMediaWall(tab) },
+                            )
+                        }
+                    }
+                } else {
+                    mediaAlbumStaggeredItems(
+                        items = wallItemsSnapshot,
+                        groupByTime = groupByTime,
+                        onMonthHeaderClick = { group -> onMonthHeaderClick(tab, group) },
+                        onPhotoClick = { pics, idx -> nav.push(Route.Images(pics, idx)) },
+                        onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
+                        onClusterClick = onMediaClusterClick,
+                        onOpenPost = {
+                            if (it.id.isNotBlank() || it.mid.isNotBlank()) {
+                                nav.push(Route.Detail(it.id, it.mid))
+                            }
+                        },
+                        prepared = preparedMediaWall,
+                    )
+                    item(
+                        key = "profile_footer_${tab.name}",
+                        span = StaggeredGridItemSpan.FullLine,
+                    ) {
+                        MediaWallFooter(
+                            state = wallFooterMode,
+                            loadingText = "正在加载更多…",
+                            errorText = "加载失败，轻点重试",
+                            endText = "长按任意缩略图可查看原微博",
+                            onLoadMore = { onLoadMoreMediaWall(tab) },
+                        )
+                    }
+                }
+            }
+        } else {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical(),
+            contentPadding = PaddingValues(
+                top = topPadding,
+                bottom = 16.dp + navBottomPadding() + extraBottom,
+            ),
+            verticalArrangement = Arrangement.spacedBy(if (tab == ProfileContentTab.Posts) 8.dp else 3.dp),
+        ) {
         if (tab == ProfileContentTab.Posts) {
             if (tabState.items.isEmpty()) {
-                item(key = "profile_empty_state_posts") {
-                    when {
-                        tabState.loading || tabState.refreshing -> LoadingState()
-                        tabState.error != null -> ErrorState(tabState.error!!, onRetry = onRefreshStatuses)
-                        // 时间筛选只能扫到已翻过的分页，扫不到时要说清是「这个范围没找到」，
-                        // 而不是让用户以为这个号没有微博。
-                        tabState.filter.active && tabState.filterScanPaused -> {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp, horizontal = 32.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Text(
-                                    text = "已扫描近期微博，暂未找到符合条件的内容",
-                                    fontSize = 14.sp,
-                                    color = COUITheme.colorScheme.onSurfaceSecondary,
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    text = "继续查找更早微博",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = COUITheme.colorScheme.primary,
+                val showPostsSkeleton = tabState.error == null &&
+                    (tabState.loading || tabState.refreshing || (!tabState.end && tabState.loadedUid == null))
+                if (showPostsSkeleton) {
+                    items(4, key = { "profile_posts_skeleton_$it" }, contentType = { "profile_posts_skeleton" }) { index ->
+                        ProfilePostsSkeletonCard(index = index)
+                    }
+                } else {
+                    item(key = "profile_empty_state_posts") {
+                        when {
+                            tabState.error != null -> ErrorState(tabState.error!!, onRetry = onRefreshStatuses)
+                            // 时间筛选只能扫到已翻过的分页，扫不到时要说清是「这个范围没找到」，
+                            // 而不是让用户以为这个号没有微博。
+                            tabState.filter.active && tabState.filterScanPaused -> {
+                                Column(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable(onClick = onLoadMoreStatuses)
-                                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                                )
+                                        .fillMaxWidth()
+                                        .padding(vertical = 48.dp, horizontal = 32.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Text(
+                                        text = "已扫描近期微博，暂未找到符合条件的内容",
+                                        fontSize = 14.sp,
+                                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                                    )
+                                    Spacer(Modifier.height(12.dp))
+                                    Text(
+                                        text = "继续查找更早微博",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = COUITheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable(onClick = onLoadMoreStatuses)
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    )
+                                }
                             }
+                            tabState.filter.active -> EmptyState("已筛选全部相关微博，没有找到符合条件的内容")
+                            else -> EmptyState("还没有微博")
                         }
-                        tabState.filter.active -> EmptyState("已筛选全部相关微博，没有找到符合条件的内容")
-                        else -> EmptyState("还没有微博")
                     }
                 }
             } else {
@@ -2385,20 +3059,43 @@ private fun ProfileContentPagerPage(
         } else {
             val wall = if (tab == ProfileContentTab.Videos) tabState.videoWall else tabState.albumWall
             val wallInitialLoading = !wall.loaded && wall.error == null
-            if (wall.items.isEmpty()) {
-                item(key = "profile_wall_empty_${tab.name}") {
-                    when {
-                        wall.loading || wallInitialLoading || tabState.refreshing -> LoadingState()
-                        wall.error != null -> ErrorState(wall.error!!) { onRetryMediaWall(tab) }
-                        else -> EmptyState(if (tab == ProfileContentTab.Videos) "暂无视频" else "暂无图片")
+            if (wall.jumping || wall.jumpedToLabel != null) {
+                item(
+                    key = "profile_wall_jump_banner_${tab.name}",
+                    contentType = "profile_wall_jump_banner",
+                ) {
+                    MediaWallJumpBanner(
+                        wall = wall,
+                        horizontalPadding = 12.dp,
+                        onResetToLatest = { onResetMediaJump(tab) },
+                    )
+                }
+            }
+            if (wallItemsSnapshot.isEmpty()) {
+                if (wall.loading || wallInitialLoading || tabState.refreshing) {
+                    mediaWallGridSkeletonItems(
+                        groupByTime = groupByTime,
+                        isVideo = tab == ProfileContentTab.Videos,
+                    )
+                } else {
+                    item(key = "profile_wall_empty_${tab.name}") {
+                        MediaWallEmptyBlock(
+                            tab = tab,
+                            wall = wall,
+                            wallInitialLoading = false,
+                            tabRefreshing = false,
+                            onRetry = { onRetryMediaWall(tab) },
+                        )
                     }
                 }
             } else {
                 mediaAlbumGridItems(
-                    items = wall.items,
+                    items = wallItemsSnapshot,
                     horizontalPadding = 12.dp,
                     topOuterCornerRadius = CardDefaults.GroupCornerRadius,
                     topOuterWeight = CardDefaults.GroupWeight,
+                    groupByTime = groupByTime,
+                    onMonthHeaderClick = { group -> onMonthHeaderClick(tab, group) },
                     onPhotoClick = { pics, idx -> nav.push(Route.Images(pics, idx)) },
                     onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                     onOpenPost = {
@@ -2406,6 +3103,7 @@ private fun ProfileContentPagerPage(
                             nav.push(Route.Detail(it.id, it.mid))
                         }
                     },
+                    prepared = preparedMediaWall,
                 )
                 val wallFooterMode = when {
                     wall.loading -> MediaWallFooterState.Loading
@@ -2420,6 +3118,169 @@ private fun ProfileContentPagerPage(
                         errorText = "加载失败，轻点重试",
                         endText = "长按任意缩略图可查看原微博",
                         onLoadMore = { onLoadMoreMediaWall(tab) },
+                    )
+                }
+            }
+        }
+        }
+        }
+        AnimatedVisibility(
+            visible = stickyMonthSection != null,
+            enter = fadeIn(tween(150)) + slideInVertically(tween(150)) { -it / 2 },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 2 },
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(top = topPadding + 6.dp, start = 14.dp, end = 14.dp),
+        ) {
+            stickyMonthSection?.let { section ->
+                MediaStickyMonthPill(
+                    group = section.group,
+                    count = section.displayCount,
+                    onClick = { onMonthHeaderClick(tab, section.group) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaWallJumpBanner(
+    wall: ProfileMediaWallState,
+    horizontalPadding: Dp,
+    onResetToLatest: () -> Unit,
+) {
+    CoboFeedCardSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = horizontalPadding, top = 6.dp, end = horizontalPadding, bottom = 2.dp),
+        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = when {
+                    wall.jumping -> "正在定位目标月份…"
+                    else -> wall.jumpedHint ?: "已定位到 ${wall.jumpedToLabel}"
+                },
+                fontSize = 13.sp,
+                color = COUITheme.colorScheme.onSurfaceSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            if (wall.jumpedToLabel != null && !wall.jumping) {
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "回到最新",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = COUITheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onResetToLatest)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaWallEmptyBlock(
+    tab: ProfileContentTab,
+    wall: ProfileMediaWallState,
+    wallInitialLoading: Boolean,
+    tabRefreshing: Boolean,
+    onRetry: () -> Unit,
+) {
+    when {
+        wall.loading || wallInitialLoading || tabRefreshing -> LoadingState()
+        wall.error != null -> ErrorState(wall.error!!, onRetry = onRetry)
+        else -> EmptyState(if (tab == ProfileContentTab.Videos) "暂无视频" else "暂无图片")
+    }
+}
+
+/** C24: 个人主页「微博」页签加载前骨架卡片，贴合真实微博卡片头像、文本与配图结构。 */
+@Composable
+private fun ProfilePostsSkeletonCard(index: Int) {
+    val shimmerProgress = rememberCoboShimmerProgress()
+    val shimmerColors = rememberCoboShimmerColors()
+    val nameWidth = when (index % 3) {
+        0 -> 96.dp
+        1 -> 114.dp
+        else -> 84.dp
+    }
+    CoboFeedCardSurface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp),
+        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(
+                        Modifier
+                            .width(nameWidth)
+                            .height(14.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                    )
+                    Box(
+                        Modifier
+                            .width(74.dp)
+                            .height(10.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                    )
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.94f)
+                        .height(13.dp)
+                        .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth(if (index % 2 == 0) 0.78f else 0.56f)
+                        .height(13.dp)
+                        .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                )
+            }
+            if (index % 2 == 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    repeat(3) {
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .aspectRatio(1f)
+                                .shimmerPlaceholder(RoundedCornerShape(10.dp), shimmerProgress, shimmerColors),
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                repeat(3) {
+                    Box(
+                        Modifier
+                            .width(44.dp)
+                            .height(11.dp)
+                            .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
                     )
                 }
             }

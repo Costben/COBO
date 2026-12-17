@@ -1060,34 +1060,46 @@ fun MainShell(nav: NavState) {
         }
     }
     val activeFeedSlotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
+    val activeProfileTarget = if (tab >= 2) profileTabState.activeScrollTargetOrNull() else null
     val activeMainListState = when (tab) {
         0 -> if (isWaterfall) null else timelineScrollHolder.listStateFor(activeFeedSlotKey)
         1 -> if (guest) null else if (messagesAsNotifications) embeddedNotifListState else messagesState.listState
-        else -> profileTabState.activeListStateOrNull() ?: profileListState
+        else -> if (activeProfileTarget != null) null else profileListState
     }
     val mainTopSafeZone = if (tab == 0) FeedTitleRowHeight + 8.dp else 16.dp
     val waterfallMode = tab == 0 && isWaterfall
     val mainBarScroll = rememberFloatingBarScrollController(
         enabled = autoHideFloatingBars,
         forceShow = feedSearchExpanded || panelMounted || feedFilterMenuExpanded || bottomBarMenuOpen || topAvatarMenuOpen,
-        hasScrollTarget = waterfallMode || activeMainListState != null,
+        hasScrollTarget = waterfallMode || activeProfileTarget != null || activeMainListState != null,
         isNearTop = { topSafeZonePx ->
-            if (waterfallMode) {
-                timelineScrollHolder.isNearTopFor(activeFeedSlotKey, waterfall = true, topSafeZonePx = topSafeZonePx)
-            } else {
-                activeMainListState == null ||
-                    (activeMainListState.firstVisibleItemIndex == 0 &&
-                        activeMainListState.firstVisibleItemScrollOffset <= topSafeZonePx)
+            when {
+                waterfallMode -> {
+                    timelineScrollHolder.isNearTopFor(activeFeedSlotKey, waterfall = true, topSafeZonePx = topSafeZonePx)
+                }
+                activeProfileTarget != null -> {
+                    activeProfileTarget.firstVisibleIndex() == 0 &&
+                        activeProfileTarget.firstVisibleOffsetPx() <= topSafeZonePx
+                }
+                else -> {
+                    activeMainListState == null ||
+                        (activeMainListState.firstVisibleItemIndex == 0 &&
+                            activeMainListState.firstVisibleItemScrollOffset <= topSafeZonePx)
+                }
             }
         },
         isScrollInProgress = {
-            if (waterfallMode) {
-                timelineScrollHolder.isScrollInProgressFor(activeFeedSlotKey, waterfall = true)
-            } else {
-                activeMainListState?.isScrollInProgress == true
+            when {
+                waterfallMode -> timelineScrollHolder.isScrollInProgressFor(activeFeedSlotKey, waterfall = true)
+                activeProfileTarget != null -> activeProfileTarget.scrollable.isScrollInProgress
+                else -> activeMainListState?.isScrollInProgress == true
             }
         },
-        stateKey = if (waterfallMode) Triple(tab, activeFeedSlotKey, true) else activeMainListState,
+        stateKey = when {
+            waterfallMode -> Triple(tab, activeFeedSlotKey, true)
+            activeProfileTarget != null -> activeProfileTarget.scrollable
+            else -> activeMainListState
+        },
         topSafeZone = mainTopSafeZone,
     )
     LaunchedEffect(tab, feedPager.currentPage) { mainBarScroll.show() }
@@ -1106,6 +1118,7 @@ fun MainShell(nav: NavState) {
     ReportPaneScrolling(
         inDetailPane = false,
         active = activeMainListState?.isScrollInProgress == true ||
+            activeProfileTarget?.scrollable?.isScrollInProgress == true ||
             (tab == 0 && isWaterfall && timelineScrollHolder.isScrollInProgressFor(activeFeedSlotKey, waterfall = true)),
     )
     TrackScrollFramePerf(

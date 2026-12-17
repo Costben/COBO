@@ -8,6 +8,7 @@ import com.cobo.app.platform.PlatformUri
 import com.cobo.app.platform.SynchronizedMap
 import com.cobo.app.platform.SynchronizedSet
 import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.platform.epochMillisOfDate
 import com.cobo.app.platform.formatEpochMillis
 import com.cobo.app.platform.ioDispatcher
 import com.cobo.app.platform.logDebug
@@ -517,6 +518,83 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     @Volatile
     private var cachedHotspotTopics: List<TopicSuggestion> = emptyList()
+
+    private val profileAccessWindowCache = SynchronizedMap<String, ProfileMediaAccessWindow>()
+    private val mediaYearHasDataCache = SynchronizedMap<String, Boolean>()
+    private val mediaMonthJumpCache = SynchronizedMap<String, ProfileMediaPage>()
+
+    private fun mediaCacheViewerKey(): String = if (guest) "guest" else session?.uid.orEmpty()
+
+    internal fun recordProfileAccessWindowFromRoot(uid: String, root: JSONObject?): ProfileMediaAccessWindow? {
+        if (uid.isBlank() || root == null) return null
+        val tips = extractBottomTipsText(root)
+        val parsedMin = parseWeiboVisibilityScopeMinYearMonth(tips) ?: return null
+        return mergeProfileAccessWindow(uid, ProfileMediaAccessWindow(minYearMonth = parsedMin, reasonText = tips))
+    }
+
+    private fun mergeProfileAccessWindow(
+        uid: String,
+        incoming: ProfileMediaAccessWindow,
+    ): ProfileMediaAccessWindow {
+        val prev = profileAccessWindowCache[uid]
+        val mergedMin = listOfNotNull(prev?.minYearMonth, incoming.minYearMonth).maxOrNull()
+        val mergedReason = incoming.reasonText?.takeIf { it.isNotBlank() } ?: prev?.reasonText
+        val merged = ProfileMediaAccessWindow(minYearMonth = mergedMin, reasonText = mergedReason)
+        profileAccessWindowCache[uid] = merged
+        return merged
+    }
+
+    /**
+     * C18: 查询并缓存目标博主的可访问时间窗口（例如「博主设置仅展示一年内的微博」及注册年月下界）。
+     * 通过极轻量的 `getImageWall` 历史锚点探针与 `profileDetail` 创建时间并行确认，一次命中后在会话内缓存。
+     */
+    suspend fun profileMediaAccessWindow(uid: String): ProfileMediaAccessWindow {
+        if (uid.isBlank()) return ProfileMediaAccessWindow()
+        profileAccessWindowCache[uid]?.let { cached ->
+            if (cached.minYearMonth != null) return cached
+        }
+        val probe = coroutineScope {
+            val wallTipsJob = async {
+                runCatching {
+                    val url = Api.url(
+                        "https://weibo.com/ajax/profile/getImageWall",
+                        mapOf("uid" to uid, "sinceid" to "3300000000000000_0|0_20090101_-1"),
+                    )
+                    val root = desktopGetWithFallback(
+                        url = url,
+                        allowVisitorFallback = true,
+                        treatNonOkAsRetryable = true,
+                    )
+                    val tips = extractBottomTipsText(root)
+                    val scopeMin = parseWeiboVisibilityScopeMinYearMonth(tips)
+                    true to ProfileMediaAccessWindow(
+                        minYearMonth = scopeMin,
+                        reasonText = if (scopeMin != null) tips else null,
+                    )
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            }
+            val detailJob = async {
+                runCatching {
+                    val detail = profileDetail(uid)
+                    true to parseProfileCreatedYearMonth(detail.createdAt)
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            }
+            val wallRes = wallTipsJob.await()
+            val detailRes = detailJob.await()
+            val succeeded = wallRes?.first == true || detailRes?.first == true
+            val bounds = listOfNotNull(wallRes?.second?.minYearMonth, detailRes?.second)
+            val resolved = ProfileMediaAccessWindow(
+                minYearMonth = bounds.maxOrNull(),
+                reasonText = wallRes?.second?.reasonText,
+            )
+            succeeded to resolved
+        }
+        return if (probe.first) {
+            mergeProfileAccessWindow(uid, probe.second)
+        } else {
+            profileAccessWindowCache[uid] ?: ProfileMediaAccessWindow()
+        }
+    }
 
     init {
         // 网页端每次都可能在响应里滚一份新的 SUB / ALF，收到就收进表里，不进缓存也不去重。
@@ -6629,6 +6707,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (cursor == null) return null else throw e
             }
             if (root.optInt("ok", 0) != 1) return null
+            recordProfileAccessWindowFromRoot(uid, root)
             val data = root.optJSONObject("data") ?: return null
             val list = data.optJSONArray("list") ?: JSONArray()
             enrichContainerLongTextArray(list)
@@ -6642,6 +6721,183 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             firstTry = firstTry,
             fetchWithShrinkEnd = { shrinkEndSec -> fetchOne(reqPage = 1, overrideEndSec = shrinkEndSec) },
         )
+    }
+
+    /**
+     * C17 / C22: 从指定年月的月末起通过 `searchProfile` 定位相册或视频条目，返回可续翻的 `"msp:"` 游标；
+     * 已访问过的年月优先命中 Repo 级分月缓存（支持跨页面往返瞬时切换），
+     * 若当前账号无可用桌面端检索通道则返回 `null`，由调用方回退到顺序分页查找。
+     */
+    suspend fun jumpUserMediaWallToMonth(
+        uid: String,
+        isVideo: Boolean,
+        year: Int,
+        month: Int,
+    ): ProfileMediaPage? {
+        val clampedMonth = month.coerceIn(1, 12)
+        val viewer = mediaCacheViewerKey()
+        val exactKey = "$viewer:$uid:$isVideo:$year:$clampedMonth"
+        mediaMonthJumpCache[exactKey]?.let { return it }
+        val targetYm = MediaWallYearMonth(year, clampedMonth)
+        val keyPrefix = "$viewer:$uid:$isVideo:"
+        val overlapHit = mediaMonthJumpCache.toMap().entries.firstOrNull { (key, page) ->
+            key.startsWith(keyPrefix) &&
+                findMediaWallJumpTarget(groupMediaWallItemsByMonth(page.items), targetYm, 0)?.exact == true
+        }?.value
+        if (overlapHit != null) return overlapHit
+
+        val endMillis = if (clampedMonth == 12) {
+            epochMillisOfDate(year + 1, 1, 1)
+        } else {
+            epochMillisOfDate(year, clampedMonth + 1, 1)
+        }
+        val fetched = fetchMediaWallViaSearchProfile(uid = uid, isVideo = isVideo, endMillis = endMillis, spCursor = null)
+        if (fetched != null && fetched.items.isNotEmpty()) {
+            if (mediaMonthJumpCache.size >= 80) {
+                mediaMonthJumpCache.toMap().keys.firstOrNull()?.let { mediaMonthJumpCache.remove(it) }
+            }
+            mediaMonthJumpCache[exactKey] = fetched
+        }
+        return fetched
+    }
+
+    private suspend fun fetchMediaWallViaSearchProfile(
+        uid: String,
+        isVideo: Boolean,
+        endMillis: Long?,
+        spCursor: String?,
+    ): ProfileMediaPage? {
+        val search = ProfileSearchQuery(
+            endMillis = endMillis,
+            serverFeature = if (isVideo) 3 else 2,
+        )
+        var cursor = spCursor
+        val collected = ArrayList<MediaWallItem>()
+        val seenTokens = HashSet<String>()
+        var attempts = 0
+        while (attempts < 4) {
+            attempts++
+            val page = searchUserStatuses(uid, search, cursor) ?: return if (collected.isNotEmpty()) {
+                ProfileMediaPage(collected, cursor?.let { "msp:${endMillis ?: 0L}:$it" })
+            } else {
+                null
+            }
+            val extracted = if (isVideo) {
+                extractProfileVideoWallItems(uid, page).first
+            } else {
+                val filtered = filterUserStatusesPage(uid, page)
+                extractMediaWallItems(filtered.items, includeRetweeted = false, filter = MediaWallFilter.Images)
+            }
+            extracted.forEach { item ->
+                if (seenTokens.add(mediaWallDedupToken(item))) collected.add(item)
+            }
+            cursor = page.sinceId?.takeIf { it.isNotBlank() && it != cursor }
+            if (collected.isNotEmpty() || cursor == null) break
+        }
+        val nextCursor = cursor?.let { "msp:${endMillis ?: 0L}:$it" }
+        return ProfileMediaPage(collected, nextCursor)
+    }
+
+    private fun monthRangeEndMillis(year: Int, month: Int): Long {
+        val clamped = month.coerceIn(1, 12)
+        return if (clamped == 12) {
+            epochMillisOfDate(year + 1, 1, 1)
+        } else {
+            epochMillisOfDate(year, clamped + 1, 1)
+        }
+    }
+
+    /** C22: 同步读取本地已缓存的某账号某页签有数据年份集合（未全部覆盖时返回 null）。 */
+    fun cachedPopulatedMediaYears(
+        uid: String,
+        isVideo: Boolean,
+        candidateYears: List<Int>,
+        loadedYears: Set<Int>,
+    ): Set<Int>? {
+        if (uid.isBlank() || candidateYears.isEmpty()) return null
+        val viewer = mediaCacheViewerKey()
+        val out = HashSet(loadedYears)
+        for (y in candidateYears) {
+            if (y in loadedYears) continue
+            val has = mediaYearHasDataCache["$viewer:$uid:$isVideo:$y"] ?: return null
+            if (has) out.add(y)
+        }
+        return out
+    }
+
+    /**
+     * C20 / C22: 轻量按年确认目标账号在可访问窗口内真正有图片/视频数据的年份，
+     * 逐年写入 Repo 会话缓存（单年最多 1 次轻量请求，已缓存或已在本地列表中出现的年份零请求，切轮滚动不发请求）。
+     */
+    suspend fun discoverPopulatedMediaYears(
+        uid: String,
+        isVideo: Boolean,
+        candidateYears: List<Int>,
+        loadedYearMonths: Set<MediaWallYearMonth>,
+        minBound: MediaWallYearMonth,
+        maxBound: MediaWallYearMonth,
+    ): Set<Int>? {
+        if (uid.isBlank()) return null
+        val viewer = mediaCacheViewerKey()
+        val loadedYears = loadedYearMonths.map { it.year }.toSet()
+        loadedYears.forEach { y ->
+            mediaYearHasDataCache["$viewer:$uid:$isVideo:$y"] = true
+        }
+        val scopedCandidates = candidateYears.filter { it in minBound.year..maxBound.year }
+        cachedPopulatedMediaYears(uid, isVideo, scopedCandidates, loadedYears)?.let { return it }
+
+        val remaining = scopedCandidates.filter { y ->
+            y !in loadedYears && mediaYearHasDataCache["$viewer:$uid:$isVideo:$y"] == null
+        }
+        if (remaining.isEmpty()) {
+            return scopedCandidates.filter {
+                it in loadedYears || mediaYearHasDataCache["$viewer:$uid:$isVideo:$it"] == true
+            }.toSet()
+        }
+
+        if (!hasSession()) return null
+        if (isClientLogin()) {
+            ensureClientSession()
+        }
+        if (!hasAuthenticatedDesktopCookie()) return null
+
+        var anyConfirmed = loadedYears.isNotEmpty()
+        for ((batchIdx, batch) in remaining.chunked(2).withIndex()) {
+            if (batchIdx > 0) kotlinx.coroutines.delay(60)
+            val batchResults = coroutineScope {
+                batch.map { y ->
+                    async {
+                        val sMonth = if (y == minBound.year) minBound.month else 1
+                        val eMonth = if (y == maxBound.year) maxBound.month else 12
+                        val search = ProfileSearchQuery(
+                            startMillis = epochMillisOfDate(y, sMonth, 1),
+                            endMillis = monthRangeEndMillis(y, eMonth),
+                            serverFeature = if (isVideo) 3 else 2,
+                        )
+                        val page = searchUserStatuses(uid, search, cursor = null)
+                        val hasData = if (page == null) {
+                            null
+                        } else if (isVideo) {
+                            extractProfileVideoWallItems(uid, page).first.isNotEmpty()
+                        } else {
+                            val filtered = filterUserStatusesPage(uid, page)
+                            extractMediaWallItems(filtered.items, includeRetweeted = false, filter = MediaWallFilter.Images).isNotEmpty()
+                        }
+                        y to hasData
+                    }
+                }.map { it.await() }
+            }
+            for ((y, hasData) in batchResults) {
+                if (hasData != null) {
+                    mediaYearHasDataCache["$viewer:$uid:$isVideo:$y"] = hasData
+                    if (hasData) anyConfirmed = true
+                }
+            }
+        }
+        val collected = scopedCandidates.filter { y ->
+            y in loadedYears || mediaYearHasDataCache["$viewer:$uid:$isVideo:$y"] == true
+        }.toSet()
+        return if (collected.isNotEmpty() || anyConfirmed) collected else null
     }
 
     /**
@@ -6660,6 +6916,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 params["page"] = page.toString()
             }
             val root = containerGet("cardlist", params)
+            recordProfileAccessWindowFromRoot(uid, root)
             return parseProfilePhotoAllPage(root, currentPage = page, cursorPrefix = "cpa")
         }
 
@@ -6674,6 +6931,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             val url = Api.url("https://m.weibo.cn/api/container/getSecond", params)
             val root = get(url, cookie(), force)
+            recordProfileAccessWindowFromRoot(uid, root)
             return parseProfilePhotoAllPage(root, currentPage = page, cursorPrefix = "mpa")
         }
 
@@ -6687,10 +6945,18 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 allowVisitorFallback = true,
                 treatNonOkAsRetryable = true,
             )
+            recordProfileAccessWindowFromRoot(uid, root)
             return parseProfileImageWallPage(root)
         }
 
         if (!cursor.isNullOrBlank()) {
+            if (cursor.startsWith("msp:")) {
+                val rest = cursor.removePrefix("msp:")
+                val endMs = rest.substringBefore(':').toLongOrNull()?.takeIf { it > 0L }
+                val spCursor = rest.substringAfter(':', "").takeIf { it.isNotBlank() }
+                return fetchMediaWallViaSearchProfile(uid, isVideo = false, endMillis = endMs, spCursor = spCursor)
+                    ?: ProfileMediaPage(emptyList(), null)
+            }
             return when {
                 cursor.startsWith("cpa_s:") -> fetchClientPhotoAll(page = 1, sinceId = cursor.removePrefix("cpa_s:"))
                 cursor.startsWith("cpa_p:") -> {
@@ -6763,6 +7029,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             params["isGetLongText"] = "1"
             if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
             val root = containerGet(path, params)
+            recordProfileAccessWindowFromRoot(uid, root)
             enrichContainerLongTextCardsRoot(root)
             val parsed = parseContainerCards(root)
             val enriched = parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
@@ -6786,6 +7053,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 defaultErrorMessage = "主页视频加载失败",
             )
             if (root.optInt("ok", 0) != 1) return null
+            recordProfileAccessWindowFromRoot(uid, root)
             val data = root.optJSONObject("data") ?: return null
             val raw = statusesOf(data.optJSONArray("list") ?: JSONArray())
             val nextSince = data.str("since_id")
@@ -6808,6 +7076,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (guest) return ProfileMediaPage(emptyList(), null)
                 throw ApiException(root.str("msg", LOGIN_REQUIRED), "-100")
             }
+            recordProfileAccessWindowFromRoot(uid, root)
             val (items, rawNext) = extractProfileVideoWallItems(uid, parseCards(root))
             val next = rawNext?.takeIf { it != sinceId }
             return ProfileMediaPage(items, next?.let { "$prefix:$it" })
@@ -6824,6 +7093,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 treatNonOkAsRetryable = true,
             )
             if (root.optInt("ok", 0) != 1) return ProfileMediaPage(emptyList(), null)
+            recordProfileAccessWindowFromRoot(uid, root)
             val data = root.optJSONObject("data") ?: return ProfileMediaPage(emptyList(), null)
             val raw = statusesOf(data.optJSONArray("list") ?: JSONArray())
             val nextRaw = data.str("next_cursor").takeIf { it.isNotBlank() && it != "-1" && it != "0" && it != wfCursor }
@@ -6832,6 +7102,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
 
         if (!cursor.isNullOrBlank()) {
+            if (cursor.startsWith("msp:")) {
+                val rest = cursor.removePrefix("msp:")
+                val endMs = rest.substringBefore(':').toLongOrNull()?.takeIf { it > 0L }
+                val spCursor = rest.substringAfter(':', "").takeIf { it.isNotBlank() }
+                return fetchMediaWallViaSearchProfile(uid, isVideo = true, endMillis = endMs, spCursor = spCursor)
+                    ?: ProfileMediaPage(emptyList(), null)
+            }
             return when {
                 cursor.startsWith("vt:") -> fetchClientVideo("profile/statuses/tab", secondVideoCid, cursor.removePrefix("vt:"), "vt")
                 cursor.startsWith("vp:") -> fetchClientVideo("profile/statuses", secondVideoCid, cursor.removePrefix("vp:"), "vp")

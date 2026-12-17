@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.cobo.app.App
 import com.cobo.app.data.Status
 import com.cobo.app.data.parseWeiboTimeMillis
 import com.cobo.app.platform.currentTimeMillis
@@ -268,13 +269,21 @@ private fun matchesQuery(status: Status, query: String): Boolean {
     return quoted.video?.title?.contains(keyword, ignoreCase = true) == true
 }
 
-/** 主页右上角「微博筛选」下拉菜单（全部 / 视频 / 图片 + 底部「按时间过滤」），复用顶栏「更多」下拉菜单样式。 */
+/** 主页右上角「微博筛选」下拉菜单（全部 / 视频 / 图片 + 底部「按时间过滤」/「按时间分组」），复用顶栏「更多」下拉菜单样式。 */
 @OptIn(ExperimentalCOUIApi::class)
 @Composable
 fun ProfileContentFilterAction(
     filter: ProfileFilterState,
     onOpenDateFilter: () -> Unit,
     modifier: Modifier = Modifier,
+    groupByTime: Boolean = App.settings.profileMediaGroupByTime,
+    onToggleGroupByTime: () -> Unit = {
+        App.settings.applyProfileMediaGroupByTime(!App.settings.profileMediaGroupByTime)
+    },
+    waterfallAggregate: Boolean = App.settings.profileMediaWaterfallAggregate,
+    onToggleWaterfallAggregate: () -> Unit = {
+        App.settings.applyProfileMediaWaterfallAggregate(!App.settings.profileMediaWaterfallAggregate)
+    },
 ) {
     var expanded by remember { mutableStateOf(false) }
     val active = filter.sheetFilterActive
@@ -315,6 +324,22 @@ fun ProfileContentFilterAction(
                             onClick = {
                                 expanded = false
                                 onOpenDateFilter()
+                            },
+                        ),
+                        DropdownItem(
+                            text = "按时间分组",
+                            selected = groupByTime,
+                            onClick = {
+                                expanded = false
+                                onToggleGroupByTime()
+                            },
+                        ),
+                        DropdownItem(
+                            text = "瀑布流聚合",
+                            selected = waterfallAggregate,
+                            onClick = {
+                                expanded = false
+                                onToggleWaterfallAggregate()
                             },
                         ),
                     ),
