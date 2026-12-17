@@ -1551,6 +1551,7 @@ fun MainShell(nav: NavState) {
                                     BottomBarItem.Accounts -> nav.push(Route.Accounts)
                                     BottomBarItem.Settings -> nav.push(Route.Settings)
                                     BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
+                                    BottomBarItem.BottomBarOrderSettings -> nav.push(Route.BottomBarOrderSettings)
                                     BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
                                     BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
                                     BottomBarItem.About -> nav.push(Route.About)

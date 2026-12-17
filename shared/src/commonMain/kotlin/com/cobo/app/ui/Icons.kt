@@ -12,6 +12,7 @@ import com.cobo.app.data.NotificationTab
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Contacts
+import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.Email
 import io.github.suqi8.coui.kmp.icon.extended.Filter
 import io.github.suqi8.coui.kmp.icon.extended.Info
@@ -314,6 +315,7 @@ fun bottomBarItemIcon(item: BottomBarItem, selected: Boolean = false): ImageVect
     BottomBarItem.Accounts -> COUIIcons.Contacts
     BottomBarItem.Settings -> COUIIcons.Settings
     BottomBarItem.SettingsSearch -> CoboIcons.TuneOutline
+    BottomBarItem.BottomBarOrderSettings -> COUIIcons.Edit
     BottomBarItem.AnywhereSettings -> CoboIcons.Anywhere
     BottomBarItem.ContentFilter -> COUIIcons.Filter
     BottomBarItem.About -> COUIIcons.Info
