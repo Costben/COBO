@@ -21,6 +21,15 @@
       ],
       "versions": [
         {
+          "version": "1.3.14-pre",
+          "buildVersion": "10173",
+          "date": "2026-12-18T12:09:55Z",
+          "localizedDescription": "- 客户端点赞或评论点赞触发 20016 等频控错误时自动回落桌面端与移动端通道，并在接管成功后短时绕过受限通道，避免反复触发本地冷却升级 (5468aed)\n- 修复个人主页部分带商业合作或热推标记的微博被误过滤不可见的问题，无论是否关注博主均完整展示本人发布的微博、相册与视频内容 (fb310b3, #71)\n- 修复关注页信息流中已关注博主的商业合作微博被全局去广告规则误杀的问题，同时继续拦截未关注账号的硬塞推广内容 (fb310b3)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.14-pre/Cobo-1.3.14-pre-unsigned.ipa",
+          "size": 24166363,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.3.13-pre",
           "buildVersion": "10172",
           "date": "2026-12-17T12:24:05Z",
@@ -255,12 +264,12 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.3.13-pre",
-      "buildVersion": "10172",
-      "versionDate": "2026-12-17T12:24:05Z",
-      "versionDescription": "- 修复视频全屏旋转动画卡顿问题，并在「设置 → 图片与视频」中新增默认清晰度（自动/原画/高清/标清）与播完后动作（什么都不做/退出播放/循环播放）选项 (71f789a)\n- 在个人主页筛选菜单新增「按时间分组」与「瀑布流聚合」开关，支持相册与视频按月自动分组、堆叠聚合及快速跳转指定年份月份 (e14115d)\n- 为个人主页微博、相册与视频页签补充排版骨架图，并将月份选择器升级为 COUI 对话框与参考库风格双滚轮样式 (e14115d)",
-      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.13-pre/Cobo-1.3.13-pre-unsigned.ipa",
-      "size": 24149028
+      "version": "1.3.14-pre",
+      "buildVersion": "10173",
+      "versionDate": "2026-12-18T12:09:55Z",
+      "versionDescription": "- 客户端点赞或评论点赞触发 20016 等频控错误时自动回落桌面端与移动端通道，并在接管成功后短时绕过受限通道，避免反复触发本地冷却升级 (5468aed)\n- 修复个人主页部分带商业合作或热推标记的微博被误过滤不可见的问题，无论是否关注博主均完整展示本人发布的微博、相册与视频内容 (fb310b3, #71)\n- 修复关注页信息流中已关注博主的商业合作微博被全局去广告规则误杀的问题，同时继续拦截未关注账号的硬塞推广内容 (fb310b3)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.3.14-pre/Cobo-1.3.14-pre-unsigned.ipa",
+      "size": 24166363
     }
   ],
   "news": []
