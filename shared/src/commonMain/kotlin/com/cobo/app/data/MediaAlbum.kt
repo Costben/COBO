@@ -920,6 +920,7 @@ internal fun parseProfilePhotoAllPage(
     root: JSONObject?,
     currentPage: Int,
     cursorPrefix: String = "pa",
+    preserveAuthorUid: String? = null,
 ): ProfileMediaPage {
     val container = root?.optJSONObject("data") ?: root ?: return ProfileMediaPage(emptyList(), null)
     val cards = container.optJSONArray("cards") ?: return ProfileMediaPage(emptyList(), null)
@@ -1015,7 +1016,7 @@ internal fun parseProfilePhotoAllPage(
             }
             return
         }
-        val mblog = card.optJSONObject("mblog")?.takeUnless { it.isPromotedStatus() }
+        val mblog = card.optJSONObject("mblog")?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
         if (mblog != null) {
             Status.from(mblog)?.let { st ->
                 extractMediaWallItems(listOf(st), includeRetweeted = false, filter = MediaWallFilter.Images)

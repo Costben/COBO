@@ -3592,41 +3592,94 @@ private val PromotedTitleKeywords = setOf("广告", "推广", "品牌推广", "�
  * 服务端塞进时间线的推广博 / 信息流广告。
  *
  * 除 `mark` 里的 `reallog_mark_ad` / `WeiboAD*` 外，客户端与网页接口还可能通过 `promotion`、
- * `promotion_info`、`ad_info`、`mblogtype == 1`、`ad_marked`、`is_ad`、`ad_type`、
+ * `promotion_info`、`ad_info`、`ad_marked`、`is_ad`、`ad_type`、
  * `mblogtypename` 或 `title.text` 标记商业投放。
  *
- * 单独的 `ad_state == 1` 仍不直接作为全局删除条件（明星/品牌自己发的商业博也带该字段），
- * 仅在关注流未关注作者过滤中结合 `following == false` 兜底拦截。
+ * 单独的 `ad_state == 1`、`mblogtype == 1` 以及客户端 `profile/statuses` 给博主本人发布的
+ * `followtopweibo` 商业合作/热推博同时打上的 `is_ad == 1` / `readtimetype == "adMblog"`（且无
+ * `reallog_mark_ad`/`WeiboAD`/`promotion`/`ad_marked=true` 等第三方广告位标记）均不作为全局删除条件，
+ * 以免个人主页与关注流丢失正常微博；未关注账号硬塞内容由关注流的 [isUnfollowedInjectedInFollowFeed] 兜底拦截。
  */
-internal fun JSONObject.isPromotedStatus(): Boolean {
+internal fun JSONObject.promotedReason(): String? {
     val mark = optString("mark")
-    if (
-        mark.contains("reallog_mark_ad", ignoreCase = true) ||
-        mark.contains("WeiboAD", ignoreCase = true) ||
-        mark.contains("_ad:", ignoreCase = true) ||
-        mark.contains("is_ad_pos", ignoreCase = true)
-    ) {
-        return true
-    }
-    if (
-        optJSONObject("promotion") != null ||
-        optJSONObject("promotion_info") != null ||
-        optJSONObject("ad_info") != null ||
-        optBoolean("ad_marked", false) ||
-        optInt("is_ad", 0) == 1 ||
-        optInt("mblogtype", 0) == 1 ||
-        optInt("ad_type", 0) != 0
-    ) {
-        return true
-    }
+    if (mark.contains("reallog_mark_ad", ignoreCase = true)) return "mark:reallog_mark_ad"
+    if (mark.contains("WeiboAD", ignoreCase = true)) return "mark:WeiboAD"
+    if (mark.contains("_ad:", ignoreCase = true)) return "mark:_ad"
+    if (mark.contains("is_ad_pos", ignoreCase = true)) return "mark:is_ad_pos"
+    if (optJSONObject("promotion") != null) return "promotion"
+    if (optJSONObject("promotion_info") != null) return "promotion_info"
+    if (optJSONObject("ad_info") != null) return "ad_info"
+    if (optBoolean("ad_marked", false)) return "ad_marked"
+    val adType = optInt("ad_type", 0)
+    if (adType != 0) return "ad_type=$adType"
     val typeName = str("mblogtypename").trim()
-    if (typeName in PromotedTypeNames) return true
+    if (typeName in PromotedTypeNames) return "mblogtypename=$typeName"
     val titleText = optJSONObject("title")?.str("text")?.trim().orEmpty()
     if (titleText.isNotEmpty() && (titleText in PromotedTitleKeywords || titleText.startsWith("广告") || titleText.startsWith("推广"))) {
-        return true
+        return "title=$titleText"
     }
-    if (str("readtimetype").equals("adMblog", ignoreCase = true)) return true
-    return false
+    val isFollowTop = mark.equals("followtopweibo", ignoreCase = true) || optInt("mblogtype", 0) == 1
+    if (!isFollowTop && optInt("is_ad", 0) == 1) return "is_ad"
+    if (!isFollowTop && str("readtimetype").equals("adMblog", ignoreCase = true)) return "readtimetype=adMblog"
+    return null
+}
+
+internal fun JSONObject.isPromotedStatus(): Boolean = promotedReason() != null
+
+/**
+ * 判断外层作者是否为当前登录账号本人或已关注作者（`user.following == true`）。
+ * 用于关注流中保护已关注博主的商业合作/自发推广内容不被信息流去广告误杀。
+ */
+internal fun JSONObject.isFollowedOrSelfAuthor(selfUid: String? = null): Boolean {
+    val user = optJSONObject("user") ?: return false
+    val authorId = user.str("idstr").ifBlank { user.str("id") }
+    if (!selfUid.isNullOrBlank() && authorId == selfUid) return true
+    return user.optBoolean("following", false)
+}
+
+/**
+ * 统一的广告投放过滤判定：
+ * - 指定个人主页作者 [preserveAuthorUid] 时，凡外层作者即该博主的微博一律保留（即使带 `reallog_mark_ad`、`promotion` 等商业标记）；
+ * - 关注流（[requireFollowedAuthor] = true）中，外层作者为本人或已关注博主（`user.following == true`）的微博一律保留；
+ * - 其余场景继续按 [isPromotedStatus] 拦截第三方广告/推广位。
+ */
+internal fun JSONObject.shouldDropAsPromoted(
+    requireFollowedAuthor: Boolean = false,
+    selfUid: String? = null,
+    preserveAuthorUid: String? = null,
+): Boolean {
+    val user = optJSONObject("user")
+    val authorId = user?.str("idstr").orEmpty().ifBlank { user?.str("id").orEmpty() }
+    if (!preserveAuthorUid.isNullOrBlank() && authorId == preserveAuthorUid) return false
+    if (requireFollowedAuthor && isFollowedOrSelfAuthor(selfUid)) return false
+    return isPromotedStatus()
+}
+
+internal fun summarizeContainerCardSkips(root: JSONObject?, preserveAuthorUid: String? = null): String {
+    val cards = root?.optJSONArray("cards") ?: return "no_cards"
+    val skips = ArrayList<String>()
+    for (i in 0 until cards.length()) {
+        val card = cards.optJSONObject(i) ?: continue
+        val ct = card.optInt("card_type", -1)
+        val itemId = card.str("itemid")
+        if (itemId.contains("is_ad_pos") || card.str("card_type_name").trim() in PromotedTypeNames) {
+            skips.add("#$i(ct=$ct,cardSkip=${card.str("card_type_name").ifBlank { "is_ad_pos" }})")
+            continue
+        }
+        val m = card.optJSONObject("mblog")
+        if (m != null) {
+            val drop = m.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid)
+            if (drop) {
+                val reason = m.promotedReason() ?: "promoted"
+                skips.add("#$i(id=${m.str("id")},drop=$reason,mt=${m.optInt("mblogtype", -1)},mark=${m.optString("mark").take(24)})")
+            } else if (Status.from(m) == null) {
+                skips.add("#$i(id=${m.str("id")},statusNull)")
+            }
+        } else if (card.optJSONArray("card_group") == null && card.optJSONArray("sub_cards") == null) {
+            skips.add("#$i(ct=$ct,noMblog)")
+        }
+    }
+    return "cards=${cards.length()} skips=[${skips.joinToString("; ")}]"
 }
 
 /**
@@ -3643,29 +3696,30 @@ internal fun JSONObject.isUnfollowedInjectedInFollowFeed(selfUid: String? = null
     return true
 }
 
-/** `statuses` 数组 → 微博列表，顺手丢掉推广博；关注流额外拦截未关注作者的硬塞投放。 */
+/** `statuses` 数组 → 微博列表，顺手丢掉推广博；关注流保留已关注博主内容并拦截未关注作者的硬塞投放。 */
 internal fun statusesOf(
     arr: JSONArray,
     requireFollowedAuthor: Boolean = false,
     selfUid: String? = null,
+    preserveAuthorUid: String? = null,
 ): List<Status> {
     val items = ArrayList<Status>(arr.length())
     for (i in 0 until arr.length()) {
         val o = arr.optJSONObject(i) ?: continue
-        if (o.isPromotedStatus()) continue
+        if (o.shouldDropAsPromoted(requireFollowedAuthor, selfUid, preserveAuthorUid)) continue
         if (requireFollowedAuthor && o.isUnfollowedInjectedInFollowFeed(selfUid)) continue
         Status.from(o)?.let(items::add)
     }
     return items
 }
 
-fun parseCards(root: JSONObject?): FeedPage =
-    parseCardsFromData(root?.optJSONObject("data"))
+fun parseCards(root: JSONObject?, preserveAuthorUid: String? = null): FeedPage =
+    parseCardsFromData(root?.optJSONObject("data"), preserveAuthorUid)
 
-fun parseContainerCards(root: JSONObject?): FeedPage =
-    parseCardsFromData(root)
+fun parseContainerCards(root: JSONObject?, preserveAuthorUid: String? = null): FeedPage =
+    parseCardsFromData(root, preserveAuthorUid)
 
-private fun parseCardsFromData(data: JSONObject?): FeedPage {
+private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = null): FeedPage {
     val items = ArrayList<Status>()
     val recommended = LinkedHashMap<String, User>()
     val featured = LinkedHashMap<String, SearchFeaturedUser>()
@@ -3699,7 +3753,7 @@ private fun parseCardsFromData(data: JSONObject?): FeedPage {
         val subs = obj.optJSONArray("sub_cards") ?: return
         for (k in 0 until subs.length()) {
             val sub = subs.optJSONObject(k) ?: continue
-            sub.optJSONObject("mblog")?.takeUnless { it.isPromotedStatus() }
+            sub.optJSONObject("mblog")?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
                 ?.let { Status.from(it)?.let(items::add) }
         }
     }
@@ -3711,7 +3765,7 @@ private fun parseCardsFromData(data: JSONObject?): FeedPage {
             if (card.str("itemid").contains("is_ad_pos") || card.str("card_type_name").trim() in PromotedTypeNames) {
                 continue
             }
-            card.optJSONObject("mblog")?.takeUnless { it.isPromotedStatus() }
+            card.optJSONObject("mblog")?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
                 ?.let { Status.from(it)?.let(items::add) }
             collectCardUsers(card)
             collectSubCardsMblogs(card)
@@ -3723,7 +3777,7 @@ private fun parseCardsFromData(data: JSONObject?): FeedPage {
                         continue
                     }
                     g.optJSONObject("mblog")
-                        ?.takeUnless { it.isPromotedStatus() }
+                        ?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
                         ?.let { Status.from(it)?.let(items::add) }
                     collectCardUsers(g)
                     collectSubCardsMblogs(g)

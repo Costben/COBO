@@ -1792,6 +1792,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val nextCursor = extractContainerPageFallbackCursor(root, fallbackPage, parsed.items.isNotEmpty())
             return if (nextCursor != null) parsed.copy(sinceId = nextCursor) else parsed
         }
+        val preserveAuthorUid = cid.removePrefix("107603").takeIf { cid.startsWith("107603") && it.isNotBlank() }
         if (allowClientChannel && isClientChannel() && (cookie == null || cookie == this.cookie())) {
             if (cid == "102803" && extra.isEmpty()) {
                 val hot = try {
@@ -1816,7 +1817,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 }
                 if (root != null) {
                     applyCachedLongTextCardsRoot(root)
-                    return applyPageFallback(parseContainerCards(root), root)
+                    return applyPageFallback(parseContainerCards(root, preserveAuthorUid = preserveAuthorUid), root)
                 }
             }
         }
@@ -1831,7 +1832,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 force = force,
                 allowVisitorFallback = allowVisitorFallback,
             )
-            val page = applyPageFallback(parseCards(root), root)
+            val page = applyPageFallback(parseCards(root, preserveAuthorUid = preserveAuthorUid), root)
             if (page.items.isEmpty() && root.optInt("ok", 1) != 1) {
                 val message = root.str("msg", "加载失败")
                 if (message.contains("还没有内容") || message.contains("暂无")) {
@@ -6516,7 +6517,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 }
                 val root = containerGet("profile/statuses", params)
                 applyCachedLongTextCardsRoot(root)
-                val cardParsed = applyContainerPageFallback(parseContainerCards(root), root)
+                val cardParsed = applyContainerPageFallback(parseContainerCards(root, preserveAuthorUid = uid), root)
                 // C12: 避免空 cards 数组遮蔽 statuses 字段，且跳过 max_id=0 再回落 since_id/next_cursor。
                 val parsed = if (cardParsed.items.isNotEmpty() || root.optJSONArray("statuses") == null) {
                     cardParsed
@@ -6531,7 +6532,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                             root.optJSONObject("cardlistInfo")?.str("since_id").orEmpty(),
                         ).map { it.trim() }
                             .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
-                        applyContainerPageFallback(FeedPage(statusesOf(arr), next), root)
+                        applyContainerPageFallback(FeedPage(statusesOf(arr, preserveAuthorUid = uid), next), root)
                     } else {
                         cardParsed
                     }
@@ -6540,7 +6541,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     "fetchClient raw=${parsed.items.size} cards=${root.optJSONArray("cards") != null} " +
                         "statuses=${root.optJSONArray("statuses") != null} " +
                         "cardInfoPage=${root.optJSONObject("cardlistInfo")?.int("page", 0) ?: 0} " +
-                        "nextSince=${parsed.sinceId ?: "null"}",
+                        "nextSince=${parsed.sinceId ?: "null"} ${summarizeContainerCardSkips(root, preserveAuthorUid = uid)}",
                 )
                 parsed
             },
@@ -6729,7 +6730,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val data = root.optJSONObject("data") ?: return null
         val list = data.optJSONArray("list") ?: JSONArray()
-        val items = statusesOf(list).distinctBy { it.id }
+        val items = statusesOf(list, preserveAuthorUid = uid).distinctBy { it.id }
         val nextSince = data.str("since_id")
             .trim()
             .takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
@@ -6779,7 +6780,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val data = root.optJSONObject("data") ?: return null
             val list = data.optJSONArray("list") ?: JSONArray()
             enrichContainerLongTextArray(list)
-            return statusesOf(list)
+            return statusesOf(list, preserveAuthorUid = uid)
         }
 
         val firstTry = fetchOne(parsedCursor.page, parsedCursor.overrideEndSec) ?: return null
@@ -6985,7 +6986,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             val root = containerGet("cardlist", params)
             recordProfileAccessWindowFromRoot(uid, root)
-            return parseProfilePhotoAllPage(root, currentPage = page, cursorPrefix = "cpa")
+            return parseProfilePhotoAllPage(root, currentPage = page, cursorPrefix = "cpa", preserveAuthorUid = uid)
         }
 
         suspend fun fetchMobilePhotoAll(page: Int, sinceId: String? = null): ProfileMediaPage {
@@ -7000,7 +7001,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val url = Api.url("https://m.weibo.cn/api/container/getSecond", params)
             val root = get(url, cookie(), force)
             recordProfileAccessWindowFromRoot(uid, root)
-            return parseProfilePhotoAllPage(root, currentPage = page, cursorPrefix = "mpa")
+            return parseProfilePhotoAllPage(root, currentPage = page, cursorPrefix = "mpa", preserveAuthorUid = uid)
         }
 
         suspend fun fetchDesktopImageWall(sinceId: String): ProfileMediaPage {
@@ -7099,7 +7100,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val root = containerGet(path, params)
             recordProfileAccessWindowFromRoot(uid, root)
             enrichContainerLongTextCardsRoot(root)
-            val parsed = parseContainerCards(root)
+            val parsed = parseContainerCards(root, preserveAuthorUid = uid)
             val enriched = parsed.copy(items = enrichDowngradedMultiVideoStatuses(parsed.items))
             val (items, rawNext) = extractProfileVideoWallItems(uid, enriched)
             val next = rawNext?.takeIf { it != sinceId }
@@ -7123,7 +7124,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (root.optInt("ok", 0) != 1) return null
             recordProfileAccessWindowFromRoot(uid, root)
             val data = root.optJSONObject("data") ?: return null
-            val raw = statusesOf(data.optJSONArray("list") ?: JSONArray())
+            val raw = statusesOf(data.optJSONArray("list") ?: JSONArray(), preserveAuthorUid = uid)
             val nextSince = data.str("since_id")
             val nextRaw = if (raw.isNotEmpty() && nextSince.isNotBlank() && nextSince != "0" && nextSince != since) {
                 "${page + 1}:$nextSince"
@@ -7145,7 +7146,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 throw ApiException(root.str("msg", LOGIN_REQUIRED), "-100")
             }
             recordProfileAccessWindowFromRoot(uid, root)
-            val (items, rawNext) = extractProfileVideoWallItems(uid, parseCards(root))
+            val (items, rawNext) = extractProfileVideoWallItems(uid, parseCards(root, preserveAuthorUid = uid))
             val next = rawNext?.takeIf { it != sinceId }
             return ProfileMediaPage(items, next?.let { "$prefix:$it" })
         }
@@ -7163,7 +7164,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (root.optInt("ok", 0) != 1) return ProfileMediaPage(emptyList(), null)
             recordProfileAccessWindowFromRoot(uid, root)
             val data = root.optJSONObject("data") ?: return ProfileMediaPage(emptyList(), null)
-            val raw = statusesOf(data.optJSONArray("list") ?: JSONArray())
+            val raw = statusesOf(data.optJSONArray("list") ?: JSONArray(), preserveAuthorUid = uid)
             val nextRaw = data.str("next_cursor").takeIf { it.isNotBlank() && it != "-1" && it != "0" && it != wfCursor }
             val (items, next) = extractProfileVideoWallItems(uid, FeedPage(raw, nextRaw))
             return ProfileMediaPage(items, next?.let { "wf:$it" })

@@ -85,17 +85,33 @@ class PromotionFilterTest {
     }
 
     @Test
-    fun isPromotedStatusCatchesClientPromotionPayloadsWithoutBreakingOrganicAdState() {
+    fun isPromotedStatusCatchesClientPromotionPayloadsWithoutBreakingFollowTopOrOrganicAdState() {
+        val followTopPost = status("follow_top_mblogtype1", mark = "followtopweibo", adState = 1)
+            .put("mblogtype", 1)
+            .put("is_ad", 1)
+            .put("readtimetype", "adMblog")
+            .put("ad_marked", false)
+        val realMarkAdWithFollowTopType = status("real_mark_ad_mt1", mark = "3_reallog_mark_ad:10|3_U", adState = 1)
+            .put("mblogtype", 1)
+            .put("is_ad", 1)
         val arr = JSONArray()
             .put(status("organic_ad_state", adState = 1))
+            .put(followTopPost)
+            .put(realMarkAdWithFollowTopType)
             .put(status("with_promotion_obj").put("promotion", JSONObject().put("type", "ad")))
-            .put(status("mblogtype_ad").put("mblogtype", 1))
             .put(status("ad_marked").put("ad_marked", true))
             .put(status("is_ad_flag").put("is_ad", 1))
             .put(status("ad_title").put("title", JSONObject().put("text", "品牌推广")))
             .put(status("readtimetype_ad").put("readtimetype", "adMblog"))
 
-        assertEquals(listOf("organic_ad_state"), statusesOf(arr).map { it.id })
+        assertEquals(listOf("organic_ad_state", "follow_top_mblogtype1"), statusesOf(arr).map { it.id })
+
+        val cards = JSONArray()
+            .put(JSONObject().put("card_type", 9).put("mblog", followTopPost))
+            .put(JSONObject().put("card_type", 9).put("mblog", realMarkAdWithFollowTopType))
+            .put(JSONObject().put("card_type", 9).put("mblog", status("ad_slot", mark = "999_reallog_mark_ad:999|WeiboAD")))
+        val root = JSONObject().put("ok", 1).put("data", JSONObject().put("cards", cards))
+        assertEquals(listOf("follow_top_mblogtype1"), parseCards(root).items.map { it.id })
     }
 
     @Test
@@ -122,6 +138,50 @@ class PromotionFilterTest {
         assertEquals(
             listOf("followed_organic", "followed_brand_ad_state", "self_post", "no_following_field", "retweet_ok"),
             statusesOf(arr, requireFollowedAuthor = true, selfUid = "777").map { it.id },
+        )
+    }
+
+    @Test
+    fun followedAuthorsAndProfileOwnersKeepCommercialAdsInFollowFeedAndProfile() {
+        fun statusWithUser(id: String, uid: String, following: Boolean?, mark: String? = null): JSONObject {
+            val u = JSONObject().put("id", uid).put("screen_name", "用户$uid")
+            if (following != null) u.put("following", following)
+            return status(id, mark = mark, adState = 1).put("user", u)
+        }
+
+        val followedWithReallogAd = statusWithUser("followed_reallog_ad", uid = "3828809034", following = true, mark = "3_reallog_mark_ad:10|3_U")
+            .put("mblogtype", 1)
+            .put("is_ad", 1)
+        val followedWithPromotion = statusWithUser("followed_promo_obj", uid = "3828809034", following = true)
+            .put("promotion", JSONObject().put("type", "fanstop"))
+            .put("ad_type", 1)
+        val unfollowedWithReallogAd = statusWithUser("unfollowed_reallog_ad", uid = "999", following = false, mark = "3_reallog_mark_ad:10|3_U")
+            .put("mblogtype", 1)
+            .put("is_ad", 1)
+        val unfollowedNoFlagAd = statusWithUser("unfollowed_no_flag", uid = "998", following = false)
+
+        val arr = JSONArray()
+            .put(followedWithReallogAd)
+            .put(followedWithPromotion)
+            .put(unfollowedWithReallogAd)
+            .put(unfollowedNoFlagAd)
+
+        // 关注流中：已关注博主的商业/广告内容全部保留，未关注作者的投放拦截
+        assertEquals(
+            listOf("followed_reallog_ad", "followed_promo_obj"),
+            statusesOf(arr, requireFollowedAuthor = true, selfUid = "777").map { it.id },
+        )
+
+        // 个人主页中：即使未关注且带 reallog_mark_ad/promotion，只要作者就是目标主页博主就全部保留
+        val profileCards = JSONArray()
+            .put(JSONObject().put("card_type", 9).put("mblog", unfollowedWithReallogAd.apply {
+                getJSONObject("user").put("id", "3828809034")
+            }))
+            .put(JSONObject().put("card_type", 9).put("mblog", statusWithUser("third_party_ad", uid = "888", following = false, mark = "999_reallog_mark_ad:999|WeiboAD")))
+        val profileRoot = JSONObject().put("ok", 1).put("data", JSONObject().put("cards", profileCards))
+        assertEquals(
+            listOf("unfollowed_reallog_ad"),
+            parseCards(profileRoot, preserveAuthorUid = "3828809034").items.map { it.id },
         )
     }
 }
