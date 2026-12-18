@@ -161,4 +161,54 @@ class LikeSupportTest {
         limiter.recordSuccess("s:5")
         assertTrue(limiter.shouldAutoRetry20016(err20016, "u1"))
     }
+
+    @Test
+    fun clientLikeFallbackCoversRateLimitsAndManagesChannelBypass() {
+        // C13: 客户端通道触发 20016/100005/429 时允许回落桌面端，并仅在真实冷却前短时绕过受限客户端通道。
+        assertTrue(shouldFallbackClientLikeToDesktop(ApiException("操作频繁，请您稍后再试", errno = "20016")))
+        assertTrue(shouldFallbackClientLikeToDesktop(ApiException("操作频繁", errno = "100005")))
+        assertTrue(shouldFallbackClientLikeToDesktop(ApiHttpException(429, "")))
+        assertTrue(shouldFallbackClientLikeToDesktop(ApiHttpException(432, "")))
+        assertTrue(shouldFallbackClientLikeToDesktop(ApiException("need a high level appkey", errno = "40314")))
+        assertFalse(shouldFallbackClientLikeToDesktop(ApiException("纯本地模式不能这样操作，登录后可用", errno = "-100")))
+        assertFalse(shouldFallbackClientLikeToDesktop(ApiException("正在处理点赞，请稍候")))
+        assertFalse(shouldFallbackClientLikeToDesktop(ApiException("点赞冷却中（errno=20016），请 30 秒后重试")))
+
+        var now = 50_000L
+        val limiter = LikeRateLimiter(nowMs = { now }, jitterMs = { 0L })
+        assertFalse(limiter.shouldBypassClientLikeChannel("u1"))
+        limiter.markClientLikeChannelBypass("u1")
+        assertTrue(limiter.shouldBypassClientLikeChannel("u1"))
+        assertFalse(limiter.shouldBypassClientLikeChannel("u2"))
+
+        now += CLIENT_LIKE_FALLBACK_BYPASS_MS - 1L
+        assertTrue(limiter.shouldBypassClientLikeChannel("u1"))
+        now += 1L
+        assertFalse(limiter.shouldBypassClientLikeChannel("u1"))
+
+        limiter.markClientLikeChannelBypass("u1")
+        assertTrue(limiter.shouldBypassClientLikeChannel("u1"))
+        limiter.clearClientLikeChannelBypass("u1")
+        assertFalse(limiter.shouldBypassClientLikeChannel("u1"))
+
+        val clientErr = attachEndpointDiagnostic(
+            ApiException("操作频繁，请您稍后再试", errno = "20016"),
+            channel = "客户端",
+            url = "https://api.weibo.cn/2/like/set_like",
+            loginMode = "客户端登录",
+        )
+        val deskErr = attachEndpointDiagnostic(
+            ApiException("操作频繁，请您稍后再试", errno = "20016"),
+            channel = "桌面端",
+            url = "https://weibo.com/ajax/statuses/setLike",
+            loginMode = "客户端登录",
+        )
+        val combined = enrichFallbackFailure(deskErr, listOf("客户端" to clientErr, "桌面端" to deskErr), "客户端登录")
+        val msg = formatLikeErrorMessage(combined, cooldownRemainingSec = 30)
+        assertTrue(msg.contains("errno=20016"))
+        assertTrue(msg.contains("30 秒后重试"))
+        assertTrue(msg.contains("尝试通道：客户端:"))
+        assertTrue(msg.contains("→ 桌面端:"))
+        assertEquals(1, Regex("客户端登录").findAll(msg).count())
+    }
 }

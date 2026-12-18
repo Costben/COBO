@@ -20,6 +20,9 @@ internal const val LIKE_RETRY_DELAY_JITTER_MS = 1000L
 private val LIKE_RATE_LIMIT_STEPS_MS = longArrayOf(30_000L, 45_000L, 60_000L)
 private const val LIKE_STRIKE_RESET_WINDOW_MS = 5 * 60_000L
 
+/** C13: 客户端通道触发 20016/appkey 限制并由桌面端接管成功后，短时跳过客户端点赞端点。 */
+internal const val CLIENT_LIKE_FALLBACK_BYPASS_MS = 10 * 60_000L
+
 internal fun extractLikeErrorCode(err: Throwable): String {
     val direct = (err as? ApiException)?.errno?.trim().orEmpty()
     if (direct.isNotBlank()) return direct
@@ -65,12 +68,21 @@ internal fun isLocalLikeGuardError(err: Throwable): Boolean {
 }
 
 internal fun shouldFallbackClientLikeToDesktop(err: Throwable): Boolean {
-    if (isLikeCooldownRateLimit(err) || isLocalLikeGuardError(err)) return false
+    if (isLocalLikeGuardError(err)) return false
+    // 客户端通道 (api.weibo.cn/2/like/*) 的 20016/100005/429 频控桶与桌面/H5 相互独立，允许回落到网页端兜底。
+    if (isLikeCooldownRateLimit(err)) return true
     if (err is ApiHttpException) return err.code in setOf(403, 418, 432)
     val errno = extractLikeErrorCode(err)
     if (errno in setOf("40314", "10005", "432")) return true
     val msg = extractLikeHeadlineText(err)
     return msg.contains("high level appkey", ignoreCase = true)
+}
+
+internal fun shouldCacheClientLikeFallback(err: Throwable): Boolean {
+    if (isLikeCooldownRateLimit(err)) return true
+    val errno = extractLikeErrorCode(err)
+    if (errno in setOf("40314", "10005")) return true
+    return extractLikeHeadlineText(err).contains("high level appkey", ignoreCase = true)
 }
 
 /** C13: 点赞与评论点赞共用的节流、首次 20016 重试与 30–60s 本地冷却状态机。 */
@@ -96,6 +108,37 @@ internal class LikeRateLimiter(
 
     private var strikeCount: Int = 0
     private var lastStrikeAtMs: Long = 0L
+
+    @Volatile
+    private var clientBypassUntilMs: Long = 0L
+
+    @Volatile
+    private var clientBypassUid: String = ""
+
+    fun shouldBypassClientLikeChannel(uid: String?): Boolean {
+        val until = clientBypassUntilMs
+        if (until <= 0L) return false
+        val owner = clientBypassUid
+        if (!uid.isNullOrBlank() && owner.isNotBlank() && owner != uid) return false
+        if (nowMs() >= until) {
+            clientBypassUntilMs = 0L
+            clientBypassUid = ""
+            return false
+        }
+        return true
+    }
+
+    fun markClientLikeChannelBypass(uid: String?) {
+        clientBypassUntilMs = nowMs() + CLIENT_LIKE_FALLBACK_BYPASS_MS
+        clientBypassUid = uid.orEmpty()
+    }
+
+    fun clearClientLikeChannelBypass(uid: String?) {
+        if (uid.isNullOrBlank() || clientBypassUid.isBlank() || clientBypassUid == uid) {
+            clientBypassUntilMs = 0L
+            clientBypassUid = ""
+        }
+    }
 
     fun remainingCooldownSeconds(uid: String?): Int {
         val until = cooldownUntilMs
@@ -178,6 +221,8 @@ internal class LikeRateLimiter(
         strikeCount = 0
         lastStrikeAtMs = 0L
         lastLikeApiAt = 0L
+        clientBypassUntilMs = 0L
+        clientBypassUid = ""
         likeBusy.clear()
     }
 }

@@ -4059,6 +4059,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return header.contains("SUB=")
     }
 
+    private fun isDesktopAuthRejection(err: Throwable): Boolean = when (err) {
+        is ApiHttpException -> err.code in setOf(401, 403, 418, 432) ||
+            (err.code == 400 && (err.body.contains("100003") || err.body.contains("-100") || err.body.contains("请先登录")))
+        is ApiException -> err.errno in setOf("-100", "100003") ||
+            err.message.orEmpty().contains("请先登录") ||
+            err.message.orEmpty() == LOGIN_REQUIRED
+        else -> false
+    }
+
     /** C13: 统一包装客户端/移动端点赞与桌面端回落，确保单通道异常与回落轨迹均携带脱敏诊断上下文。 */
     private suspend fun performLikeWithFallback(
         clientPath: String,
@@ -4069,37 +4078,96 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         desktopJsonBody: String,
     ) {
         val mode = loginModeLabel()
+        val activeUid = session?.uid
         suspend fun runDesktop() {
-            try {
+            suspend fun sendOnce() {
                 checkDesktopOk(desktopPost(desktopPath, json = desktopJsonBody), "操作失败")
+            }
+            try {
+                sendOnce()
             } catch (deskErr: Throwable) {
                 if (deskErr is CancellationException) throw deskErr
+                val shouldRefreshClient = isClientLogin() &&
+                    !isLikeCooldownRateLimit(deskErr) &&
+                    isDesktopAuthRejection(deskErr)
+                if (shouldRefreshClient && refreshClientSession(force = true)) {
+                    refreshDesktopAuth()
+                    try {
+                        sendOnce()
+                        return
+                    } catch (retryErr: Throwable) {
+                        if (retryErr is CancellationException) throw retryErr
+                        throw attachEndpointDiagnostic(retryErr, "桌面端", "https://weibo.com$desktopPath", mode)
+                    }
+                }
                 throw attachEndpointDiagnostic(deskErr, "桌面端", "https://weibo.com$desktopPath", mode)
             }
         }
+        suspend fun runMobile() {
+            try {
+                postOk(mobileUrl, mobileForm)
+            } catch (mobErr: Throwable) {
+                if (mobErr is CancellationException) throw mobErr
+                throw attachEndpointDiagnostic(mobErr, "移动端", mobileUrl, mode)
+            }
+        }
         if (isClientChannel()) {
+            val attempts = ArrayList<Pair<String, Throwable>>(3)
+            if (likeRateLimiter.shouldBypassClientLikeChannel(activeUid) && hasDesktopCookie()) {
+                try {
+                    runDesktop()
+                    return
+                } catch (deskErr: Throwable) {
+                    if (deskErr is CancellationException) throw deskErr
+                    if (isLikeCooldownRateLimit(deskErr)) throw deskErr
+                    likeRateLimiter.clearClientLikeChannelBypass(activeUid)
+                    attempts.add("桌面端" to deskErr)
+                }
+            }
             try {
                 containerPost(clientPath, form = clientForm)
+                return
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 val primaryErr = attachEndpointDiagnostic(e, "客户端", "https://api.weibo.cn/2/$clientPath", mode)
-                if (!shouldFallbackClientLikeToDesktop(e) || !hasDesktopCookie()) throw primaryErr
-                try {
-                    runDesktop()
-                } catch (deskErr: Throwable) {
-                    if (deskErr is CancellationException) throw deskErr
-                    val lead = if (isLikeCooldownRateLimit(deskErr)) deskErr else primaryErr
-                    throw enrichFallbackFailure(lead, listOf("客户端" to primaryErr, "桌面端" to deskErr), mode)
+                if (!shouldFallbackClientLikeToDesktop(e)) {
+                    throw if (attempts.isEmpty()) primaryErr else enrichFallbackFailure(primaryErr, attempts + ("客户端" to primaryErr), mode)
                 }
+                attempts.add("客户端" to primaryErr)
+                if (hasDesktopCookie() && attempts.none { it.first == "桌面端" }) {
+                    try {
+                        runDesktop()
+                        if (shouldCacheClientLikeFallback(e)) {
+                            likeRateLimiter.markClientLikeChannelBypass(activeUid)
+                        }
+                        return
+                    } catch (deskErr: Throwable) {
+                        if (deskErr is CancellationException) throw deskErr
+                        attempts.add("桌面端" to deskErr)
+                        if (isLikeCooldownRateLimit(deskErr)) {
+                            throw enrichFallbackFailure(deskErr, attempts, mode)
+                        }
+                    }
+                }
+                if (session?.cookie?.contains("SUB=") == true) {
+                    try {
+                        runMobile()
+                        return
+                    } catch (mobErr: Throwable) {
+                        if (mobErr is CancellationException) throw mobErr
+                        attempts.add("移动端" to mobErr)
+                    }
+                }
+                val lead = attempts.lastOrNull { isLikeCooldownRateLimit(it.second) }?.second ?: primaryErr
+                throw enrichFallbackFailure(lead, attempts, mode)
             }
-            return
         }
         try {
             postOk(mobileUrl, mobileForm)
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             val primaryErr = attachEndpointDiagnostic(e, "移动端", mobileUrl, mode)
-            if (isLikeCooldownRateLimit(e) || !shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
+            if (!shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
                 throw primaryErr
             }
             try {
