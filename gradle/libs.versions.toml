@@ -35,6 +35,7 @@ coui-ui = { group = "io.github.costben.coui17", name = "coui-ui", version.ref = 
 coui-icons = { group = "io.github.costben.coui17", name = "coui-icons", version.ref = "coui" }
 coui-preference = { group = "io.github.costben.coui17", name = "coui-preference", version.ref = "coui" }
 coil-compose = { group = "io.coil-kt.coil3", name = "coil-compose", version.ref = "coil" }
+coil-gif = { group = "io.coil-kt.coil3", name = "coil-gif", version.ref = "coil" }
 coil-network-okhttp = { group = "io.coil-kt.coil3", name = "coil-network-okhttp", version.ref = "coil" }
 coil-network-ktor3 = { group = "io.coil-kt.coil3", name = "coil-network-ktor3", version.ref = "coil" }
 lifecycle-runtime-compose = { group = "org.jetbrains.androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }

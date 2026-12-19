@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -63,7 +65,9 @@ import com.cobo.app.data.TopicItem
 import com.cobo.app.data.User
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.LocalBottomBarBounds
 import com.cobo.app.ui.LocalLinkHandler
+import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.components.Avatar
@@ -712,6 +716,7 @@ fun LazyListScope.searchResultsItems(
     onSelectKeyword: (String) -> Unit,
     filterRules: ContentFilterRules = ContentFilters.rules,
     selfUid: String? = App.repo.session?.uid,
+    listState: LazyListState? = null,
 ) {
     if (state.loading) return
 
@@ -774,6 +779,7 @@ fun LazyListScope.searchResultsItems(
                 scope = scope,
                 filterRules = filterRules,
                 selfUid = selfUid,
+                listState = listState,
                 onRetry = { scope.launch { state.load(SearchTab.Weibo, reset = true, force = true) } },
             )
         }
@@ -789,6 +795,7 @@ fun LazyListScope.searchResultsItems(
             scope = scope,
             filterRules = filterRules,
             selfUid = selfUid,
+            listState = listState,
             onRetry = { scope.launch { state.load(SearchTab.Pictures, reset = true, force = true) } },
         )
 
@@ -803,6 +810,7 @@ fun LazyListScope.searchResultsItems(
             scope = scope,
             filterRules = filterRules,
             selfUid = selfUid,
+            listState = listState,
             onRetry = { scope.launch { state.load(SearchTab.Videos, reset = true, force = true) } },
         )
 
@@ -817,6 +825,7 @@ fun LazyListScope.searchResultsItems(
             scope = scope,
             filterRules = filterRules,
             selfUid = selfUid,
+            listState = listState,
             onRetry = { scope.launch { state.load(SearchTab.Following, reset = true, force = true) } },
         )
 
@@ -926,6 +935,7 @@ private fun LazyListScope.searchStatusTabItems(
     scope: CoroutineScope,
     filterRules: ContentFilterRules,
     selfUid: String?,
+    listState: LazyListState? = null,
     onRetry: () -> Unit,
 ) {
     if (items.isEmpty()) {
@@ -962,6 +972,16 @@ private fun LazyListScope.searchStatusTabItems(
         contentType = { _, _ -> "search_status_$tabKey" },
     ) { idx, status ->
         val origin = rememberExpandOrigin()
+        val topBar = LocalTopBarBounds.current
+        val bottomBar = LocalBottomBarBounds.current
+        val rowKey = "${tabKey}_${status.id}"
+        SideEffect {
+            origin.listState = listState
+            origin.rowKey = rowKey
+            origin.originKey = "card:${status.id}"
+            origin.topBar = topBar
+            origin.bottomBar = bottomBar
+        }
         val showDivider = !feedCardFrame && idx < lastVisibleIdx
         Box(Modifier.padding(horizontal = 12.dp)) {
             StatusCard(

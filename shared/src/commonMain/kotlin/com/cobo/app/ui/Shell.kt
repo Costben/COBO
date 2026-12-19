@@ -2,6 +2,7 @@ package com.cobo.app.ui
 
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.cobo.app.platform.hasLocationPermission
+import com.cobo.app.platform.LocalBackRouteIsTop
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.uptimeMillis
 
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -55,6 +57,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -79,6 +85,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -87,6 +96,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -101,7 +111,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.roundToIntRect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
@@ -117,6 +129,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -237,6 +250,7 @@ import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.basic.ArrowUpDown
 import io.github.suqi8.coui.kmp.icon.extended.Add
+import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.GridView
 import io.github.suqi8.coui.kmp.icon.extended.Messages
@@ -368,6 +382,7 @@ fun MainShell(nav: NavState) {
     // Both bars float over the three pages, so their edges are reported here and read by
     // anything that has to be placed clear of them (return transitions, popups, snackbars).
     val topBarBounds = remember { TopBarBounds() }
+    val searchTopBarBounds = remember { TopBarBounds() }
     val bottomBarBounds = remember { BottomBarBounds() }
 
     // 纯本地模式：没有账号可读关注流，首页只剩「本地关注」和「推荐」两段，筛选菜单也收起来。
@@ -583,21 +598,41 @@ fun MainShell(nav: NavState) {
     }
 
     val feedHasTabs = feedTabs.size > 1
-    val feedUsesTwoRowBar = feedHasTabs && !minimalTopBar
+    var feedSearchExpanded by remember { mutableStateOf(false) }
+    var railTopActionBounds by remember { mutableStateOf(IntRect.Zero) }
+    val verticalRailActive = LocalVerticalRailActive.current
+    val railController = LocalVerticalRailController.current
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
+    val mainIsTopRoute = LocalBackRouteIsTop.current
+    // 折叠态 iPhone Duo 保持原有两行/单行极简顶栏设置，只把底栏搬到右侧竖向栏。
+    val useVerticalRailTabsOnly = false
+    val useExpandedInlineFeedBar = expandedInlineHeader != null && feedHasTabs
+    val feedUsesTwoRowBar = feedHasTabs && !minimalTopBar && !useExpandedInlineFeedBar
     val feedSlotKeys = feedTabs.map { it.position }
     val barDensity = rememberBarDensity()
     val barTitleHeightPx = with(barDensity) { FeedTitleRowHeight.toPx() }
     // The top bar floats over the lists; the first row starts below it and later rows scroll under.
     // 栏钉在自己的密度上，页面按系统密度排版，所以这里要按像素换算回当前密度。
     // 消息 and 我 wear the feed's title row alone, so their bar is exactly one row tall.
-    val topBarHeight = pinnedHeight(FeedTitleRowHeight)
-    // The feed header is two rows when using the standard segmented bar; minimalTopBar fuses tabs into row 1.
-    val feedTopBarHeight = if (feedUsesTwoRowBar) {
-        pinnedHeight(
-            TwoRowTopAppBarDefaults.segmentBarHeight(firstRowHeight = FeedTitleRowHeight),
-        )
+    val topBarHeight = if (expandedInlineHeader != null) {
+        expandedInlineHeader.totalHeight
     } else {
-        topBarHeight
+        pinnedHeight(FeedTitleRowHeight)
+    }
+    // The feed header is two rows when using the standard segmented bar; minimalTopBar fuses tabs into row 1.
+    val feedStatusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val feedTopBarHeight = when {
+        useExpandedInlineFeedBar -> expandedInlineHeader.totalHeight
+        feedUsesTwoRowBar -> pinnedHeight(
+            TwoRowTopAppBarDefaults.segmentBarHeight(firstRowHeight = FeedTitleRowHeight),
+        ) + if (verticalRailActive) {
+            val camY = LocalVerticalRailCameraCenterY.current
+            if (camY != null) (camY - feedStatusTopDp - FeedTitleRowHeight / 2f).coerceAtLeast(0.dp) else 12.dp
+        } else 0.dp
+        else -> topBarHeight + if (verticalRailActive) {
+            val camY = LocalVerticalRailCameraCenterY.current
+            if (camY != null) (camY - feedStatusTopDp - FeedTitleRowHeight / 2f).coerceAtLeast(0.dp) else 12.dp
+        } else 0.dp
     }
     var feedCollapse by remember { mutableFloatStateOf(0f) }
     val timelineScrollHolder = remember { TimelineScrollHolder() }
@@ -639,7 +674,6 @@ fun MainShell(nav: NavState) {
     )
     val meTitleColor = if (profileCoverContrast.useWhiteContent) Color.White else COUITheme.colorScheme.onSurface
     var feedSearchQuery by remember { mutableStateOf("") }
-    var feedSearchExpanded by remember { mutableStateOf(false) }
     val panelAnimation = App.settings.searchPanelAnimation
     val panelProgress = remember { Animatable(0f) }
     val panelAlpha = remember { Animatable(0f) }
@@ -950,6 +984,7 @@ fun MainShell(nav: NavState) {
     }
 
     LaunchedEffect(feedSearchExpanded) {
+        if (!feedSearchExpanded) searchTopBarBounds.report(0f, 0f)
         if (feedSearchExpanded) {
             searchSettled = false
             scope.launch { discoverState.ensureHotLoaded() }
@@ -1177,7 +1212,12 @@ fun MainShell(nav: NavState) {
         scope.launch { feedPager.animateScrollToPage(targetPage) }
     }
 
-    Box(Modifier.fillMaxSize()) {
+    var mainShellBounds by remember { mutableStateOf(IntRect.Zero) }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { mainShellBounds = it.boundsInRoot().roundToIntRect() },
+    ) {
         // Both bars float over the page, so their live edges are reported and read by
         // anything that has to be placed clear of them.
         CompositionLocalProvider(
@@ -1325,6 +1365,18 @@ fun MainShell(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                if (useExpandedInlineFeedBar && tab == 0) {
+                    AppBarSurface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(feedTopBarHeight)
+                            .reportTopBarBottom(topBarBounds)
+                            .drawWithContent { if (!hideMainBehindSearch) drawContent() },
+                        containerColor = pageContainerColor(),
+                        scrollFraction = feedScrollAlpha,
+                    ) {}
+                } else {
                 MainBarUnderlay(
                     tab = tab,
                     messagesAsNotifications = messagesAsNotifications,
@@ -1358,6 +1410,7 @@ fun MainShell(nav: NavState) {
                         .fillMaxWidth()
                         .drawWithContent { if (!hideMainBehindSearch) drawContent() },
                 )
+                }
             }
         }
 
@@ -1425,6 +1478,421 @@ fun MainShell(nav: NavState) {
                         bottomBarBounds.clear()
                     }
                 }
+                if (verticalRailActive && railController != null && mainIsTopRoute) {
+                    val unreadState = if (!guest && App.isUnreadReady()) App.unread.state else UnreadState()
+                    val messagesUnread = unreadState.messagesBadgeTotal
+                    val notificationsUnread = unreadState.notificationTotal
+                    val railOwnerKey = "main_shell"
+                    val railOwnerToken = remember { Any() }
+                    val railAccessorySpec = remember(
+                        tab,
+                        guest,
+                        messagesAsNotifications,
+                        bottomBarOrder,
+                        App.settings.alwaysShowBottomEndBall,
+                        App.settings.profileBottomLeftSearch,
+                    ) {
+                        resolveBottomBarAccessories(
+                            tab = tab,
+                            guest = guest,
+                            messagesAsNotifications = messagesAsNotifications,
+                            itemOrder = bottomBarOrder,
+                            alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
+                            profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
+                        )
+                    }
+                    var railFusionMenuOpen by remember { mutableStateOf(false) }
+                    var railMessagesMoreOpen by remember { mutableStateOf(false) }
+                    var railEndMoreOpen by remember { mutableStateOf(false) }
+                    var railFusionBounds by remember { mutableStateOf(IntRect.Zero) }
+                    var railEndBounds by remember { mutableStateOf(IntRect.Zero) }
+                    LaunchedEffect(railFusionMenuOpen, railMessagesMoreOpen, railEndMoreOpen) {
+                        bottomBarMenuOpen = railFusionMenuOpen || railMessagesMoreOpen || railEndMoreOpen
+                    }
+                    LaunchedEffect(tab, messagesAsNotifications) {
+                        railFusionMenuOpen = false
+                        railMessagesMoreOpen = false
+                        railEndMoreOpen = false
+                    }
+                    val openMessagesRail = {
+                        val unreadTab = if (!guest && App.isUnreadReady()) unreadState.firstUnreadTab() else null
+                        when {
+                            unreadTab == null -> nav.setTab(1)
+                            messagesAsNotifications -> {
+                                nav.setTab(1)
+                                App.requestMessagesNotificationTab(unreadTab)
+                            }
+                            unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
+                            else -> nav.push(Route.Notifications(unreadTab))
+                        }
+                    }
+                    val triggerRailItemAction: (BottomBarItem) -> Unit = { item ->
+                        when (item) {
+                            BottomBarItem.Messages -> openMessagesRail()
+                            BottomBarItem.Feed -> nav.setTab(0)
+                            BottomBarItem.Profile -> nav.setTab(2)
+                            BottomBarItem.Publish -> {
+                                if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
+                                    nav.push(Route.Publish())
+                                    AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
+                                }
+                            }
+                            BottomBarItem.Search -> {
+                                if (tab != 0) nav.setTab(0)
+                                openFeedSearch()
+                            }
+                            BottomBarItem.Notifications -> {
+                                if (guest) App.toast("纯本地模式没有消息通知，登录后可用")
+                                else nav.push(Route.Notifications())
+                            }
+                            BottomBarItem.HotSearch -> nav.push(
+                                Route.Container("106003type=25&t=3&disable_hot=1&filter_type=realtimehot", "热搜榜"),
+                            )
+                            BottomBarItem.Topic -> nav.push(Route.Topic())
+                            BottomBarItem.Nearby -> {
+                                if (guest) App.toast("纯本地模式不能查看附近微博，登录后可用")
+                                else nav.push(Route.Nearby)
+                            }
+                            BottomBarItem.Favorites -> nav.push(Route.Favorites)
+                            BottomBarItem.ReadLater -> nav.push(Route.ReadLater)
+                            BottomBarItem.History -> nav.push(Route.History)
+                            BottomBarItem.MyLikes -> {
+                                if (guest) App.toast("纯本地模式不能查看赞过的微博，登录后可用")
+                                else nav.push(Route.MyLikes)
+                            }
+                            BottomBarItem.Drafts -> nav.push(Route.Drafts)
+                            BottomBarItem.MyStatuses -> {
+                                if (guest) App.toast("纯本地模式没有个人主页，登录后可用")
+                                else nav.push(Route.Profile(null))
+                            }
+                            BottomBarItem.Accounts -> nav.push(Route.Accounts)
+                            BottomBarItem.Settings -> nav.push(Route.Settings)
+                            BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
+                            BottomBarItem.BottomBarOrderSettings -> nav.push(Route.BottomBarOrderSettings)
+                            BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
+                            BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
+                            BottomBarItem.About -> nav.push(Route.About)
+                            BottomBarItem.Changelog -> nav.push(Route.Changelog)
+                            BottomBarItem.Refresh -> triggerBottomLeftAction(BottomLeftAction.Refresh)
+                        }
+                    }
+                    val railBottomButtons = buildList {
+                        // 右侧栏固定槽位从上到下：end (+) / ⚙ → fusion (↻ / ⋮) → [消息 / 微博 / 我]
+                        // 「我」页签隐藏 fusion 槽位触发平滑收缩动画，同时把 设置 放进 end 槽位，避免顶栏重复保留右上角图标。
+                        if (tab == 2) {
+                            add(
+                                VerticalRailButton(
+                                    icon = COUIIcons.Settings,
+                                    contentDescription = "设置",
+                                    slotKey = "end",
+                                    onClick = { nav.push(Route.Settings) },
+                                    onBoundsChanged = { railEndBounds = it },
+                                ),
+                            )
+                        } else {
+                            val endItem = railAccessorySpec.trailingItem
+                            if (railAccessorySpec.showEndAccessory && endItem != null) {
+                                val hasTrailingMenu = railAccessorySpec.trailingItems.size > 1
+                                val endUnread = railAccessorySpec.trailingItems.sumOf { opt ->
+                                    when (opt) {
+                                        BottomBarItem.Messages -> messagesUnread
+                                        BottomBarItem.Notifications -> notificationsUnread
+                                        else -> 0
+                                    }
+                                }
+                                add(
+                                    VerticalRailButton(
+                                        icon = bottomBarItemIcon(endItem, selected = false),
+                                        contentDescription = endItem.label,
+                                        badgeCount = endUnread,
+                                        slotKey = "end",
+                                        onClick = {
+                                            if (endItem == BottomBarItem.Feed && tab == 0) {
+                                                App.requestFeedTop(
+                                                    if (feedTabTapToTopAndReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
+                                                )
+                                            } else {
+                                                triggerRailItemAction(endItem)
+                                            }
+                                        },
+                                        onLongClick = if (hasTrailingMenu) {
+                                            { railEndMoreOpen = true }
+                                        } else {
+                                            null
+                                        },
+                                        onBoundsChanged = { railEndBounds = it },
+                                    ),
+                                )
+                            }
+                            if (railAccessorySpec.showStartAccessory) {
+                                when (railAccessorySpec.leftMode) {
+                                    BottomLeftBallMode.Hidden, BottomLeftBallMode.SettingsSearch -> Unit
+                                    BottomLeftBallMode.NotificationsMoreMenu -> add(
+                                        VerticalRailButton(
+                                            icon = COUIIcons.More,
+                                            contentDescription = "更多",
+                                            slotKey = "fusion",
+                                            onClick = { railMessagesMoreOpen = !railMessagesMoreOpen },
+                                            onBoundsChanged = { railFusionBounds = it },
+                                        ),
+                                    )
+                                    BottomLeftBallMode.PinnedAction -> add(
+                                        VerticalRailButton(
+                                            icon = bottomLeftActionIcon(bottomLeftAction),
+                                            contentDescription = bottomLeftAction.label,
+                                            slotKey = "fusion",
+                                            onClick = { triggerBottomLeftAction(bottomLeftAction) },
+                                            onLongClick = { railFusionMenuOpen = true },
+                                            onBoundsChanged = { railFusionBounds = it },
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    val railTopButtons = when (tab) {
+                        0 -> if (feedSearchExpanded) {
+                            listOf(
+                                VerticalRailButton(
+                                    icon = COUIIcons.Close,
+                                    contentDescription = "关闭搜索",
+                                    active = true,
+                                    slotKey = "close_search",
+                                    onClick = cancelFeedSearch,
+                                    onBoundsChanged = { railTopActionBounds = it },
+                                ),
+                            )
+                        } else {
+                            listOf(
+                                VerticalRailButton(
+                                    icon = COUIIcons.Search,
+                                    contentDescription = "搜索",
+                                    slotKey = "search",
+                                    onClick = openFeedSearch,
+                                    onBoundsChanged = { railTopActionBounds = it },
+                                ),
+                            )
+                        }
+                        1 -> if (!guest && !messagesAsNotifications) {
+                            listOf(
+                                VerticalRailButton(
+                                    icon = CoboIcons.Bell,
+                                    contentDescription = "通知",
+                                    badgeCount = notificationsUnread,
+                                    slotKey = "notifications",
+                                    onClick = { nav.push(Route.Notifications()) },
+                                ),
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        else -> emptyList()
+                    }
+                    val railContent = VerticalRailContent(
+                        ownerKey = railOwnerKey,
+                        // 首页三合一信号环正下方放 🔍，展开搜索后原位变为 × 关闭键（不再显示文字「取消」）。
+                        topButtons = railTopButtons,
+                        navTabs = listOf(
+                            VerticalRailButton(
+                                icon = if (tab == 1) CoboIcons.MessagesFilled else CoboIcons.MessagesOutline,
+                                contentDescription = "消息",
+                                label = "消息",
+                                badgeCount = if (messagesAsNotifications) notificationsUnread else messagesUnread,
+                                active = tab == 1,
+                                onClick = openMessagesRail,
+                            ),
+                            VerticalRailButton(
+                                icon = if (tab == 0) CoboIcons.FeedFilled else CoboIcons.FeedOutline,
+                                contentDescription = "微博",
+                                label = "微博",
+                                active = tab == 0,
+                                onClick = {
+                                    if (tab == 0) {
+                                        App.requestFeedTop(
+                                            if (feedTabTapToTopAndReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
+                                        )
+                                    } else {
+                                        nav.setTab(0)
+                                    }
+                                },
+                            ),
+                            VerticalRailButton(
+                                icon = if (tab == 2) CoboIcons.ProfileFilled else CoboIcons.ProfileOutline,
+                                contentDescription = "我",
+                                label = "我",
+                                active = tab == 2,
+                                onClick = { nav.setTab(2) },
+                            ),
+                        ),
+                        bottomButtons = railBottomButtons,
+                    )
+                    SideEffect { railController.publish(railContent, railOwnerToken) }
+                    DisposableEffect(railController, railOwnerKey, railOwnerToken) {
+                        onDispose { railController.clear(railOwnerKey, railOwnerToken) }
+                    }
+                    LaunchedEffect(Unit) { bottomBarBounds.clear() }
+                    val railIconTint = COUITheme.colorScheme.onSurfaceContainer
+                    val railSelectedTint = COUITheme.colorScheme.primary
+                    if (railFusionMenuOpen) {
+                        OverlayCascadingListPopup(
+                            show = true,
+                            entries = listOf(
+                                DropdownEntry(
+                                    items = listOf(
+                                        DropdownItem(
+                                            text = "融合球功能",
+                                            summary = bottomLeftAction.label,
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(bottomLeftActionIcon(bottomLeftAction), null, Modifier.size(20.dp), tint = railIconTint)
+                                                }
+                                            },
+                                            children = BottomLeftAction.entries.map { option ->
+                                                val sel = option == bottomLeftAction
+                                                DropdownItem(
+                                                    text = option.label,
+                                                    selected = sel,
+                                                    icon = { iconModifier ->
+                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                            Icon(bottomLeftActionIcon(option), null, Modifier.size(20.dp), tint = if (sel) railSelectedTint else railIconTint)
+                                                        }
+                                                    },
+                                                    onClick = { App.settings.applyBottomLeftAction(option) },
+                                                )
+                                            },
+                                        ),
+                                    ),
+                                ),
+                                DropdownEntry(
+                                    items = BottomLeftAction.entries.map { option ->
+                                        DropdownItem(
+                                            text = option.label,
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(bottomLeftActionIcon(option), null, Modifier.size(20.dp), tint = railIconTint)
+                                                }
+                                            },
+                                            onClick = { triggerBottomLeftAction(option) },
+                                        )
+                                    },
+                                ),
+                                DropdownEntry(
+                                    items = listOf(
+                                        DropdownItem(
+                                            text = "设置",
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(COUIIcons.Settings, null, Modifier.size(20.dp), tint = railIconTint)
+                                                }
+                                            },
+                                            onClick = { nav.push(Route.Settings) },
+                                        ),
+                                    ),
+                                ),
+                            ),
+                            onDismissRequest = { railFusionMenuOpen = false },
+                            popupPositionProvider = remember { verticalRailPopupPositionProvider { railFusionBounds } },
+                            alignment = PopupPositionProvider.Align.BottomEnd,
+                            maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                            minWidth = NavigationPopupMenuDefaults.MinWidth,
+                            collapseOnSelection = true,
+                        )
+                    }
+                    if (railMessagesMoreOpen) {
+                        val notifTabs = if (messagesAsNotifications) NotificationTab.embeddedTabs else NotificationTab.standardTabs
+                        OverlayCascadingListPopup(
+                            show = true,
+                            entries = listOf(
+                                DropdownEntry(
+                                    items = notifTabs.map { notifTab ->
+                                        val count = unreadState.countFor(notifTab)
+                                        val sel = messagesAsNotifications && notifTab == embeddedNotifTab
+                                        DropdownItem(
+                                            text = notifTab.label,
+                                            selected = sel,
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(notificationTabIcon(notifTab), null, Modifier.size(20.dp), tint = if (sel) railSelectedTint else railIconTint)
+                                                }
+                                            },
+                                            hint = count.takeIf { it > 0 }?.let { c -> { Badge(count = c.coerceAtMost(99)) } },
+                                            onClick = {
+                                                if (messagesAsNotifications) App.requestMessagesNotificationTab(notifTab)
+                                                else nav.push(Route.Notifications(notifTab))
+                                            },
+                                        )
+                                    },
+                                ),
+                            ),
+                            onDismissRequest = { railMessagesMoreOpen = false },
+                            popupPositionProvider = remember { verticalRailPopupPositionProvider { railFusionBounds } },
+                            alignment = PopupPositionProvider.Align.BottomEnd,
+                            maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                            minWidth = NavigationPopupMenuDefaults.MinWidth,
+                            collapseOnSelection = true,
+                        )
+                    }
+                    if (railEndMoreOpen && railAccessorySpec.trailingItems.size > 1) {
+                        OverlayCascadingListPopup(
+                            show = true,
+                            entries = listOf(
+                                DropdownEntry(
+                                    items = railAccessorySpec.trailingItems.map { option ->
+                                        val sel = when (option) {
+                                            BottomBarItem.Messages -> tab == 1
+                                            BottomBarItem.Feed -> tab == 0
+                                            BottomBarItem.Profile -> tab == 2
+                                            else -> false
+                                        }
+                                        val count = when (option) {
+                                            BottomBarItem.Messages -> messagesUnread
+                                            BottomBarItem.Notifications -> notificationsUnread
+                                            else -> 0
+                                        }
+                                        DropdownItem(
+                                            text = option.label,
+                                            selected = sel,
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(bottomBarItemIcon(option, selected = sel), null, Modifier.size(20.dp), tint = if (sel) railSelectedTint else railIconTint)
+                                                }
+                                            },
+                                            hint = count.takeIf { it > 0 }?.let { c -> { Badge(count = c.coerceAtMost(99)) } },
+                                            onClick = {
+                                                if (option == BottomBarItem.Feed && tab == 0) {
+                                                    App.requestFeedTop(
+                                                        if (feedTabTapToTopAndReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
+                                                    )
+                                                } else {
+                                                    triggerRailItemAction(option)
+                                                }
+                                            },
+                                        )
+                                    },
+                                ),
+                                DropdownEntry(
+                                    items = listOf(
+                                        DropdownItem(
+                                            text = "底栏自定义",
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(COUIIcons.Settings, null, Modifier.size(20.dp), tint = railIconTint)
+                                                }
+                                            },
+                                            onClick = { nav.push(Route.BottomBarOrderSettings) },
+                                        ),
+                                    ),
+                                ),
+                            ),
+                            onDismissRequest = { railEndMoreOpen = false },
+                            popupPositionProvider = remember { verticalRailPopupPositionProvider { railEndBounds } },
+                            alignment = PopupPositionProvider.Align.BottomEnd,
+                            maxHeight = null,
+                            minWidth = NavigationPopupMenuDefaults.MinWidth,
+                            collapseOnSelection = true,
+                        )
+                    }
+                } else if (!verticalRailActive) {
                 // 外层容器不随 graphicsLayer 平移，始终向页面汇报静止态底栏坐标，
                 // 避免恢复动画刚起步时将屏幕外的临时位置写进 bottomBarBounds。
                 Box(
@@ -1570,6 +2038,7 @@ fun MainShell(nav: NavState) {
                                     BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
                                     BottomBarItem.About -> nav.push(Route.About)
                                     BottomBarItem.Changelog -> nav.push(Route.Changelog)
+                                    BottomBarItem.Refresh -> triggerBottomLeftAction(BottomLeftAction.Refresh)
                                 }
                             }
                         },
@@ -1605,6 +2074,7 @@ fun MainShell(nav: NavState) {
                             .then(if (!bottomBarActive) Modifier.clearAndSetSemantics {} else Modifier),
                     )
                 }
+                }
             }
         }
 
@@ -1624,6 +2094,7 @@ fun MainShell(nav: NavState) {
                 resultsState = homeResultsState,
                 transitionState = searchTransition,
                 mainListState = searchListState,
+                searchTopBarBounds = searchTopBarBounds,
                 nav = nav,
                 scope = scope,
                 onSelectKeyword = submitHomeSearch,
@@ -1725,15 +2196,22 @@ fun MainShell(nav: NavState) {
                     filtersAlpha = { searchTransition.filtersAlpha },
                     resultsState = homeResultsState,
                     searchListState = searchListState,
+                    searchTopBarBounds = searchTopBarBounds,
                     panelAlpha = { panelAlpha.value },
                     onFilterMenuOpen = { searchFilterMenuOpen = true },
                     onEditProfile = { editProfileOpen = true },
+                    verticalRailInlineTabs = verticalRailActive,
+                    expandedInlineHeader = if (useExpandedInlineFeedBar) expandedInlineHeader else null,
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 )
                 // 筛选行左侧四宫格圆钮的菜单：菜单渲染在根 Scaffold，锚点按筛选行的行高与
                 // 间距落在那颗圆钮上，栏的几何一改这里跟着走，不用两边各写一份坐标。
                 if (feedSearchExpanded && searchShowingResults) {
-                    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                    val statusBarTop = when {
+                        useExpandedInlineFeedBar && expandedInlineHeader != null -> expandedInlineHeader.topPadding
+                        verticalRailActive -> maxOf(WindowInsets.statusBars.asPaddingValues().calculateTopPadding(), 12.dp)
+                        else -> WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                    }
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -1849,7 +2327,9 @@ private fun MainBarUnderlay(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().let { raw ->
+        if (LocalVerticalRailActive.current) maxOf(raw, 12.dp) else raw
+    }
     val statusBarTopPx = with(density) { statusBarTop.toPx() }
     val pageBarHeight = statusBarTop + FeedTitleRowHeight
     val feedHasTabs = feedTabs.size > 1
@@ -2065,6 +2545,7 @@ private fun HomeSearchOverlay(
     resultsState: SearchResultsState,
     transitionState: SearchResultsTransitionState,
     mainListState: LazyListState,
+    searchTopBarBounds: TopBarBounds,
     nav: NavState,
     scope: CoroutineScope,
     onSelectKeyword: (String) -> Unit,
@@ -2166,7 +2647,11 @@ private fun HomeSearchOverlay(
                     ),
             ) {
             WallpaperBackdropLayer()
-            CompositionLocalProvider(LocalBackdrop provides if (blur) searchBackdrop else null) {
+            CompositionLocalProvider(
+                LocalBackdrop provides if (blur) searchBackdrop else null,
+                LocalTopBarBounds provides searchTopBarBounds,
+                LocalBottomBarBounds provides null,
+            ) {
                 // 结果态列表顶沿与加载球顶沿要给第二行筛选胶囊让出位置；
                 // 列表内容读的是 shownResults，避免提交瞬间发现页在淡出前往下跳一截。
                 val baseTopPadding = glassBarContentTop(topBarHeight, 8.dp)
@@ -2237,6 +2722,7 @@ private fun HomeSearchOverlay(
                                     onSelectKeyword = activeSelectKeyword,
                                     filterRules = filterRules,
                                     selfUid = selfUid,
+                                    listState = listState,
                                 )
                             }
                         }
@@ -2296,9 +2782,12 @@ private fun MainTitleRow(
     filtersAlpha: () -> Float,
     resultsState: SearchResultsState,
     searchListState: LazyListState,
+    searchTopBarBounds: TopBarBounds? = null,
     panelAlpha: () -> Float,
     onFilterMenuOpen: () -> Unit,
     onEditProfile: () -> Unit = {},
+    verticalRailInlineTabs: Boolean = false,
+    expandedInlineHeader: com.cobo.app.platform.ExpandedInlineHeaderSpec? = null,
     modifier: Modifier = Modifier,
 ) {
     Crossfade(
@@ -2341,15 +2830,20 @@ private fun MainTitleRow(
                 filtersAlpha = filtersAlpha,
                 resultsState = resultsState,
                 searchListState = searchListState,
+                searchTopBarBounds = searchTopBarBounds,
                 panelAlpha = panelAlpha,
                 onFilterMenuOpen = onFilterMenuOpen,
+                verticalRailInlineTabs = verticalRailInlineTabs,
+                expandedInlineHeader = expandedInlineHeader,
             )
 
             1 -> if (!messagesAsNotifications) {
                 PageTitleBar(
                     title = "消息",
+                    verticalRailActive = verticalRailInlineTabs,
+                    expandedInlineHeader = expandedInlineHeader,
                     actions = {
-                        if (!guest) {
+                        if (!guest && !verticalRailInlineTabs) {
                             val notifCount = if (App.isUnreadReady()) App.unread.state.notificationTotal else 0
                             val badgeLabel = when {
                                 notifCount <= 0 -> "通知"
@@ -2370,22 +2864,37 @@ private fun MainTitleRow(
                 PageTitleBar(
                     title = "我",
                     titleColor = meTitleColor,
+                    verticalRailActive = verticalRailInlineTabs,
+                    expandedInlineHeader = expandedInlineHeader,
                     actions = {
-                        HighlightedIconButton(
-                            onClick = { nav.push(Route.Settings) },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("top_settings"),
-                        ) {
-                            Icon(COUIIcons.Settings, "设置", Modifier.size(24.dp))
+                        if (!verticalRailInlineTabs) {
+                            HighlightedIconButton(
+                                onClick = { nav.push(Route.Settings) },
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("top_settings"),
+                            ) {
+                                Icon(COUIIcons.Settings, "设置", Modifier.size(24.dp))
+                            }
                         }
                     },
                 )
             } else {
                 var meMenuExpanded by remember { mutableStateOf(false) }
                 val menuScheme = COUITheme.colorScheme
+                val meHeaderPadding = when {
+                    expandedInlineHeader != null -> Modifier
+                        .padding(
+                            top = expandedInlineHeader.topPadding,
+                            start = expandedInlineHeader.leftClearance,
+                            end = expandedInlineHeader.rightClearance,
+                        )
+                        .consumeWindowInsets(WindowInsets.statusBars)
+                    verticalRailInlineTabs -> Modifier.padding(top = 12.dp)
+                    else -> Modifier.padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+                }
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()),
+                        .then(meHeaderPadding),
                 ) {
                     Box(
                         modifier = Modifier
@@ -2522,12 +3031,25 @@ private fun MainTitleRow(
 private fun PageTitleBar(
     title: String,
     titleColor: Color = COUITheme.colorScheme.onSurface,
+    verticalRailActive: Boolean = false,
+    expandedInlineHeader: com.cobo.app.platform.ExpandedInlineHeaderSpec? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val barPadding = when {
+        expandedInlineHeader != null -> Modifier
+            .padding(
+                top = expandedInlineHeader.topPadding,
+                start = expandedInlineHeader.leftClearance,
+                end = expandedInlineHeader.rightClearance,
+            )
+            .consumeWindowInsets(WindowInsets.statusBars)
+        verticalRailActive -> Modifier.padding(top = 12.dp)
+        else -> Modifier.padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+    }
     Column(
         Modifier
             .fillMaxWidth()
-            .padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
+            .then(barPadding),
     ) {
         Box(Modifier.fillMaxWidth().height(FeedTitleRowHeight)) {
             Text(
@@ -2604,8 +3126,11 @@ private fun FeedTitleRow(
     filtersAlpha: () -> Float,
     resultsState: SearchResultsState,
     searchListState: LazyListState,
+    searchTopBarBounds: TopBarBounds? = null,
     panelAlpha: () -> Float,
     onFilterMenuOpen: () -> Unit,
+    verticalRailInlineTabs: Boolean = false,
+    expandedInlineHeader: com.cobo.app.platform.ExpandedInlineHeaderSpec? = null,
 ) {
     val scheme = COUITheme.colorScheme
     val blur = blurEffectsEnabled()
@@ -2613,8 +3138,10 @@ private fun FeedTitleRow(
     val screenBackdrop = LocalBackdrop.current
     val statusBarTopPx = with(barDensity) { WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() }
     val feedHasTabs = feedTabs.size > 1
-    val fusedTabsVisible = minimalTopBar && feedHasTabs
-    val hideHp = if (minimalTopBar && !searchExpanded) hideProgress.value.coerceIn(0f, 1f) else 0f
+    val duoFoldedTabsOnly = false
+    val duoExpandedInline = expandedInlineHeader != null && feedHasTabs
+    val fusedTabsVisible = (minimalTopBar || duoExpandedInline) && feedHasTabs
+    val hideHp = if (minimalTopBar && !duoExpandedInline && !searchExpanded) hideProgress.value.coerceIn(0f, 1f) else 0f
     val barAutoHidden = hideHp >= FloatingBarNonInteractiveThreshold
     val searchBarEnabled by remember(searchExpanded, barAutoHidden) {
         derivedStateOf { searchExpanded || (!barAutoHidden && collapsed() < 0.95f) }
@@ -2624,6 +3151,38 @@ private fun FeedTitleRow(
     }
 
     val searchFilterTabs = rememberSearchFilterTabs()
+    val barTopPaddingModifier = when {
+        duoExpandedInline && expandedInlineHeader != null -> Modifier
+            .padding(
+                top = expandedInlineHeader.topPadding,
+                start = expandedInlineHeader.leftClearance,
+                end = expandedInlineHeader.rightClearance,
+            )
+            .consumeWindowInsets(WindowInsets.statusBars)
+        else -> Modifier
+    }
+    val cameraCenterY = LocalVerticalRailCameraCenterY.current
+    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    // SearchFilterTopAppBar 内部已带 statusBars 顶部留白，扣除后才能让标签行严格对齐外屏摄像头水平中线（C1）。
+    val railHeaderTopPad = if (verticalRailInlineTabs) {
+        if (cameraCenterY != null) (cameraCenterY - statusBarTopDp - FeedTitleRowHeight / 2f).coerceAtLeast(0.dp) else 12.dp
+    } else {
+        0.dp
+    }
+    val feedTopLeftCorner = rememberScreenCornerRadii().topLeft
+    val effectiveFirstRowHeight = when {
+        verticalRailInlineTabs && searchExpanded && filtersVisible ->
+            if (cameraCenterY != null) {
+                (cameraCenterY + 21.dp + 2.dp - statusBarTopDp).coerceAtLeast(44.dp)
+            } else if (feedTopLeftCorner >= 36f) {
+                61.dp
+            } else {
+                56.dp
+            }
+        verticalRailInlineTabs -> FeedTitleRowHeight + railHeaderTopPad
+        else -> FeedTitleRowHeight
+    }
+    val effectiveRowGap = if (verticalRailInlineTabs) 4.dp else SearchChipRowGap
     CoboSearchFilterTopAppBar(
         filters = if (filtersVisible) searchFilterTabs else null,
         selectedFilter = resultsState.tab.ordinal,
@@ -2632,8 +3191,10 @@ private fun FeedTitleRow(
         },
         modifier = Modifier
             .fillMaxWidth()
+            .then(barTopPaddingModifier)
+            .then(if (searchExpanded && searchTopBarBounds != null) Modifier.reportTopBarBottom(searchTopBarBounds) else Modifier)
             .then(
-                if (minimalTopBar && !searchExpanded) {
+                if (minimalTopBar && !duoFoldedTabsOnly && !duoExpandedInline && !searchExpanded) {
                     Modifier.graphicsLayer {
                         val hp = hideProgress.value.coerceIn(0f, 1f)
                         translationY = -hp * (statusBarTopPx + titleHeightPx)
@@ -2644,8 +3205,8 @@ private fun FeedTitleRow(
                 },
             )
             .then(if (barAutoHidden) Modifier.clearAndSetSemantics {} else Modifier),
-        firstRowHeight = FeedTitleRowHeight,
-        rowGap = SearchChipRowGap,
+        firstRowHeight = effectiveFirstRowHeight,
+        rowGap = effectiveRowGap,
         leadingIcon = if (filtersVisible) COUIIcons.GridView else null,
         onLeadingIconClick = onFilterMenuOpen,
         filterContentPadding = PaddingValues(horizontal = searchHorizontalPadding()),
@@ -2666,7 +3227,10 @@ private fun FeedTitleRow(
         filtersAlpha = filtersAlpha,
     ) {
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth().height(FeedTitleRowHeight),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(effectiveFirstRowHeight)
+                .then(if (verticalRailInlineTabs) Modifier.padding(top = railHeaderTopPad) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
             val rowTotalWidth = maxWidth
@@ -2681,74 +3245,85 @@ private fun FeedTitleRow(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                TopAppBarSearchBar(
-                    query = searchQuery,
-                    onQueryChange = onSearchQueryChange,
-                    expanded = searchExpanded,
-                    onExpandedChange = { isExpanded ->
-                        if (isExpanded) onSearchOpen() else onSearchCancel()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onPreviewKeyEvent { event ->
-                            val enter = event.key == Key.Enter ||
-                                event.key == Key.NumPadEnter ||
-                                event.key == Key.Search
-                            if (searchExpanded && event.type == KeyEventType.KeyDown && enter) {
-                                onSearchSubmit(searchQuery)
-                                true
-                            } else {
-                                false
+                val feedSearchKeyModifier = Modifier
+                    .fillMaxWidth()
+                    .onPreviewKeyEvent { event ->
+                        val enter = event.key == Key.Enter ||
+                            event.key == Key.NumPadEnter ||
+                            event.key == Key.Search
+                        if (searchExpanded && event.type == KeyEventType.KeyDown && enter) {
+                            onSearchSubmit(searchQuery)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                val feedSearchTrailing: @Composable () -> Unit = {
+                    if (searchQuery.isNotEmpty()) {
+                        val clearTint = scheme.onSurface.copy(alpha = 0.28f)
+                        Canvas(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .semantics { contentDescription = "清除" }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = { onSearchQueryChange("") },
+                                ),
+                        ) {
+                            val unit = size.width / 36f
+                            drawCircle(clearTint, radius = 9f * unit)
+                            val path = Path().apply {
+                                moveTo(18f, 16.868f)
+                                lineTo(15.031f, 13.898f)
+                                lineTo(13.899f, 15.03f)
+                                lineTo(16.869f, 18f)
+                                lineTo(13.898f, 20.97f)
+                                lineTo(15.03f, 22.101f)
+                                lineTo(18f, 19.131f)
+                                lineTo(20.97f, 22.101f)
+                                lineTo(22.102f, 20.969f)
+                                lineTo(19.132f, 18f)
+                                lineTo(22.101f, 15.03f)
+                                lineTo(20.969f, 13.899f)
+                                close()
                             }
-                        },
-                    placeholder = "搜索微博 / 图片 / 视频 / 用户 / 超话",
-                    cancelText = "取消",
-                    onSearch = onSearchSubmit,
-                    onCancel = onSearchCancel,
-                    enabled = searchBarEnabled,
-                    searchButtonContentDescription = "搜索",
-                    backdrop = LocalBackdrop.current,
-                    gradientColor = Color.Transparent,
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            val clearTint = scheme.onSurface.copy(alpha = 0.28f)
-                            Canvas(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .semantics { contentDescription = "清除" }
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Button,
-                                        onClick = { onSearchQueryChange("") },
-                                    ),
-                            ) {
-                                val unit = size.width / 36f
-                                drawCircle(clearTint, radius = 9f * unit)
-                                val path = Path().apply {
-                                    moveTo(18f, 16.868f)
-                                    lineTo(15.031f, 13.898f)
-                                    lineTo(13.899f, 15.03f)
-                                    lineTo(16.869f, 18f)
-                                    lineTo(13.898f, 20.97f)
-                                    lineTo(15.03f, 22.101f)
-                                    lineTo(18f, 19.131f)
-                                    lineTo(20.97f, 22.101f)
-                                    lineTo(22.102f, 20.969f)
-                                    lineTo(19.132f, 18f)
-                                    lineTo(22.101f, 15.03f)
-                                    lineTo(20.969f, 13.899f)
-                                    close()
-                                }
-                                withTransform({ scale(unit, unit, Offset.Zero) }) {
-                                    drawPath(path, Color.White)
-                                }
+                            withTransform({ scale(unit, unit, Offset.Zero) }) {
+                                drawPath(path, Color.White)
                             }
                         }
-                    },
-                    titleContent = {
+                    }
+                }
+                val feedTitleContent: @Composable () -> Unit = {
                         val brandInteractive = !searchExpanded && !barAutoHidden && collapsed() < 0.95f
-                        if (fusedTabsVisible) {
+                        if (duoFoldedTabsOnly) {
+                            BoxWithConstraints(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(FeedTitleRowHeight),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                    FeedTabs(
+                                        pager = feedPager,
+                                        feedTabs = feedTabs,
+                                        filterMenu = !guest,
+                                        centerTab = centerTab,
+                                        centerOptions = centerOptions,
+                                        filterMenuExpanded = filterMenuExpanded,
+                                        onFilterMenuDismiss = onFilterMenuDismiss,
+                                        onCenterSelected = onCenterSelected,
+                                        onSelect = onFeedTabSelect,
+                                        onFilterClick = onFeedFilterClick,
+                                        showCenterArrow = showCenterArrow,
+                                        inline = true,
+                                        tiny = false,
+                                        maxAvailableWidth = (maxWidth - 4.dp).coerceAtLeast(0.dp),
+                                    )
+                                }
+                            }
+                        } else if (fusedTabsVisible) {
                             val rowTotalWidthPx = with(barDensity) { rowTotalWidth.toPx() }
                             val sidePaddingPx = with(barDensity) { 16.dp.toPx() }
                             val minGapPx = with(barDensity) { 6.dp.toPx() }
@@ -2840,10 +3415,58 @@ private fun FeedTitleRow(
                                 }
                             }
                         }
-                    },
-                )
+                    }
+                if (verticalRailInlineTabs) {
+                    VerticalRailInlineSearchSlot(
+                        expanded = searchExpanded,
+                        titleContent = feedTitleContent,
+                        searchContent = {
+                            TopAppBarSearchBar(
+                                query = searchQuery,
+                                onQueryChange = onSearchQueryChange,
+                                expanded = true,
+                                onExpandedChange = { isExpanded ->
+                                    if (isExpanded) onSearchOpen() else onSearchCancel()
+                                },
+                                modifier = feedSearchKeyModifier,
+                                placeholder = "搜索微博 / 图片 / 视频 / 用户 / 超话",
+                                cancelText = null,
+                                onSearch = onSearchSubmit,
+                                onCancel = onSearchCancel,
+                                enabled = searchBarEnabled,
+                                showSearchButton = false,
+                                searchButtonContentDescription = "搜索",
+                                backdrop = LocalBackdrop.current,
+                                gradientColor = Color.Transparent,
+                                trailingIcon = feedSearchTrailing,
+                                titleContent = {},
+                            )
+                        },
+                    )
+                } else {
+                    TopAppBarSearchBar(
+                        query = searchQuery,
+                        onQueryChange = onSearchQueryChange,
+                        expanded = searchExpanded,
+                        onExpandedChange = { isExpanded ->
+                            if (isExpanded) onSearchOpen() else onSearchCancel()
+                        },
+                        modifier = feedSearchKeyModifier,
+                        placeholder = "搜索微博 / 图片 / 视频 / 用户 / 超话",
+                        cancelText = "取消",
+                        onSearch = onSearchSubmit,
+                        onCancel = onSearchCancel,
+                        enabled = searchBarEnabled,
+                        showSearchButton = true,
+                        searchButtonContentDescription = "搜索",
+                        backdrop = LocalBackdrop.current,
+                        gradientColor = Color.Transparent,
+                        trailingIcon = feedSearchTrailing,
+                        titleContent = feedTitleContent,
+                    )
+                }
             }
-            if (showSearchSemantics) {
+            if (showSearchSemantics && !verticalRailInlineTabs) {
                 val endInset = if (blur) 20.dp else 16.dp
                 Box(
                     Modifier

@@ -9,7 +9,18 @@ import com.cobo.app.data.decodeLocalBackupJson
 import com.cobo.app.data.encodeLocalBackupJson
 import com.cobo.app.data.LocalBackupBundle
 import com.cobo.app.data.LocalBackupSchemaVersion
+import androidx.compose.ui.unit.dp
+import com.cobo.app.platform.DuoWindowGeometry
 import com.cobo.app.platform.PlatformOrientation
+import com.cobo.app.platform.ReservedRectDp
+import com.cobo.app.platform.SafeAreaInsetsDp
+import com.cobo.app.platform.VerticalBarEdge
+import com.cobo.app.platform.parseReservedRects
+import com.cobo.app.platform.resolveActiveDivisionGap
+import com.cobo.app.platform.resolveEffectiveVerticalBarEdge
+import com.cobo.app.platform.resolveExpandedInlineHeader
+import com.cobo.app.platform.resolveVerticalRailCenterOffsetX
+import com.cobo.app.platform.resolveVerticalRailTopOffset
 import com.cobo.app.screen.SettingsGroup
 import com.cobo.app.screen.SettingsSubPage
 import org.junit.Assert.assertEquals
@@ -356,6 +367,291 @@ class LandscapeLayoutTest {
                 rightScrolling = false,
                 suppressFreeze = true,
             ),
+        )
+    }
+
+    // C1: iPhone Duo 折叠态（竖屏右侧垂直系统栏 84pt）在根节点避让侧边安全区；正常竖屏与横屏不触发。
+    @Test
+    fun portraitSideBarSafePaddingTriggersOnlyForAsymmetricPortrait() {
+        assertEquals(0f to 84f, resolvePortraitSideBarSafePadding(isLandscape = false, safeLeftDp = 0f, safeRightDp = 84f))
+        assertEquals(84f to 0f, resolvePortraitSideBarSafePadding(isLandscape = false, safeLeftDp = 84f, safeRightDp = 0f))
+        assertEquals(0f to 0f, resolvePortraitSideBarSafePadding(isLandscape = false, safeLeftDp = 0f, safeRightDp = 0f))
+        assertEquals(0f to 0f, resolvePortraitSideBarSafePadding(isLandscape = false, safeLeftDp = 59f, safeRightDp = 59f))
+        assertEquals(0f to 0f, resolvePortraitSideBarSafePadding(isLandscape = true, safeLeftDp = 0f, safeRightDp = 84f))
+    }
+
+    // C1: 解析 iOS reservedRegions 编码字符串，忽略非法或非正面积矩形。
+    @Test
+    fun parseReservedRectsHandlesValidAndInvalidEntries() {
+        assertTrue(parseReservedRects("").isEmpty())
+        assertTrue(parseReservedRects("   ").isEmpty())
+        val parsed = parseReservedRects("549,27,642,65,1;10,20,10,50,1;320,0,348,951,0;bad;1,2,3")
+        assertEquals(2, parsed.size)
+        assertEquals(ReservedRectDp(549.dp, 27.dp, 642.dp, 65.dp, true), parsed[0])
+        assertEquals(ReservedRectDp(320.dp, 0.dp, 348.dp, 951.dp, false), parsed[1])
+    }
+
+    // C1: 垂直系统栏仅在竖屏且左右安全区不对称时生效，常规 iPhone/iPad/横屏恒为 None。
+    @Test
+    fun effectiveVerticalBarEdgeIsolatesRegularDevicesAndLandscape() {
+        // Folded iPhone Duo trailing
+        assertEquals(
+            VerticalBarEdge.Trailing,
+            resolveEffectiveVerticalBarEdge(
+                isLandscape = false,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(left = 0.dp, top = 0.dp, right = 84.dp, bottom = 34.dp),
+                    verticalBarEdge = VerticalBarEdge.Trailing,
+                ),
+            ),
+        )
+        // Folded iPhone Duo leading (RTL or flipped)
+        assertEquals(
+            VerticalBarEdge.Leading,
+            resolveEffectiveVerticalBarEdge(
+                isLandscape = false,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(left = 84.dp, top = 0.dp, right = 0.dp, bottom = 34.dp),
+                    verticalBarEdge = VerticalBarEdge.Leading,
+                ),
+            ),
+        )
+        // Fallback when trait says None but safeArea is asymmetric portrait
+        assertEquals(
+            VerticalBarEdge.Trailing,
+            resolveEffectiveVerticalBarEdge(
+                isLandscape = false,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(left = 0.dp, top = 0.dp, right = 84.dp, bottom = 34.dp),
+                    verticalBarEdge = VerticalBarEdge.None,
+                ),
+            ),
+        )
+        // Regular iPhone portrait
+        assertEquals(
+            VerticalBarEdge.None,
+            resolveEffectiveVerticalBarEdge(
+                isLandscape = false,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(left = 0.dp, top = 62.dp, right = 0.dp, bottom = 34.dp),
+                    verticalBarEdge = VerticalBarEdge.None,
+                ),
+            ),
+        )
+        // iPad portrait
+        assertEquals(
+            VerticalBarEdge.None,
+            resolveEffectiveVerticalBarEdge(
+                isLandscape = false,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(left = 0.dp, top = 24.dp, right = 0.dp, bottom = 20.dp),
+                    verticalBarEdge = VerticalBarEdge.None,
+                ),
+            ),
+        )
+        // Regular iPhone landscape (symmetric side insets, verticalBarEdge = None)
+        assertEquals(
+            VerticalBarEdge.None,
+            resolveEffectiveVerticalBarEdge(
+                isLandscape = true,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(left = 62.dp, top = 0.dp, right = 62.dp, bottom = 21.dp),
+                    verticalBarEdge = VerticalBarEdge.None,
+                ),
+            ),
+        )
+        // Expanded iPhone Duo landscape (asymmetric 84pt vertical bar + trait Trailing)
+        assertEquals(
+            VerticalBarEdge.Trailing,
+            resolveEffectiveVerticalBarEdge(
+                isLandscape = true,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(left = 0.dp, top = 0.dp, right = 84.dp, bottom = 21.dp),
+                    verticalBarEdge = VerticalBarEdge.Trailing,
+                ),
+            ),
+        )
+    }
+
+    // C1: 展开态内联顶栏仅在竖屏且顶部存在单侧角落遮挡区时生效，不误伤居中灵动岛 iPhone 或 iPad。
+    @Test
+    fun expandedInlineHeaderMatchesOnlyCornerOcclusionOnTallTopInset() {
+        // Expanded iPhone Duo: 669pt wide, top=82, top-right status ring occlusion
+        val expanded = resolveExpandedInlineHeader(
+            isLandscape = false,
+            windowWidthDp = 669f,
+            geometry = DuoWindowGeometry(
+                safeArea = SafeAreaInsetsDp(top = 82.dp, bottom = 34.dp),
+                occlusions = listOf(ReservedRectDp(549.dp, 27.dp, 642.dp, 65.dp, active = true)),
+            ),
+        )
+        assertEquals(44.dp, expanded?.rowHeight)
+        assertEquals(0.dp, expanded?.leftClearance)
+        assertEquals((669f - 549f + 12f).dp, expanded?.rightClearance)
+
+        // Regular iPhone: centered Dynamic Island, top=62
+        assertNull(
+            resolveExpandedInlineHeader(
+                isLandscape = false,
+                windowWidthDp = 402f,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(top = 62.dp, bottom = 34.dp),
+                    occlusions = listOf(ReservedRectDp(138.dp, 14.dp, 264.dp, 51.dp, active = true)),
+                ),
+            ),
+        )
+        // Regular iPhone even if safeArea.top were >= 68: centered Dynamic Island is still rejected
+        assertNull(
+            resolveExpandedInlineHeader(
+                isLandscape = false,
+                windowWidthDp = 402f,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(top = 74.dp, bottom = 34.dp),
+                    occlusions = listOf(ReservedRectDp(138.dp, 14.dp, 264.dp, 51.dp, active = true)),
+                ),
+            ),
+        )
+        // iPad: top=24, no corner occlusion
+        assertNull(
+            resolveExpandedInlineHeader(
+                isLandscape = false,
+                windowWidthDp = 834f,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(top = 24.dp, bottom = 20.dp),
+                ),
+            ),
+        )
+        // Landscape expanded Duo: returns null
+        assertNull(
+            resolveExpandedInlineHeader(
+                isLandscape = true,
+                windowWidthDp = 951f,
+                geometry = DuoWindowGeometry(
+                    safeArea = SafeAreaInsetsDp(top = 82.dp, bottom = 21.dp),
+                    occlusions = listOf(ReservedRectDp(820.dp, 24.dp, 920.dp, 64.dp, active = true)),
+                ),
+            ),
+        )
+    }
+
+    // C1: 仅活跃且位于屏幕中央区域的竖向折痕触发分栏/瀑布流对齐避让。
+    @Test
+    fun activeDivisionGapIgnoresInactiveAndEdgeDivisions() {
+        assertEquals(
+            320f to 349f,
+            resolveActiveDivisionGap(
+                windowWidthDp = 669f,
+                geometry = DuoWindowGeometry(
+                    divisions = listOf(ReservedRectDp(320.dp, 0.dp, 349.dp, 951.dp, active = true)),
+                ),
+            ),
+        )
+        assertNull(
+            resolveActiveDivisionGap(
+                windowWidthDp = 669f,
+                geometry = DuoWindowGeometry(
+                    divisions = listOf(ReservedRectDp(320.dp, 0.dp, 349.dp, 951.dp, active = false)),
+                ),
+            ),
+        )
+        assertNull(
+            resolveActiveDivisionGap(
+                windowWidthDp = 669f,
+                geometry = DuoWindowGeometry(
+                    divisions = listOf(ReservedRectDp(20.dp, 0.dp, 40.dp, 951.dp, active = true)),
+                ),
+            ),
+        )
+    }
+
+    // C1: 垂直栏顶部避让跟随侧边活跃遮挡区底边（扣除系统透明留白以对齐按钮 10dp 间距），无遮挡时使用安全默认偏移。
+    @Test
+    fun verticalRailTopOffsetFollowsSideOcclusionOrFallsBack() {
+        assertEquals(
+            160.dp,
+            resolveVerticalRailTopOffset(
+                edge = VerticalBarEdge.Trailing,
+                windowWidthDp = 466f,
+                geometry = DuoWindowGeometry(),
+            ),
+        )
+        assertEquals(
+            108.dp,
+            resolveVerticalRailTopOffset(
+                edge = VerticalBarEdge.Trailing,
+                windowWidthDp = 951f,
+                geometry = DuoWindowGeometry(),
+            ),
+        )
+        assertEquals(
+            118.dp,
+            resolveVerticalRailTopOffset(
+                edge = VerticalBarEdge.Trailing,
+                windowWidthDp = 466f,
+                geometry = DuoWindowGeometry(
+                    occlusions = listOf(ReservedRectDp(392.dp, 18.dp, 456.dp, 132.dp, active = true)),
+                ),
+            ),
+        )
+        assertEquals(
+            116.dp,
+            resolveVerticalRailTopOffset(
+                edge = VerticalBarEdge.Leading,
+                windowWidthDp = 466f,
+                geometry = DuoWindowGeometry(
+                    occlusions = listOf(ReservedRectDp(10.dp, 18.dp, 74.dp, 130.dp, active = true)),
+                ),
+            ),
+        )
+    }
+
+    // C1: 垂直栏水平中线对齐侧边窄遮挡（相机/三合一信号环），而非死板居中在 84pt 栏宽里。
+    @Test
+    fun verticalRailCenterOffsetAlignsToInnerStatusOcclusion() {
+        val duoTrailing = DuoWindowGeometry(
+            safeArea = SafeAreaInsetsDp(right = 84.dp, bottom = 34.dp),
+            verticalBarEdge = VerticalBarEdge.Trailing,
+            occlusions = listOf(
+                ReservedRectDp(399.67f.dp, 29.33f.dp, 436.67f.dp, 66.33f.dp, active = true),
+                ReservedRectDp(382.dp, 0.dp, 466.dp, 174.dp, active = true),
+            ),
+        )
+        val trailingOffset = resolveVerticalRailCenterOffsetX(
+            edge = VerticalBarEdge.Trailing,
+            windowWidthDp = 466f,
+            railWidthDp = 84f,
+            geometry = duoTrailing,
+        )
+        assertEquals((-5.83f).dp.value, trailingOffset.value, 0.02f)
+
+        val duoLeading = DuoWindowGeometry(
+            safeArea = SafeAreaInsetsDp(left = 84.dp, bottom = 34.dp),
+            verticalBarEdge = VerticalBarEdge.Leading,
+            occlusions = listOf(
+                ReservedRectDp(29.33f.dp, 29.33f.dp, 66.33f.dp, 66.33f.dp, active = true),
+                ReservedRectDp(0.dp, 0.dp, 84.dp, 174.dp, active = true),
+            ),
+        )
+        val leadingOffset = resolveVerticalRailCenterOffsetX(
+            edge = VerticalBarEdge.Leading,
+            windowWidthDp = 466f,
+            railWidthDp = 84f,
+            geometry = duoLeading,
+        )
+        assertEquals(5.83f.dp.value, leadingOffset.value, 0.02f)
+
+        // Without narrow inner punch-hole occlusion on 84pt rail (expanded Duo), align to 48pt from outer edge (-6dp).
+        assertEquals(
+            (-6f).dp.value,
+            resolveVerticalRailCenterOffsetX(
+                edge = VerticalBarEdge.Trailing,
+                windowWidthDp = 951f,
+                railWidthDp = 84f,
+                geometry = DuoWindowGeometry(
+                    occlusions = listOf(ReservedRectDp(867.dp, 0.dp, 951.dp, 118.dp, active = true)),
+                ),
+            ).value,
+            0.02f,
         )
     }
 }

@@ -352,6 +352,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     val deletedStatusIds = mutableStateMapOf<String, Boolean>()
+    val deletedCommentIds = mutableStateMapOf<String, Boolean>()
 
     var deletedVersion by mutableIntStateOf(0)
         private set
@@ -4785,6 +4786,29 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         App.cache.clear()
         return ok
+    }
+
+    suspend fun deleteComment(cid: String) {
+        if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
+        val attempts = ArrayList<Throwable>(3)
+        suspend fun attempt(block: suspend () -> Unit): Boolean = try {
+            block()
+            true
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            attempts += e
+            false
+        }
+        val done = (isClientChannel() && attempt { containerPost("comments/destroy", form = mapOf("cid" to cid)) }) ||
+            (hasDesktopCookie() && attempt {
+                checkDesktopOk(desktopPost("/ajax/comments/destroy", form = mapOf("cid" to cid)), "删除失败")
+            }) ||
+            (session?.cookie?.contains("SUB=") == true && attempt {
+                postOk("https://m.weibo.cn/comments/destroy", mapOf("cid" to cid))
+            })
+        if (!done) throw attempts.firstOrNull() ?: ApiException("删除失败")
+        withContext(Dispatchers.Main.immediate) { deletedCommentIds[cid] = true }
+        App.cache.clear()
     }
 
     suspend fun emotions(): List<EmojiSection> {

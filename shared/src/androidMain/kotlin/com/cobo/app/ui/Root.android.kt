@@ -17,6 +17,7 @@ import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.cobo.app.App
+import com.cobo.app.platform.ScreenCornerRadiiDp
 import io.github.suqi8.coui.kmp.utils.PredictiveBackDragTracker
 import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
 import kotlinx.coroutines.CancellationException
@@ -31,19 +32,26 @@ internal actual fun Modifier.platformRootSemantics(): Modifier =
     this.semantics { testTagsAsResourceId = true }
 
 @Composable
-internal actual fun rememberScreenCornerRadius(): Dp {
+internal actual fun rememberScreenCornerRadii(): ScreenCornerRadiiDp {
     val context = LocalContext.current
     val density = LocalDensity.current
     return remember(context, density) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             runCatching {
-                val radius = context.display
-                    ?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)
-                    ?.radius ?: 0
-                with(density) { radius.toDp() }
-            }.getOrDefault(0.dp)
+                val display = context.display
+                fun cornerDp(position: Int): Float {
+                    val px = display?.getRoundedCorner(position)?.radius ?: 0
+                    return with(density) { px.toDp().value }.coerceAtLeast(0f)
+                }
+                ScreenCornerRadiiDp(
+                    topLeft = cornerDp(RoundedCorner.POSITION_TOP_LEFT),
+                    topRight = cornerDp(RoundedCorner.POSITION_TOP_RIGHT),
+                    bottomLeft = cornerDp(RoundedCorner.POSITION_BOTTOM_LEFT),
+                    bottomRight = cornerDp(RoundedCorner.POSITION_BOTTOM_RIGHT),
+                )
+            }.getOrDefault(ScreenCornerRadiiDp())
         } else {
-            0.dp
+            ScreenCornerRadiiDp()
         }
     }
 }

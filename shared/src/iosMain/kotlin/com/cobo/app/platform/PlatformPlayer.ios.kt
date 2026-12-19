@@ -73,6 +73,32 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.native.ref.WeakReference
 
+internal object IosPlaybackAudioSession {
+    private val owners = LinkedHashSet<Any>()
+
+    fun activate(owner: Any) {
+        owners.add(owner)
+        runCatching {
+            val session = AVAudioSession.sharedInstance()
+            session.setCategory(AVAudioSessionCategoryPlayback, mode = AVAudioSessionModeMoviePlayback, options = 0uL, error = null)
+            session.setActive(true, error = null)
+        }
+    }
+
+    fun deactivate(owner: Any) {
+        if (!owners.remove(owner) || owners.isNotEmpty()) return
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH.toLong(), 0uL)) {
+            runCatching {
+                AVAudioSession.sharedInstance().setActive(
+                    false,
+                    withOptions = AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation,
+                    error = null,
+                )
+            }
+        }
+    }
+}
+
 /** 保持系统画中画运行期间的强引用，防止页面退出重组后被 GC 导致画中画意外中断。 */
 private object ActivePipRetainer {
     private val active = LinkedHashSet<PlatformVideoPlayer>()
@@ -440,11 +466,7 @@ actual class PlatformVideoPlayer actual constructor() {
     }
 
     private fun ensureAudioSession() {
-        runCatching {
-            val session = AVAudioSession.sharedInstance()
-            session.setCategory(AVAudioSessionCategoryPlayback, mode = AVAudioSessionModeMoviePlayback, options = 0uL, error = null)
-            session.setActive(true, error = null)
-        }
+        IosPlaybackAudioSession.activate(this)
     }
 
     private fun clearItemObservers() {
@@ -671,6 +693,7 @@ actual class PlatformVideoPlayer actual constructor() {
             _hasRenderedFirstFrame = false
             _isLayerReady = false
             clearNowPlaying()
+            IosPlaybackAudioSession.deactivate(this)
         }
     }
 
@@ -693,6 +716,7 @@ actual class PlatformVideoPlayer actual constructor() {
             avPlayer.pause()
             avPlayer.replaceCurrentItemWithPlayerItem(null)
             playerLayer.removeFromSuperlayer()
+            IosPlaybackAudioSession.deactivate(this)
         }
     }
 

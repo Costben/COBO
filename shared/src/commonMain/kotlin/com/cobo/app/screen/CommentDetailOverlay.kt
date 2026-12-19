@@ -220,6 +220,10 @@ private fun CommentDetailSheetContent(
     LaunchedEffect(initialRoot) {
         if (initialRoot.id == rootComment.id) rootComment = initialRoot
     }
+    val rootDeleted = App.repo.deletedCommentIds[initialRoot.id] == true
+    LaunchedEffect(rootDeleted) {
+        if (rootDeleted) onClose()
+    }
 
     val rawReplies = remember(initialRoot.id) {
         mutableStateListOf<Comment>().apply { addAll(initialRoot.replies) }
@@ -308,9 +312,10 @@ private fun CommentDetailSheetContent(
     val filterRules = ContentFilters.rules
     val selfUid = App.repo.session?.uid
 
-    val sortedReplies = remember(rawReplies.toList(), sort, subFilter, postAuthorUid, filterRules, selfUid) {
+    val deletedCommentCount = App.repo.deletedCommentIds.size
+    val sortedReplies = remember(rawReplies.toList(), sort, subFilter, postAuthorUid, filterRules, selfUid, deletedCommentCount) {
         val visible = orderSubReplies(rawReplies.toList(), sort).filterNot {
-            shouldFilterComment(it, filterRules, selfUid)
+            App.repo.deletedCommentIds[it.id] == true || shouldFilterComment(it, filterRules, selfUid)
         }
         filterComments(
             comments = visible,
@@ -400,20 +405,20 @@ private fun CommentDetailSheetContent(
                 onClick = {},
             ),
     ) {
-        if (activeWallpaper != null) {
-            FeedWallpaperBackdrop(
-                bitmap = activeWallpaper,
-                scrimAlpha = App.settings.feedWallpaperScrimAlpha,
-                blurDp = App.settings.feedWallpaperBlurDp,
-                modifier = Modifier.matchParentSize(),
-            )
-        }
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blurEffectsEnabled(), backdrop)
                 .background(pageSurfaceColor()),
         ) {
+            if (activeWallpaper != null) {
+                FeedWallpaperBackdrop(
+                    bitmap = activeWallpaper,
+                    scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                    blurDp = App.settings.feedWallpaperBlurDp,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
             CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {
                 LazyColumn(
                     state = listState,

@@ -168,6 +168,11 @@ class LikeSupportTest {
         assertTrue(shouldFallbackClientLikeToDesktop(ApiException("操作频繁，请您稍后再试", errno = "20016")))
         assertTrue(shouldFallbackClientLikeToDesktop(ApiException("操作频繁", errno = "100005")))
         assertTrue(shouldFallbackClientLikeToDesktop(ApiHttpException(429, "")))
+        // C13: 客户端评论点赞 like/update 的「赞得太快了(errno=25921)」同样回落网页端并缓存绕过。
+        val tooFast = ApiException("赞得太快了", errno = "25921")
+        assertTrue(shouldFallbackClientLikeToDesktop(tooFast))
+        assertTrue(shouldCacheClientLikeFallback(tooFast))
+        assertTrue(formatLikeErrorMessage(tooFast, cooldownRemainingSec = 30).contains("30 秒后重试"))
         assertTrue(shouldFallbackClientLikeToDesktop(ApiHttpException(432, "")))
         assertTrue(shouldFallbackClientLikeToDesktop(ApiException("need a high level appkey", errno = "40314")))
         assertFalse(shouldFallbackClientLikeToDesktop(ApiException("纯本地模式不能这样操作，登录后可用", errno = "-100")))

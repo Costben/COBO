@@ -81,6 +81,9 @@ import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
 import com.cobo.app.ui.LocalFeedCardAlpha
 import com.cobo.app.ui.WallpaperBackdropLayer
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
@@ -107,6 +110,7 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
+import com.cobo.app.ui.components.ConfirmDialog
 import kotlinx.coroutines.launch
 
 @Stable
@@ -588,9 +592,14 @@ fun NotificationsScreen(
                                     }
                                 } else {
                                     val canReply = tab == NotificationTab.AtComment || tab == NotificationTab.Comment
-                                    itemsIndexed(state.items, key = { index, item -> "${item.id}#$index" }) { _, item ->
+                                    val canDelete = tab == NotificationTab.SentComment
+                                    val shownItems = state.items.filterNot {
+                                        it.commentId.isNotBlank() && App.repo.deletedCommentIds[it.commentId] == true
+                                    }
+                                    itemsIndexed(shownItems, key = { index, item -> "${item.id}#$index" }) { _, item ->
                                         NotificationRow(
                                             item = item,
+                                            canDelete = canDelete && item.commentId.isNotBlank(),
                                             canReply = canReply &&
                                                 item.targetStatus?.id?.isNotBlank() == true &&
                                                 item.commentId.isNotBlank(),
@@ -696,6 +705,8 @@ fun NotificationsScreen(
                             }
                         }
                     } else {
+                        val railActive = LocalVerticalRailActive.current
+                        PublishVerticalRailTopButtons(ownerKey = "notifications", topButtons = listOf(backRailButton { nav.pop() }))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -703,8 +714,10 @@ fun NotificationsScreen(
                                 .padding(horizontal = horizontalPadding),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            BackIconButton { nav.pop() }
-                            Spacer(Modifier.width(10.dp))
+                            if (!railActive) {
+                                BackIconButton { nav.pop() }
+                                Spacer(Modifier.width(10.dp))
+                            }
                             Text(
                                 text = "通知",
                                 color = COUITheme.colorScheme.onSurface,
@@ -768,8 +781,27 @@ private fun NotificationRow(
     onUser: (String) -> Unit,
     onOpenStatus: (Status) -> Unit,
     onReply: () -> Unit,
+    canDelete: Boolean = false,
 ) {
     val scheme = COUITheme.colorScheme
+    var confirmDelete by remember(item.commentId) { mutableStateOf(false) }
+    val deleteScope = rememberCoroutineScope()
+    if (confirmDelete) {
+        ConfirmDialog(
+            title = "删除评论",
+            message = "删除后不可恢复，确定删除这条评论吗？",
+            confirmText = "删除",
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                deleteScope.launch {
+                    runCatching { App.repo.deleteComment(item.commentId) }
+                        .onSuccess { App.toast("已删除") }
+                        .onFailure { App.toast(it.message ?: "删除失败") }
+                }
+            },
+        )
+    }
     val user = item.user
     val target = item.targetStatus
     CoboFeedCardSurface(
@@ -898,13 +930,27 @@ private fun NotificationRow(
                         }
                     }
                 }
-                if (canReply) {
+                if (canReply || canDelete) {
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     ) {
-                        Text(
+                        if (canDelete) {
+                            Text(
+                                text = "删除",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.error,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(scheme.error.copy(alpha = 0.1f))
+                                    .clickable { confirmDelete = true }
+                                    .testTag("notification_delete_comment")
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        }
+                        if (canReply) Text(
                             text = "回复",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,

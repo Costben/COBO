@@ -9,6 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
 
@@ -352,6 +353,263 @@ internal fun resolveVideoChromeInsets(
         bottomBarBottom = bottomBarBottom.dp,
     )
 }
+
+@Immutable
+data class SafeAreaInsetsDp(
+    val left: Dp = 0.dp,
+    val top: Dp = 0.dp,
+    val right: Dp = 0.dp,
+    val bottom: Dp = 0.dp,
+)
+
+enum class VerticalBarEdge { None, Leading, Trailing }
+
+@Immutable
+data class ReservedRectDp(
+    val left: Dp,
+    val top: Dp,
+    val right: Dp,
+    val bottom: Dp,
+    val active: Boolean = true,
+)
+
+@Immutable
+data class DuoWindowGeometry(
+    val safeArea: SafeAreaInsetsDp = SafeAreaInsetsDp(),
+    val verticalBarEdge: VerticalBarEdge = VerticalBarEdge.None,
+    val occlusions: List<ReservedRectDp> = emptyList(),
+    val divisions: List<ReservedRectDp> = emptyList(),
+    val cornerRadii: ScreenCornerRadiiDp = ScreenCornerRadiiDp(),
+)
+
+@Immutable
+data class ExpandedInlineHeaderSpec(
+    val topPadding: Dp,
+    val rowHeight: Dp,
+    val leftClearance: Dp,
+    val rightClearance: Dp,
+) {
+    val totalHeight: Dp get() = topPadding + rowHeight
+}
+
+/** 解析来自 iOS 桥接的 `"l,t,r,b,a;..."` 保留区域列表。 */
+internal fun parseReservedRects(encoded: String): List<ReservedRectDp> {
+    if (encoded.isBlank()) return emptyList()
+    return encoded.split(';').mapNotNull { entry ->
+        val parts = entry.split(',')
+        if (parts.size < 4) return@mapNotNull null
+        val l = parts[0].toFloatOrNull() ?: return@mapNotNull null
+        val t = parts[1].toFloatOrNull() ?: return@mapNotNull null
+        val r = parts[2].toFloatOrNull() ?: return@mapNotNull null
+        val b = parts[3].toFloatOrNull() ?: return@mapNotNull null
+        if (r <= l || b <= t) return@mapNotNull null
+        val active = parts.getOrNull(4)?.let { it != "0" } ?: true
+        ReservedRectDp(l.dp, t.dp, r.dp, b.dp, active)
+    }
+}
+
+/**
+ * 解析侧边垂直系统栏方向（如 iPhone Duo 折叠态与展开横屏态）。
+ * 常规 iPhone（竖屏左右为 0、横屏左右对称且 verticalBarEdge 为 None）与 iPad 始终返回 [VerticalBarEdge.None]，零影响。
+ */
+internal fun resolveEffectiveVerticalBarEdge(
+    isLandscape: Boolean,
+    geometry: DuoWindowGeometry,
+): VerticalBarEdge {
+    val left = geometry.safeArea.left.value
+    val right = geometry.safeArea.right.value
+    val maxSide = maxOf(left, right)
+    val diff = abs(left - right)
+    // 只有真正存在不对称侧边安全区时才启用垂直栏（防止常规 iPhone 横屏对称灵动岛或无侧栏设备误触发）。
+    if (maxSide < 24f || diff < 16f) return VerticalBarEdge.None
+    if (isLandscape) {
+        return when (geometry.verticalBarEdge) {
+            VerticalBarEdge.Leading, VerticalBarEdge.Trailing -> geometry.verticalBarEdge
+            VerticalBarEdge.None -> VerticalBarEdge.None
+        }
+    }
+    return when (geometry.verticalBarEdge) {
+        VerticalBarEdge.Leading, VerticalBarEdge.Trailing -> geometry.verticalBarEdge
+        VerticalBarEdge.None -> if (right >= left) VerticalBarEdge.Trailing else VerticalBarEdge.Leading
+    }
+}
+
+/**
+ * 仅在折叠态外屏（如 iPhone Duo 外屏 466×678 pt，短边 < 550dp 且存在不对称侧边遮挡区）
+ * 返回图片/视频顶栏右上/左上需要避让物理挖孔/状态环的 (leftDp, rightDp)；
+ * 内屏展开态（短边 >= 550dp）与常规 iPhone/iPad 一律返回 (0f, 0f)（C1）。
+ */
+internal fun resolveOuterScreenMediaTopCornerClearance(
+    screenWidthDp: Float,
+    screenHeightDp: Float,
+    geometry: DuoWindowGeometry,
+): Pair<Float, Float> {
+    val shortSide = minOf(screenWidthDp, screenHeightDp)
+    if (shortSide >= 550f) return 0f to 0f
+    val left = geometry.safeArea.left.value
+    val right = geometry.safeArea.right.value
+    val maxSide = maxOf(left, right)
+    val diff = abs(left - right)
+    if (maxSide < 24f || diff < 16f) return 0f to 0f
+    return left.coerceAtLeast(0f) to right.coerceAtLeast(0f)
+}
+
+/**
+ * 解析折叠态垂直栏顶部的系统保留区高度（相机/时间/电池环下方起点）。
+ */
+internal fun resolveVerticalRailTopOffset(
+    edge: VerticalBarEdge,
+    windowWidthDp: Float,
+    geometry: DuoWindowGeometry,
+): Dp {
+    val activeSideOcclusions = geometry.occlusions.filter { occ ->
+        if (!occ.active) return@filter false
+        if (edge == VerticalBarEdge.Trailing) {
+            occ.right.value >= windowWidthDp - 96f && occ.top.value < 220f
+        } else {
+            occ.left.value <= 96f && occ.top.value < 220f
+        }
+    }
+    val fallbackBottom = if (windowWidthDp >= 600f) 118f else 174f
+    val maxBottom = activeSideOcclusions.maxOfOrNull { it.bottom.value } ?: fallbackBottom
+    // 系统 occlusion 下沿自带透明留白（外屏信号环底 150.3pt vs occlusion 底 174pt；
+    // 内屏信号环底 97.7pt 且上方无挖孔），扣除留白并封顶使首个按钮与信号环间距同按钮间 10dp 一致（C1）。
+    return if (windowWidthDp >= 600f) {
+        (maxBottom - 10f).coerceIn(106f, 112f).dp
+    } else {
+        (maxBottom - 14f).coerceIn(96f, 220f).dp
+    }
+}
+
+/**
+ * 计算折叠态垂直栏内容相对侧栏几何中线的水平偏移 (Dp, 物理屏幕坐标)，
+ * 使其精确对齐系统顶部相机/三合一信号环的真实中轴线（如 iPhone Duo 为 418.17pt vs 424.0pt）。
+ * 若无更窄的活跃侧边遮挡区，则返回 0.dp 保持居中。
+ */
+internal fun resolveVerticalRailCenterOffsetX(
+    edge: VerticalBarEdge,
+    windowWidthDp: Float,
+    railWidthDp: Float,
+    geometry: DuoWindowGeometry,
+): Dp {
+    if (edge == VerticalBarEdge.None || railWidthDp <= 0f) return 0.dp
+    val innerOcclusions = geometry.occlusions.filter { occ ->
+        if (!occ.active) return@filter false
+        val width = occ.right.value - occ.left.value
+        val inTopBand = occ.top.value < 220f
+        val onRailSide = if (edge == VerticalBarEdge.Trailing) {
+            occ.left.value >= windowWidthDp - railWidthDp - 4f
+        } else {
+            occ.right.value <= railWidthDp + 4f
+        }
+        inTopBand && onRailSide && width in 8f..(railWidthDp - 8f)
+    }
+    val anchor = innerOcclusions.minByOrNull { it.right.value - it.left.value }
+    if (anchor == null) {
+        // 展开横屏态（如 iPhone Duo 内屏 951×669 pt）无前置挖孔窄遮挡区，但三合一信号环中心同样位于距外缘 48pt 处（42 - 48 = -6pt）（C1）。
+        return if (railWidthDp >= 72f) {
+            (if (edge == VerticalBarEdge.Trailing) -6f else 6f).dp
+        } else {
+            0.dp
+        }
+    }
+    val targetCenter = (anchor.left.value + anchor.right.value) / 2f
+    val railCenter = if (edge == VerticalBarEdge.Trailing) {
+        windowWidthDp - railWidthDp / 2f
+    } else {
+        railWidthDp / 2f
+    }
+    return (targetCenter - railCenter).coerceIn(-16f, 16f).dp
+}
+
+/**
+ * 返回折叠态侧栏顶部前置摄像头挖孔的水平中线 Y 坐标（Dp）；
+ * 若当前窗口无窄挖孔遮挡（如展开态或常规 iPhone/iPad），返回 null（C1）。
+ */
+internal fun resolveVerticalRailCameraCenterY(
+    edge: VerticalBarEdge,
+    windowWidthDp: Float,
+    railWidthDp: Float,
+    geometry: DuoWindowGeometry,
+): Dp? {
+    if (edge == VerticalBarEdge.None || railWidthDp <= 0f) return null
+    val innerOcclusions = geometry.occlusions.filter { occ ->
+        if (!occ.active) return@filter false
+        val width = occ.right.value - occ.left.value
+        val inTopBand = occ.top.value < 120f
+        val onRailSide = if (edge == VerticalBarEdge.Trailing) {
+            occ.left.value >= windowWidthDp - railWidthDp - 4f
+        } else {
+            occ.right.value <= railWidthDp + 4f
+        }
+        inTopBand && onRailSide && width in 8f..(railWidthDp - 8f)
+    }
+    val anchor = innerOcclusions.minByOrNull { it.right.value - it.left.value } ?: return null
+    return ((anchor.top.value + anchor.bottom.value) / 2f).dp
+}
+
+/**
+ * 解析展开态（如 iPhone Duo 内屏 669×951 pt）内联顶栏几何：
+ * 仅在竖屏、无垂直栏、`safeArea.top >= 68dp` 且存在严格位于左上或右上角的活跃 `.occlusion` 区域时生效。
+ * 常规 iPhone（灵动岛居中且 top <= 62dp）与 iPad（top ~ 24dp）恒返回 `null`，保证零影响。
+ */
+internal fun resolveExpandedInlineHeader(
+    isLandscape: Boolean,
+    windowWidthDp: Float,
+    geometry: DuoWindowGeometry,
+): ExpandedInlineHeaderSpec? {
+    if (isLandscape) return null
+    if (resolveEffectiveVerticalBarEdge(isLandscape, geometry) != VerticalBarEdge.None) return null
+    val safeTop = geometry.safeArea.top.value
+    if (safeTop < 68f) return null
+
+    // 仅认严格贴在单侧角落的活跃遮挡区（排除居中灵动岛）。
+    val cornerOcc = geometry.occlusions.firstOrNull { occ ->
+        if (!occ.active) return@firstOrNull false
+        val inTopBand = occ.top.value < 56f && occ.bottom.value <= safeTop + 12f && occ.bottom.value > 20f
+        val strictlyRight = occ.left.value >= windowWidthDp * 0.55f
+        val strictlyLeft = occ.right.value <= windowWidthDp * 0.45f
+        inTopBand && (strictlyRight || strictlyLeft)
+    } ?: return null
+
+    val rowHeight = 44f
+    val topPad = (cornerOcc.top.value + (cornerOcc.bottom.value - cornerOcc.top.value - rowHeight) / 2f)
+        .coerceIn(14f, (safeTop - 16f).coerceAtLeast(14f))
+    val isRight = cornerOcc.left.value >= windowWidthDp * 0.55f
+    val leftClear = if (!isRight) (cornerOcc.right.value + 12f) else 0f
+    val rightClear = if (isRight) (windowWidthDp - cornerOcc.left.value + 12f) else 0f
+    if (windowWidthDp - leftClear - rightClear < 260f) return null
+
+    return ExpandedInlineHeaderSpec(
+        topPadding = topPad.dp,
+        rowHeight = rowHeight.dp,
+        leftClearance = leftClear.dp,
+        rightClearance = rightClear.dp,
+    )
+}
+
+/**
+ * 解析半折态（书本模式）垂直折痕 `.division` 的左右边界 (leftDp, rightDp)；
+ * 平铺态或非折叠屏返回 `null`。
+ */
+internal fun resolveActiveDivisionGap(
+    windowWidthDp: Float,
+    geometry: DuoWindowGeometry,
+): Pair<Float, Float>? {
+    val div = geometry.divisions.firstOrNull { r ->
+        r.active &&
+            r.left.value > 120f &&
+            r.right.value < windowWidthDp - 120f &&
+            (r.bottom.value - r.top.value) > (r.right.value - r.left.value) * 2f
+    } ?: return null
+    return div.left.value to div.right.value
+}
+
+@Composable
+expect fun rememberWindowSafeAreaInsets(): SafeAreaInsetsDp
+
+@Composable
+expect fun rememberDuoWindowGeometry(): DuoWindowGeometry
 
 @Composable
 expect fun rememberVideoChromeInsets(

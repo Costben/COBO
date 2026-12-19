@@ -152,7 +152,10 @@ import com.cobo.app.ui.DefaultAccentSwatchColor
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
 import com.cobo.app.ui.accentColorSummary
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.CoboFeedCardSurface
@@ -171,6 +174,7 @@ import com.cobo.app.ui.parseHexColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
+import com.cobo.app.ui.textRailButton
 import com.cobo.app.ui.topBarOverscroll
 import io.github.suqi8.coui.kmp.basic.BasicComponentDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
@@ -4442,6 +4446,11 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(
+                    ownerKey = "predictive_back_settings",
+                    topButtons = listOf(backRailButton { nav.pop() }),
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
@@ -4452,7 +4461,7 @@ fun PredictiveBackSettingsScreen(nav: NavState) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     )
                 }
             }
@@ -4594,6 +4603,14 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(
+                    ownerKey = "media_topbar_settings",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        textRailButton("重置", onClick = { App.settings.resetMediaTopBarSettings() }, slotKey = "reset"),
+                    ),
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
@@ -4604,12 +4621,14 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            TextButton(
-                                text = "重置",
-                                onClick = { App.settings.resetMediaTopBarSettings() },
-                            )
+                            if (!railActive) {
+                                TextButton(
+                                    text = "重置",
+                                    onClick = { App.settings.resetMediaTopBarSettings() },
+                                )
+                            }
                         },
                     )
                 }
@@ -4976,6 +4995,18 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                val resetBottomBar = {
+                    App.settings.resetBottomBarOrder()
+                    previewOrder = BottomBarItem.DefaultOrder
+                }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "bottom_bar_order_settings",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        textRailButton("重置", onClick = resetBottomBar, slotKey = "reset"),
+                    ),
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
@@ -4986,15 +5017,14 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            TextButton(
-                                text = "重置",
-                                onClick = {
-                                    App.settings.resetBottomBarOrder()
-                                    previewOrder = BottomBarItem.DefaultOrder
-                                },
-                            )
+                            if (!railActive) {
+                                TextButton(
+                                    text = "重置",
+                                    onClick = resetBottomBar,
+                                )
+                            }
                         },
                     )
                 }
@@ -5605,6 +5635,18 @@ fun CenterMenuSettingsScreen(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                val resetCenterMenu = {
+                    App.settings.resetCenterMenuItems()
+                    App.toast("已恢复默认中间栏列表")
+                }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "center_menu_settings",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        textRailButton("重置", onClick = resetCenterMenu, slotKey = "reset"),
+                    ),
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
@@ -5615,15 +5657,14 @@ fun CenterMenuSettingsScreen(nav: NavState) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            TextButton(
-                                text = "重置",
-                                onClick = {
-                                    App.settings.resetCenterMenuItems()
-                                    App.toast("已恢复默认中间栏列表")
-                                },
-                            )
+                            if (!railActive) {
+                                TextButton(
+                                    text = "重置",
+                                    onClick = resetCenterMenu,
+                                )
+                            }
                         },
                     )
                 }
@@ -5837,6 +5878,16 @@ fun WallpaperSettingsScreen(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(
+                    ownerKey = "wallpaper_settings",
+                    topButtons = buildList {
+                        add(backRailButton { nav.pop() })
+                        if (hasFile && enabled) {
+                            add(textRailButton("重置", onClick = { App.settings.resetFeedWallpaperParameters() }, slotKey = "reset", contentDescription = "重置参数"))
+                        }
+                    },
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
@@ -5847,9 +5898,9 @@ fun WallpaperSettingsScreen(nav: NavState) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            if (hasFile && enabled) {
+                            if (!railActive && hasFile && enabled) {
                                 TextButton(
                                     text = "重置参数",
                                     onClick = { App.settings.resetFeedWallpaperParameters() },

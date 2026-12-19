@@ -49,8 +49,14 @@ import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.SectionTitle
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.textRailButton
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberListScrollFraction
@@ -319,6 +325,7 @@ fun AnywhereSettingsScreen(nav: NavState) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -417,26 +424,42 @@ fun AnywhereSettingsScreen(nav: NavState) {
                     containerColor = pageColor,
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    val addRuleAction: () -> Unit = {
+                        val defaultKind = if (rules.none { it.trigger is AnywhereTrigger.FusionBall }) {
+                            TriggerKindChoice.FusionBall
+                        } else {
+                            TriggerKindChoice.EnterPage
+                        }
+                        AnywhereEditorSession.startNew(defaultKind)
+                        nav.push(Route.AnywhereRuleEditor)
+                    }
+                    PublishVerticalRailTopButtons(
+                        ownerKey = "anywhere_settings",
+                        topButtons = listOf(
+                            backRailButton { nav.pop() },
+                            VerticalRailButton(
+                                icon = COUIIcons.Add,
+                                contentDescription = "添加规则",
+                                slotKey = "add",
+                                onClick = addRuleAction,
+                            ),
+                        ),
+                    )
                     SmallTopAppBar(
                         title = "Anywhere",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            HighlightedIconButton(
-                                onClick = {
-                                    val defaultKind = if (rules.none { it.trigger is AnywhereTrigger.FusionBall }) {
-                                        TriggerKindChoice.FusionBall
-                                    } else {
-                                        TriggerKindChoice.EnterPage
-                                    }
-                                    AnywhereEditorSession.startNew(defaultKind)
-                                    nav.push(Route.AnywhereRuleEditor)
-                                },
-                                modifier = Modifier.testTag("anywhere_topbar_add"),
-                            ) {
-                                Icon(COUIIcons.Add, "添加规则", Modifier.size(22.dp))
+                            if (!railActive) {
+                                HighlightedIconButton(
+                                    onClick = addRuleAction,
+                                    modifier = Modifier.testTag("anywhere_topbar_add"),
+                                ) {
+                                    Icon(COUIIcons.Add, "添加规则", Modifier.size(22.dp))
+                                }
                             }
                         },
                     )
@@ -526,6 +549,7 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -756,31 +780,42 @@ fun AnywhereRuleEditorScreen(nav: NavState) {
                     containerColor = pageColor,
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    val saveRuleAction: () -> Unit = {
+                        val err = validateRule()
+                        if (err != null) {
+                            App.toast(err)
+                        } else {
+                            val message = when (saveRuleToSettings(session.buildRule())) {
+                                SaveRuleOutcome.MergedDuplicate -> "已合并重复的 Anywhere 规则"
+                                SaveRuleOutcome.DeactivatedSameTriggerConflict -> "已保存，同一触发条件只保持打开一个"
+                                SaveRuleOutcome.Saved -> "已保存 Anywhere 规则"
+                            }
+                            App.toast(message)
+                            nav.pop()
+                        }
+                    }
+                    PublishVerticalRailTopButtons(
+                        ownerKey = "anywhere_rule_editor",
+                        topButtons = listOf(
+                            backRailButton { nav.pop() },
+                            textRailButton("保存", onClick = saveRuleAction, slotKey = "save"),
+                        ),
+                    )
                     SmallTopAppBar(
                         title = if (isEditingExisting) "编辑规则" else "新建规则",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            TextButton(
-                                text = "保存",
-                                onClick = {
-                                    val err = validateRule()
-                                    if (err != null) {
-                                        App.toast(err)
-                                    } else {
-                                        val message = when (saveRuleToSettings(session.buildRule())) {
-                                            SaveRuleOutcome.MergedDuplicate -> "已合并重复的 Anywhere 规则"
-                                            SaveRuleOutcome.DeactivatedSameTriggerConflict -> "已保存，同一触发条件只保持打开一个"
-                                            SaveRuleOutcome.Saved -> "已保存 Anywhere 规则"
-                                        }
-                                        App.toast(message)
-                                        nav.pop()
-                                    }
-                                },
-                                modifier = Modifier.testTag("anywhere_save_rule"),
-                            )
+                            if (!railActive) {
+                                TextButton(
+                                    text = "保存",
+                                    onClick = saveRuleAction,
+                                    modifier = Modifier.testTag("anywhere_save_rule"),
+                                )
+                            }
                         },
                     )
                 }
@@ -915,6 +950,7 @@ fun AnywherePageSelectScreen(nav: NavState) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -1000,12 +1036,14 @@ fun AnywherePageSelectScreen(nav: NavState) {
                     containerColor = pageColor,
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    PublishVerticalRailTopButtons(ownerKey = "anywhere_page_select", topButtons = listOf(backRailButton { nav.pop() }))
                     SmallTopAppBar(
                         title = "选择二 / 三级页面",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     )
                 }
             }
@@ -1055,6 +1093,7 @@ fun AnywhereActionSelectScreen(nav: NavState) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -1131,12 +1170,14 @@ fun AnywhereActionSelectScreen(nav: NavState) {
                     containerColor = pageColor,
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    PublishVerticalRailTopButtons(ownerKey = "anywhere_action_select", topButtons = listOf(backRailButton { nav.pop() }))
                     SmallTopAppBar(
                         title = if (step == 1) "选择执行动作" else "选择第二步动作",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     )
                 }
             }
@@ -1193,6 +1234,7 @@ fun AnywhereSuperTopicSelectScreen(nav: NavState) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -1310,12 +1352,14 @@ fun AnywhereSuperTopicSelectScreen(nav: NavState) {
                     containerColor = pageColor,
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    PublishVerticalRailTopButtons(ownerKey = "anywhere_super_topic_select", topButtons = listOf(backRailButton { nav.pop() }))
                     SmallTopAppBar(
                         title = "选择超话",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     )
                 }
             }

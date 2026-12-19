@@ -100,11 +100,13 @@ import com.cobo.app.platform.PlatformPrefs
 import com.cobo.app.platform.urlEncode
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.LocalActiveFeedWallpaper
 import com.cobo.app.ui.MeIconTint
 import com.cobo.app.ui.MeIcons
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.CoboRefreshSpinner
@@ -114,6 +116,9 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
@@ -136,6 +141,7 @@ import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.cardListPositionOf
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
+import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -673,7 +679,14 @@ fun TopicScreen(nav: NavState, initial: String = "") {
         }
     }
 
+    val wallpaperBackdrop = rememberLayerBackdrop()
+    val hasWallpaper = LocalActiveFeedWallpaper.current != null
     Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
+        if (blurEffects && hasWallpaper) {
+            Box(Modifier.matchParentSize().layerBackdropIf(true, wallpaperBackdrop)) {
+                WallpaperBackdropLayer()
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -681,6 +694,7 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             // 外层正在向 backdrop 录制，列表内部必须隔离 LocalBackdrop 并禁用模糊采样，避免递归自采样导致 RenderThread 栈溢出。
             CompositionLocalProvider(LocalBackdrop provides null) {
                 LazyColumn(
@@ -700,6 +714,7 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                             recognizedId = recognizedId,
                             isDirectUrl = isDirectUrl,
                             loading = store.loading,
+                            backdrop = if (blurEffects && hasWallpaper) wallpaperBackdrop else null,
                             onQueryChange = {
                                 query = it
                                 searchJob?.cancel()
@@ -1073,17 +1088,20 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                     containerColor = pageColor,
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    val topicBackAction: () -> Unit = {
+                        searchJob?.cancel()
+                        store.reset()
+                        nav.pop()
+                    }
+                    PublishVerticalRailTopButtons(ownerKey = "topic", topButtons = listOf(backRailButton(onClick = topicBackAction)))
                     SmallTopAppBar(
                         title = "话题 / 超话",
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
                         navigationIcon = {
-                            BackIconButton {
-                                searchJob?.cancel()
-                                store.reset()
-                                nav.pop()
-                            }
+                            if (!railActive) BackIconButton(topicBackAction)
                         },
                         actions = {
                             HighlightedIconButton(
@@ -1169,6 +1187,7 @@ private fun TopicSearchCapsuleBar(
     recognizedId: String?,
     isDirectUrl: Boolean,
     loading: Boolean,
+    backdrop: Backdrop? = null,
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
 ) {
@@ -1192,7 +1211,7 @@ private fun TopicSearchCapsuleBar(
             .fillMaxWidth()
             .height(42.dp)
             .inputCapsuleGlass(
-                backdrop = null,
+                backdrop = backdrop,
                 isDark = isDark,
                 cornerRadius = 21.dp,
             )

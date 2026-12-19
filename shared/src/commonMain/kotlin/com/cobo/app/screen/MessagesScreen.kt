@@ -68,6 +68,11 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.WallpaperBackdropLayer
+import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
@@ -331,6 +336,25 @@ fun MessagesRouteScreen(
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                val notifCount = if (!guest && App.isUnreadReady()) App.unread.state.notificationTotal else 0
+                PublishVerticalRailTopButtons(
+                    ownerKey = "messages_route",
+                    topButtons = buildList {
+                        add(backRailButton { nav.pop() })
+                        if (!guest) {
+                            add(
+                                VerticalRailButton(
+                                    icon = CoboIcons.Bell,
+                                    contentDescription = "通知",
+                                    badgeCount = notifCount,
+                                    slotKey = "notifications",
+                                    onClick = { nav.push(Route.Notifications()) },
+                                ),
+                            )
+                        }
+                    },
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
@@ -341,10 +365,9 @@ fun MessagesRouteScreen(
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            if (!guest) {
-                                val notifCount = if (App.isUnreadReady()) App.unread.state.notificationTotal else 0
+                            if (!railActive && !guest) {
                                 val badgeLabel = when {
                                     notifCount <= 0 -> "通知"
                                     notifCount > 99 -> "通知 99+"
@@ -488,12 +511,14 @@ fun MessagesListContent(
                             null
                         },
                     ) {
+                        val unreadCount = if (App.store.chatSeen(chatKey) == item.text) 0 else item.unread
                         App.store.markChatSeen(chatKey, item.text)
                         nav.push(
                             Route.Chat(
                                 uid = uid,
                                 name = item.user?.name.orEmpty(),
                                 gid = item.gid,
+                                unread = unreadCount,
                             ),
                         )
                     }
@@ -633,11 +658,9 @@ private fun MessageRow(
         }
         if (item.unread > 0 && !seen) {
             Spacer(Modifier.width(8.dp))
-            Box(
-                Modifier
-                    .size(8.dp)
-                    .background(scheme.primary, CircleShape),
-            )
+            Box(Modifier.testTag("conversation_unread_count")) {
+                io.github.suqi8.coui.kmp.basic.Badge(count = item.unread.coerceAtMost(99))
+            }
         }
     }
 }

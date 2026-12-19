@@ -86,7 +86,9 @@ import com.cobo.app.ui.LocalFeedVideoRouteActive
 import com.cobo.app.ui.LocalScreenConfig
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.FeedTitleRowHeight
+import com.cobo.app.ui.LocalActiveDivisionGap
 import com.cobo.app.ui.LocalFeedWallpaperActive
+import com.cobo.app.ui.LocalVerticalRailActive
 import com.cobo.app.ui.attachToGridRow
 import com.cobo.app.ui.attachToRow
 import com.cobo.app.ui.rememberExpandOrigin
@@ -1736,7 +1738,11 @@ private fun TimelinePage(
         val showFooter = activeFrozen != null || pendingSwap || store.items.isNotEmpty()
 
         if (isWaterfall) {
-            val gridSpacing = if (waterfallColumns >= 3) 8.dp else 10.dp
+            val divisionGap = LocalActiveDivisionGap.current
+            val gridSpacing = if (divisionGap != null && waterfallColumns == 2) {
+                (divisionGap.second - divisionGap.first).coerceAtLeast(10f).dp
+            } else if (waterfallColumns >= 3) 8.dp else 10.dp
+            val verticalRailActive = LocalVerticalRailActive.current
             val layoutDirection = LocalLayoutDirection.current
             val horizontalPadding = if (waterfallColumns <= 1) {
                 rememberSingleColumnHorizontalPadding()
@@ -1762,7 +1768,7 @@ private fun TimelinePage(
                     start = horizontalPadding.calculateLeftPadding(layoutDirection),
                     top = topInset + 16.dp,
                     end = horizontalPadding.calculateRightPadding(layoutDirection),
-                    bottom = 96.dp + navBottomPadding(),
+                    bottom = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
                 ),
                 horizontalArrangement = Arrangement.spacedBy(gridSpacing),
                 verticalItemSpacing = 8.dp,
@@ -1815,6 +1821,9 @@ private fun TimelinePage(
                 }
             }
         } else {
+            val safe = rememberHorizontalSafePadding()
+            val verticalRailActive = LocalVerticalRailActive.current
+            val layoutDirection = LocalLayoutDirection.current
             LazyColumn(
                 state = listState,
                 modifier = Modifier
@@ -1823,10 +1832,10 @@ private fun TimelinePage(
                     .overScrollVertical()
                     .graphicsLayer { alpha = listAlpha.value },
                 contentPadding = PaddingValues(
-                    start = 12.dp,
+                    start = 12.dp + safe.calculateLeftPadding(layoutDirection),
                     top = topInset + 16.dp,
-                    end = 12.dp,
-                    bottom = 96.dp + navBottomPadding(),
+                    end = 12.dp + safe.calculateRightPadding(layoutDirection),
+                    bottom = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
                 ),
                 verticalArrangement = Arrangement.spacedBy(if (feedCardFrame) 8.dp else 0.dp),
             ) {

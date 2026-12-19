@@ -3,9 +3,20 @@ package com.cobo.app.ui
 import com.cobo.app.platform.BackDispatcher
 import com.cobo.app.platform.LocalBackDispatcher
 import com.cobo.app.platform.LocalBackRouteIsTop
+import com.cobo.app.platform.SafeAreaInsetsDp
+import com.cobo.app.platform.ScreenCornerRadiiDp
+import com.cobo.app.platform.VerticalBarEdge
 import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.parseUrlQueryParam
+import com.cobo.app.platform.rememberDuoWindowGeometry
+import com.cobo.app.platform.resolveActiveDivisionGap
+import com.cobo.app.platform.resolveEffectiveVerticalBarEdge
+import com.cobo.app.platform.resolveExpandedInlineHeader
+import com.cobo.app.platform.resolveVerticalRailCameraCenterY
+import com.cobo.app.platform.resolveVerticalRailCenterOffsetX
+import com.cobo.app.platform.resolveVerticalRailTopOffset
+import com.cobo.app.platform.setScreenOrientation
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -13,11 +24,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.navigationevent.NavigationEventDispatcher
 import androidx.navigationevent.NavigationEventDispatcherOwner
@@ -76,6 +94,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
@@ -170,7 +189,7 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.squircle.SquircleDefaults
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
-import io.github.suqi8.coui.kmp.squircle.addSquircleRect
+import io.github.suqi8.coui.kmp.squircle.addSquircleRoundRect
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.COUIPopupUtils.Companion.COUIPopupHost
@@ -354,6 +373,12 @@ fun CoboRoot(
     val feedVideoAutoPlay = remember { FeedVideoAutoPlayController() }
     rememberFeedVideoAutoPlayEnvironment(feedVideoAutoPlay, nav, floatingVideoController)
 
+    val duoGeometry = rememberDuoWindowGeometry()
+    val windowSafe = duoGeometry.safeArea
+    val verticalRailController = remember { VerticalRailController() }
+    val topRoute = nav.stack.lastOrNull()?.route
+    val fullBleedMediaRoute = topRoute is Route.Images || topRoute is Route.Video
+
     // 顶栏和底栏在各自的节点里钉密度（见 [PinnedBarDensity]），页面内容跟随系统「显示大小」。
     // 以前这里把整棵树都钉在 360dp 短边，结果正文字号也跟着缩了一档。
     CompositionLocalProvider(
@@ -369,23 +394,139 @@ fun CoboRoot(
         LocalFloatingVideoController provides floatingVideoController,
         LocalFeedVideoAutoPlay provides feedVideoAutoPlay,
     ) {
-        // 根 Scaffold 提供全局 LocalRootDialogStates / LocalRootPopupStates，
-        // 让全应用所有对话框（OverlayDialog）、底部面板（OverlayBottomSheet）和菜单（含嵌套 Scaffold 页面）
-        // 都落在根节点统一渲染，并读取 rootBackdrop 呈现 ColorOS 17 磨砂玻璃与边缘光。
-        Scaffold(
-            containerColor = Color.Transparent,
-            contentWindowInsets = WindowInsets(0),
-            popupHost = {
-                CompositionLocalProvider(LocalBackdrop provides if (blur) rootBackdrop else null) {
-                    COUIPopupHost()
-                    // 1:1 对齐 ColorOS 17 SystemUI 原生 Toast（OplusToastLayout + OplusToastDefaultAnimation）。
-                    AppSnackbarHost(
-                        nav = nav,
-                        onOpenClipboardLink = { link -> linkHandler(link.rawUrl) },
-                    )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val rootLandscape = maxWidth > maxHeight
+            // 区分窗口硬件是否自带垂直系统栏 与 当前栈顶是否为全屏媒体页：
+            // 打开全屏视频/图片时只隐藏浮栏本身，绝不撤掉双栏左边栏的水平安全区消费，避免左边栏突然缩小（C1）。
+            val rawWindowVerticalEdge = resolveEffectiveVerticalBarEdge(rootLandscape, duoGeometry)
+            val rawHasWindowVerticalRail = rawWindowVerticalEdge != VerticalBarEdge.None &&
+                (windowSafe.left.value > 0f || windowSafe.right.value > 0f)
+            val rawExpandedInlineHeader = resolveExpandedInlineHeader(rootLandscape, maxWidth.value, duoGeometry)
+            val rawDivisionGap = resolveActiveDivisionGap(maxWidth.value, duoGeometry)
+            // 打开全屏视频/图片（prefersStatusBarHidden = true）时，iPhone Duo 可能同步折叠右侧 84pt 系统栏安全区与分栏 gap；
+            // 按窗口尺寸缓存非媒体态几何，确保底层双栏左边栏宽度、垂直栏标记和顶栏布局绝不跳变缩小或闪回底栏（C1）。
+            val windowSizeKey = maxWidth.value.roundToInt() to maxHeight.value.roundToInt()
+            val stableMetrics = remember(windowSizeKey) {
+                object {
+                    var hasVerticalRail = rawHasWindowVerticalRail
+                    var expandedInlineHeader = rawExpandedInlineHeader
+                    var divisionGap = rawDivisionGap
                 }
-            },
-        ) {
+            }
+            if (!fullBleedMediaRoute) {
+                stableMetrics.hasVerticalRail = rawHasWindowVerticalRail
+                stableMetrics.expandedInlineHeader = rawExpandedInlineHeader
+                stableMetrics.divisionGap = rawDivisionGap
+            }
+            val hasWindowVerticalRail = if (fullBleedMediaRoute) {
+                stableMetrics.hasVerticalRail || rawHasWindowVerticalRail
+            } else {
+                rawHasWindowVerticalRail
+            }
+            val effectiveVerticalEdge = if (fullBleedMediaRoute) {
+                VerticalBarEdge.None
+            } else {
+                rawWindowVerticalEdge
+            }
+            val (sideLeftDp, sideRightDp) = when {
+                fullBleedMediaRoute -> 0f to 0f
+                effectiveVerticalEdge != VerticalBarEdge.None ->
+                    windowSafe.left.value.coerceAtLeast(0f) to windowSafe.right.value.coerceAtLeast(0f)
+                else -> resolvePortraitSideBarSafePadding(
+                    isLandscape = rootLandscape,
+                    safeLeftDp = windowSafe.left.value,
+                    safeRightDp = windowSafe.right.value,
+                )
+            }
+            val expandedInlineHeader = if (fullBleedMediaRoute) {
+                stableMetrics.expandedInlineHeader ?: rawExpandedInlineHeader
+            } else {
+                rawExpandedInlineHeader
+            }
+            val activeDivisionGap = if (fullBleedMediaRoute) {
+                stableMetrics.divisionGap ?: rawDivisionGap
+            } else {
+                rawDivisionGap
+            }
+            val verticalRailActive = effectiveVerticalEdge != VerticalBarEdge.None &&
+                (sideLeftDp > 0f || sideRightDp > 0f)
+            val railWidth = if (effectiveVerticalEdge == VerticalBarEdge.Trailing) sideRightDp.dp else sideLeftDp.dp
+            val railTopOffset = if (verticalRailActive) {
+                resolveVerticalRailTopOffset(effectiveVerticalEdge, maxWidth.value, duoGeometry)
+            } else {
+                0.dp
+            }
+            val railCenterOffsetX = if (verticalRailActive) {
+                resolveVerticalRailCenterOffsetX(
+                    edge = effectiveVerticalEdge,
+                    windowWidthDp = maxWidth.value,
+                    railWidthDp = railWidth.value,
+                    geometry = duoGeometry,
+                )
+            } else {
+                0.dp
+            }
+            val railCameraCenterY = if (verticalRailActive) {
+                resolveVerticalRailCameraCenterY(
+                    edge = effectiveVerticalEdge,
+                    windowWidthDp = maxWidth.value,
+                    railWidthDp = railWidth.value,
+                    geometry = duoGeometry,
+                )
+            } else {
+                null
+            }
+            val sideLeft = sideLeftDp.dp
+            val sideRight = sideRightDp.dp
+            val hasSideSafeBar = sideLeft > 0.dp || sideRight > 0.dp
+            val rootDirection = LocalLayoutDirection.current
+            val rootStartPad = if (rootDirection == LayoutDirection.Rtl) sideRight else sideLeft
+            val rootEndPad = if (rootDirection == LayoutDirection.Rtl) sideLeft else sideRight
+            val rootSidePadding = remember(rootStartPad, rootEndPad) {
+                PaddingValues(start = rootStartPad, end = rootEndPad)
+            }
+            val consumedSideSafe = remember(sideLeft, sideRight) {
+                SafeAreaInsetsDp(left = sideLeft, right = sideRight)
+            }
+            val activeRootWallpaper = if (hasSideSafeBar) rememberActiveFeedWallpaper() else null
+            if (hasSideSafeBar) {
+                Box(Modifier.fillMaxSize().background(pageContainerColor())) {
+                    if (activeRootWallpaper != null) {
+                        FeedWallpaperBackdrop(
+                            bitmap = activeRootWallpaper,
+                            scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                            blurDp = App.settings.feedWallpaperBlurDp,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                }
+            }
+            CompositionLocalProvider(
+                LocalConsumedSideSafePadding provides consumedSideSafe,
+                LocalVerticalRailActive provides verticalRailActive,
+                LocalVerticalRailCameraCenterY provides railCameraCenterY,
+                LocalVerticalRailTopOffset provides railTopOffset,
+                LocalVerticalRailController provides if (verticalRailActive) verticalRailController else null,
+                LocalExpandedInlineHeader provides expandedInlineHeader,
+                LocalActiveDivisionGap provides activeDivisionGap,
+            ) {
+                // 根 Scaffold 始终保持全屏 466pt（不裁切在右侧 84pt 栏边界），
+                // 确保侧滑返回与卡片转场可在整个屏幕下顺畅滑动并从浮动的玻璃侧栏下方穿过（C1）。
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    containerColor = Color.Transparent,
+                    contentWindowInsets = WindowInsets(0),
+                    popupHost = {
+                        CompositionLocalProvider(LocalBackdrop provides if (blur) rootBackdrop else null) {
+                            COUIPopupHost()
+                            // 1:1 对齐 ColorOS 17 SystemUI 原生 Toast（OplusToastLayout + OplusToastDefaultAnimation）。
+                            AppSnackbarHost(
+                                nav = nav,
+                                onOpenClipboardLink = { link -> linkHandler(link.rawUrl) },
+                            )
+                        }
+                    },
+                ) {
             // 压测探针：Compose 只在绘制节点自身被失效时才重跑 draw，根节点会一直复用缓存的
             // 绘制指令，所以这里读一个每帧递增的状态强制它逐帧执行，才能量到真实的出图节奏。
             val probeFrame = remember { mutableIntStateOf(0) }
@@ -422,6 +563,25 @@ fun CoboRoot(
             val windowWidth = maxWidth
             val windowHeight = maxHeight
             val isLargeDisplay = minOf(windowWidth, windowHeight) >= WideLayoutMinWidthDp.dp
+            val isVideoRoute = topRoute is Route.Video
+            // 同步宽屏布局与折叠屏模式的屏幕方向锁（与 Android MainActivity 对齐）：
+            // iOS 此前仅在退出视频全屏时调用 resolveAppOrientation，折叠后仍会停留在横屏解锁态（C1）。
+            LaunchedEffect(
+                App.settings.allowLandscape,
+                App.settings.foldableMode,
+                isLargeDisplay,
+                isVideoRoute,
+            ) {
+                if (!isVideoRoute) {
+                    setScreenOrientation(
+                        resolveAppOrientation(
+                            allowLandscape = App.settings.allowLandscape,
+                            foldableMode = App.settings.foldableMode,
+                            isLargeDisplay = isLargeDisplay,
+                        ),
+                    )
+                }
+            }
             val wide = resolveEffectiveWide(
                 windowWidthDp = windowWidth.value,
                 allowLandscape = App.settings.allowLandscape,
@@ -494,17 +654,19 @@ fun CoboRoot(
                     com.cobo.app.platform.logDebug("PerfBench", "BENCH_DONE")
                 }
             }
-            val screenCorner = rememberScreenCornerRadius()
-            LaunchedEffect(screenCorner, dualPaneMode, windowWidth, windowHeight) {
+            // Scaffold 已恢复全屏 466pt，读取真实物理四角圆角（如 iPhone Duo 折叠态左小右大）（C1）。
+            val screenCorners = rememberScreenCornerRadii()
+            val layoutDir = LocalLayoutDirection.current
+            LaunchedEffect(screenCorners, dualPaneMode, windowWidth, windowHeight) {
                 com.cobo.app.platform.logDebug(
                     "PerfDiag",
-                    "root_config width=$windowWidth height=$windowHeight wide=$wide landscape=$isLandscape dualPane=$dualPaneMode screenCorner=$screenCorner",
+                    "root_config width=$windowWidth height=$windowHeight wide=$wide landscape=$isLandscape dualPane=$dualPaneMode corners=$screenCorners",
                 )
             }
-            val cornerShape = remember(screenCorner) { SquircleShape(screenCorner) }
+            val cornerShape = remember(screenCorners, layoutDir) { screenCorners.toSquircleShape(layoutDir) }
             val pageSurface = pageContainerColor()
             val gpuWarmup = rememberLayerPipelineWarmup(nav)
-            val cornerPx = with(LocalDensity.current) { screenCorner.toPx() }
+            val rootDensity = LocalDensity.current
             val warmupExitLayer = rememberGraphicsLayer()
             val rootSquircleEnabled = isSquircleEnabled()
 
@@ -515,7 +677,19 @@ fun CoboRoot(
                     .graphicsLayer {
                         val warming = gpuWarmup.active && size.height > 0f
                         clip = warming
-                        shape = if (warming) ExpandShape(size.height, cornerPx, squircleEnabled = rootSquircleEnabled) else RectangleShape
+                        shape = if (warming) {
+                            ExpandShape(
+                                widthPx = Float.NaN,
+                                heightPx = size.height,
+                                topLeftPx = screenCorners.topLeft * rootDensity.density,
+                                topRightPx = screenCorners.topRight * rootDensity.density,
+                                bottomRightPx = screenCorners.bottomRight * rootDensity.density,
+                                bottomLeftPx = screenCorners.bottomLeft * rootDensity.density,
+                                squircleEnabled = rootSquircleEnabled,
+                            )
+                        } else {
+                            RectangleShape
+                        }
                     },
             ) {
             Box(
@@ -546,39 +720,84 @@ fun CoboRoot(
                     nav.stack[0].route is Route.Main
                 val firstFullscreenIndex = if (dualPaneLayout) nav.firstFullscreenIndex else 0
                 val paneEntries = if (dualPaneLayout) nav.paneEntries else emptyList()
-                val listPaneWidth = windowWidth * (ListPaneWeight / (ListPaneWeight + DetailPaneWeight))
-                val detailPaneWidth = windowWidth - listPaneWidth
+                val divisionGap = activeDivisionGap
+                val listPaneWidth = if (divisionGap != null) {
+                    divisionGap.first.dp
+                } else {
+                    windowWidth * (ListPaneWeight / (ListPaneWeight + DetailPaneWeight))
+                }
+                val rightPaneStartX = if (divisionGap != null) {
+                    divisionGap.second.dp
+                } else {
+                    listPaneWidth
+                }
+                val detailPaneWidth = (windowWidth - rightPaneStartX).coerceAtLeast(1.dp)
                 val listPaneWidthPx = with(LocalDensity.current) { listPaneWidth.toPx() }
-                val detailPaneWidthPx = (widthPx - listPaneWidthPx).coerceAtLeast(1f)
+                val rightPaneStartPx = with(LocalDensity.current) { rightPaneStartX.toPx() }
+                val detailPaneWidthPx = (widthPx - rightPaneStartPx).coerceAtLeast(1f)
 
                 if (dualPaneLayout) {
                     val mainEntry = nav.stack[0]
                     val hasFullscreenOverlay = firstFullscreenIndex < nav.stack.size
                     val rightPaneAnimating = !hasFullscreenOverlay && paneEntries.any { it.animating || it.exiting }
+                    // 双栏 + 垂直栏（如展开横屏 iPhone Duo）：左边栏不贴右侧系统栏，扣除右安全区避免多出空白（C1）；
+                    // 右边栏紧贴右侧系统栏，由右侧垂直栏承接其返回/刷新/顶栏按钮（C1）。
+                    val leftPaneConsumed = if (hasWindowVerticalRail) {
+                        SafeAreaInsetsDp(left = windowSafe.left, right = windowSafe.right)
+                    } else {
+                        consumedSideSafe
+                    }
+                    val rightPaneConsumed = if (verticalRailActive) {
+                        if (effectiveVerticalEdge == VerticalBarEdge.Trailing) {
+                            SafeAreaInsetsDp(left = 0.dp, right = sideRight)
+                        } else {
+                            SafeAreaInsetsDp(left = sideLeft, right = 0.dp)
+                        }
+                    } else {
+                        consumedSideSafe
+                    }
                     key(mainEntry.id) {
                         Box(
                             Modifier
                                 .align(Alignment.CenterStart)
                                 .width(listPaneWidth)
                                 .fillMaxHeight()
+                                .then(
+                                    if (hasWindowVerticalRail) {
+                                        // 展开态左边栏顶栏不再额外缩进右侧 84pt 系统栏安全区，且打开视频/图片时不抖动缩小（C1）。
+                                        Modifier.consumeWindowInsets(
+                                            WindowInsets.displayCutout
+                                                .union(WindowInsets.navigationBars)
+                                                .only(WindowInsetsSides.Horizontal),
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .dualPaneScrollAndTouchObserver(inDetailPane = false, scope = scope)
                                 .zIndex(1f),
                         ) {
-                            RouteLayer(
-                                entry = mainEntry,
-                                index = 0,
-                                lastIndex = 0,
-                                inPane = true,
-                                isRightPaneEntry = false,
-                                widthPx = listPaneWidthPx,
-                                screenCorner = screenCorner,
-                                nav = nav,
-                                mainPaneNav = mainPaneNav,
-                                mainLinkHandler = mainLinkHandler,
-                                firstFullscreenIndex = firstFullscreenIndex,
-                                dualPaneFreezeEnabled = !hasFullscreenOverlay && paneEntries.isNotEmpty(),
-                                rightPaneAnimating = rightPaneAnimating,
-                            )
+                            CompositionLocalProvider(
+                                LocalVerticalRailActive provides hasWindowVerticalRail,
+                                LocalVerticalRailController provides if (verticalRailActive) verticalRailController else null,
+                                LocalConsumedSideSafePadding provides leftPaneConsumed,
+                            ) {
+                                RouteLayer(
+                                    entry = mainEntry,
+                                    index = 0,
+                                    lastIndex = 0,
+                                    inPane = true,
+                                    isRightPaneEntry = false,
+                                    widthPx = listPaneWidthPx,
+                                    screenCorners = screenCorners,
+                                    nav = nav,
+                                    mainPaneNav = mainPaneNav,
+                                    mainLinkHandler = mainLinkHandler,
+                                    firstFullscreenIndex = firstFullscreenIndex,
+                                    dualPaneFreezeEnabled = !hasFullscreenOverlay && paneEntries.isNotEmpty(),
+                                    rightPaneAnimating = rightPaneAnimating,
+                                )
+                            }
                         }
                     }
 
@@ -594,7 +813,7 @@ fun CoboRoot(
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
-                            .offset { IntOffset(listPaneWidthPx.roundToInt(), 0) }
+                            .offset { IntOffset(rightPaneStartPx.roundToInt(), 0) }
                             .width(detailPaneWidth)
                             .fillMaxHeight()
                             .clipToBounds()
@@ -657,20 +876,26 @@ fun CoboRoot(
                                         }
                                         .zIndex(if (isPaneTop) 2f else 1f),
                                 ) {
-                                    RouteLayer(
-                                        entry = entry,
-                                        index = paneIndex + 1,
-                                        lastIndex = paneEntries.size,
-                                        inPane = true,
-                                        isRightPaneEntry = true,
-                                        widthPx = detailPaneWidthPx,
-                                        screenCorner = screenCorner,
-                                        nav = nav,
-                                        mainPaneNav = mainPaneNav,
-                                        mainLinkHandler = mainLinkHandler,
-                                        firstFullscreenIndex = firstFullscreenIndex,
-                                        dualPaneFreezeEnabled = !hasFullscreenOverlay,
-                                    )
+                                    CompositionLocalProvider(
+                                        LocalVerticalRailActive provides verticalRailActive,
+                                        LocalVerticalRailController provides if (verticalRailActive) verticalRailController else null,
+                                        LocalConsumedSideSafePadding provides rightPaneConsumed,
+                                    ) {
+                                        RouteLayer(
+                                            entry = entry,
+                                            index = paneIndex + 1,
+                                            lastIndex = paneEntries.size,
+                                            inPane = true,
+                                            isRightPaneEntry = true,
+                                            widthPx = detailPaneWidthPx,
+                                            screenCorners = screenCorners,
+                                            nav = nav,
+                                            mainPaneNav = mainPaneNav,
+                                            mainLinkHandler = mainLinkHandler,
+                                            firstFullscreenIndex = firstFullscreenIndex,
+                                            dualPaneFreezeEnabled = !hasFullscreenOverlay,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -703,7 +928,7 @@ fun CoboRoot(
                             inPane = false,
                             isRightPaneEntry = false,
                             widthPx = widthPx,
-                            screenCorner = screenCorner,
+                            screenCorners = screenCorners,
                             nav = nav,
                             mainPaneNav = mainPaneNav,
                             mainLinkHandler = mainLinkHandler,
@@ -846,8 +1071,39 @@ fun CoboRoot(
 
             // 更新提示挂在根节点：自动检查与设置页的手动检查都往 App.pendingUpdate 里写。
             UpdatePrompt()
+            // 侧栏锚定弹窗必须挂载在根 Scaffold 内，才能接入根 COUIPopupHost 并以按钮真实物理矩形作为展开原点（C1）。
+            if (verticalRailActive) {
+                verticalRailController.popupContent?.let { popup ->
+                    Box(Modifier.fillMaxSize().zIndex(30f)) {
+                        popup()
+                    }
+                }
             }
             }
+            }
+        }
+            if (verticalRailActive && railWidth > 0.dp) {
+                val railAlign = if (effectiveVerticalEdge == VerticalBarEdge.Leading) {
+                    Alignment.CenterStart
+                } else {
+                    Alignment.CenterEnd
+                }
+                CoboVerticalSystemRail(
+                    edge = effectiveVerticalEdge,
+                    railWidth = railWidth,
+                    topOffset = railTopOffset,
+                    bottomPadding = windowSafe.bottom,
+                    content = verticalRailController.content,
+                    centerOffsetX = railCenterOffsetX,
+                    modifier = Modifier.align(railAlign).zIndex(20f),
+                )
+                verticalRailController.overlayContent?.let { overlay ->
+                    Box(Modifier.fillMaxSize().zIndex(25f)) {
+                        overlay()
+                    }
+                }
+            }
+        }
         }
     }
 }
@@ -1076,7 +1332,7 @@ private fun RouteLayer(
     inPane: Boolean,
     isRightPaneEntry: Boolean,
     widthPx: Float,
-    screenCorner: Dp,
+    screenCorners: ScreenCornerRadiiDp,
     nav: NavState,
     mainPaneNav: NavState,
     mainLinkHandler: (String) -> Unit,
@@ -1125,7 +1381,8 @@ private fun RouteLayer(
     // The viewer draws its own growth out of the thumbnail, so the host must leave it in place
     // instead of sliding it in from the right. In split-pane mode, the pane container handles slide/fade.
     val slide = !inPane && top != null && !top.expand && !top.growsFromImage
-    val cornerShape = remember(screenCorner) { SquircleShape(screenCorner) }
+    val routeLayoutDir = LocalLayoutDirection.current
+    val cornerShape = remember(screenCorners, routeLayoutDir) { screenCorners.toSquircleShape(routeLayoutDir) }
     val backdropStyle = App.settings.predictiveBackBackdropStyle
     val blurEnabled = blurEffectsEnabled()
     val cardBackdropStyle = when (backdropStyle) {
@@ -1323,8 +1580,53 @@ private fun RouteLayer(
         !entry.animating && !entry.exiting && !entry.previewing
     val routeLinkHandler = if (entry.route is Route.Main) mainLinkHandler else LocalLinkHandler.current
     val routeNav = if (entry.route is Route.Main) mainPaneNav else nav
-    val stableContent = remember(entry.route, routeNav) {
-        @Composable { RouteContent(entry.route, routeNav) }
+    val verticalRailActive = LocalVerticalRailActive.current
+    val sideSafe = LocalConsumedSideSafePadding.current
+    val routeDir = LocalLayoutDirection.current
+    val routeFullBleed = entry.route is Route.Images || entry.route is Route.Video
+    val needsRouteSidePad = verticalRailActive &&
+        (!inPane || isRightPaneEntry) &&
+        !routeFullBleed &&
+        (sideSafe.left > 0.dp || sideSafe.right > 0.dp)
+    val routePadStart = if (routeDir == LayoutDirection.Rtl) sideSafe.right else sideSafe.left
+    val routePadEnd = if (routeDir == LayoutDirection.Rtl) sideSafe.left else sideSafe.right
+    val routeSurfaceColor = pageContainerColor()
+    val routeWallpaper = if (needsRouteSidePad) rememberActiveFeedWallpaper() else null
+    val railBleedSlot = remember(entry) { mutableStateOf<(@Composable () -> Unit)?>(null) }
+    val stableContent = remember(entry.route, routeNav, needsRouteSidePad, routePadStart, routePadEnd, routeSurfaceColor, routeWallpaper) {
+        @Composable {
+            if (needsRouteSidePad) {
+                // 页面底色/壁纸铺满真实全屏 466pt（侧滑返回不截断），仅内层交互内容避开右侧 84pt 浮栏（C1）。
+                Box(Modifier.fillMaxSize().background(routeSurfaceColor)) {
+                    if (routeWallpaper != null) {
+                        FeedWallpaperBackdrop(
+                            bitmap = routeWallpaper,
+                            scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                            blurDp = App.settings.feedWallpaperBlurDp,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    }
+                    railBleedSlot.value?.invoke()
+                    CompositionLocalProvider(LocalVerticalRailBleedSlot provides railBleedSlot) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(start = routePadStart, end = routePadEnd)
+                                // 根节点已替子树扣除侧边垂直栏安全区，消费水平 inset 防止 COUI 顶栏二次缩进（C1）。
+                                .consumeWindowInsets(
+                                    WindowInsets.displayCutout
+                                        .union(WindowInsets.navigationBars)
+                                        .only(WindowInsetsSides.Horizontal),
+                                ),
+                        ) {
+                            RouteContent(entry.route, routeNav)
+                        }
+                    }
+                }
+            } else {
+                RouteContent(entry.route, routeNav)
+            }
+        }
     }
 
     val parentDispatcherOwner = LocalNavigationEventDispatcherOwner.current
@@ -1348,7 +1650,7 @@ private fun RouteLayer(
         ProvideRouteBackDispatcherScope(entryDispatcherOwner) {
             Box(layer) {
                 if (entry.expand) {
-                    ExpandLayer(entry, screenCorner, progress, { entry.fade.value }, { entry.offset.value }) {
+                    ExpandLayer(entry, screenCorners, progress, { entry.fade.value }, { entry.offset.value }) {
                         DualPaneFreezeHost(
                             dualPaneFreezeEnabled = dualPaneFreezeEnabled,
                             isRightPaneEntry = isRightPaneEntry,
@@ -1604,7 +1906,7 @@ internal fun Density.computeExpandFrame(
 @Composable
 private fun ExpandLayer(
     entry: NavEntry,
-    screenCorner: Dp,
+    screenCorners: ScreenCornerRadiiDp,
     progress: () -> Float,
     fade: () -> Float,
     offset: () -> Offset = { Offset.Zero },
@@ -1661,17 +1963,20 @@ private fun ExpandLayer(
                     translationY = frame.top
                     scaleX = scale
                     scaleY = scale
-                    val radius = lerp(
-                        origin.cornerRadius.toPx(),
-                        screenCorner.toPx(),
-                        frame.pClamped,
-                    ) / scale
+                    val originPx = origin.cornerRadius.toPx()
+                    val tlRadius = lerp(originPx, screenCorners.topLeft.dp.toPx(), frame.pClamped) / scale
+                    val trRadius = lerp(originPx, screenCorners.topRight.dp.toPx(), frame.pClamped) / scale
+                    val brRadius = lerp(originPx, screenCorners.bottomRight.dp.toPx(), frame.pClamped) / scale
+                    val blRadius = lerp(originPx, screenCorners.bottomLeft.dp.toPx(), frame.pClamped) / scale
                     val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
                     if (p < 1f || dragOffset != Offset.Zero) {
                         shape = ExpandShape(
                             widthPx = frame.width / scale,
                             heightPx = frame.height / scale,
-                            radiusPx = radius,
+                            topLeftPx = tlRadius,
+                            topRightPx = trRadius,
+                            bottomRightPx = brRadius,
+                            bottomLeftPx = blRadius,
                             weight = cornerWeight,
                             squircleEnabled = squircleEnabled,
                         )
@@ -1761,7 +2066,7 @@ private fun ExpandLayer(
                         frame = frame,
                         alpha = alpha,
                         cornerRadius = origin.cornerRadius,
-                        screenCorner = screenCorner,
+                        screenCorners = screenCorners,
                         cornerWeight = cornerWeight,
                         squircleEnabled = squircleEnabled,
                         clipPathBuffer = snapshotClipPath,
@@ -1778,7 +2083,7 @@ private fun DrawScope.drawCardSnapshot(
     frame: ExpandFrameRect,
     alpha: Float,
     cornerRadius: Dp,
-    screenCorner: Dp,
+    screenCorners: ScreenCornerRadiiDp,
     cornerWeight: Float,
     squircleEnabled: Boolean,
     clipPathBuffer: Path,
@@ -1794,7 +2099,11 @@ private fun DrawScope.drawCardSnapshot(
     val width = frame.width
     val height = frame.height
     if (width <= 0f || height <= 0f) return
-    val radius = lerp(cornerRadius.toPx(), screenCorner.toPx(), frame.pClamped).coerceAtLeast(0f)
+    val originPx = cornerRadius.toPx()
+    val tl = lerp(originPx, screenCorners.topLeft.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
+    val tr = lerp(originPx, screenCorners.topRight.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
+    val br = lerp(originPx, screenCorners.bottomRight.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
+    val bl = lerp(originPx, screenCorners.bottomLeft.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
     // 两轴共用一个比例（取较小的那个），整张卡片等比放进落位矩形：正文和图片不会被拉扁，
     // 也不会被裁掉下半截。卡片比例与屏幕不一致时多出来的边由底层详情页补上，
     // p → 1 之前快照已经淡到 0，看不出来。横竖屏一致。
@@ -1802,11 +2111,13 @@ private fun DrawScope.drawCardSnapshot(
     val drawnWidth = srcW * scale
     val drawnHeight = srcH * scale
     clipPathBuffer.rewind()
-    if (radius > 0.5f) {
-        clipPathBuffer.addSquircleRect(
-            width = width,
-            height = height,
-            cornerRadius = radius,
+    if (tl > 0.5f || tr > 0.5f || br > 0.5f || bl > 0.5f) {
+        clipPathBuffer.addSquircleRoundRect(
+            rect = Rect(0f, 0f, width, height),
+            topLeft = tl,
+            topRight = tr,
+            bottomRight = br,
+            bottomLeft = bl,
             squircleEnabled = squircleEnabled,
             capsuleCircleBlend = true,
             weight = cornerWeight,
@@ -1849,10 +2160,21 @@ private fun RouteContent(route: Route, nav: NavState) {
     val routeRendersInsideBackdrop = when (route) {
         Route.Main,
         is Route.Detail,
+        is Route.EditHistory,
         is Route.Profile,
+        is Route.Relations,
         is Route.Notifications,
         is Route.Messages,
         is Route.Chat,
+        is Route.Container,
+        is Route.SuperTopic,
+        is Route.Topic,
+        is Route.TopicFeed,
+        Route.Drafts,
+        Route.History,
+        Route.ReadLater,
+        Route.Favorites,
+        Route.MyLikes,
         Route.Settings,
         Route.SettingsSearch,
         is Route.SettingsDetail,
@@ -1862,8 +2184,17 @@ private fun RouteContent(route: Route, nav: NavState) {
         Route.MediaTopBarSettings,
         Route.BottomBarOrderSettings,
         Route.CenterMenuSettings,
+        Route.AnywhereSettings,
+        Route.AnywhereRuleEditor,
+        Route.AnywherePageSelect,
+        Route.AnywhereActionSelect,
+        Route.AnywhereSuperTopicSelect,
+        Route.ContentFilterSettings,
+        Route.About,
+        Route.Changelog,
+        Route.Nearby,
+        is Route.Vote,
         -> true
-        is Route.Container -> route.cid.startsWith("106003")
         else -> false
     }
     CompositionLocalProvider(
@@ -1904,7 +2235,7 @@ private fun RouteContentBody(route: Route, nav: NavState) {
         is Route.Relations -> RelationsScreen(nav, route.uid, route.kind)
         is Route.Publish -> PublishScreen(nav, route.draft, initialMediaUris = route.initialMediaUris)
         is Route.EditStatus -> PublishScreen(nav, draft = "", editStatusId = route.id, editStatusMid = route.mid)
-        is Route.Chat -> ChatScreen(nav, route.uid, route.name, route.gid)
+        is Route.Chat -> ChatScreen(nav, route.uid, route.name, route.gid, route.unread)
         is Route.Messages -> MessagesRouteScreen(nav, route.initialTab)
         is Route.Notifications -> NotificationsScreen(nav, route.initialTab)
         is Route.Web -> WebScreen(nav, route.url, route.title)
@@ -1950,13 +2281,24 @@ private fun RouteContentBody(route: Route, nav: NavState) {
 internal data class ExpandShape(
     private val widthPx: Float,
     private val heightPx: Float,
-    private val radiusPx: Float,
+    private val topLeftPx: Float,
+    private val topRightPx: Float,
+    private val bottomRightPx: Float,
+    private val bottomLeftPx: Float,
     private val weight: Float = SquircleDefaults.WeightNormal,
     private val squircleEnabled: Boolean = true,
 ) : Shape {
+    constructor(
+        widthPx: Float,
+        heightPx: Float,
+        radiusPx: Float,
+        weight: Float = SquircleDefaults.WeightNormal,
+        squircleEnabled: Boolean = true,
+    ) : this(widthPx, heightPx, radiusPx, radiusPx, radiusPx, radiusPx, weight, squircleEnabled)
+
     /** 宽度跟随图层自身宽度（整屏超椭圆圆角用）。 */
     constructor(heightPx: Float, radiusPx: Float, squircleEnabled: Boolean = true) :
-        this(Float.NaN, heightPx, radiusPx, SquircleDefaults.WeightNormal, squircleEnabled)
+        this(Float.NaN, heightPx, radiusPx, radiusPx, radiusPx, radiusPx, SquircleDefaults.WeightNormal, squircleEnabled)
 
     override fun createOutline(
         size: Size,
@@ -1970,15 +2312,20 @@ internal data class ExpandShape(
         // 否则返回动画的落位矩形会被裁成半截。
         val width = if (widthPx.isNaN()) size.width else widthPx.coerceAtLeast(0f)
         val height = heightPx.coerceAtLeast(0f)
-        val radius = radiusPx.coerceAtLeast(0f)
+        val tl = topLeftPx.coerceAtLeast(0f)
+        val tr = topRightPx.coerceAtLeast(0f)
+        val br = bottomRightPx.coerceAtLeast(0f)
+        val bl = bottomLeftPx.coerceAtLeast(0f)
         if (width <= 0f || height <= 0f) return Outline.Rectangle(Rect.Zero)
-        if (radius <= 0.5f) return Outline.Rectangle(Rect(0f, 0f, width, height))
+        if (tl <= 0.5f && tr <= 0.5f && br <= 0.5f && bl <= 0.5f) return Outline.Rectangle(Rect(0f, 0f, width, height))
         // C7: 全程使用连续曲率圆角而非正圆，避免退回卡片收尾瞬间发生圆角跳变。
         val path = Path().apply {
-            addSquircleRect(
-                width = width,
-                height = height,
-                cornerRadius = radius,
+            addSquircleRoundRect(
+                rect = Rect(0f, 0f, width, height),
+                topLeft = tl,
+                topRight = tr,
+                bottomRight = br,
+                bottomLeft = bl,
                 squircleEnabled = squircleEnabled,
                 capsuleCircleBlend = true,
                 weight = weight,
@@ -1987,6 +2334,23 @@ internal data class ExpandShape(
         return Outline.Generic(path)
     }
 }
+
+private fun ScreenCornerRadiiDp.toSquircleShape(layoutDirection: LayoutDirection): SquircleShape =
+    if (layoutDirection == LayoutDirection.Rtl) {
+        SquircleShape(
+            topStart = topRight.dp,
+            topEnd = topLeft.dp,
+            bottomEnd = bottomLeft.dp,
+            bottomStart = bottomRight.dp,
+        )
+    } else {
+        SquircleShape(
+            topStart = topLeft.dp,
+            topEnd = topRight.dp,
+            bottomEnd = bottomRight.dp,
+            bottomStart = bottomLeft.dp,
+        )
+    }
 
 private class BlurTierBuffer {
     var width: Int = 0
@@ -2590,4 +2954,4 @@ private fun rememberLinkHandler(
 }
 
 @Composable
-internal expect fun rememberScreenCornerRadius(): Dp
+internal expect fun rememberScreenCornerRadii(): ScreenCornerRadiiDp

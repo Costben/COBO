@@ -51,6 +51,7 @@ import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
@@ -58,6 +59,10 @@ import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.rememberExpandOrigin
@@ -184,6 +189,7 @@ fun NearbyScreen(nav: NavState) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null) {
                 LazyColumn(
                 state = listState,
@@ -265,6 +271,19 @@ fun NearbyScreen(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(
+                    ownerKey = "nearby",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        VerticalRailButton(
+                            icon = COUIIcons.Location,
+                            contentDescription = "重新定位",
+                            slotKey = "relocate",
+                            onClick = { locate() },
+                        ),
+                    ),
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
@@ -275,13 +294,15 @@ fun NearbyScreen(nav: NavState) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                        HighlightedIconButton(
-                            onClick = { locate() },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("nearby_relocate"),
-                        ) {
-                            Icon(COUIIcons.Location, "重新定位", Modifier.size(24.dp))
+                        if (!railActive) {
+                            HighlightedIconButton(
+                                onClick = { locate() },
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("nearby_relocate"),
+                            ) {
+                                Icon(COUIIcons.Location, "重新定位", Modifier.size(24.dp))
+                            }
                         }
                         Box {
                             HighlightedIconButton(

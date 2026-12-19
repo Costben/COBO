@@ -118,6 +118,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -167,6 +168,16 @@ import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.wallpaperCardColors
 import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.LocalVerticalRailBleedSlot
+import com.cobo.app.ui.LocalVerticalRailCameraCenterY
+import com.cobo.app.ui.LocalVerticalRailTopOffset
+import com.cobo.app.ui.PublishRailAnchoredPopup
+import com.cobo.app.ui.VerticalRailInlineSearchSlot
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
+import com.cobo.app.ui.verticalRailPopupPositionProvider
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.rememberBarDensity
@@ -235,6 +246,10 @@ import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
+import io.github.suqi8.coui.kmp.icon.extended.Close
+import io.github.suqi8.coui.kmp.icon.extended.Filter
+import io.github.suqi8.coui.kmp.icon.extended.More
+import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.overlay.OverlayCascadingListPopup
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
@@ -262,6 +277,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -422,12 +438,228 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         animationSpec = tween(durationMillis = 50),
         label = "profileTitleColor",
     )
+    val railActive = LocalVerticalRailActive.current
+    val railCameraCenterY = LocalVerticalRailCameraCenterY.current
+    val railTopOffset = LocalVerticalRailTopOffset.current
+    var railFilterExpanded by remember(uid) { mutableStateOf(false) }
+    var railMoreExpanded by remember(uid) { mutableStateOf(false) }
+    var railFilterBounds by remember { mutableStateOf(IntRect.Zero) }
+    var railMoreBounds by remember { mutableStateOf(IntRect.Zero) }
+    val resolvedUidForActions = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() }
+    val copyDiagAction: () -> Unit = {
+        val report = tabState.exportDiagText(
+            targetUid = tabState.resolvedUid ?: uid,
+            appInfo = "${currentAppVersionName()}(${currentAppVersionCode()}) ${platformDeviceManufacturer()} ${platformDeviceModel()} OS ${platformOsVersion()}",
+            sessionSummary = App.repo.profileSessionDiagnosticSummary(),
+        )
+        copyToClipboard(report, "profile_diag")
+        App.toast("已复制主页加载日志")
+    }
+    // 顶部组放返回与搜索（展开搜索时原地切为深色 ×，搜索栏在顶栏内部原生 COUI 展开）；
+    // 右下角放两个独立 COUI 玻璃圆钮：筛选与更多（不使用 actionPill 长胶囊）。
+    PublishVerticalRailTopButtons(
+        ownerKey = "profile",
+        topButtons = if (tabState.searchExpanded) {
+            listOf(
+                VerticalRailButton(
+                    icon = COUIIcons.Close,
+                    contentDescription = "关闭搜索",
+                    active = true,
+                    slotKey = "profile_close_search",
+                    onClick = { tabState.cancelSearch() },
+                ),
+            )
+        } else {
+            listOf(
+                backRailButton { nav.pop() },
+                VerticalRailButton(
+                    icon = COUIIcons.Search,
+                    contentDescription = "搜索微博",
+                    slotKey = "profile_search",
+                    onClick = {
+                        railFilterExpanded = false
+                        railMoreExpanded = false
+                        tabState.openSearch()
+                    },
+                ),
+            )
+        },
+        bottomButtons = listOf(
+            VerticalRailButton(
+                icon = COUIIcons.Filter,
+                contentDescription = "微博筛选",
+                tint = if (tabState.filter.sheetFilterActive || railFilterExpanded) {
+                    COUITheme.colorScheme.primary
+                } else {
+                    Color.Unspecified
+                },
+                slotKey = "end",
+                onBoundsChanged = { railFilterBounds = it },
+                onClick = {
+                    railMoreExpanded = false
+                    railFilterExpanded = !railFilterExpanded
+                },
+            ),
+            VerticalRailButton(
+                icon = COUIIcons.More,
+                contentDescription = "更多",
+                slotKey = "fusion",
+                onBoundsChanged = { railMoreBounds = it },
+                onClick = {
+                    railFilterExpanded = false
+                    railMoreExpanded = !railMoreExpanded
+                },
+            ),
+        ),
+    )
+    val bleedSlot = LocalVerticalRailBleedSlot.current
+    val useBleedCover = bleedSlot != null
+    val feedWallpaperActive = LocalFeedWallpaperActive.current
+    val bleedTopBarColor = pageContainerColor()
+    // 折叠态外屏下，将封面下沿分隔线精准贴合系统三合一状态胶囊底切线（约 157.5–158pt），消除胶囊底部探出白底，同时与返回键顶边（160pt）留出 2pt 干净间距。
+    val duoAlignedCoverHeight: Dp? = if (useBleedCover && railCameraCenterY != null && railTopOffset > 0.dp) {
+        (railTopOffset - 2.0.dp).coerceAtLeast(topBarHeight + 68.dp)
+    } else {
+        null
+    }
+    val bleedBaseHeightPx = with(LocalDensity.current) {
+        (duoAlignedCoverHeight ?: (topBarHeight + ProfileAvatarRing * 1.5f)).roundToPx()
+    }
+    if (bleedSlot != null) {
+        val bleedScheme = COUITheme.colorScheme
+        val bleedDividerColor = bleedScheme.dividerLine
+        val bleedCoverUrl = activeCoverUrl
+        val bleedHasCover = !bleedCoverUrl.isNullOrBlank()
+        val bleedContent: @Composable () -> Unit = {
+            Box(Modifier.fillMaxSize()) {
+                // 方案 A：封面背景层铺满真实物理屏宽（穿过右侧 84pt 垂直系统栏），
+                // 在布局阶段同步读取滚动与下拉拉伸偏移，零逐帧重组（C1）。
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .layout { measurable, constraints ->
+                            val stretchPx = tabState.pullDragPxProvider() + tabState.topBouncePx
+                            val scrollPx = if (tabState.usingTabbedLayout) {
+                                tabState.headerCollapsePx
+                            } else if (listState.firstVisibleItemIndex > 0) {
+                                Float.MAX_VALUE
+                            } else {
+                                listState.firstVisibleItemScrollOffset.toFloat()
+                            }
+                            val h = (bleedBaseHeightPx + stretchPx.roundToInt()).coerceAtLeast(0)
+                            val y = if (scrollPx == Float.MAX_VALUE) -h else -scrollPx.roundToInt()
+                            val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, h))
+                            layout(placeable.width, placeable.height) {
+                                placeable.place(0, y)
+                            }
+                        }
+                        .drawWithContent {
+                            drawContent()
+                            val stroke = CoverDivider.toPx()
+                            drawLine(
+                                color = bleedDividerColor,
+                                start = Offset(0f, size.height - stroke / 2),
+                                end = Offset(size.width, size.height - stroke / 2),
+                                strokeWidth = stroke,
+                            )
+                        }
+                        .background(
+                            Brush.linearGradient(listOf(bleedScheme.primaryContainer, bleedScheme.surfaceContainer)),
+                        ),
+                ) {
+                    if (bleedHasCover) {
+                        val bleedOrigins = LocalImageOrigins.current
+                        AsyncImage(
+                            model = bleedCoverUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { state ->
+                                bleedOrigins.putCacheKey(bleedCoverUrl, state.result.memoryCacheKey)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)))
+                        // 右上角轻度保护渐暗，保证右侧垂直系统栏的时间与信号环在封面高光处依旧清晰。
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.horizontalGradient(
+                                        0.52f to Color.Transparent,
+                                        1.0f to Color.Black.copy(alpha = 0.22f),
+                                    ),
+                                ),
+                        )
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(
+                                    Brush.verticalGradient(
+                                        0.0f to Color.Black.copy(alpha = 0.24f),
+                                        0.55f to Color.Transparent,
+                                    ),
+                                ),
+                        )
+                    }
+                }
+                // 上滑吸顶后用底边羽化渐变无缝延伸顶栏至最右侧，避免出现纯色硬边白条。
+                Box(
+                    Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topBarHeight + 18.dp)
+                        .graphicsLayer { alpha = scrollAlpha().coerceIn(0f, 1f) }
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to bleedTopBarColor.copy(alpha = 0.94f),
+                                0.62f to bleedTopBarColor.copy(alpha = 0.78f),
+                                1.0f to Color.Transparent,
+                            ),
+                        ),
+                )
+            }
+        }
+        SideEffect { bleedSlot.value = bleedContent }
+        DisposableEffect(bleedSlot) {
+            onDispose { bleedSlot.value = null }
+        }
+    }
     PlatformBackHandler(enabled = tabState.searchExpanded) { tabState.cancelSearch() }
-    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
+    Box(Modifier.fillMaxSize().background(if (useBleedCover) Color.Transparent else pageSurfaceColor())) {
         // 内容铺到顶栏底下，滚动后顶栏的渐变玻璃才渐入；未滑动时完全透明不模糊封面。
         CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
             Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop)) {
-                WallpaperBackdropLayer()
+                if (useBleedCover && !feedWallpaperActive) {
+                    // 仅在封面底边以下铺设不透明底色：既保持上方封面穿透至右侧垂直栏（方案 A），
+                    // 又消除 backdrop 录到 alpha=0 透明空洞导致的顶栏/搜索栏/标签栏脏灰模糊与右边缘阶梯切缝（C1）。
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                val stretchPx = tabState.pullDragPxProvider() + tabState.topBouncePx
+                                val scrollPx = if (tabState.usingTabbedLayout) {
+                                    tabState.headerCollapsePx
+                                } else if (listState.firstVisibleItemIndex > 0) {
+                                    Float.MAX_VALUE
+                                } else {
+                                    listState.firstVisibleItemScrollOffset.toFloat()
+                                }
+                                val coverBottomPx = if (scrollPx == Float.MAX_VALUE) {
+                                    0f
+                                } else {
+                                    (bleedBaseHeightPx + stretchPx - scrollPx).coerceAtLeast(0f)
+                                }
+                                if (coverBottomPx < size.height) {
+                                    drawRect(
+                                        color = bleedTopBarColor,
+                                        topLeft = Offset(0f, coverBottomPx),
+                                        size = Size(size.width, size.height - coverBottomPx),
+                                    )
+                                }
+                            },
+                    )
+                }
+                if (!useBleedCover) WallpaperBackdropLayer()
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     ProfileContent(
                         nav = nav,
@@ -498,6 +730,55 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                             .height(firstRowHeight),
                         contentAlignment = Alignment.Center,
                     ) {
+                        val profileTitleContent: @Composable () -> Unit = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (!railActive) {
+                                    BackIconButton { nav.pop() }
+                                    Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
+                                }
+                                Text(
+                                    text = "主页",
+                                    fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
+                                    fontWeight = FontWeight(550),
+                                    color = animatedTitleColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = TopAppBarDefaults.ActionIconGap),
+                                )
+                            }
+                        }
+                        if (railActive) {
+                            VerticalRailInlineSearchSlot(
+                                expanded = tabState.searchExpanded,
+                                titleContent = profileTitleContent,
+                                searchContent = {
+                                    ProfileTopAppBarSearchBar(
+                                        query = tabState.searchInput,
+                                        onQueryChange = { next ->
+                                            tabState.searchInput = next
+                                            if (next.isBlank()) tabState.filter.update(query = "")
+                                        },
+                                        expanded = true,
+                                        onExpandedChange = { isExpanded ->
+                                            if (isExpanded) tabState.openSearch() else tabState.cancelSearch()
+                                        },
+                                        onSearch = { tabState.commitSearch(it) },
+                                        onCancel = { tabState.cancelSearch() },
+                                        showSearchButton = false,
+                                        cancelText = null,
+                                        modifier = Modifier.testTag("profile_search_bar"),
+                                        titleContent = {},
+                                        extraActions = null,
+                                    )
+                                },
+                            )
+                        } else {
                         ProfileTopAppBarSearchBar(
                             query = tabState.searchInput,
                             onQueryChange = { next ->
@@ -510,28 +791,10 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                             },
                             onSearch = { tabState.commitSearch(it) },
                             onCancel = { tabState.cancelSearch() },
+                            showSearchButton = true,
+                            cancelText = "取消",
                             modifier = Modifier.testTag("profile_search_bar"),
-                            titleContent = {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    BackIconButton { nav.pop() }
-                                    Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
-                                    Text(
-                                        text = "主页",
-                                        fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
-                                        fontWeight = FontWeight(550),
-                                        color = animatedTitleColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        softWrap = false,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .padding(end = TopAppBarDefaults.ActionIconGap),
-                                    )
-                                }
-                            },
+                            titleContent = profileTitleContent,
                             extraActions = {
                                 ProfileContentFilterAction(
                                     filter = tabState.filter,
@@ -539,28 +802,47 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                 )
                                 ProfileMoreAction(
                                     tag = tag,
-                                    uid = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() },
+                                    uid = resolvedUidForActions,
                                     user = profileUser,
                                     nav = nav,
                                     onSelect = { picked ->
                                         haptic.performToggleFeedback(picked != null)
                                         FollowTags.set(key, picked)
                                     },
-                                    onCopyDiagLog = {
-                                        val report = tabState.exportDiagText(
-                                            targetUid = tabState.resolvedUid ?: uid,
-                                            appInfo = "${currentAppVersionName()}(${currentAppVersionCode()}) ${platformDeviceManufacturer()} ${platformDeviceModel()} OS ${platformOsVersion()}",
-                                            sessionSummary = App.repo.profileSessionDiagnosticSummary(),
-                                        )
-                                        copyToClipboard(report, "profile_diag")
-                                        App.toast("已复制主页加载日志")
-                                    },
+                                    onCopyDiagLog = copyDiagAction,
                                 )
                             },
                         )
+                        }
                     }
                 }
             }
+        }
+
+        if (railActive) {
+            ProfileContentFilterAction(
+                filter = tabState.filter,
+                onOpenDateFilter = { tabState.filterSheetOpen = true },
+                railAnchored = true,
+                expandedOverride = railFilterExpanded,
+                onExpandedChange = { railFilterExpanded = it },
+                anchorBounds = railFilterBounds,
+            )
+            ProfileMoreAction(
+                tag = tag,
+                uid = resolvedUidForActions,
+                user = profileUser,
+                nav = nav,
+                onSelect = { picked ->
+                    haptic.performToggleFeedback(picked != null)
+                    FollowTags.set(key, picked)
+                },
+                onCopyDiagLog = copyDiagAction,
+                railAnchored = true,
+                expandedOverride = railMoreExpanded,
+                onExpandedChange = { railMoreExpanded = it },
+                anchorBounds = railMoreBounds,
+            )
         }
 
         ProfileDateRangeSheet(
@@ -589,8 +871,15 @@ private fun ProfileMoreAction(
     nav: NavState,
     onSelect: (FollowTag?) -> Unit,
     onCopyDiagLog: (() -> Unit)? = null,
+    railAnchored: Boolean = false,
+    expandedOverride: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+    anchorBounds: IntRect = IntRect.Zero,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var internalExpanded by remember { mutableStateOf(false) }
+    val expanded = expandedOverride ?: internalExpanded
+    val setExpanded: (Boolean) -> Unit = onExpandedChange ?: { internalExpanded = it }
+    val latestBounds by rememberUpdatedState(anchorBounds)
     var groupSelection by remember(uid) { mutableStateOf<ProfileGroupSelection?>(null) }
     var loadingGroups by remember(uid) { mutableStateOf(false) }
     var infoOpen by remember(uid) { mutableStateOf(false) }
@@ -626,152 +915,172 @@ private fun ProfileMoreAction(
         infoLoading = false
     }
 
-    Box {
-        HighlightedIconButton(
-            onClick = { expanded = true },
-            modifier = Modifier.couiTopAppBarActionItem().testTag("profile_more"),
+    val menuEntries = buildList {
+        add(
+            DropdownEntry(
+                items = buildList {
+                    FollowTag.entries.forEach { item ->
+                        add(
+                            DropdownItem(
+                                text = item.menuLabel,
+                                selected = item == tag,
+                                onClick = { onSelect(if (item == tag) null else item) },
+                            )
+                        )
+                    }
+                    if (canManage) {
+                        add(
+                            DropdownItem(
+                                text = "编辑关注分组",
+                                enabled = !loadingGroups,
+                                onClick = {
+                                    if (!loadingGroups) {
+                                        val effectiveFollowing = user?.let {
+                                            App.repo.isFollowingUser(uid, it.following)
+                                        }
+                                        if (effectiveFollowing == false) {
+                                            // 服务端对未关注的人只会静默吞掉，先在本地拦下来。
+                                            App.toast("先关注对方才能设置关注分组")
+                                        } else {
+                                            scope.launch {
+                                                loadingGroups = true
+                                                runCatching { App.repo.profileGroups(uid) }
+                                                    .onSuccess { groupSelection = it }
+                                                    .onFailure { App.toast(it.message ?: "分组加载失败") }
+                                                loadingGroups = false
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                        )
+                    }
+                },
+            )
+        )
+        add(
+            DropdownEntry(
+                items = buildList {
+                    if (self) {
+                        add(DropdownItem(text = "设置", onClick = { nav.push(Route.Settings) }))
+                        add(DropdownItem(text = "编辑资料", onClick = { editOpen = true }))
+                        add(
+                            DropdownItem(
+                                text = "网页端编辑资料",
+                                onClick = { nav.push(Route.Web(WEIBO_PROFILE_EDIT_URL, "编辑资料")) },
+                            ),
+                        )
+                    }
+                    add(DropdownItem(text = "基本资料", onClick = { infoOpen = true }))
+                    if (canRemark) {
+                        add(
+                            DropdownItem(
+                                text = if (currentRemark != null) "修改本地备注" else "设置本地备注",
+                                summary = currentRemark,
+                                onClick = { remarkDialogOpen = true },
+                            ),
+                        )
+                    }
+                    add(DropdownItem(text = "复制链接", onClick = { copyLink() }))
+                    add(DropdownItem(text = "二维码", onClick = { qrOpen = true }))
+                    if (onCopyDiagLog != null) {
+                        add(DropdownItem(text = "复制加载日志", onClick = onCopyDiagLog))
+                    }
+                },
+            )
+        )
+        if (canLocalMute) {
+            add(
+                DropdownEntry(
+                    items = listOf(
+                        DropdownItem(
+                            text = "本地静音",
+                            selected = muteMode == MuteUserMode.All,
+                            onClick = {
+                                val next = if (muteMode == MuteUserMode.All) null else MuteUserMode.All
+                                ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
+                                App.toast(if (next == null) "已取消静音" else "已静音该用户")
+                            },
+                        ),
+                        DropdownItem(
+                            text = "屏蔽其转发",
+                            selected = muteMode == MuteUserMode.RepostsOnly,
+                            onClick = {
+                                val next = if (muteMode == MuteUserMode.RepostsOnly) null else MuteUserMode.RepostsOnly
+                                ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
+                                App.toast(if (next == null) "已恢复显示其转发" else "已屏蔽该用户的转发")
+                            },
+                        ),
+                    ),
+                )
+            )
+        }
+        if (canManage) {
+            add(
+                DropdownEntry(
+                    items = listOf(
+                        DropdownItem(
+                            text = "举报",
+                            alert = true,
+                            onClick = {
+                                nav.push(Route.Web(reportUrl(uid), "举报"))
+                            },
+                        ),
+                        DropdownItem(
+                            text = "加入黑名单",
+                            alert = true,
+                            onClick = { blockOpen = true },
+                        ),
+                    ),
+                )
+            )
+        }
+    }
+
+    if (railAnchored) {
+        var popupMounted by remember(uid) { mutableStateOf(false) }
+        if (expanded) popupMounted = true
+        PublishRailAnchoredPopup(
+            ownerKey = "profile_more_popup_$uid",
+            buttonBounds = anchorBounds,
+            active = popupMounted,
         ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-                modifier = Modifier.semantics { contentDescription = "更多" },
+            OverlayCascadingListPopup(
+                show = expanded,
+                entries = menuEntries,
+                popupPositionProvider = remember { verticalRailPopupPositionProvider { latestBounds } },
+                onDismissRequest = { setExpanded(false) },
+                onDismissFinished = { if (!expanded) popupMounted = false },
+            )
+        }
+    } else {
+        Box {
+            HighlightedIconButton(
+                onClick = { setExpanded(true) },
+                modifier = Modifier.couiTopAppBarActionItem().testTag("profile_more"),
             ) {
-                repeat(3) {
-                    Box(
-                        Modifier
-                            .size(3.5.dp)
-                            .clip(CircleShape)
-                            .background(LocalContentColor.current)
-                    )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.semantics { contentDescription = "更多" },
+                ) {
+                    repeat(3) {
+                        Box(
+                            Modifier
+                                .size(3.5.dp)
+                                .clip(CircleShape)
+                                .background(LocalContentColor.current)
+                        )
+                    }
                 }
             }
+            OverlayCascadingListPopup(
+                show = expanded,
+                entries = menuEntries,
+                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                onDismissRequest = { setExpanded(false) },
+            )
         }
-        OverlayCascadingListPopup(
-            show = expanded,
-            entries = buildList {
-                add(
-                    DropdownEntry(
-                        items = buildList {
-                            FollowTag.entries.forEach { item ->
-                                add(
-                                    DropdownItem(
-                                        text = item.menuLabel,
-                                        selected = item == tag,
-                                        onClick = { onSelect(if (item == tag) null else item) },
-                                    )
-                                )
-                            }
-                            if (canManage) {
-                                add(
-                                    DropdownItem(
-                                        text = "编辑关注分组",
-                                        enabled = !loadingGroups,
-                                        onClick = {
-                                            if (!loadingGroups) {
-                                                val effectiveFollowing = user?.let {
-                                                    App.repo.isFollowingUser(uid, it.following)
-                                                }
-                                                if (effectiveFollowing == false) {
-                                                    // 服务端对未关注的人只会静默吞掉，先在本地拦下来。
-                                                    App.toast("先关注对方才能设置关注分组")
-                                                } else {
-                                                    scope.launch {
-                                                        loadingGroups = true
-                                                        runCatching { App.repo.profileGroups(uid) }
-                                                            .onSuccess { groupSelection = it }
-                                                            .onFailure { App.toast(it.message ?: "分组加载失败") }
-                                                        loadingGroups = false
-                                                    }
-                                                }
-                                            }
-                                        },
-                                    )
-                                )
-                            }
-                        },
-                    )
-                )
-                add(
-                    DropdownEntry(
-                        items = buildList {
-                            if (self) {
-                                add(DropdownItem(text = "设置", onClick = { nav.push(Route.Settings) }))
-                                add(DropdownItem(text = "编辑资料", onClick = { editOpen = true }))
-                                add(
-                                    DropdownItem(
-                                        text = "网页端编辑资料",
-                                        onClick = { nav.push(Route.Web(WEIBO_PROFILE_EDIT_URL, "编辑资料")) },
-                                    ),
-                                )
-                            }
-                            add(DropdownItem(text = "基本资料", onClick = { infoOpen = true }))
-                            if (canRemark) {
-                                add(
-                                    DropdownItem(
-                                        text = if (currentRemark != null) "修改本地备注" else "设置本地备注",
-                                        summary = currentRemark,
-                                        onClick = { remarkDialogOpen = true },
-                                    ),
-                                )
-                            }
-                            add(DropdownItem(text = "复制链接", onClick = { copyLink() }))
-                            add(DropdownItem(text = "二维码", onClick = { qrOpen = true }))
-                            if (onCopyDiagLog != null) {
-                                add(DropdownItem(text = "复制加载日志", onClick = onCopyDiagLog))
-                            }
-                        },
-                    )
-                )
-                if (canLocalMute) {
-                    add(
-                        DropdownEntry(
-                            items = listOf(
-                                DropdownItem(
-                                    text = "本地静音",
-                                    selected = muteMode == MuteUserMode.All,
-                                    onClick = {
-                                        val next = if (muteMode == MuteUserMode.All) null else MuteUserMode.All
-                                        ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
-                                        App.toast(if (next == null) "已取消静音" else "已静音该用户")
-                                    },
-                                ),
-                                DropdownItem(
-                                    text = "屏蔽其转发",
-                                    selected = muteMode == MuteUserMode.RepostsOnly,
-                                    onClick = {
-                                        val next = if (muteMode == MuteUserMode.RepostsOnly) null else MuteUserMode.RepostsOnly
-                                        ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
-                                        App.toast(if (next == null) "已恢复显示其转发" else "已屏蔽该用户的转发")
-                                    },
-                                ),
-                            ),
-                        )
-                    )
-                }
-                if (canManage) {
-                    add(
-                        DropdownEntry(
-                            items = listOf(
-                                DropdownItem(
-                                    text = "举报",
-                                    alert = true,
-                                    onClick = {
-                                        nav.push(Route.Web(reportUrl(uid), "举报"))
-                                    },
-                                ),
-                                DropdownItem(
-                                    text = "加入黑名单",
-                                    alert = true,
-                                    onClick = { blockOpen = true },
-                                ),
-                            ),
-                        )
-                    )
-                }
-            },
-            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-            onDismissRequest = { expanded = false },
-        )
     }
 
     groupSelection?.let { selection ->
@@ -2423,7 +2732,7 @@ fun ProfileContent(
         contentPadding = PaddingValues(top = topInset),
         // 下拉时不让整页往下走，而是把封面往下拉长；自带的提示会被封面盖住，改由封面自己显示。
         colors = fullPagePullToRefreshColors(
-            backgroundColor = pageSurfaceColor(),
+            backgroundColor = if (LocalVerticalRailBleedSlot.current != null) Color.Transparent else pageSurfaceColor(),
             textColor = Color.Transparent,
             indicatorColor = Color.Transparent,
         ),
@@ -2609,7 +2918,11 @@ fun ProfileContent(
                         },
                     ),
             ) {
-                Column(Modifier.fillMaxWidth().background(pageSurfaceColor())) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(if (LocalVerticalRailBleedSlot.current != null) Color.Transparent else pageSurfaceColor()),
+                ) {
                     val haptic = LocalHapticFeedback.current
                     val currentUser = tabState.user
                     val tag = FollowTags[currentUser?.id ?: uid]
@@ -3633,7 +3946,7 @@ fun ProfileHubContent(
             state = pullState,
             contentPadding = PaddingValues(top = topInset),
             colors = fullPagePullToRefreshColors(
-                backgroundColor = pageSurfaceColor(),
+                backgroundColor = if (LocalVerticalRailBleedSlot.current != null) Color.Transparent else pageSurfaceColor(),
                 textColor = Color.Transparent,
                 indicatorColor = Color.Transparent,
             ),
@@ -3794,16 +4107,24 @@ private fun ProfileHeader(
     }
     // 封面在列表里只露中间一条，真实宽高比要等图片解码完才知道。记下来交给看图页，
     // 点开时才能从这一条长出来，而不是从整张图的居中位置凭空出现。
+    val bleedActive = LocalVerticalRailBleedSlot.current != null
+    val railCameraCenterY = LocalVerticalRailCameraCenterY.current
+    val railTopOffset = LocalVerticalRailTopOffset.current
+    val duoAlignedCoverHeight: Dp? = if (bleedActive && railCameraCenterY != null && railTopOffset > 0.dp) {
+        (railTopOffset - 2.0.dp).coerceAtLeast(topInset + ProfileAvatarRing)
+    } else {
+        null
+    }
     val coverAspects = remember(covers) { mutableStateMapOf<Int, Float>() }
     Column(Modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                // 顶栏下面露出的封面只截中间一条，高度取头像的 1.5 倍，点开再看整张；
-                // 往上再多出顶栏那一截垫在玻璃底下；下拉多少就往下拉长多少，
-                // 封面是居中裁切，拉长就是把上下被裁掉的部分逐渐露出来。高度在布局阶段读，不逐帧重组。
+                // 顶栏下面露出的封面只截中间一条，高度取头像的 1.5 倍（折叠态 iPhone Duo 精确对齐
+                // 三合一信号环底部与返回键顶部的中线）；拉长时把上下被裁掉的部分逐渐露出来。
                 .layout { measurable, constraints ->
-                    val height = (topInset + ProfileAvatarRing * 1.5f).roundToPx() +
+                    val baseH = duoAlignedCoverHeight ?: (topInset + ProfileAvatarRing * 1.5f)
+                    val height = baseH.roundToPx() +
                         (pullState.dragOffset + extraStretchPx()).roundToInt()
                     val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
@@ -3815,18 +4136,25 @@ private fun ProfileHeader(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .drawWithContent {
-                        drawContent()
-                        val stroke = CoverDivider.toPx()
-                        drawLine(
-                            color = dividerColor,
-                            start = Offset(0f, size.height - stroke / 2),
-                            end = Offset(size.width, size.height - stroke / 2),
-                            strokeWidth = stroke,
-                        )
-                    }
-                    .background(
-                        Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
+                    .then(
+                        if (bleedActive) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .drawWithContent {
+                                    drawContent()
+                                    val stroke = CoverDivider.toPx()
+                                    drawLine(
+                                        color = dividerColor,
+                                        start = Offset(0f, size.height - stroke / 2),
+                                        end = Offset(size.width, size.height - stroke / 2),
+                                        strokeWidth = stroke,
+                                    )
+                                }
+                                .background(
+                                    Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
+                                )
+                        },
                     ),
             ) {
             if (hasCover) {
@@ -3836,26 +4164,39 @@ private fun ProfileHeader(
                     modifier = Modifier.fillMaxSize().testTag("profile_cover"),
                     userScrollEnabled = covers.size > 1,
                 ) { page ->
-                    AsyncImage(
-                        model = covers[page],
-                        contentDescription = "封面",
-                        contentScale = ContentScale.Crop,
-                        onSuccess = { state ->
-                            origins.putCacheKey(covers[page], state.result.memoryCacheKey)
-                            val size = state.painter.intrinsicSize
-                            if (size.width > 0f && size.height > 0f) {
-                                coverAspects[page] = size.width / size.height
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
-                            .clickable {
-                                onCover(covers.map { Pic(thumb = it, large = it) }, page)
+                    if (bleedActive) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
+                                .clickable {
+                                    onCover(covers.map { Pic(thumb = it, large = it) }, page)
+                                },
+                        )
+                    } else {
+                        AsyncImage(
+                            model = covers[page],
+                            contentDescription = "封面",
+                            contentScale = ContentScale.Crop,
+                            onSuccess = { state ->
+                                origins.putCacheKey(covers[page], state.result.memoryCacheKey)
+                                val size = state.painter.intrinsicSize
+                                if (size.width > 0f && size.height > 0f) {
+                                    coverAspects[page] = size.width / size.height
+                                }
                             },
-                    )
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
+                                .clickable {
+                                    onCover(covers.map { Pic(thumb = it, large = it) }, page)
+                                },
+                        )
+                    }
                 }
-                Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
+                if (!bleedActive) {
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
+                }
             }
             }
             if (hasCover) {
@@ -3899,13 +4240,13 @@ private fun ProfileHeader(
                         .graphicsLayer { alpha = pullState.pullProgress },
                 )
             }
-            // 头像一行贴着封面底部：不拉时上下各留 17dp 正好居中，拉长时停在原位，上方露出封面。
+            // 头像一行贴着封面底部：不拉时居中，折叠态 iPhone Duo 缩短封面后略收底部留白避免顶到标题。
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = (ProfileAvatarRing * 0.5f) / 2),
+                    .padding(bottom = if (duoAlignedCoverHeight != null) 12.dp else (ProfileAvatarRing * 0.5f) / 2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(modifier = Modifier.size(ProfileAvatarRing)) {
@@ -4216,6 +4557,7 @@ private fun ProfileHeader(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(if (bleedActive) pageSurfaceColor() else Color.Transparent)
                 .padding(horizontal = 18.dp),
         ) {
             if (!user?.description.isNullOrBlank()) {

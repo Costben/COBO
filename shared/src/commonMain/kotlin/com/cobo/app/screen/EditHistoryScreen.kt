@@ -38,6 +38,7 @@ import com.cobo.app.data.formatWeiboTime
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
@@ -45,6 +46,9 @@ import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.wallpaperCardColors
@@ -103,6 +107,7 @@ fun EditHistoryScreen(nav: NavState, mid: String) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().scrollEndHaptic().testTag("edit_history_list"),
@@ -152,6 +157,8 @@ fun EditHistoryScreen(nav: NavState, mid: String) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(ownerKey = "edit_history", topButtons = listOf(backRailButton { nav.pop() }))
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
@@ -162,7 +169,7 @@ fun EditHistoryScreen(nav: NavState, mid: String) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     )
                 }
             }

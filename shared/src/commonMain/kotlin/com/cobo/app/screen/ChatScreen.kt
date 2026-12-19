@@ -48,6 +48,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -112,6 +116,9 @@ import com.cobo.app.ui.components.navBottomPadding
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import com.cobo.app.ui.WallpaperBackdropLayer
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
@@ -132,6 +139,8 @@ import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Close
+import io.github.suqi8.coui.kmp.icon.extended.Reply
 import io.github.suqi8.coui.kmp.icon.extended.Copy
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Photos
@@ -162,7 +171,7 @@ private val ChatComposerMaxHeight = 108.dp
 private val WeiboTimeFormat = "EEE MMM dd HH:mm:ss Z yyyy"
 
 @Composable
-fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
+fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "", unreadHint: Int = 0) {
     val isGroup = gid.isNotBlank()
     val scheme = COUITheme.colorScheme
     val pageColor = pageContainerColor()
@@ -188,6 +197,12 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
     var sending by remember { mutableStateOf(false) }
     var emojiOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ChatMessage?>(null) }
+    var quoting by remember { mutableStateOf<ChatMessage?>(null) }
+    var newMessageCount by remember { mutableIntStateOf(0) }
+    var newMessagePillDismissed by remember { mutableStateOf(false) }
+    var highlightId by remember { mutableStateOf<String?>(null) }
+    var locating by remember { mutableStateOf(false) }
+    val initialLastRead = remember(uid, gid) { ChatReadMarks.lastRead(uid, gid) }
     var deleting by remember { mutableStateOf(false) }
     // 底栏实测高度（px）：输入框换行会整体往上长，列表底部要按它让位。
     var composerHeightPx by remember { mutableIntStateOf(0) }
@@ -262,7 +277,82 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
         }
     }
 
-    LaunchedEffect(uid, gid) { load(reset = true, force = true) }
+    LaunchedEffect(uid, gid) {
+        load(reset = true, force = true)
+        newMessageCount = chatNewMessageCount(messages, initialLastRead, unreadHint)
+    }
+
+    DisposableEffect(uid, gid) {
+        onDispose {
+            messages.firstOrNull { !it.id.startsWith("local-") && !it.pending }?.let {
+                ChatReadMarks.markRead(uid, gid, it.id)
+            }
+        }
+    }
+
+    fun nameOf(message: ChatMessage): String = when {
+        message.senderId == me -> users[me]?.name?.takeIf { it.isNotBlank() } ?: "我"
+        isGroup -> users[message.senderId]?.name?.takeIf { it.isNotBlank() } ?: "群成员"
+        else -> users[message.senderId]?.name?.takeIf { it.isNotBlank() } ?: peerName
+    }
+
+    suspend fun revealMessage(index: Int, alignTop: Boolean) {
+        if (index !in messages.indices) return
+        listState.scrollToItem(index)
+        val info = listState.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == index }
+        if (item != null) {
+            val avail = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
+            val room = (avail - item.size).coerceAtLeast(0)
+            val shift = if (alignTop) room - with(density) { 12.dp.toPx() } else room / 2f
+            if (shift.toFloat() > 0f) listState.animateScrollBy(-shift.toFloat())
+        }
+        highlightId = messages[index].id
+        delay(1600)
+        if (highlightId == messages.getOrNull(index)?.id) highlightId = null
+    }
+
+    fun jumpToFirstNewMessage() {
+        if (locating) return
+        locating = true
+        scope.launch {
+            try {
+                val mark = initialLastRead?.toLongOrNull()
+                var pages = 0
+                while (mark != null && !end && pages < 10 &&
+                    messages.none { it.id.toLongOrNull()?.let { id -> id <= mark } == true }
+                ) {
+                    load(reset = false, force = false)
+                    pages++
+                }
+                newMessageCount = chatNewMessageCount(messages, initialLastRead, unreadHint)
+                newMessagePillDismissed = true
+                revealMessage((newMessageCount - 1).coerceAtLeast(0), alignTop = true)
+            } finally {
+                locating = false
+            }
+        }
+    }
+
+    fun locateQuote(quote: ChatQuote, fromIndex: Int) {
+        if (locating) return
+        locating = true
+        scope.launch {
+            try {
+                var target = chatQuoteTargetIndex(quote, messages, ::nameOf, fromIndex)
+                var pages = 0
+                while (target < 0 && !end && pages < 10) {
+                    val before = messages.size
+                    load(reset = false, force = false)
+                    pages++
+                    target = chatQuoteTargetIndex(quote, messages, ::nameOf, before.coerceAtMost(fromIndex))
+                }
+                if (target >= 0) revealMessage(target, alignTop = false) else App.toast("未找到被引用的消息")
+            } finally {
+                locating = false
+            }
+        }
+    }
 
     // 停在聊天页时增量取新消息；滚动在最底部才自动跟到底。
     LaunchedEffect(uid, gid) {
@@ -302,8 +392,11 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
     }
 
     fun send() {
-        val content = draft.text.trim()
-        if (content.isEmpty() || sending) return
+        val typed = draft.text.trim()
+        if (typed.isEmpty() || sending) return
+        val quoted = quoting
+        val content = if (quoted != null) buildChatQuoteText(nameOf(quoted), chatQuoteSnippet(quoted), typed) else typed
+        quoting = null
         sending = true
         draft = TextFieldValue("")
         val tempId = "local-${currentTimeMillis()}"
@@ -453,6 +546,13 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
                                     ChatBubble(
                                         message = item,
                                         mine = item.senderId == me,
+                                        highlighted = highlightId == item.id,
+                                        onQuote = {
+                                            quoting = item
+                                            emojiOpen = false
+                                            runCatching { composerFocus.requestFocus() }
+                                        },
+                                        onOpenQuote = { quote -> locateQuote(quote, index + 1) },
                                         avatar = when {
                                             item.senderId == me -> null
                                             isGroup -> sender?.avatar
@@ -501,6 +601,14 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
                             .onSizeChanged { composerHeightPx = it.height }
                             .padding(bottom = if (emojiOpen) 0.dp else navPad),
                     ) {
+                        Column {
+                        quoting?.let { target ->
+                            ChatQuoteBar(
+                                name = nameOf(target),
+                                snippet = chatQuoteSnippet(target),
+                                onClear = { quoting = null },
+                            )
+                        }
                         ChatBottomBar(
                             value = draft,
                             onValueChange = { draft = it },
@@ -526,6 +634,38 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
                             focusRequester = composerFocus,
                             interactionSource = composerInteraction,
                             backdrop = if (blur) backdrop else null,
+                        )
+                        }
+                    }
+                }
+
+                val topVisibleIndex by remember {
+                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+                }
+                LaunchedEffect(topVisibleIndex, newMessageCount) {
+                    if (newMessageCount > 0 && topVisibleIndex >= newMessageCount - 1) newMessagePillDismissed = true
+                }
+                if (newMessageCount > 0 && !newMessagePillDismissed && messages.isNotEmpty() &&
+                    topVisibleIndex in 0 until newMessageCount - 1
+                ) {
+                    val more = newMessageCount >= messages.size && !end
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = topBarHeight + 12.dp)
+                            .clip(RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp))
+                            .background(scheme.surfaceContainerHigh)
+                            .clickable { jumpToFirstNewMessage() }
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .testTag("chat_jump_new_messages"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("↑", fontSize = 13.sp, color = scheme.primary, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "${newMessageCount.coerceAtMost(999)}${if (more) "+" else ""} 条新消息",
+                            fontSize = 13.sp,
+                            color = scheme.primary,
                         )
                     }
                 }
@@ -599,12 +739,14 @@ fun ChatScreen(nav: NavState, uid: String, name: String, gid: String = "") {
                         }
                     },
                 ) {
-                    SmallTopAppBar(
+                    val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(ownerKey = "chat", topButtons = listOf(backRailButton { nav.pop() }))
+                SmallTopAppBar(
                         title = peerName,
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
                             if (!isGroup) {
                                 Avatar(
@@ -792,11 +934,48 @@ private fun ChatBottomBar(
 }
 
 @Composable
+private fun ChatQuoteBar(name: String, snippet: String, onClear: () -> Unit) {
+    val scheme = COUITheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(scheme.surfaceContainerHigh)
+            .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
+            .testTag("chat_quote_bar"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "$name：$snippet",
+            fontSize = 12.sp,
+            color = scheme.onSurfaceSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClear)
+                .testTag("chat_quote_clear"),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(COUIIcons.Close, contentDescription = "取消引用", modifier = Modifier.size(14.dp), tint = scheme.onSurfaceSecondary)
+        }
+    }
+}
+
+@Composable
 private fun ChatBubble(
     message: ChatMessage,
     mine: Boolean,
     avatar: String?,
     senderName: String? = null,
+    highlighted: Boolean = false,
+    onQuote: () -> Unit = {},
+    onOpenQuote: (ChatQuote) -> Unit = {},
     onRetry: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
@@ -818,7 +997,9 @@ private fun ChatBubble(
     } else {
         RoundedCornerShape(18.dp, 18.dp, 18.dp, 6.dp)
     }
-    val plainText = remember(message.text) { chatPlainText(message.text).trim() }
+    val rawPlainText = remember(message.text) { chatPlainText(message.text).trim() }
+    val quote = remember(rawPlainText) { if (message.isImage) null else parseChatQuote(rawPlainText) }
+    val plainText = quote?.reply?.trim() ?: rawPlainText
     val canCopy = !message.isImage && plainText.isNotBlank()
     var menuMounted by remember(message.id) { mutableStateOf(false) }
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
@@ -826,6 +1007,7 @@ private fun ChatBubble(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(if (highlighted) scheme.primary.copy(alpha = 0.12f) else Color.Transparent)
             .padding(horizontal = 12.dp, vertical = 3.dp),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top,
@@ -857,12 +1039,8 @@ private fun ChatBubble(
                             onLongClick = if (!message.pending) {
                                 {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (canCopy) {
-                                        menuMounted = true
-                                        menuExpanded = true
-                                    } else {
-                                        onRequestDelete()
-                                    }
+                                    menuMounted = true
+                                    menuExpanded = true
                                 }
                             } else {
                                 null
@@ -897,7 +1075,7 @@ private fun ChatBubble(
                         }
 
                         else -> WeiboRichText(
-                            html = message.text,
+                            html = if (quote != null) toChatHtml(quote.reply) else message.text,
                             color = if (mine) scheme.onPrimary else scheme.onSurface,
                             // 自己的气泡是主色底，链接/表情文字再用主色就看不清了，跟着正文走。
                             linkColor = if (mine) scheme.onPrimary else scheme.primary,
@@ -913,59 +1091,65 @@ private fun ChatBubble(
                     ) {
                         val dismiss = LocalDismissState.current
                         ListPopupColumn {
-                            DropdownImpl(
-                                item = DropdownItem(
-                                    text = "复制",
-                                    icon = { iconModifier ->
-                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = COUIIcons.Copy,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                                tint = scheme.onSurfaceContainer,
-                                            )
+                            val entries = buildList {
+                                if (canCopy) add(Triple("复制", COUIIcons.Copy, 0))
+                                add(Triple("引用", COUIIcons.Reply, 1))
+                                add(Triple("删除", COUIIcons.Delete, 2))
+                            }
+                            entries.forEachIndexed { index, (label, icon, kind) ->
+                                DropdownImpl(
+                                    item = DropdownItem(
+                                        text = label,
+                                        alert = kind == 2,
+                                        icon = { iconModifier ->
+                                            Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = icon,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp),
+                                                    tint = if (kind == 2) scheme.error else scheme.onSurfaceContainer,
+                                                )
+                                            }
+                                        },
+                                    ),
+                                    optionSize = entries.size,
+                                    isSelected = false,
+                                    index = index,
+                                    groupKey = "chat_bubble_menu_${message.id}",
+                                    onSelectedIndexChange = {
+                                        dismiss?.invoke()
+                                        menuExpanded = false
+                                        when (kind) {
+                                            0 -> {
+                                                copyToClipboard(plainText, "message")
+                                                App.toast("已复制")
+                                            }
+                                            1 -> onQuote()
+                                            else -> onRequestDelete()
                                         }
                                     },
-                                ),
-                                optionSize = 2,
-                                isSelected = false,
-                                index = 0,
-                                groupKey = "chat_bubble_menu_${message.id}",
-                                onSelectedIndexChange = {
-                                    dismiss?.invoke()
-                                    menuExpanded = false
-                                    copyToClipboard(plainText, "message")
-                                    App.toast("已复制")
-                                },
-                            )
-                            DropdownImpl(
-                                item = DropdownItem(
-                                    text = "删除",
-                                    alert = true,
-                                    icon = { iconModifier ->
-                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = COUIIcons.Delete,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp),
-                                                tint = scheme.error,
-                                            )
-                                        }
-                                    },
-                                ),
-                                optionSize = 2,
-                                isSelected = false,
-                                index = 1,
-                                groupKey = "chat_bubble_menu_${message.id}",
-                                onSelectedIndexChange = {
-                                    dismiss?.invoke()
-                                    menuExpanded = false
-                                    onRequestDelete()
-                                },
-                            )
+                                )
+                            }
                         }
                     }
                 }
+            }
+            if (quote != null) {
+                Text(
+                    "${quote.name}：${quote.snippet}",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .widthIn(max = 262.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(scheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                        .clickable { onOpenQuote(quote) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("chat_quote_${message.id}"),
+                )
             }
             if (message.pending) {
                 Text(

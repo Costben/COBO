@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,6 +49,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -172,9 +174,11 @@ import com.cobo.app.platform.prefersExplicitTiltOrientation
 import com.cobo.app.platform.readScreenBrightness
 import com.cobo.app.platform.readSystemVolume
 import com.cobo.app.platform.rememberDeviceOrientationSide
+import com.cobo.app.platform.rememberDuoWindowGeometry
 import com.cobo.app.platform.rememberLiveWindowLandscapeSide
 import com.cobo.app.platform.rememberPhotoPicker
 import com.cobo.app.platform.rememberVideoChromeInsets
+import com.cobo.app.platform.resolveOuterScreenMediaTopCornerClearance
 import com.cobo.app.platform.setScreenOrientation
 import com.cobo.app.platform.setStatusBarDarkIcons
 import com.cobo.app.platform.setSystemBarsVisible
@@ -842,7 +846,22 @@ fun ImageViewerScreen(
         }
 
         if (chromeMounted) {
-            val topInsets = WindowInsets(top = stableTopInsetPx).union(WindowInsets.displayCutout)
+            val duoGeometry = rememberDuoWindowGeometry()
+            val viewerScreenConfig = LocalScreenConfig.current
+            val (outerLeftClearDp, outerRightClearDp) = resolveOuterScreenMediaTopCornerClearance(
+                screenWidthDp = viewerScreenConfig.screenWidth.value,
+                screenHeightDp = viewerScreenConfig.screenHeight.value,
+                geometry = duoGeometry,
+            )
+            val isOuterScreen = outerLeftClearDp > 0f || outerRightClearDp > 0f
+            val isDuoInnerScreen = minOf(viewerScreenConfig.screenWidth.value, viewerScreenConfig.screenHeight.value) >= 550f &&
+                (duoGeometry.safeArea.left.value >= 24f || duoGeometry.safeArea.right.value >= 24f)
+            // 外屏需避让右上角物理挖孔/状态环；内屏展开态可不避让右侧系统栏（C1）。
+            val topInsets = if (isOuterScreen || isDuoInnerScreen) {
+                WindowInsets(top = stableTopInsetPx).union(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
+            } else {
+                WindowInsets(top = stableTopInsetPx).union(WindowInsets.displayCutout)
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -853,7 +872,12 @@ fun ImageViewerScreen(
                     .align(Alignment.TopCenter)
                     .background(ChromeScrim)
                     .windowInsetsPadding(topInsets)
-                    .padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = ScrimTail)
+                    .padding(
+                        start = 12.dp + outerLeftClearDp.dp,
+                        end = 12.dp + outerRightClearDp.dp,
+                        top = 10.dp,
+                        bottom = ScrimTail,
+                    )
                     .then(if (!chromeVisible) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
                 Box(Modifier.align(Alignment.CenterStart)) {

@@ -10,6 +10,7 @@ import androidx.compose.ui.unit.dp
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.NotificationTab
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Refresh
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Contacts
 import io.github.suqi8.coui.kmp.icon.extended.Edit
@@ -301,6 +302,7 @@ fun bottomBarItemIcon(item: BottomBarItem, selected: Boolean = false): ImageVect
     BottomBarItem.Feed -> if (selected) CoboIcons.FeedFilled else CoboIcons.FeedOutline
     BottomBarItem.Profile -> if (selected) CoboIcons.ProfileFilled else CoboIcons.ProfileOutline
     BottomBarItem.Publish -> COUIIcons.Add
+    BottomBarItem.Refresh -> COUIIcons.Refresh
     BottomBarItem.Search -> COUIIcons.Search
     BottomBarItem.Notifications -> CoboIcons.Bell
     BottomBarItem.HotSearch -> CoboIcons.HotFlame

@@ -51,6 +51,10 @@ import com.cobo.app.ui.Route
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.WeiboWebView
 import com.cobo.app.ui.components.extractWebViewFallbackUrl
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.Button
@@ -291,6 +295,28 @@ fun SmsLoginScreen(nav: NavState, addAccount: Boolean, relogin: String? = null) 
         containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                val showBack = stage != ClientAuthStage.Credentials || nav.stack.size > 1
+                val smsBackAction: () -> Unit = {
+                    if (stage != ClientAuthStage.Credentials) stage = ClientAuthStage.Credentials
+                    else nav.pop()
+                }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "sms_login",
+                    topButtons = buildList {
+                        if (showBack) add(backRailButton(onClick = smsBackAction))
+                        if (stage is ClientAuthStage.WebVerify) {
+                            add(
+                                VerticalRailButton(
+                                    icon = COUIIcons.Refresh,
+                                    contentDescription = "刷新验证页",
+                                    slotKey = "reload",
+                                    onClick = { webVerifyReload?.invoke() },
+                                ),
+                            )
+                        }
+                    },
+                )
                 SmallTopAppBar(
                     color = pageContainerColor(),
                     title = when {
@@ -301,15 +327,12 @@ fun SmsLoginScreen(nav: NavState, addAccount: Boolean, relogin: String? = null) 
                         else -> "登录"
                     },
                     navigationIcon = {
-                        if (stage != ClientAuthStage.Credentials || nav.stack.size > 1) {
-                            BackIconButton {
-                                if (stage != ClientAuthStage.Credentials) stage = ClientAuthStage.Credentials
-                                else nav.pop()
-                            }
+                        if (!railActive && showBack) {
+                            BackIconButton(smsBackAction)
                         }
                     },
                     actions = {
-                        if (stage is ClientAuthStage.WebVerify) {
+                        if (!railActive && stage is ClientAuthStage.WebVerify) {
                             HighlightedIconButton(
                                 onClick = { webVerifyReload?.invoke() },
                                 modifier = Modifier.couiTopAppBarActionItem().testTag("web_verify_reload"),

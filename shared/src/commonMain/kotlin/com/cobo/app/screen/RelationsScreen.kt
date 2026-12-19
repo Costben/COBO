@@ -33,6 +33,7 @@ import com.cobo.app.data.User
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
@@ -49,6 +50,9 @@ import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.UserRow
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
@@ -125,7 +129,8 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
     }
 
     Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
-        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffectsEnabled(), backdrop)) {
+        Box(Modifier.fillMaxSize().layerBackdropIf(blurEffectsEnabled(), backdrop).background(pageSurfaceColor())) {
+            WallpaperBackdropLayer()
             CoboFullPagePullToRefresh(
                 isRefreshing = refreshing,
                 onRefresh = { scope.launch { load(true, force = true, showRefresh = true) } },
@@ -196,6 +201,8 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(ownerKey = "relations", topButtons = listOf(backRailButton { nav.pop() }))
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
@@ -206,7 +213,7 @@ fun RelationsScreen(nav: NavState, uid: String, kind: RelationKind) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     )
                 }
             }

@@ -3,6 +3,8 @@ package com.cobo.app.platform
 import android.net.Uri
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.gif.AnimatedImageDecoder
+import coil3.gif.GifDecoder
 import coil3.map.Mapper
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.Options
@@ -252,6 +254,11 @@ actual object PlatformHttp {
                         },
                     )
                     add(OkHttpNetworkFetcherFactory(callFactory = { imageClient }))
+                    if (android.os.Build.VERSION.SDK_INT >= 28) {
+                        add(AnimatedImageDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
                 }
                 .build()
         }

@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
@@ -82,8 +83,16 @@ import com.cobo.app.ui.components.mediaAlbumGridItems
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.LocalActiveFeedWallpaper
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishRailAnchoredPopup
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
+import com.cobo.app.ui.verticalRailPopupPositionProvider
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
@@ -188,7 +197,9 @@ fun FavoritesScreen(
         pageCount = { tabs.size },
     )
     val backdrop = rememberLayerBackdrop()
+    val wallpaperBackdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
+    val hasWallpaper = LocalActiveFeedWallpaper.current != null
     val topBarBounds = remember { TopBarBounds() }
     val topBarHeight = pinnedHeight(
         TwoRowTopAppBarDefaults.segmentBarHeight(firstRowHeight = TwoRowTopAppBarDefaults.FirstRowHeight),
@@ -217,6 +228,11 @@ fun FavoritesScreen(
     }
 
     Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("favorites_page")) {
+        if (blur && hasWallpaper) {
+            Box(Modifier.matchParentSize().layerBackdropIf(true, wallpaperBackdrop)) {
+                WallpaperBackdropLayer()
+            }
+        }
         CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
             Box(
                 Modifier
@@ -224,6 +240,7 @@ fun FavoritesScreen(
                     .layerBackdropIf(blur, backdrop)
                     .background(pageSurfaceColor()),
             ) {
+                WallpaperBackdropLayer()
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     HorizontalPager(
                         state = pagerState,
@@ -241,6 +258,7 @@ fun FavoritesScreen(
                                 query = query,
                                 filter = readLaterFilter,
                                 onFilterChange = { readLaterFilter = it },
+                                tabRowBackdrop = if (blur && hasWallpaper) wallpaperBackdrop else null,
                             )
                         } else {
                             val store = stores[page] ?: return@HorizontalPager
@@ -282,6 +300,21 @@ fun FavoritesScreen(
                 val barDensity = LocalDensity.current
                 val menuScheme = COUITheme.colorScheme
                 val selectedIdx = pagerState.currentPage.coerceIn(0, tabs.lastIndex)
+                val railActive = LocalVerticalRailActive.current
+                var railMoreBounds by remember { mutableStateOf(IntRect.Zero) }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "favorites",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        VerticalRailButton(
+                            icon = COUIIcons.More,
+                            contentDescription = "更多",
+                            slotKey = "more",
+                            onClick = { menuExpanded = !menuExpanded },
+                            onBoundsChanged = { railMoreBounds = it },
+                        ),
+                    ),
+                )
                 val onReadLaterTab = selectedIdx == readLaterTabIndex
                 Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
                     CoboTwoRowSegmentTopAppBar(
@@ -292,7 +325,7 @@ fun FavoritesScreen(
                             scope.launch { pagerState.animateScrollToPage(idx) }
                         },
                         modifier = Modifier.fillMaxWidth().reportTopBarBottom(topBarBounds),
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         scrollFraction = {
                             twoRowPagerScrollAlpha(
                                 pagerState = pagerState,
@@ -306,11 +339,13 @@ fun FavoritesScreen(
                         tabTestTag = "favorites_tabs",
                         actions = {
                                 Box {
-                                    HighlightedIconButton(
-                                        onClick = { menuExpanded = true },
-                                        modifier = Modifier.couiTopAppBarActionItem().testTag("favorites_more"),
-                                    ) {
-                                        Icon(COUIIcons.More, "更多", Modifier.size(22.dp))
+                                    if (!railActive) {
+                                        HighlightedIconButton(
+                                            onClick = { menuExpanded = true },
+                                            modifier = Modifier.couiTopAppBarActionItem().testTag("favorites_more"),
+                                        ) {
+                                            Icon(COUIIcons.More, "更多", Modifier.size(22.dp))
+                                        }
                                     }
                                     val menuEntries = if (onReadLaterTab) {
                                         val readLaterEntries = ReadLater.all()
@@ -479,12 +514,27 @@ fun FavoritesScreen(
                                             ),
                                         )
                                     }
-                                    OverlayCascadingListPopup(
-                                        show = menuExpanded,
-                                        entries = menuEntries,
-                                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                        onDismissRequest = { menuExpanded = false },
-                                    )
+                                    if (railActive) {
+                                        PublishRailAnchoredPopup(
+                                            ownerKey = "favorites_more_popup",
+                                            buttonBounds = railMoreBounds,
+                                            active = menuExpanded,
+                                        ) {
+                                            OverlayCascadingListPopup(
+                                                show = menuExpanded,
+                                                entries = menuEntries,
+                                                popupPositionProvider = verticalRailPopupPositionProvider { railMoreBounds },
+                                                onDismissRequest = { menuExpanded = false },
+                                            )
+                                        }
+                                    } else {
+                                        OverlayCascadingListPopup(
+                                            show = menuExpanded,
+                                            entries = menuEntries,
+                                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                            onDismissRequest = { menuExpanded = false },
+                                        )
+                                    }
                                 }
                         },
                     )
@@ -604,6 +654,7 @@ private fun SimpleStatusFeedScreen(
                     .background(pageSurfaceColor())
                     .topBarOverscroll(topBarOverscroll),
             ) {
+                WallpaperBackdropLayer()
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     StatusFeedList(
                         nav = nav,
@@ -629,14 +680,31 @@ private fun SimpleStatusFeedScreen(
                     containerColor = pageContainerColor(),
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    PublishVerticalRailTopButtons(
+                        ownerKey = "simple_status_feed_$title",
+                        topButtons = buildList {
+                            add(backRailButton { nav.pop() })
+                            if (enableAlbumWall) {
+                                add(
+                                    VerticalRailButton(
+                                        icon = if (albumMode) COUIIcons.Notes else COUIIcons.GridView,
+                                        contentDescription = if (albumMode) "切换列表视图" else "切换相册墙",
+                                        slotKey = "album_toggle",
+                                        onClick = { albumMode = !albumMode },
+                                    ),
+                                )
+                            }
+                        },
+                    )
                     SmallTopAppBar(
                         title = title,
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            if (enableAlbumWall) {
+                            if (!railActive && enableAlbumWall) {
                                 HighlightedIconButton(
                                     onClick = { albumMode = !albumMode },
                                     modifier = Modifier.couiTopAppBarActionItem().testTag("favorites_album_toggle"),

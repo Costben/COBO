@@ -248,6 +248,7 @@ enum class BottomBarItem(
     Feed("feed", "微博", BottomBarCategory.Core, "切换至首页微博信息流"),
     Profile("profile", "我", BottomBarCategory.Core, "切换至「我」页面"),
     Publish("publish", "发微博", BottomBarCategory.Core, "打开发布新微博编辑器"),
+    Refresh("refresh", "刷新", BottomBarCategory.Core, "回到顶部并刷新当前信息流或消息列表"),
     Search("search", "搜索", BottomBarCategory.Discovery, "展开首页微博与用户搜索"),
     Notifications("notifications", "通知", BottomBarCategory.Discovery, "跳转 @我、评论与赞通知页"),
     HotSearch("hot_search", "热搜榜", BottomBarCategory.Discovery, "跳转微博实时热搜榜"),

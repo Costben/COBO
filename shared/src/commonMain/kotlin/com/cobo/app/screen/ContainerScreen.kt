@@ -30,7 +30,11 @@ import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.expandOrigin
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
@@ -100,6 +104,7 @@ fun ContainerScreen(nav: NavState, cid: String, title: String) {
                 .layerBackdropIf(blur, backdrop)
                 .background(pageSurfaceColor()),
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                 CoboFullPagePullToRefresh(
                 isRefreshing = store.refreshing,
@@ -182,6 +187,8 @@ fun ContainerScreen(nav: NavState, cid: String, title: String) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(ownerKey = "container", topButtons = listOf(backRailButton { nav.pop() }))
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter),
                     containerColor = pageContainerColor(),
@@ -196,7 +203,7 @@ fun ContainerScreen(nav: NavState, cid: String, title: String) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     )
                 }
             }

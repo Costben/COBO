@@ -1,5 +1,9 @@
 package com.cobo.app.screen
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,14 +26,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -38,11 +49,26 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.roundToIntRect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import com.cobo.app.App
 import com.cobo.app.data.MeIconStyle
+import com.cobo.app.platform.LocalBackRouteIsTop
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.LocalVerticalRailCameraCenterY
+import com.cobo.app.ui.LocalVerticalRailController
 import com.cobo.app.ui.PinnedBarDensity
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.VerticalRailContent
+import com.cobo.app.ui.VerticalRailInlineSearchSlot
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Back
+import io.github.suqi8.coui.kmp.icon.extended.Close
+import io.github.suqi8.coui.kmp.icon.extended.Search
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.navBottomPadding
@@ -471,9 +497,66 @@ internal fun SettingsSearchTopBar(
     extraActions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val pageColor = pageContainerColor()
+    val verticalRailActive = LocalVerticalRailActive.current
+    val railController = LocalVerticalRailController.current
+    val isTopRoute = LocalBackRouteIsTop.current
+    val closeSearchAction: () -> Unit = onSearchCancel ?: {
+        onQueryChange("")
+        onExpandedChange(false)
+    }
+    if (verticalRailActive && railController != null && isTopRoute) {
+        val railOwnerKey = "settings_topbar_$title"
+        val railOwnerToken = remember(title) { Any() }
+        val railContent = VerticalRailContent(
+            ownerKey = railOwnerKey,
+            topButtons = if (expanded) {
+                listOf(
+                    VerticalRailButton(
+                        icon = COUIIcons.Close,
+                        contentDescription = "关闭搜索",
+                        active = true,
+                        slotKey = "close_search",
+                        onClick = closeSearchAction,
+                    ),
+                )
+            } else {
+                buildList {
+                    add(
+                        VerticalRailButton(
+                            icon = COUIIcons.Back,
+                            contentDescription = "返回",
+                            slotKey = "back",
+                            onClick = onBack,
+                        ),
+                    )
+                    if (showSearchButton) {
+                        add(
+                            VerticalRailButton(
+                                icon = COUIIcons.Search,
+                                contentDescription = searchButtonContentDescription,
+                                slotKey = "search",
+                                onClick = { onExpandedChange(true) },
+                            ),
+                        )
+                    }
+                }
+            },
+            bottomButtons = emptyList(),
+        )
+        SideEffect { railController.publish(railContent, railOwnerToken) }
+        DisposableEffect(railController, railOwnerKey, railOwnerToken) {
+            onDispose { railController.clear(railOwnerKey, railOwnerToken) }
+        }
+    }
     PinnedBarDensity {
-        val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val rawStatusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val barRowHeight = TopAppBarDefaults.SmallTopAppBarCenterHeight
+        val cameraCenterY = LocalVerticalRailCameraCenterY.current
+        val statusBarTop = when {
+            verticalRailActive && cameraCenterY != null -> (cameraCenterY - barRowHeight / 2f).coerceAtLeast(12.dp)
+            verticalRailActive -> maxOf(rawStatusTop, 12.dp)
+            else -> rawStatusTop
+        }
         val pageBarHeight = statusBarTop + barRowHeight
         val scrollFraction = rememberListScrollFraction(listState, overscroll)
         val blur = com.cobo.app.ui.blurEffectsEnabled()
@@ -496,7 +579,9 @@ internal fun SettingsSearchTopBar(
         } else {
             null
         }
-        Box(modifier.fillMaxWidth()) {
+        Box(
+            modifier.fillMaxWidth(),
+        ) {
             ProvideAppBarMaterialRecorder(barLayer) {
                 AppBarSurface(
                     modifier = Modifier.fillMaxWidth(),
@@ -513,6 +598,62 @@ internal fun SettingsSearchTopBar(
                     .height(barRowHeight),
                 contentAlignment = Alignment.Center,
             ) {
+                val settingsTitleContent: @Composable () -> Unit = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (!verticalRailActive) {
+                            BackIconButton(onClick = onBack)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = title,
+                            fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
+                            fontWeight = FontWeight(550),
+                            color = COUITheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            softWrap = false,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                if (verticalRailActive) {
+                    VerticalRailInlineSearchSlot(
+                        expanded = expanded,
+                        titleContent = settingsTitleContent,
+                        searchContent = {
+                            TopAppBarSearchBar(
+                                query = query,
+                                onQueryChange = onQueryChange,
+                                expanded = true,
+                                onExpandedChange = { active ->
+                                    if (!active) onQueryChange("")
+                                    onExpandedChange(active)
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag(searchBarTestTag),
+                                placeholder = placeholder,
+                                cancelText = null,
+                                onSearch = { /* 输入即实时过滤，无需额外提交动作 */ },
+                                onCancel = closeSearchAction,
+                                showSearchButton = false,
+                                searchButtonContentDescription = searchButtonContentDescription,
+                                backdrop = searchBarBackdrop,
+                                gradientColor = Color.Transparent,
+                                extraActions = null,
+                                titleContent = {},
+                                trailingIcon = {
+                                    if (query.isNotEmpty()) {
+                                        SettingsSearchClearButton(onClick = { onQueryChange("") })
+                                    }
+                                },
+                            )
+                        },
+                    )
+                } else {
                 TopAppBarSearchBar(
                     query = query,
                     onQueryChange = onQueryChange,
@@ -527,40 +668,20 @@ internal fun SettingsSearchTopBar(
                     placeholder = placeholder,
                     cancelText = "取消",
                     onSearch = { /* 输入即实时过滤，无需额外提交动作 */ },
-                    onCancel = onSearchCancel ?: {
-                        onQueryChange("")
-                        onExpandedChange(false)
-                    },
+                    onCancel = closeSearchAction,
                     showSearchButton = showSearchButton,
                     searchButtonContentDescription = searchButtonContentDescription,
                     backdrop = searchBarBackdrop,
                     gradientColor = Color.Transparent,
                     extraActions = extraActions,
-                    titleContent = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            BackIconButton(onClick = onBack)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = title,
-                                fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
-                                fontWeight = FontWeight(550),
-                                color = COUITheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                softWrap = false,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    },
+                    titleContent = settingsTitleContent,
                     trailingIcon = {
                         if (query.isNotEmpty()) {
                             SettingsSearchClearButton(onClick = { onQueryChange("") })
                         }
                     },
                 )
+                }
             }
         }
     }

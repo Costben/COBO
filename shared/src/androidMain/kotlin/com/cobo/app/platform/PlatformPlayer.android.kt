@@ -2,6 +2,8 @@
 
 package com.cobo.app.platform
 
+import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -16,6 +18,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media.AudioAttributesCompat
+import androidx.media.AudioFocusRequestCompat
+import androidx.media.AudioManagerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -85,12 +90,49 @@ actual class PlatformVideoPlayer actual constructor() {
         pipListener?.invoke(active)
     }
 
+    private val audioManager: AudioManager? =
+        AndroidPlatformHolder.requireContext().getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var focusRequest: AudioFocusRequestCompat? = null
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        mainHandler.post {
+            if (released) return@post
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+                exoPlayer.pause()
+            }
+        }
+    }
+
+    private fun requestTransientFocus() {
+        if (focusRequest != null) return
+        val manager = audioManager ?: return
+        val request = AudioFocusRequestCompat.Builder(AudioManagerCompat.AUDIOFOCUS_GAIN_TRANSIENT)
+            .setAudioAttributes(
+                AudioAttributesCompat.Builder()
+                    .setUsage(AudioAttributesCompat.USAGE_MEDIA)
+                    .setContentType(AudioAttributesCompat.CONTENT_TYPE_MOVIE)
+                    .build(),
+            )
+            .setOnAudioFocusChangeListener(focusListener, mainHandler)
+            .build()
+        if (AudioManagerCompat.requestAudioFocus(manager, request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            focusRequest = request
+        }
+    }
+
+    private fun abandonFocus() {
+        val request = focusRequest ?: return
+        focusRequest = null
+        audioManager?.let { AudioManagerCompat.abandonAudioFocusRequest(it, request) }
+    }
+
     private fun isSystemMediaActive(): Boolean =
         !released && shouldSyncSystemMedia(systemMediaEnabled, SystemMediaSession.isBoundPlayer(exoPlayer))
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _isPlaying = isPlaying
+            if (isPlaying && systemMediaEnabled && exoPlayer.volume > 0f) requestTransientFocus()
             syncPositions()
             if (isSystemMediaActive()) {
                 if (isPlaying) SystemMediaSession.ensureService()
@@ -194,12 +236,13 @@ actual class PlatformVideoPlayer actual constructor() {
     ) {
         if (released) return
         systemMediaEnabled = enabled
-        exoPlayer.setAudioAttributes(movieAudioAttributes, enabled)
         exoPlayer.setWakeMode(if (enabled) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE)
         if (!enabled) {
+            abandonFocus()
             SystemMediaSession.releasePlayer(exoPlayer)
             return
         }
+        if (exoPlayer.isPlaying && exoPlayer.volume > 0f) requestTransientFocus()
         SystemMediaSession.bindPlayer(exoPlayer)
         SystemMediaSession.updateMetadata(
             title = title,
@@ -323,6 +366,7 @@ actual class PlatformVideoPlayer actual constructor() {
     actual fun setMuted(muted: Boolean) {
         if (released) return
         exoPlayer.volume = if (muted) 0f else 1f
+        if (!muted && systemMediaEnabled && exoPlayer.isPlaying) requestTransientFocus()
     }
 
     actual fun setVolume(volume: Float) {
@@ -338,6 +382,7 @@ actual class PlatformVideoPlayer actual constructor() {
     actual fun stop() {
         if (released) return
         exoPlayer.stop()
+        abandonFocus()
         _isPlaying = false
         _isBuffering = false
         _hasRenderedFirstFrame = false
@@ -348,6 +393,7 @@ actual class PlatformVideoPlayer actual constructor() {
         if (released) return
         released = true
         systemMediaEnabled = false
+        abandonFocus()
         mainHandler.removeCallbacks(ticker)
         AndroidPlatformHolder.removePipListener(pipStateObserver)
         SystemMediaSession.releasePlayer(exoPlayer)

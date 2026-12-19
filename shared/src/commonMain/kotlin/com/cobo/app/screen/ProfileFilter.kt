@@ -22,6 +22,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +43,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import com.cobo.app.App
 import com.cobo.app.data.Status
@@ -50,6 +52,8 @@ import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.epochMillisOfDate
 import com.cobo.app.platform.epochYear
 import com.cobo.app.platform.formatEpochMillis
+import com.cobo.app.ui.PublishRailAnchoredPopup
+import com.cobo.app.ui.verticalRailPopupPositionProvider
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.DatePicker
 import io.github.suqi8.coui.kmp.basic.DateValue
@@ -284,12 +288,80 @@ fun ProfileContentFilterAction(
     onToggleWaterfallAggregate: () -> Unit = {
         App.settings.applyProfileMediaWaterfallAggregate(!App.settings.profileMediaWaterfallAggregate)
     },
+    railAnchored: Boolean = false,
+    expandedOverride: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+    anchorBounds: IntRect = IntRect.Zero,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var internalExpanded by remember { mutableStateOf(false) }
+    val expanded = expandedOverride ?: internalExpanded
+    val setExpanded: (Boolean) -> Unit = onExpandedChange ?: { internalExpanded = it }
     val active = filter.sheetFilterActive
+    val latestBounds by rememberUpdatedState(anchorBounds)
+    val entries = listOf(
+        DropdownEntry(
+            items = ProfileContentFilter.entries.map { option ->
+                DropdownItem(
+                    text = option.label,
+                    selected = filter.content == option,
+                    onClick = {
+                        setExpanded(false)
+                        filter.update(content = option)
+                    },
+                )
+            },
+        ),
+        DropdownEntry(
+            items = listOf(
+                DropdownItem(
+                    text = "按时间过滤",
+                    summary = filter.date.describe(),
+                    selected = filter.date.active,
+                    onClick = {
+                        setExpanded(false)
+                        onOpenDateFilter()
+                    },
+                ),
+                DropdownItem(
+                    text = "按时间分组",
+                    selected = groupByTime,
+                    onClick = {
+                        setExpanded(false)
+                        onToggleGroupByTime()
+                    },
+                ),
+                DropdownItem(
+                    text = "瀑布流聚合",
+                    selected = waterfallAggregate,
+                    onClick = {
+                        setExpanded(false)
+                        onToggleWaterfallAggregate()
+                    },
+                ),
+            ),
+        ),
+    )
+    if (railAnchored) {
+        var popupMounted by remember { mutableStateOf(false) }
+        if (expanded) popupMounted = true
+        PublishRailAnchoredPopup(
+            ownerKey = "profile_filter_popup",
+            buttonBounds = anchorBounds,
+            active = popupMounted,
+        ) {
+            OverlayCascadingListPopup(
+                show = expanded,
+                entries = entries,
+                popupPositionProvider = remember { verticalRailPopupPositionProvider { latestBounds } },
+                onDismissRequest = { setExpanded(false) },
+                onDismissFinished = { if (!expanded) popupMounted = false },
+            )
+        }
+        return
+    }
     Box(modifier) {
         HighlightedIconButton(
-            onClick = { expanded = true },
+            onClick = { setExpanded(true) },
             modifier = Modifier
                 .couiTopAppBarActionItem()
                 .testTag("profile_filter"),
@@ -302,51 +374,9 @@ fun ProfileContentFilterAction(
         }
         OverlayCascadingListPopup(
             show = expanded,
-            entries = listOf(
-                DropdownEntry(
-                    items = ProfileContentFilter.entries.map { option ->
-                        DropdownItem(
-                            text = option.label,
-                            selected = filter.content == option,
-                            onClick = {
-                                expanded = false
-                                filter.update(content = option)
-                            },
-                        )
-                    },
-                ),
-                DropdownEntry(
-                    items = listOf(
-                        DropdownItem(
-                            text = "按时间过滤",
-                            summary = filter.date.describe(),
-                            selected = filter.date.active,
-                            onClick = {
-                                expanded = false
-                                onOpenDateFilter()
-                            },
-                        ),
-                        DropdownItem(
-                            text = "按时间分组",
-                            selected = groupByTime,
-                            onClick = {
-                                expanded = false
-                                onToggleGroupByTime()
-                            },
-                        ),
-                        DropdownItem(
-                            text = "瀑布流聚合",
-                            selected = waterfallAggregate,
-                            onClick = {
-                                expanded = false
-                                onToggleWaterfallAggregate()
-                            },
-                        ),
-                    ),
-                ),
-            ),
+            entries = entries,
             popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-            onDismissRequest = { expanded = false },
+            onDismissRequest = { setExpanded(false) },
         )
     }
 }
@@ -362,6 +392,7 @@ fun ProfileTopAppBarSearchBar(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
     showSearchButton: Boolean = true,
+    cancelText: String? = "取消",
     backdrop: Backdrop? = LocalBackdrop.current,
     titleContent: @Composable () -> Unit,
     extraActions: (@Composable RowScope.() -> Unit)? = null,
@@ -389,7 +420,7 @@ fun ProfileTopAppBarSearchBar(
                 }
             },
         placeholder = "搜索微博关键词",
-        cancelText = "取消",
+        cancelText = cancelText,
         onSearch = onSearch,
         onCancel = onCancel,
         showSearchButton = showSearchButton,

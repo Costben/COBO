@@ -11,7 +11,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     ) -> Bool {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .moviePlayback, options: [])
-        try? session.setActive(true)
         return true
     }
 
@@ -574,10 +573,25 @@ final class CoboRootViewController: UIViewController {
     private var orientationTransition: CoboOrientationTransition?
     private var isTransitioning = false
     private var pendingOrientationMask: UIInterfaceOrientationMask?
+    private var lastReportedSafeArea: UIEdgeInsets = .zero
+    private var lastReportedGeometryKey: String = ""
+    // 借助 iOS 26+ containerConcentric 读取非对称物理四角圆角（如 iPhone Duo 折叠态左铰链小圆角 / 右外缘大圆角）（C1）。
+    private let cornerProbeView: UIView = {
+        let v = UIView(frame: .zero)
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        if #available(iOS 26.0, *) {
+            v.cornerConfiguration = .corners(radius: .containerConcentric(minimum: 0))
+        }
+        return v
+    }()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black
+        cornerProbeView.frame = view.bounds
+        view.insertSubview(cornerProbeView, at: 0)
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
         attachCompose(to: self)
 
@@ -600,6 +614,16 @@ final class CoboRootViewController: UIViewController {
             name: Notification.Name("CoboStatusBarStyleChanged"),
             object: nil
         )
+        if #available(iOS 27.1, *) {
+            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (vc: CoboRootViewController, _) in
+                vc.notifySafeAreaIfChanged(force: true)
+            }
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        notifySafeAreaIfChanged(force: true)
     }
 
     deinit {
@@ -609,7 +633,78 @@ final class CoboRootViewController: UIViewController {
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
-        NotificationCenter.default.post(name: Notification.Name("CoboSafeAreaChanged"), object: nil)
+        notifySafeAreaIfChanged(force: true)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        notifySafeAreaIfChanged(force: false)
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.notifySafeAreaIfChanged(force: true)
+        }
+    }
+
+    private func notifySafeAreaIfChanged(force: Bool) {
+        let current = view.window?.safeAreaInsets ?? view.safeAreaInsets
+        var edgeCode: Int32 = 0
+        var occEncoded = ""
+        var divEncoded = ""
+        if #available(iOS 27.1, *) {
+            switch traitCollection.verticalBarEdge {
+            case .leading: edgeCode = 1
+            case .trailing: edgeCode = 2
+            default: edgeCode = 0
+            }
+            let coordView: UIView = view.window ?? view
+            occEncoded = coordView.reservedRegions(kind: .occlusion)
+                .map { region in
+                    let f = region.frame
+                    return "\(f.minX),\(f.minY),\(f.maxX),\(f.maxY),\(region.isActive ? 1 : 0)"
+                }
+                .joined(separator: ";")
+            divEncoded = coordView.reservedRegions(kind: .division)
+                .map { region in
+                    let f = region.frame
+                    return "\(f.minX),\(f.minY),\(f.maxX),\(f.maxY),\(region.isActive ? 1 : 0)"
+                }
+                .joined(separator: ";")
+        }
+        var cTL: CGFloat = 0
+        var cTR: CGFloat = 0
+        var cBL: CGFloat = 0
+        var cBR: CGFloat = 0
+        if #available(iOS 26.0, *) {
+            if cornerProbeView.frame != view.bounds {
+                cornerProbeView.frame = view.bounds
+            }
+            cTL = max(0, cornerProbeView.effectiveRadius(corner: .topLeft))
+            cTR = max(0, cornerProbeView.effectiveRadius(corner: .topRight))
+            cBL = max(0, cornerProbeView.effectiveRadius(corner: .bottomLeft))
+            cBR = max(0, cornerProbeView.effectiveRadius(corner: .bottomRight))
+        }
+        let key = "\(current.left)|\(current.top)|\(current.right)|\(current.bottom)|\(edgeCode)|\(occEncoded)|\(divEncoded)|\(cTL),\(cTR),\(cBL),\(cBR)"
+        if force || current != lastReportedSafeArea || key != lastReportedGeometryKey {
+            lastReportedSafeArea = current
+            lastReportedGeometryKey = key
+            MainViewControllerKt.updateDuoWindowGeometry(
+                safeLeft: Double(current.left),
+                safeTop: Double(current.top),
+                safeRight: Double(current.right),
+                safeBottom: Double(current.bottom),
+                verticalBarEdge: edgeCode,
+                occlusionsEncoded: occEncoded,
+                divisionsEncoded: divEncoded,
+                cornerTopLeft: Double(cTL),
+                cornerTopRight: Double(cTR),
+                cornerBottomLeft: Double(cBL),
+                cornerBottomRight: Double(cBR)
+            )
+            NotificationCenter.default.post(name: Notification.Name("CoboSafeAreaChanged"), object: nil)
+        }
     }
 
     func attachCompose(to hostVC: UIViewController) {

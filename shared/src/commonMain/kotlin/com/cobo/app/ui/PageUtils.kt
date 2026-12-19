@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -14,12 +15,16 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.MaxLandscapeFeedColumns
 import com.cobo.app.data.MinLandscapeFeedColumns
 import com.cobo.app.platform.PlatformOrientation
+import com.cobo.app.platform.SafeAreaInsetsDp
+import com.cobo.app.platform.rememberWindowSafeAreaInsets
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
+import kotlin.math.abs
 
 const val WideLayoutMinWidthDp = 600
 
@@ -53,17 +58,46 @@ val LocalScreenConfig = staticCompositionLocalOf { ScreenConfig() }
 /** 当前详情页是否正寄宿在双栏布局的右侧分栏内；为 true 时内部保持单列排版不再二次拆栏。 */
 val LocalInDetailPane = staticCompositionLocalOf { false }
 
-/** 横屏模式下左右安全区（刘海/挖孔与侧边手势导航条）的水平内边距。 */
+/** 根节点已替子树扣除的左右安全区（如 iPhone Duo 折叠态右侧垂直系统栏），防止子页面重复避让。 */
+val LocalConsumedSideSafePadding = staticCompositionLocalOf { SafeAreaInsetsDp() }
+
+/**
+ * 判断当前窗口是否处于竖屏侧边垂直系统栏形态（如 iPhone Duo 折叠态：
+ * 竖屏下左右 safe area 明显不对称且单侧 >= 24dp）。
+ * 返回需要避让的物理左右边距 (leftDp, rightDp)；其余形态返回 (0f, 0f)。
+ */
+internal fun resolvePortraitSideBarSafePadding(
+    isLandscape: Boolean,
+    safeLeftDp: Float,
+    safeRightDp: Float,
+): Pair<Float, Float> {
+    if (isLandscape) return 0f to 0f
+    val maxSide = maxOf(safeLeftDp, safeRightDp)
+    val diff = abs(safeLeftDp - safeRightDp)
+    if (maxSide < 24f || diff < 16f) return 0f to 0f
+    return safeLeftDp.coerceAtLeast(0f) to safeRightDp.coerceAtLeast(0f)
+}
+
+/** 横屏/侧边系统栏模式下左右安全区（刘海/挖孔、垂直系统栏与侧边手势导航条）的水平内边距。 */
 @Composable
 fun rememberHorizontalSafePadding(): PaddingValues {
     val direction = LocalLayoutDirection.current
-    val insets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
+    val insets = WindowInsets.displayCutout
+        .union(WindowInsets.navigationBars)
+        .union(WindowInsets.statusBars)
         .only(WindowInsetsSides.Horizontal)
         .asPaddingValues()
-    return PaddingValues(
-        start = insets.calculateLeftPadding(direction),
-        end = insets.calculateRightPadding(direction),
-    )
+    val windowSafe = rememberWindowSafeAreaInsets()
+    val consumed = LocalConsumedSideSafePadding.current
+    val rawLeft = maxOf(insets.calculateLeftPadding(direction), windowSafe.left)
+    val rawRight = maxOf(insets.calculateRightPadding(direction), windowSafe.right)
+    val remainingLeft = (rawLeft - consumed.left).coerceAtLeast(0.dp)
+    val remainingRight = (rawRight - consumed.right).coerceAtLeast(0.dp)
+    return if (direction == LayoutDirection.Rtl) {
+        PaddingValues(start = remainingRight, end = remainingLeft)
+    } else {
+        PaddingValues(start = remainingLeft, end = remainingRight)
+    }
 }
 
 /** 横屏单列瀑布流居中留白，同时保留左右安全区。 */

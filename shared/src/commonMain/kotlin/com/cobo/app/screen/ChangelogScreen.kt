@@ -48,8 +48,13 @@ import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.MarkdownText
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
@@ -111,6 +116,7 @@ fun ChangelogScreen(nav: NavState) {
                 .background(pageSurfaceColor())
                 .topBarOverscroll(topBarOverscroll),
         ) {
+            WallpaperBackdropLayer()
             val list = releases
             when {
                 error != null -> Box(Modifier.fillMaxSize().padding(top = topBarHeight)) {
@@ -155,6 +161,19 @@ fun ChangelogScreen(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(
+                    ownerKey = "changelog",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        VerticalRailButton(
+                            icon = COUIIcons.Refresh,
+                            contentDescription = "刷新",
+                            slotKey = "refresh",
+                            onClick = { reload++ },
+                        ),
+                    ),
+                )
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
@@ -165,13 +184,15 @@ fun ChangelogScreen(nav: NavState) {
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                         actions = {
-                            HighlightedIconButton(
-                                onClick = { reload++ },
-                                modifier = Modifier.couiTopAppBarActionItem().testTag("changelog_reload"),
-                            ) {
-                                Icon(COUIIcons.Refresh, "刷新", Modifier.size(24.dp))
+                            if (!railActive) {
+                                HighlightedIconButton(
+                                    onClick = { reload++ },
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("changelog_reload"),
+                                ) {
+                                    Icon(COUIIcons.Refresh, "刷新", Modifier.size(24.dp))
+                                }
                             }
                         },
                     )

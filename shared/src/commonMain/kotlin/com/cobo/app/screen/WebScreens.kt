@@ -38,6 +38,10 @@ import com.cobo.app.ui.components.WeiboWebView
 import com.cobo.app.ui.components.cleanMobileChromeUserAgent
 import com.cobo.app.ui.components.rememberExternalAppPromptHandler
 import com.cobo.app.ui.openExternalUrl
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
@@ -75,29 +79,54 @@ fun WebScreen(nav: NavState, url: String, title: String) {
         containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
-                SmallTopAppBar(
-                    color = pageContainerColor(),
-                    title = pageTitle,
-                    navigationIcon = {
-                        BackIconButton {
-                            if (canGoBack) webView?.goBack() else nav.pop()
-                        }
-                    },
-                    actions = {
-                        HighlightedIconButton(
+                val railActive = LocalVerticalRailActive.current
+                val webBackAction: () -> Unit = {
+                    if (canGoBack) webView?.goBack() else nav.pop()
+                }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "web",
+                    topButtons = listOf(
+                        backRailButton(onClick = webBackAction),
+                        VerticalRailButton(
+                            icon = COUIIcons.Copy,
+                            contentDescription = "复制链接",
+                            slotKey = "copy",
                             onClick = {
                                 copyToClipboard(currentPageUrl(), "url")
                                 App.toast("已复制链接")
                             },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("web_copy_url"),
-                        ) {
-                            Icon(COUIIcons.Copy, "复制链接", Modifier.size(22.dp))
-                        }
-                        HighlightedIconButton(
+                        ),
+                        VerticalRailButton(
+                            icon = CoboIcons.Globe,
+                            contentDescription = "在浏览器中打开",
+                            slotKey = "open_external",
                             onClick = { openExternalUrl(App.context, currentPageUrl()) },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("web_open_external"),
-                        ) {
-                            Icon(CoboIcons.Globe, "在浏览器中打开", Modifier.size(24.dp))
+                        ),
+                    ),
+                )
+                SmallTopAppBar(
+                    color = pageContainerColor(),
+                    title = pageTitle,
+                    navigationIcon = {
+                        if (!railActive) BackIconButton(webBackAction)
+                    },
+                    actions = {
+                        if (!railActive) {
+                            HighlightedIconButton(
+                                onClick = {
+                                    copyToClipboard(currentPageUrl(), "url")
+                                    App.toast("已复制链接")
+                                },
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("web_copy_url"),
+                            ) {
+                                Icon(COUIIcons.Copy, "复制链接", Modifier.size(22.dp))
+                            }
+                            HighlightedIconButton(
+                                onClick = { openExternalUrl(App.context, currentPageUrl()) },
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("web_open_external"),
+                            ) {
+                                Icon(CoboIcons.Globe, "在浏览器中打开", Modifier.size(24.dp))
+                            }
                         }
                     },
                 )
@@ -186,24 +215,41 @@ fun LoginScreen(nav: NavState, addAccount: Boolean, fresh: Boolean = false, relo
         containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                val loginBackAction: () -> Unit = {
+                    if (canGoBack) webView?.goBack()
+                    else if (nav.stack.size > 1) nav.pop()
+                }
+                val loginReloadAction: () -> Unit = {
+                    hint = if (relogin != null) "请重新登录「$relogin」" else ""
+                    webView?.reload()
+                }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "login_web",
+                    topButtons = listOf(
+                        backRailButton(onClick = loginBackAction),
+                        VerticalRailButton(
+                            icon = COUIIcons.Refresh,
+                            contentDescription = "刷新页面",
+                            slotKey = "reload",
+                            onClick = loginReloadAction,
+                        ),
+                    ),
+                )
                 SmallTopAppBar(
                     color = pageContainerColor(),
                     title = if (relogin != null) "重新登录" else if (addAccount) "添加账号" else "登录",
                     navigationIcon = {
-                        BackIconButton {
-                            if (canGoBack) webView?.goBack()
-                            else if (nav.stack.size > 1) nav.pop()
-                        }
+                        if (!railActive) BackIconButton(loginBackAction)
                     },
                     actions = {
-                        HighlightedIconButton(
-                            onClick = {
-                                hint = if (relogin != null) "请重新登录「$relogin」" else ""
-                                webView?.reload()
-                            },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("login_web_reload"),
-                        ) {
-                            Icon(COUIIcons.Refresh, "刷新页面", Modifier.size(22.dp))
+                        if (!railActive) {
+                            HighlightedIconButton(
+                                onClick = loginReloadAction,
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("login_web_reload"),
+                            ) {
+                                Icon(COUIIcons.Refresh, "刷新页面", Modifier.size(22.dp))
+                            }
                         }
                     },
                 )

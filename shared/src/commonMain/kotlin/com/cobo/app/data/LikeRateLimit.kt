@@ -47,15 +47,18 @@ internal fun isTransient20016RateLimit(err: Throwable): Boolean {
 internal fun isLikeCooldownRateLimit(err: Throwable): Boolean {
     if (isTransient20016RateLimit(err)) return true
     val errno = extractLikeErrorCode(err)
-    if (errno == "100005") return true
+    if (errno == "100005" || errno == LIKE_TOO_FAST_ERRNO) return true
     val httpCode = (err as? ApiHttpException)?.code ?: (err.cause as? ApiHttpException)?.code
     if (httpCode == 429) return true
     val raw = extractLikeHeadlineText(err)
     if (httpCode == 432 && (errno == "100003" || raw.contains("频繁") || raw.contains("频率"))) {
         return true
     }
-    return raw.contains("操作频繁") || raw.contains("太频繁") || raw.contains("请求过于频繁")
+    return raw.contains("操作频繁") || raw.contains("太频繁") || raw.contains("请求过于频繁") || raw.contains("赞得太快")
 }
+
+/** C13: 客户端 like/update 评论点赞的「赞得太快了」频控码，需与 20016 一样回落网页端并短时绕过客户端通道。 */
+internal const val LIKE_TOO_FAST_ERRNO = "25921"
 
 internal fun isLocalLikeGuardError(err: Throwable): Boolean {
     val errno = (err as? ApiException)?.errno?.trim().orEmpty()
@@ -282,7 +285,7 @@ internal fun formatLikeErrorMessage(
                 else -> if (parsed.isNotBlank()) "$parsed（HTTP ${err.code}）" else "操作失败（HTTP ${err.code}）"
             }
         }
-        errno == "100005" || raw.contains("操作频繁") || raw.contains("太频繁") || raw.contains("请求过于频繁") -> {
+        errno == "100005" || errno == LIKE_TOO_FAST_ERRNO || raw.contains("操作频繁") || raw.contains("太频繁") || raw.contains("请求过于频繁") || raw.contains("赞得太快") -> {
             if (cooldownRemainingSec > 0) {
                 "微博限制点赞频率${codeTag}，请 ${cooldownRemainingSec} 秒后重试"
             } else {

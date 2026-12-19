@@ -45,6 +45,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -1024,6 +1026,23 @@ actual fun rememberJsonImportLauncher(
         launcher.launch(arrayOf("application/json", "text/plain", "*/*"))
     }
 }
+
+@Composable
+actual fun rememberWindowSafeAreaInsets(): SafeAreaInsetsDp {
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val insets = WindowInsets.displayCutout.union(WindowInsets.systemBars)
+    return SafeAreaInsetsDp(
+        left = with(density) { insets.getLeft(density, layoutDirection).toDp() },
+        top = with(density) { insets.getTop(density).toDp() },
+        right = with(density) { insets.getRight(density, layoutDirection).toDp() },
+        bottom = with(density) { insets.getBottom(density).toDp() },
+    )
+}
+
+@Composable
+actual fun rememberDuoWindowGeometry(): DuoWindowGeometry =
+    DuoWindowGeometry(safeArea = rememberWindowSafeAreaInsets())
 
 @Composable
 actual fun rememberVideoChromeInsets(

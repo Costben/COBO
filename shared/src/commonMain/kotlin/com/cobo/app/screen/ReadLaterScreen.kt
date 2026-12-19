@@ -62,6 +62,7 @@ import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.rememberSwipeRevealState
+import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.core.ExperimentalCOUIApi
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -98,6 +99,7 @@ internal fun ReadLaterTabContent(
     query: String,
     filter: ReadLaterFilter,
     onFilterChange: (ReadLaterFilter) -> Unit,
+    tabRowBackdrop: Backdrop? = null,
 ) {
     val allEntries = ReadLater.all()
     var openId by remember { mutableStateOf<String?>(null) }
@@ -128,6 +130,12 @@ internal fun ReadLaterTabContent(
                             .fillMaxWidth()
                             .padding(bottom = 2.dp)
                             .testTag("read_later_tabs"),
+                        colors = if (tabRowBackdrop != null) {
+                            TabRowDefaults.tabRowColors()
+                        } else {
+                            TabRowDefaults.opaqueTabRowColors()
+                        },
+                        backdrop = tabRowBackdrop,
                         height = TabRowDefaults.TabRowWithContourTinyHeight,
                         cornerRadius = TabRowDefaults.TabRowWithContourTinyCornerRadius,
                         contourPadding = TabRowDefaults.TabRowWithContourTinyPadding,

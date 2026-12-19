@@ -10,6 +10,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -1285,6 +1286,97 @@ actual fun rememberJsonImportLauncher(
 }
 
 @Composable
+private fun rememberSafeAreaTick(): Int {
+    var safeAreaTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(Unit) {
+        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
+            name = "CoboSafeAreaChanged",
+            `object` = null,
+            queue = NSOperationQueue.mainQueue,
+        ) { _ ->
+            safeAreaTick++
+        }
+        onDispose {
+            NSNotificationCenter.defaultCenter.removeObserver(observer)
+        }
+    }
+    return safeAreaTick
+}
+
+private val iosDuoGeometryState = mutableStateOf(DuoWindowGeometry())
+
+fun setIosDuoWindowGeometry(
+    safeLeft: Double,
+    safeTop: Double,
+    safeRight: Double,
+    safeBottom: Double,
+    verticalBarEdge: Int,
+    occlusionsEncoded: String,
+    divisionsEncoded: String,
+    cornerTopLeft: Double = 0.0,
+    cornerTopRight: Double = 0.0,
+    cornerBottomLeft: Double = 0.0,
+    cornerBottomRight: Double = 0.0,
+) {
+    val edge = when (verticalBarEdge) {
+        1 -> VerticalBarEdge.Leading
+        2 -> VerticalBarEdge.Trailing
+        else -> VerticalBarEdge.None
+    }
+    iosDuoGeometryState.value = DuoWindowGeometry(
+        safeArea = SafeAreaInsetsDp(
+            left = safeLeft.toFloat().coerceAtLeast(0f).dp,
+            top = safeTop.toFloat().coerceAtLeast(0f).dp,
+            right = safeRight.toFloat().coerceAtLeast(0f).dp,
+            bottom = safeBottom.toFloat().coerceAtLeast(0f).dp,
+        ),
+        verticalBarEdge = edge,
+        occlusions = parseReservedRects(occlusionsEncoded),
+        divisions = parseReservedRects(divisionsEncoded),
+        cornerRadii = ScreenCornerRadiiDp(
+            topLeft = cornerTopLeft.toFloat().coerceAtLeast(0f),
+            topRight = cornerTopRight.toFloat().coerceAtLeast(0f),
+            bottomLeft = cornerBottomLeft.toFloat().coerceAtLeast(0f),
+            bottomRight = cornerBottomRight.toFloat().coerceAtLeast(0f),
+        ),
+    )
+}
+
+@Composable
+actual fun rememberWindowSafeAreaInsets(): SafeAreaInsetsDp {
+    val safeAreaTick = rememberSafeAreaTick()
+    var safeTop = 0f
+    var safeBottom = 0f
+    var safeLeft = 0f
+    var safeRight = 0f
+    @Suppress("UNUSED_EXPRESSION")
+    safeAreaTick
+    findKeyWindow()?.safeAreaInsets?.useContents {
+        safeTop = top.toFloat()
+        safeBottom = bottom.toFloat()
+        safeLeft = left.toFloat()
+        safeRight = right.toFloat()
+    }
+    return remember(safeLeft, safeTop, safeRight, safeBottom) {
+        SafeAreaInsetsDp(
+            left = safeLeft.dp,
+            top = safeTop.dp,
+            right = safeRight.dp,
+            bottom = safeBottom.dp,
+        )
+    }
+}
+
+@Composable
+actual fun rememberDuoWindowGeometry(): DuoWindowGeometry {
+    val liveSafe = rememberWindowSafeAreaInsets()
+    val bridged = iosDuoGeometryState.value
+    return remember(liveSafe, bridged) {
+        bridged.copy(safeArea = liveSafe)
+    }
+}
+
+@Composable
 actual fun rememberVideoChromeInsets(
     screenWidthDp: Float,
     screenHeightDp: Float,
@@ -1299,19 +1391,7 @@ actual fun rememberVideoChromeInsets(
     val composeCutoutRightDp = WindowInsets.displayCutout.getRight(density, layoutDirection) / pxPerDp
     val composeNavBottomDp = WindowInsets.navigationBars.getBottom(density) / pxPerDp
 
-    var safeAreaTick by remember { mutableIntStateOf(0) }
-    DisposableEffect(Unit) {
-        val observer = NSNotificationCenter.defaultCenter.addObserverForName(
-            name = "CoboSafeAreaChanged",
-            `object` = null,
-            queue = NSOperationQueue.mainQueue,
-        ) { _ ->
-            safeAreaTick++
-        }
-        onDispose {
-            NSNotificationCenter.defaultCenter.removeObserver(observer)
-        }
-    }
+    val safeAreaTick = rememberSafeAreaTick()
 
     var safeTop = 0f
     var safeBottom = 0f
@@ -1360,10 +1440,33 @@ actual fun rememberVideoChromeInsets(
             val cutouts: List<CutoutRectDp>
             val effectiveTop: Float
             val effectiveBottom: Float
+            val duoGeometry = iosDuoGeometryState.value.copy(
+                safeArea = SafeAreaInsetsDp(
+                    left = safeLeft.dp,
+                    top = safeTop.dp,
+                    right = safeRight.dp,
+                    bottom = safeBottom.dp,
+                ),
+            )
+            val shortSide = minOf(screenWidthDp, screenHeightDp)
+            val isDuoInnerAsymmetric = shortSide >= 550f &&
+                maxSide >= 24f && kotlin.math.abs(safeLeft - safeRight) >= 16f
+            val (outerLeftClearDp, outerRightClearDp) = resolveOuterScreenMediaTopCornerClearance(
+                screenWidthDp = screenWidthDp,
+                screenHeightDp = screenHeightDp,
+                geometry = duoGeometry,
+            )
             if (isLandscape) {
                 // C1, C2: iPhone 全屏横屏期间 Compose WindowInsets 可能短暂滞留竖屏 62pt/34pt 安全区，
                 // 必须直接采用 UIWindow.safeAreaInsets（隐藏状态栏后 top=0, bottom=21）并与四角大圆角做同心圆对称避让。
                 when {
+                    isDuoInnerAsymmetric -> {
+                        // 内屏展开态视频右上角无需额外避让右侧 84pt 系统栏（C1）。
+                        cornerRadii = ScreenCornerRadiiDp(55f, 55f, 55f, 55f)
+                        cutouts = emptyList()
+                        effectiveTop = maxOf(safeTop, 16f)
+                        effectiveBottom = maxOf(safeBottom, 16f)
+                    }
                     maxSide >= 54f -> {
                         cornerRadii = ScreenCornerRadiiDp(62f, 62f, 62f, 62f)
                         val centerY = screenHeightDp * 0.5f
@@ -1419,7 +1522,7 @@ actual fun rememberVideoChromeInsets(
                     }
                 }
             }
-            resolveVideoChromeInsets(
+            val baseInsets = resolveVideoChromeInsets(
                 isLandscape = isLandscape,
                 screenWidthDp = screenWidthDp,
                 screenHeightDp = screenHeightDp,
@@ -1428,6 +1531,15 @@ actual fun rememberVideoChromeInsets(
                 cornerRadii = cornerRadii,
                 cutouts = cutouts,
             )
+            if (outerLeftClearDp > 0f || outerRightClearDp > 0f) {
+                // 外屏折叠态视频顶栏需要避让右上角物理挖孔/三合一信号环（C1）。
+                baseInsets.copy(
+                    topBarLeft = maxOf(baseInsets.topBarLeft, (outerLeftClearDp + 12f).dp),
+                    topBarRight = maxOf(baseInsets.topBarRight, (outerRightClearDp + 12f).dp),
+                )
+            } else {
+                baseInsets
+            }
         }
     }
 }

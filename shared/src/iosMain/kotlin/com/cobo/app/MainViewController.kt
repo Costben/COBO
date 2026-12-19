@@ -20,3 +20,31 @@ fun MainViewController(): UIViewController {
 fun handleIncomingUrl(url: String) {
     App.enqueueDeepLink(url)
 }
+
+fun updateDuoWindowGeometry(
+    safeLeft: Double,
+    safeTop: Double,
+    safeRight: Double,
+    safeBottom: Double,
+    verticalBarEdge: Int,
+    occlusionsEncoded: String,
+    divisionsEncoded: String,
+    cornerTopLeft: Double,
+    cornerTopRight: Double,
+    cornerBottomLeft: Double,
+    cornerBottomRight: Double,
+) {
+    com.cobo.app.platform.setIosDuoWindowGeometry(
+        safeLeft = safeLeft,
+        safeTop = safeTop,
+        safeRight = safeRight,
+        safeBottom = safeBottom,
+        verticalBarEdge = verticalBarEdge,
+        occlusionsEncoded = occlusionsEncoded,
+        divisionsEncoded = divisionsEncoded,
+        cornerTopLeft = cornerTopLeft,
+        cornerTopRight = cornerTopRight,
+        cornerBottomLeft = cornerBottomLeft,
+        cornerBottomRight = cornerBottomRight,
+    )
+}

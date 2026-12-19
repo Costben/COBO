@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -45,6 +47,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -157,8 +160,18 @@ import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.data.stripHtml
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.platform.LocalBackRouteIsTop
+import com.cobo.app.ui.LocalActiveDivisionGap
+import com.cobo.app.ui.LocalExpandedInlineHeader
 import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalInDetailPane
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.LocalVerticalRailCameraCenterY
+import com.cobo.app.ui.LocalVerticalRailController
+import com.cobo.app.ui.PublishRailAnchoredPopup
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.VerticalRailContent
+import com.cobo.app.ui.verticalRailPopupPositionProvider
 import com.cobo.app.ui.PerfBenchHooks
 import com.cobo.app.ui.PerfDiag
 import com.cobo.app.ui.ReportPaneScrolling
@@ -192,6 +205,7 @@ import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.ComposerBottomSheet
+import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.LongImageBadge
@@ -238,6 +252,7 @@ import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Back
 import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Copy
 import io.github.suqi8.coui.kmp.icon.extended.Delete
@@ -259,6 +274,7 @@ import io.github.suqi8.coui.kmp.utils.PressFeedbackType
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import com.cobo.app.ui.components.ConfirmDialog
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -856,15 +872,31 @@ fun DetailScreen(
     val scheme = COUITheme.colorScheme
     // 详情页去掉外框时，主贴、评论与评论头一起铺满整行，左右与顶栏按钮对齐。
     val keepCardFrame = App.settings.detailCardFrame
+    val verticalRailActive = LocalVerticalRailActive.current
+    val railController = LocalVerticalRailController.current
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
+    val activeDivisionGap = LocalActiveDivisionGap.current
+    val detailIsTopRoute = LocalBackRouteIsTop.current
+
     // The bar floats over the list the same way it does on the feed: the first card starts below it
     // and everything scrolled past runs underneath the glass.
-    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
-    val bottomBarHeight = pinnedRowsHeight(
-        listOf(
-            BottomFloatingToolbarDefaults.MinHeight,
-            BottomFloatingNavigationBarDefaults.navigationBarPadding(),
-        ),
-    )
+    val topBarHeight = if (expandedInlineHeader != null) {
+        expandedInlineHeader.totalHeight
+    } else {
+        pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    }
+    val bottomBarHeight = if (verticalRailActive) {
+        pinnedRowsHeight(listOf(BottomFloatingNavigationBarDefaults.navigationBarPadding()))
+    } else {
+        pinnedRowsHeight(
+            listOf(
+                BottomFloatingToolbarDefaults.MinHeight,
+                BottomFloatingNavigationBarDefaults.navigationBarPadding(),
+            ),
+        )
+    }
+    var railFavoriteMenuExpanded by remember(id) { mutableStateOf(false) }
+    var railFavoriteBounds by remember { mutableStateOf(IntRect.Zero) }
     val autoHideFloatingBars = App.settings.autoHideFloatingBars
     val detailBarScroll = rememberFloatingBarScrollController(
         enabled = autoHideFloatingBars,
@@ -901,7 +933,7 @@ fun DetailScreen(
     val selfUid = App.repo.session?.uid
     val unmutedComments by remember(comments, filterRules, selfUid) {
         derivedStateOf {
-            comments.filterNot { shouldFilterComment(it, filterRules, selfUid) }
+            comments.filterNot { App.repo.deletedCommentIds[it.id] == true || shouldFilterComment(it, filterRules, selfUid) }
         }
     }
     val visibleComments by remember(commentFilter, postAuthorUid, filterRules, selfUid) {
@@ -1417,25 +1449,35 @@ fun DetailScreen(
                 if (isSplitLandscape && status != null) {
                     val safePadding = rememberHorizontalSafePadding()
                     val layoutDirection = LocalLayoutDirection.current
+                    val divGap = activeDivisionGap
+                    val leftWeight = if (divGap != null) {
+                        val totalW = (LocalScreenConfig.current.screenWidth.value).coerceAtLeast(1f)
+                        (divGap.first / totalW).coerceIn(0.32f, 0.68f)
+                    } else {
+                        0.47f
+                    }
+                    val rightWeight = if (divGap != null) (1f - leftWeight).coerceAtLeast(0.25f) else 0.53f
                     Row(Modifier.fillMaxSize().testTag("detail_split_layout")) {
                         LazyColumn(
                             state = postListState,
                             modifier = Modifier
-                                .weight(0.47f)
+                                .weight(leftWeight)
                                 .fillMaxHeight()
                                 .scrollEndHaptic()
                                 .testTag("detail_left_post_pane"),
                             contentPadding = PaddingValues(
                                 start = 12.dp + safePadding.calculateLeftPadding(layoutDirection),
                                 top = topBarHeight + 8.dp,
-                                end = if (keepCardFrame) 6.dp else 10.dp,
+                                end = if (divGap != null) 8.dp else if (keepCardFrame) 6.dp else 10.dp,
                                 bottom = bottomBarHeight + 16.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             detailPostItems(postListState)
                         }
-                        if (!keepCardFrame) {
+                        if (divGap != null) {
+                            Spacer(Modifier.width((divGap.second - divGap.first).coerceAtLeast(8f).dp))
+                        } else if (!keepCardFrame) {
                             Box(
                                 Modifier
                                     .padding(top = topBarHeight + 8.dp, bottom = bottomBarHeight + 16.dp)
@@ -1447,13 +1489,13 @@ fun DetailScreen(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
-                                .weight(0.53f)
+                                .weight(rightWeight)
                                 .fillMaxHeight()
                                 .onSizeChanged { lazyViewportHeightPx = it.height }
                                 .scrollEndHaptic()
                                 .testTag("detail_right_interaction_pane"),
                             contentPadding = PaddingValues(
-                                start = if (keepCardFrame) 6.dp else 10.dp,
+                                start = if (divGap != null) 8.dp else if (keepCardFrame) 6.dp else 10.dp,
                                 top = topBarHeight + 8.dp,
                                 end = 12.dp + safePadding.calculateRightPadding(layoutDirection),
                                 bottom = bottomBarHeight + 16.dp,
@@ -1464,6 +1506,8 @@ fun DetailScreen(
                         }
                     }
                 } else {
+                    val safePadding = rememberHorizontalSafePadding()
+                    val layoutDirection = LocalLayoutDirection.current
                     LazyColumn(
                         state = listState,
                         modifier = Modifier
@@ -1471,9 +1515,9 @@ fun DetailScreen(
                             .onSizeChanged { lazyViewportHeightPx = it.height }
                             .scrollEndHaptic(),
                         contentPadding = PaddingValues(
-                            start = 12.dp,
+                            start = 12.dp + safePadding.calculateLeftPadding(layoutDirection),
                             top = topBarHeight + 8.dp,
-                            end = 12.dp,
+                            end = 12.dp + safePadding.calculateRightPadding(layoutDirection),
                             bottom = bottomBarHeight + 16.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1507,55 +1551,111 @@ fun DetailScreen(
                         (raw * 32f).roundToInt() / 32f
                     }
                 }
+                val reloadDetailAction: () -> Unit = {
+                    scope.launch {
+                        val previous = status
+                        try {
+                            val reloaded = App.repo.detail(id, force = true)
+                            if (reloaded != null) {
+                                val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, previous) ?: reloaded
+                                status = merged
+                                isDeletedArchive = false
+                                offlineHistoryFallback = false
+                                persistViewedStatus(merged)
+                                if (activeTab == DetailSectionTab.Comments) {
+                                    loadComments(true, force = true)
+                                } else {
+                                    loadReposts(true, force = true)
+                                }
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            if (isDeletedStatusThrowable(t)) {
+                                switchToDeletedArchive(t.message)
+                                App.toast("该微博已被删除")
+                            } else {
+                                App.toast(t.message ?: "刷新失败")
+                            }
+                        }
+                    }
+                }
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageContainerColor(),
                     scrollFraction = { detailBarScrollFraction },
                 ) {
-                    SmallTopAppBar(
-                        title = "微博正文",
-                        modifier = Modifier.reportTopBarBottom(topBarBounds),
-                        color = Color.Transparent,
-                        showDivider = false,
-                        gradientGlass = false,
-                        navigationIcon = { BackIconButton { nav.pop() } },
-                        actions = {
-                            HighlightedIconButton(
-                                onClick = {
-                                    scope.launch {
-                                        val previous = status
-                                        try {
-                                            val reloaded = App.repo.detail(id, force = true)
-                                            if (reloaded != null) {
-                                                val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, previous) ?: reloaded
-                                                status = merged
-                                                isDeletedArchive = false
-                                                offlineHistoryFallback = false
-                                                persistViewedStatus(merged)
-                                                if (activeTab == DetailSectionTab.Comments) {
-                                                    loadComments(true, force = true)
-                                                } else {
-                                                    loadReposts(true, force = true)
-                                                }
-                                            }
-                                        } catch (c: CancellationException) {
-                                            throw c
-                                        } catch (t: Throwable) {
-                                            if (isDeletedStatusThrowable(t)) {
-                                                switchToDeletedArchive(t.message)
-                                                App.toast("该微博已被删除")
-                                            } else {
-                                                App.toast(t.message ?: "刷新失败")
-                                            }
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.couiTopAppBarActionItem(),
-                            ) {
-                                Icon(COUIIcons.Refresh, "刷新", Modifier.size(24.dp))
+                    if (expandedInlineHeader != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .reportTopBarBottom(topBarBounds)
+                                .padding(
+                                    top = expandedInlineHeader.topPadding,
+                                    start = expandedInlineHeader.leftClearance + 12.dp,
+                                    end = expandedInlineHeader.rightClearance + 4.dp,
+                                )
+                                .height(expandedInlineHeader.rowHeight),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            BackIconButton { nav.pop() }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "微博正文",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                            )
+                            if (!verticalRailActive) {
+                                HighlightedIconButton(
+                                    onClick = reloadDetailAction,
+                                    modifier = Modifier.couiTopAppBarActionItem(),
+                                ) {
+                                    Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
+                                }
                             }
-                        },
-                    )
+                        }
+                    } else {
+                        val detailCamCenterY = LocalVerticalRailCameraCenterY.current
+                        val detailStatusTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                        SmallTopAppBar(
+                            title = "微博正文",
+                            modifier = Modifier
+                                .reportTopBarBottom(topBarBounds)
+                                .then(
+                                    if (verticalRailActive) {
+                                        val topPad = if (detailCamCenterY != null) {
+                                            (detailCamCenterY - detailStatusTopDp - TopAppBarDefaults.SmallTopAppBarCenterHeight / 2f).coerceAtLeast(0.dp)
+                                        } else {
+                                            12.dp
+                                        }
+                                        Modifier.padding(top = topPad)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            color = Color.Transparent,
+                            showDivider = false,
+                            gradientGlass = false,
+                            navigationIcon = {
+                                if (!verticalRailActive) {
+                                    BackIconButton { nav.pop() }
+                                }
+                            },
+                            actions = {
+                                if (!verticalRailActive) {
+                                    HighlightedIconButton(
+                                        onClick = reloadDetailAction,
+                                        modifier = Modifier.couiTopAppBarActionItem(),
+                                    ) {
+                                        Icon(COUIIcons.Refresh, "刷新", Modifier.size(24.dp))
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
             }
             PinnedBarDensity {
@@ -1570,6 +1670,233 @@ fun DetailScreen(
                     currentInReadLater -> CoboIcons.BookmarkFill
                     else -> CoboIcons.Star
                 }
+                val railOwnerKey = "detail_$id"
+                val railOwnerToken = remember(id) { Any() }
+                val reloadForRail: () -> Unit = {
+                    scope.launch {
+                        val previous = status
+                        try {
+                            val reloaded = App.repo.detail(id, force = true)
+                            if (reloaded != null) {
+                                val merged = com.cobo.app.data.mergeDetailStatusWithSeeded(reloaded, previous) ?: reloaded
+                                status = merged
+                                isDeletedArchive = false
+                                offlineHistoryFallback = false
+                                persistViewedStatus(merged)
+                                if (activeTab == DetailSectionTab.Comments) {
+                                    loadComments(true, force = true)
+                                } else {
+                                    loadReposts(true, force = true)
+                                }
+                            }
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            if (isDeletedStatusThrowable(t)) {
+                                switchToDeletedArchive(t.message)
+                                App.toast("该微博已被删除")
+                            } else {
+                                App.toast(t.message ?: "刷新失败")
+                            }
+                        }
+                    }
+                }
+                if (verticalRailActive && railController != null && detailIsTopRoute) {
+                    val railContent = VerticalRailContent(
+                        ownerKey = railOwnerKey,
+                        // 按 iOS 27.1+ 官方垂直栏层级：三合一信号环正下方放返回键，右下放刷新 + 互动胶囊。
+                        topButtons = listOf(
+                            VerticalRailButton(
+                                icon = COUIIcons.Back,
+                                contentDescription = "返回",
+                                slotKey = "back",
+                                onClick = { nav.pop() },
+                            ),
+                        ),
+                        bottomButtons = listOf(
+                            VerticalRailButton(
+                                icon = COUIIcons.Refresh,
+                                contentDescription = "刷新",
+                                slotKey = "end",
+                                onClick = reloadForRail,
+                            ),
+                        ),
+                        actionPill = listOf(
+                            VerticalRailButton(
+                                icon = CoboIcons.Repost,
+                                contentDescription = "转发",
+                                label = fmtCount(current?.reposts ?: 0),
+                                enabled = current != null && !effectiveReadOnly,
+                                onClick = {
+                                    repostDialog = true
+                                    AnywhereEngine.onButtonClick(
+                                        AnywhereButtonTarget.RepostStatus,
+                                        AnywhereContext(status = current, uid = current?.user?.id, userName = current?.user?.name),
+                                    )
+                                },
+                            ),
+                            VerticalRailButton(
+                                icon = CoboIcons.Comment,
+                                contentDescription = "评论",
+                                label = fmtCount(current?.comments ?: 0),
+                                enabled = !effectiveReadOnly,
+                                onClick = {
+                                    commentDialog = true
+                                    AnywhereEngine.onButtonClick(
+                                        AnywhereButtonTarget.CommentStatus,
+                                        AnywhereContext(status = current, uid = current?.user?.id, userName = current?.user?.name),
+                                    )
+                                },
+                            ),
+                            VerticalRailButton(
+                                icon = favButtonIcon,
+                                contentDescription = if (anySaved) "已收藏" else "收藏",
+                                label = if (anySaved) "已藏" else "收藏",
+                                active = anySaved,
+                                enabled = current != null,
+                                onBoundsChanged = { railFavoriteBounds = it },
+                                onClick = {
+                                    if (current != null) {
+                                        val opening = !railFavoriteMenuExpanded
+                                        railFavoriteMenuExpanded = opening
+                                        if (opening) {
+                                            AnywhereEngine.onButtonClick(
+                                                AnywhereButtonTarget.FavoriteStatus,
+                                                AnywhereContext(status = current, uid = current.user?.id, userName = current.user?.name),
+                                            )
+                                        }
+                                    }
+                                },
+                            ),
+                            VerticalRailButton(
+                                icon = if (current?.liked == true) CoboIcons.HeartFill else CoboIcons.Heart,
+                                contentDescription = if (current?.liked == true) "取消赞" else "点赞",
+                                label = fmtCount(current?.attitudes ?: 0),
+                                active = current?.liked == true,
+                                tint = if (current?.liked == true) scheme.error else Color.Unspecified,
+                                enabled = !effectiveReadOnly,
+                                onClick = {
+                                    val s = status ?: return@VerticalRailButton
+                                    haptic.performToggleFeedback(!s.liked)
+                                    scope.launch {
+                                        App.toggleStatusLike(s)?.let { status = it }
+                                    }
+                                },
+                            ),
+                        ),
+                    )
+                    SideEffect { railController.publish(railContent, railOwnerToken) }
+                    DisposableEffect(railController, railOwnerKey, railOwnerToken) {
+                        onDispose { railController.clear(railOwnerKey, railOwnerToken) }
+                    }
+                }
+                var favPopupMounted by remember(id) { mutableStateOf(false) }
+                if (railFavoriteMenuExpanded) favPopupMounted = true
+                PublishRailAnchoredPopup(
+                    ownerKey = "detail_rail_fav_popup_$id",
+                    buttonBounds = railFavoriteBounds,
+                    active = verticalRailActive && current != null && favPopupMounted,
+                ) {
+                    val s = current ?: return@PublishRailAnchoredPopup
+                    OverlayListPopup(
+                        show = railFavoriteMenuExpanded,
+                        popupPositionProvider = remember { verticalRailPopupPositionProvider { railFavoriteBounds } },
+                        alignment = PopupPositionProvider.Align.BottomEnd,
+                        onDismissRequest = { railFavoriteMenuExpanded = false },
+                        onDismissFinished = { if (!railFavoriteMenuExpanded) favPopupMounted = false },
+                    ) {
+                        val dismiss = LocalDismissState.current
+                        val menuScheme = COUITheme.colorScheme
+                        val showCloudFav = !effectiveReadOnly && !App.repo.guest
+                        val optionSize = 2 + if (showCloudFav) 1 else 0
+                        var idx = 0
+                        ListPopupColumn {
+                            val localIcon = if (currentLocalFavorited) CoboIcons.StarFill else CoboIcons.Star
+                            val localTint = if (currentLocalFavorited) menuScheme.primary else menuScheme.onSurfaceContainer
+                            DropdownImpl(
+                                item = DropdownItem(
+                                    text = if (currentLocalFavorited) "取消本地收藏" else "本地收藏",
+                                    icon = { iconModifier ->
+                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                            Icon(localIcon, null, Modifier.size(18.dp), tint = localTint)
+                                        }
+                                    },
+                                ),
+                                optionSize = optionSize,
+                                isSelected = false,
+                                index = idx++,
+                                dropdownColors = if (currentLocalFavorited) DropdownDefaults.dropdownColors(contentColor = menuScheme.primary) else DropdownDefaults.dropdownColors(),
+                                groupKey = "detail_rail_fav_${s.id}",
+                                onSelectedIndexChange = {
+                                    dismiss?.invoke()
+                                    railFavoriteMenuExpanded = false
+                                    val added = App.repo.toggleLocalFavorite(s)
+                                    haptic.performToggleFeedback(added)
+                                    App.toast(if (added) "已本地收藏" else "已取消本地收藏")
+                                },
+                            )
+                            if (showCloudFav) {
+                                val cloudIcon = if (currentCloudFavorited) CoboIcons.StarFill else CoboIcons.Star
+                                val cloudTint = if (currentCloudFavorited) menuScheme.primary else menuScheme.onSurfaceContainer
+                                DropdownImpl(
+                                    item = DropdownItem(
+                                        text = if (currentCloudFavorited) "取消微博收藏" else "微博收藏",
+                                        icon = { iconModifier ->
+                                            Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                Icon(cloudIcon, null, Modifier.size(18.dp), tint = cloudTint)
+                                            }
+                                        },
+                                    ),
+                                    optionSize = optionSize,
+                                    isSelected = false,
+                                    index = idx++,
+                                    dropdownColors = if (currentCloudFavorited) DropdownDefaults.dropdownColors(contentColor = menuScheme.primary) else DropdownDefaults.dropdownColors(),
+                                    groupKey = "detail_rail_fav_${s.id}",
+                                    onSelectedIndexChange = {
+                                        dismiss?.invoke()
+                                        railFavoriteMenuExpanded = false
+                                        val beforeCloudFav = currentCloudFavorited
+                                        haptic.performToggleFeedback(!beforeCloudFav)
+                                        scope.launch {
+                                            runCatching { App.repo.favorite(s.id, beforeCloudFav) }
+                                                .onSuccess {
+                                                    val next = !beforeCloudFav
+                                                    status = s.copy(favorited = next)
+                                                    App.toast(if (next) "已收藏到微博账号" else "已取消微博账号收藏")
+                                                }
+                                                .onFailure { App.toast(it.message ?: "操作失败") }
+                                        }
+                                    },
+                                )
+                            }
+                            val readLaterIcon = if (currentInReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
+                            val readLaterTint = if (currentInReadLater) menuScheme.primary else menuScheme.onSurfaceContainer
+                            DropdownImpl(
+                                item = DropdownItem(
+                                    text = if (currentInReadLater) "移出稍后再看" else "稍后再看",
+                                    icon = { iconModifier ->
+                                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                                            Icon(readLaterIcon, null, Modifier.size(18.dp), tint = readLaterTint)
+                                        }
+                                    },
+                                ),
+                                optionSize = optionSize,
+                                isSelected = false,
+                                index = idx,
+                                dropdownColors = if (currentInReadLater) DropdownDefaults.dropdownColors(contentColor = menuScheme.primary) else DropdownDefaults.dropdownColors(),
+                                groupKey = "detail_rail_fav_${s.id}",
+                                onSelectedIndexChange = {
+                                    dismiss?.invoke()
+                                    railFavoriteMenuExpanded = false
+                                    val added = ReadLater.toggle(s)
+                                    haptic.performToggleFeedback(added)
+                                    App.toast(if (added) "已加入稍后再看" else "已移出稍后再看")
+                                },
+                            )
+                        }
+                    }
+                }
+                if (!verticalRailActive) {
                 var toolbarHeightPx by remember { mutableIntStateOf(0) }
                 val toolbarExtraClearancePx = with(LocalDensity.current) { 24.dp.toPx() }
                     DetailFloatingToolbar(
@@ -1762,6 +2089,7 @@ fun DetailScreen(
                             }
                         },
                     )
+                }
                 }
             }
         }
@@ -2050,7 +2378,17 @@ internal fun CommentThumbnails(
                     .testTag("comment_pic_$index")
                     .clickable { onImage(pics, index) },
             ) {
-                AsyncImage(
+                if (com.cobo.app.ui.components.isWeiboGifPic(pic)) {
+                    com.cobo.app.ui.components.AnimatedGifImage(
+                        url = com.cobo.app.ui.components.weiboGifDisplayUrl(pic),
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        onIntrinsicSize = { w, h ->
+                            if (declaredAspect == null && w > 0f && h > 0f) measuredAspect = w / h
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else AsyncImage(
                     model = thumbRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
@@ -2192,6 +2530,10 @@ internal fun CommentMoreButton(
     val scheme = COUITheme.colorScheme
     var menuMounted by remember(comment.id) { mutableStateOf(false) }
     var expanded by remember(comment.id) { mutableStateOf(false) }
+    var confirmDelete by remember(comment.id) { mutableStateOf(false) }
+    val deleteScope = rememberCoroutineScope()
+    val isOwnComment = !readOnly && comment.user?.id?.isNotBlank() == true &&
+        comment.user.id == App.repo.session?.uid
 
     fun copyText() {
         copyToClipboard(stripHtml(comment.textHtml), "comment")
@@ -2230,12 +2572,15 @@ internal fun CommentMoreButton(
         if (menuMounted) {
             val author = comment.user
             val canMuteAuthor = author != null && author.id.isNotBlank() && author.id != App.repo.session?.uid
-            val entries = remember(comment.id, readOnly, author?.id, canMuteAuthor) {
+            val entries = remember(comment.id, readOnly, author?.id, canMuteAuthor, isOwnComment) {
                 buildList {
                     add(CommentMenuEntry("复制", COUIIcons.Copy, true, action = ::copyText))
                     add(CommentMenuEntry("转发", COUIIcons.Forward, !readOnly, action = onRepost))
                     add(CommentMenuEntry("投诉", COUIIcons.Report, true, isAlert = true, action = onReport))
                     add(CommentMenuEntry("回复", COUIIcons.Reply, !readOnly, action = onReply))
+                    if (isOwnComment) {
+                        add(CommentMenuEntry("删除", COUIIcons.Delete, true, isAlert = true) { confirmDelete = true })
+                    }
                     if (canMuteAuthor && author != null) {
                         add(
                             CommentMenuEntry("静音该用户", CoboIcons.Block, true) {
@@ -2284,6 +2629,22 @@ internal fun CommentMoreButton(
                 }
             }
         }
+    }
+    if (confirmDelete) {
+        ConfirmDialog(
+            title = "删除评论",
+            message = "删除后不可恢复，确定删除这条评论吗？",
+            confirmText = "删除",
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                deleteScope.launch {
+                    runCatching { App.repo.deleteComment(comment.id) }
+                        .onSuccess { App.toast("已删除") }
+                        .onFailure { App.toast(it.message ?: "删除失败") }
+                }
+            },
+        )
     }
 }
 
@@ -2518,7 +2879,8 @@ private fun CommentCard(
                 val replyFilterRules = ContentFilters.rules
                 val replySelfUid = App.repo.session?.uid
                 val visibleRepliesAll = replies.filterNot {
-                    shouldFilterComment(it, replyFilterRules, replySelfUid)
+                    App.repo.deletedCommentIds[it.id] == true ||
+                        shouldFilterComment(it, replyFilterRules, replySelfUid)
                 }
                 val total = maxOf(replyTotal, replies.size)
                 val visible = if (expanded) visibleRepliesAll else visibleRepliesAll.take(PreviewReplies)

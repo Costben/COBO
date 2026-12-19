@@ -79,6 +79,10 @@ import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.components.fmtCount
@@ -719,26 +723,42 @@ fun HotSearchScreen(
                     containerColor = pageColor,
                     scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    val backHotSearch: () -> Unit = {
+                        if (subPages.isNotEmpty() && !(startsInCustomSubPage && subPages.size == 1)) {
+                            subPages.removeAt(subPages.lastIndex)
+                        } else {
+                            nav.pop()
+                        }
+                    }
+                    PublishVerticalRailTopButtons(
+                        ownerKey = "hot_search",
+                        topButtons = listOf(
+                            backRailButton(onClick = backHotSearch),
+                            VerticalRailButton(
+                                icon = COUIIcons.Refresh,
+                                contentDescription = "刷新",
+                                slotKey = "refresh",
+                                onClick = { scope.launch { activeContent.refresh() } },
+                            ),
+                        ),
+                    )
                     SmallTopAppBar(
                         title = activePage?.title ?: title.ifBlank { "热搜榜" },
                         color = Color.Transparent,
                         showDivider = false,
                         gradientGlass = false,
                         navigationIcon = {
-                            BackIconButton {
-                                if (subPages.isNotEmpty() && !(startsInCustomSubPage && subPages.size == 1)) {
-                                    subPages.removeAt(subPages.lastIndex)
-                                } else {
-                                    nav.pop()
-                                }
-                            }
+                            if (!railActive) BackIconButton(backHotSearch)
                         },
                         actions = {
-                            HighlightedIconButton(
-                                onClick = { scope.launch { activeContent.refresh() } },
-                                modifier = Modifier.couiTopAppBarActionItem().testTag("hot_search_refresh"),
-                            ) {
-                                Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
+                            if (!railActive) {
+                                HighlightedIconButton(
+                                    onClick = { scope.launch { activeContent.refresh() } },
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("hot_search_refresh"),
+                                ) {
+                                    Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
+                                }
                             }
                         },
                     )

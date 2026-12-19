@@ -52,9 +52,11 @@ import com.cobo.app.data.Draft
 import com.cobo.app.data.HistoryItem
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.resolveHistoryStatus
+import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
@@ -66,9 +68,14 @@ import com.cobo.app.ui.components.fmtCount
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.VerticalRailButton
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.rememberTopBarOverscrollTracker
 import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.wallpaperCardColors
@@ -111,60 +118,91 @@ fun DraftsScreen(nav: NavState) {
         if (current is Route.Drafts) drafts = App.store.drafts()
     }
 
-    Scaffold(
-        containerColor = pageSurfaceColor(),
-        topBar = {
-            PinnedBarDensity {
-                SmallTopAppBar(
-                    color = pageContainerColor(),
-                    title = "草稿箱",
-                    navigationIcon = { BackIconButton { nav.pop() } },
-                )
-            }
-        },
-    ) { padding ->
-        val listState = rememberLazyListState()
-        BindScrollToTop(listState)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().scrollEndHaptic().padding(padding),
-            contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 12.dp + navBottomPadding()),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    val blurEffects = blurEffectsEnabled()
+    val backdrop = rememberLayerBackdrop()
+    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    val listState = rememberLazyListState()
+    val overscroll = rememberTopBarOverscrollTracker(listState)
+    BindScrollToTop(listState)
+
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageSurfaceColor())
+                .topBarOverscroll(overscroll),
         ) {
-            if (drafts.isEmpty()) {
-                item { EmptyState("没有草稿") }
-            }
-            itemsIndexed(drafts, key = { _, draft -> draft.time }) { index, draft ->
-                Card(
-                    modifier = Modifier.fillMaxWidth().testTag("draft_row_$index"),
-                    cornerRadius = CardDefaults.GroupCornerRadius,
-                    insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    colors = wallpaperCardColors(),
-                    weight = CardDefaults.GroupWeight,
-                    onClick = {
-                        App.store.removeDraft(draft.time)
-                        drafts = App.store.drafts()
-                        nav.push(Route.Publish(draft.text))
-                    },
-                ) {
-                    Text(draft.text, fontSize = 14.sp, maxLines = 4)
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            formatStamp(draft.time),
-                            fontSize = 11.sp,
-                            color = COUITheme.colorScheme.onSurfaceSecondary,
-                            modifier = Modifier.weight(1f),
-                        )
-                        HighlightedIconButton(
-                            onClick = {
-                                App.store.removeDraft(draft.time)
-                                drafts = App.store.drafts()
-                            },
-                        ) {
-                            Icon(COUIIcons.Delete, "删除", Modifier.size(20.dp))
+            WallpaperBackdropLayer()
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().scrollEndHaptic(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = glassBarContentTop(topBarHeight, 8.dp),
+                    end = 12.dp,
+                    bottom = 12.dp + navBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (drafts.isEmpty()) {
+                    item { EmptyState("没有草稿") }
+                }
+                itemsIndexed(drafts, key = { _, draft -> draft.time }) { index, draft ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth().testTag("draft_row_$index"),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
+                        insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        colors = wallpaperCardColors(),
+                        weight = CardDefaults.GroupWeight,
+                        onClick = {
+                            App.store.removeDraft(draft.time)
+                            drafts = App.store.drafts()
+                            nav.push(Route.Publish(draft.text))
+                        },
+                    ) {
+                        Text(draft.text, fontSize = 14.sp, maxLines = 4)
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                formatStamp(draft.time),
+                                fontSize = 11.sp,
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            HighlightedIconButton(
+                                onClick = {
+                                    App.store.removeDraft(draft.time)
+                                    drafts = App.store.drafts()
+                                },
+                            ) {
+                                Icon(COUIIcons.Delete, "删除", Modifier.size(20.dp))
+                            }
                         }
                     }
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blurEffects) backdrop else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(ownerKey = "drafts", topButtons = listOf(backRailButton { nav.pop() }))
+                AppBarSurface(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    containerColor = pageContainerColor(),
+                    scrollFraction = rememberListScrollFraction(listState, overscroll),
+                ) {
+                    SmallTopAppBar(
+                        title = "草稿箱",
+                        color = Color.Transparent,
+                        showDivider = false,
+                        gradientGlass = false,
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
+                    )
                 }
             }
         }
@@ -219,6 +257,7 @@ fun HistoryScreen(nav: NavState) {
                 .layerBackdropIf(blurEffects, backdrop)
                 .background(pageSurfaceColor()),
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides null) {
                 LazyColumn(
                     modifier = Modifier
@@ -548,50 +587,70 @@ fun AccountsScreen(nav: NavState) {
         containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                val renewAction: () -> Unit = {
+                    val active = App.repo.session
+                    val hasGsid = active?.loginType == com.cobo.app.data.LOGIN_TYPE_CLIENT &&
+                        active.gsid.isNotBlank()
+                    if (hasGsid) {
+                        renewing = true
+                        App.toast("正在刷新…")
+                        screenScope.launch {
+                            try {
+                                val err = App.repo.refreshClientSessionNow()
+                                if (err == null) {
+                                    accounts = App.store.accounts()
+                                    currentUid = App.repo.takeUnless { it.guest }?.session?.uid
+                                    currentCookie = if (App.repo.guest) null else App.repo.cookie()
+                                }
+                                App.toast(err?.let { "刷新失败：$it" } ?: "已刷新")
+                            } finally {
+                                renewing = false
+                            }
+                        }
+                    } else {
+                        val currentName = accounts.firstOrNull { it.uid == active?.uid }?.name
+                        nav.push(Route.SmsLogin(addAccount = true, relogin = currentName))
+                    }
+                }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "accounts",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        VerticalRailButton(
+                            icon = COUIIcons.Refresh,
+                            contentDescription = "刷新账号状态",
+                            enabled = !renewing,
+                            slotKey = "refresh",
+                            onClick = renewAction,
+                        ),
+                        VerticalRailButton(
+                            icon = COUIIcons.Add,
+                            contentDescription = "添加账号",
+                            slotKey = "add",
+                            onClick = { nav.push(Route.SmsLogin(addAccount = true)) },
+                        ),
+                    ),
+                )
                 SmallTopAppBar(
                     color = pageContainerColor(),
                     title = "账号管理",
-                    navigationIcon = { BackIconButton { nav.pop() } },
+                    navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
                     actions = {
-                        HighlightedIconButton(
-                            onClick = {
-                                val active = App.repo.session
-                                val hasGsid = active?.loginType == com.cobo.app.data.LOGIN_TYPE_CLIENT &&
-                                    active.gsid.isNotBlank()
-                                if (hasGsid) {
-                                    renewing = true
-                                    App.toast("正在刷新…")
-                                    screenScope.launch {
-                                        try {
-                                            val err = App.repo.refreshClientSessionNow()
-                                            if (err == null) {
-                                                accounts = App.store.accounts()
-                                                currentUid = App.repo.takeUnless { it.guest }?.session?.uid
-                                                currentCookie = if (App.repo.guest) null else App.repo.cookie()
-                                            }
-                                            App.toast(
-                                                err?.let { "刷新失败：$it" }
-                                                    ?: "已刷新",
-                                            )
-                                        } finally {
-                                            renewing = false
-                                        }
-                                    }
-                                } else {
-                                    val currentName = accounts.firstOrNull { it.uid == active?.uid }?.name
-                                    nav.push(Route.SmsLogin(addAccount = true, relogin = currentName))
-                                }
-                            },
-                            enabled = !renewing,
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("accounts_renew"),
-                        ) {
-                            Icon(COUIIcons.Refresh, "刷新账号状态", Modifier.size(24.dp))
-                        }
-                        HighlightedIconButton(
-                            onClick = { nav.push(Route.SmsLogin(addAccount = true)) },
-                            modifier = Modifier.couiTopAppBarActionItem(),
-                        ) {
-                            Icon(COUIIcons.Add, "添加账号", Modifier.size(24.dp))
+                        if (!railActive) {
+                            HighlightedIconButton(
+                                onClick = renewAction,
+                                enabled = !renewing,
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("accounts_renew"),
+                            ) {
+                                Icon(COUIIcons.Refresh, "刷新账号状态", Modifier.size(24.dp))
+                            }
+                            HighlightedIconButton(
+                                onClick = { nav.push(Route.SmsLogin(addAccount = true)) },
+                                modifier = Modifier.couiTopAppBarActionItem(),
+                            ) {
+                                Icon(COUIIcons.Add, "添加账号", Modifier.size(24.dp))
+                            }
                         }
                     },
                 )

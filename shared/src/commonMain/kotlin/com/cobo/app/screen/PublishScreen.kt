@@ -69,6 +69,9 @@ import com.cobo.app.ui.components.MentionHighlightVisualTransformation
 import com.cobo.app.ui.components.VisibilityPickerDialog
 import com.cobo.app.ui.components.VisibilityPill
 import com.cobo.app.ui.components.WeiboEmojiPanel
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
@@ -289,10 +292,12 @@ fun PublishScreen(
         containerColor = pageSurfaceColor(),
         topBar = {
             PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(ownerKey = "publish", topButtons = listOf(backRailButton { leave() }))
                 SmallTopAppBar(
                     color = pageContainerColor(),
                     title = if (isEditMode) "编辑微博" else "发微博",
-                    navigationIcon = { BackIconButton { leave() } },
+                    navigationIcon = { if (!railActive) BackIconButton { leave() } },
                     actions = {
                         TextButton(
                             text = when {

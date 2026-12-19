@@ -67,9 +67,13 @@ import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
@@ -146,6 +150,7 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                 .layerBackdropIf(blur, backdrop)
                 .background(pageSurfaceColor()),
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                 HorizontalPager(
                 state = pagerState,
@@ -295,6 +300,8 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                         }
                     },
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    PublishVerticalRailTopButtons(ownerKey = "topic_feed", topButtons = listOf(backRailButton { nav.pop() }))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -302,8 +309,10 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                             .padding(horizontal = horizontalPadding),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BackIconButton { nav.pop() }
-                        Spacer(Modifier.width(10.dp))
+                        if (!railActive) {
+                            BackIconButton { nav.pop() }
+                            Spacer(Modifier.width(10.dp))
+                        }
                         Text(
                             text = topic,
                             color = COUITheme.colorScheme.onSurface,

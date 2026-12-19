@@ -87,9 +87,13 @@ import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.performToggleFeedback
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
+import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
+import com.cobo.app.ui.LocalVerticalRailActive
+import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
@@ -240,6 +244,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                 .layerBackdropIf(blur, backdrop)
                 .background(pageSurfaceColor()),
         ) {
+            WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                 HorizontalPager(
                     state = pagerState,
@@ -473,6 +478,8 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                         }
                     },
                 ) {
+                    val railActive = LocalVerticalRailActive.current
+                    PublishVerticalRailTopButtons(ownerKey = "super_topic", topButtons = listOf(backRailButton { nav.pop() }))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -480,8 +487,10 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                             .padding(horizontal = horizontalPadding),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BackIconButton { nav.pop() }
-                        Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
+                        if (!railActive) {
+                            BackIconButton { nav.pop() }
+                            Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
+                        }
                         Text(
                             text = title,
                             color = COUITheme.colorScheme.onSurface,

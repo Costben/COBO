@@ -284,16 +284,7 @@ private class IosInlineFeedVideoPlayer {
     }
 
     private fun ensurePlaybackAudioSession() {
-        runCatching {
-            val session = AVAudioSession.sharedInstance()
-            session.setCategory(
-                AVAudioSessionCategoryPlayback,
-                mode = AVAudioSessionModeMoviePlayback,
-                options = 0uL,
-                error = null,
-            )
-            session.setActive(true, error = null)
-        }
+        com.cobo.app.platform.IosPlaybackAudioSession.activate(this)
     }
 
     private fun detachCurrentItem() {
@@ -314,6 +305,7 @@ private class IosInlineFeedVideoPlayer {
         avPlayer.replaceCurrentItemWithPlayerItem(null)
         frameBitmap = null
         reusablePixels = ByteArray(0)
+        com.cobo.app.platform.IosPlaybackAudioSession.deactivate(this)
     }
 }
 
