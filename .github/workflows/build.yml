@@ -130,8 +130,14 @@ jobs:
           APKSIGNER=$(find "$SDK_DIR/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
           test -n "$APKSIGNER"
           EXPECTED_SHA256="0d900642127ec2be801a652a745833137594fe289cc69ac11fd4294c0e023c82"
-          CERT_INFO=$("$APKSIGNER" verify --print-certs COBO/dist/Cobo-android-release.apk)
+          CERT_INFO=$("$APKSIGNER" verify --verbose --min-sdk-version 21 --print-certs COBO/dist/Cobo-android-release.apk)
           echo "$CERT_INFO"
+          for SCHEME in "v1 scheme" "v2 scheme" "v3 scheme"; do
+            if ! printf '%s\n' "$CERT_INFO" | grep -q "Verified using ${SCHEME}.*: true"; then
+              echo "Missing required APK signature scheme: $SCHEME"
+              exit 1
+            fi
+          done
           ACTUAL_SHA256=$(printf '%s\n' "$CERT_INFO" | awk -F': ' '/certificate SHA-256 digest/{gsub(/[[:space:]]/, "", $NF); print tolower($NF); exit}')
           if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
             echo "Signing certificate mismatch: expected $EXPECTED_SHA256, got ${ACTUAL_SHA256:-<empty>}"

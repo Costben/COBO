@@ -23,13 +23,21 @@ android {
     }
 
     val ciKeystore = providers.environmentVariable("ANDROID_SIGNING_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
-    if (ciKeystore != null) {
-        signingConfigs {
+    signingConfigs {
+        getByName("debug") {
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
+        if (ciKeystore != null) {
             create("ci") {
                 storeFile = file(ciKeystore)
                 storePassword = providers.environmentVariable("ANDROID_SIGNING_STORE_PASSWORD").orNull ?: "android"
                 keyAlias = providers.environmentVariable("ANDROID_SIGNING_KEY_ALIAS").orNull ?: "androiddebugkey"
                 keyPassword = providers.environmentVariable("ANDROID_SIGNING_KEY_PASSWORD").orNull ?: "android"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
