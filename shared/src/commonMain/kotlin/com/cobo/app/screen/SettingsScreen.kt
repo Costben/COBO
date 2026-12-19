@@ -1702,6 +1702,21 @@ private fun mediaImageEntries(
             cardListPosition = pos,
         )
     },
+    SettingsEntry(
+        id = "gif_auto_play",
+        title = "自动播放 GIF",
+        summary = "开启后在微博正文与评论区自动播放动图，关闭可减少卡顿",
+        keywords = "gif 动图 自动播放 卡顿 流畅 省流量",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.gifAutoPlay,
+            onCheckedChange = { App.settings.applyGifAutoPlay(it) },
+            title = "自动播放 GIF",
+            summary = "开启后在微博正文与评论区自动播放动图，关闭可减少卡顿",
+            modifier = Modifier.testTag("settings_gif_auto_play"),
+            cardListPosition = pos,
+        )
+    },
 )
 
 @Composable

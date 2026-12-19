@@ -444,6 +444,7 @@ fun DetailScreen(
     }
     DisposableEffect(id) {
         onDispose {
+            CommentVoicePlayer.stop()
             val activeId = AnywhereEngine.activeStatusContext?.id
             if (activeId == effectiveId() || activeId == id) {
                 AnywhereEngine.activeStatusContext = null
@@ -2324,6 +2325,10 @@ internal fun CommentInlinePics(
             resolvedPics = App.repo.resolveInlineImageLinks(resolvableLinks)
         }
     }
+    comment.audio?.let { audio ->
+        if (comment.textHtml.isNotBlank()) Spacer(Modifier.height(topGap))
+        CommentVoiceBubble(commentId = comment.id, audio = audio)
+    }
     val effectivePics = if (comment.pics.isNotEmpty()) comment.pics else resolvedPics
     if (effectivePics.isNotEmpty()) {
         Spacer(Modifier.height(topGap))
@@ -2359,7 +2364,12 @@ internal fun CommentThumbnails(
             } else {
                 height
             }
-            val shown = pic.thumb.ifBlank { pic.large }
+            val isGif = com.cobo.app.ui.components.isWeiboGifPic(pic)
+            val gifAutoPlay = App.settings.gifAutoPlay
+            val shown = when {
+                isGif && !gifAutoPlay -> com.cobo.app.ui.components.weiboGifStaticUrl(pic)
+                else -> pic.thumb.ifBlank { pic.large }
+            }
             val platformContext = LocalPlatformContext.current
             val thumbRequest = remember(shown, platformContext) {
                 ImageRequest.Builder(platformContext)
@@ -2378,7 +2388,7 @@ internal fun CommentThumbnails(
                     .testTag("comment_pic_$index")
                     .clickable { onImage(pics, index) },
             ) {
-                if (com.cobo.app.ui.components.isWeiboGifPic(pic)) {
+                if (isGif && gifAutoPlay) {
                     com.cobo.app.ui.components.AnimatedGifImage(
                         url = com.cobo.app.ui.components.weiboGifDisplayUrl(pic),
                         contentScale = ContentScale.Crop,
@@ -2402,7 +2412,9 @@ internal fun CommentThumbnails(
                     },
                     modifier = Modifier.fillMaxSize(),
                 )
-                if (isLong) {
+                if (isGif) {
+                    com.cobo.app.ui.components.GifBadge(pic.large, Modifier.align(Alignment.BottomEnd).padding(4.dp))
+                } else if (isLong) {
                     LongImageBadge(pic.large, Modifier.align(Alignment.BottomEnd).padding(4.dp))
                 }
             }
@@ -2837,12 +2849,14 @@ private fun CommentCard(
                     )
                 }
                 Spacer(Modifier.height(3.dp))
-                WeiboText(
-                    html = comment.textHtml,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    selectable = false,
-                )
+                if (comment.textHtml.isNotBlank() || comment.audio == null) {
+                    WeiboText(
+                        html = comment.textHtml,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        selectable = false,
+                    )
+                }
                 CommentInlinePics(comment, 96.dp, onImage)
                 comment.reply?.let { reply ->
                     Spacer(Modifier.height(6.dp))

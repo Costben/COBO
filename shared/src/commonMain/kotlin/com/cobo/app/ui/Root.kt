@@ -2235,7 +2235,15 @@ private fun RouteContentBody(route: Route, nav: NavState) {
         is Route.Relations -> RelationsScreen(nav, route.uid, route.kind)
         is Route.Publish -> PublishScreen(nav, route.draft, initialMediaUris = route.initialMediaUris)
         is Route.EditStatus -> PublishScreen(nav, draft = "", editStatusId = route.id, editStatusMid = route.mid)
-        is Route.Chat -> ChatScreen(nav, route.uid, route.name, route.gid, route.unread)
+        is Route.Chat -> ChatScreen(
+            nav = nav,
+            uid = route.uid,
+            name = route.name,
+            gid = route.gid,
+            unreadHint = route.unread,
+            memberCount = route.memberCount,
+            bulletin = route.bulletin,
+        )
         is Route.Messages -> MessagesRouteScreen(nav, route.initialTab)
         is Route.Notifications -> NotificationsScreen(nav, route.initialTab)
         is Route.Web -> WebScreen(nav, route.url, route.title)

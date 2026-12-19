@@ -1822,12 +1822,19 @@ fun ImageGrid(
         var measuredAspect by remember(urls[0]) { mutableStateOf<Float?>(null) }
         val aspect = declaredAspect ?: measuredAspect
         val isLong = !pic.isVideo && isLongImageAspect(aspect)
+        val isGif = isWeiboGifPic(pic)
+        val gifAutoPlay = App.settings.gifAutoPlay
         val precise = rememberPreciseClickState()
+        val displayUrl = if (isGif) {
+            if (gifAutoPlay) weiboGifDisplayUrl(pic) else weiboGifStaticUrl(pic)
+        } else {
+            pic.large
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth(if (compact) 0.72f else 0.86f)
                 .aspectRatio(ratio)
-                .imageOrigin(urls[0], 10.dp, aspect = aspect, model = pic.large)
+                .imageOrigin(urls[0], 10.dp, aspect = aspect, model = displayUrl)
                 .clip(RoundedCornerShape(10.dp))
                 .background(COUITheme.colorScheme.surfaceContainerHigh)
                 .preciseClickAnchor(precise)
@@ -1856,28 +1863,40 @@ fun ImageGrid(
                 ),
         ) {
             val platformContext = LocalPlatformContext.current
-            val singlePicRequest = remember(pic.large, platformContext) {
-                ImageRequest.Builder(platformContext)
-                    .data(pic.large)
-                    .size(1200, 1200)
-                    .scale(Scale.FILL)
-                    .precision(Precision.INEXACT)
-                    .build()
+            if (isGif && gifAutoPlay) {
+                AnimatedGifImage(
+                    url = displayUrl,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    onIntrinsicSize = { w, h ->
+                        if (declaredAspect == null && w > 0f && h > 0f) measuredAspect = w / h
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                val singlePicRequest = remember(displayUrl, platformContext) {
+                    ImageRequest.Builder(platformContext)
+                        .data(displayUrl)
+                        .size(1200, 1200)
+                        .scale(Scale.FILL)
+                        .precision(Precision.INEXACT)
+                        .build()
+                }
+                AsyncImage(
+                    model = singlePicRequest,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = if (isLong) Alignment.TopCenter else Alignment.Center,
+                    onSuccess = { state ->
+                        origins.putCacheKey(urls[0], state.result.memoryCacheKey)
+                        if (declaredAspect == null) {
+                            val s = state.painter.intrinsicSize
+                            if (s.width > 0f && s.height > 0f) measuredAspect = s.width / s.height
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
-            AsyncImage(
-                model = singlePicRequest,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alignment = if (isLong) Alignment.TopCenter else Alignment.Center,
-                onSuccess = { state ->
-                    origins.putCacheKey(urls[0], state.result.memoryCacheKey)
-                    if (declaredAspect == null) {
-                        val s = state.painter.intrinsicSize
-                        if (s.width > 0f && s.height > 0f) measuredAspect = s.width / s.height
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
             when {
                 pic.isVideo -> {
                     GridPlayBadge(46.dp, 26.dp, Modifier.align(Alignment.Center))
@@ -1892,7 +1911,9 @@ fun ImageGrid(
                     if (pic.isLive) {
                         LiveBadge(urls[0], Modifier.align(Alignment.BottomStart).padding(SingleBadgeInset))
                     }
-                    if (isLong) {
+                    if (isGif) {
+                        GifBadge(urls[0], Modifier.align(Alignment.BottomEnd).padding(SingleBadgeInset))
+                    } else if (isLong) {
                         LongImageBadge(urls[0], Modifier.align(Alignment.BottomEnd).padding(SingleBadgeInset))
                     }
                 }
@@ -1918,11 +1939,14 @@ fun ImageGrid(
                         val precise = rememberPreciseClickState()
                         val pic = pics[index]
                         val isOverflowCell = display.overflowCount > 0 && index == visibleCount - 1
-                        // 单图裁成四宫格方图时占半行宽，优先使用高清大图避免小缩略图发糊。
-                        val shown = if (visibleCount == 1 && !forceGridThumbSize) {
-                            pic.large.ifBlank { pic.thumb }
-                        } else {
-                            pic.thumb.ifBlank { pic.large }
+                        val isGif = isWeiboGifPic(pic)
+                        val gifAutoPlay = App.settings.gifAutoPlay
+                        // 单图裁成四宫格方图时占半行宽，优先使用高清大图避免小缩略图发糊；GIF 按开关选择动图或静图通道。
+                        val shown = when {
+                            isGif && gifAutoPlay -> weiboGifDisplayUrl(pic)
+                            isGif -> weiboGifStaticUrl(pic)
+                            visibleCount == 1 && !forceGridThumbSize -> pic.large.ifBlank { pic.thumb }
+                            else -> pic.thumb.ifBlank { pic.large }
                         }
                         val declaredAspect = if (pic.width > 0 && pic.height > 0) {
                             pic.width.toFloat() / pic.height
@@ -1968,29 +1992,41 @@ fun ImageGrid(
                                 ),
                         ) {
                             val platformContext = LocalPlatformContext.current
-                            val cellDecodePx = if (visibleCount == 1 && !forceGridThumbSize) 1080 else 512
-                            val cellRequest = remember(shown, cellDecodePx, platformContext) {
-                                ImageRequest.Builder(platformContext)
-                                    .data(shown)
-                                    .size(cellDecodePx, cellDecodePx)
-                                    .scale(Scale.FILL)
-                                    .precision(Precision.INEXACT)
-                                    .build()
+                            if (isGif && gifAutoPlay) {
+                                AnimatedGifImage(
+                                    url = shown,
+                                    contentScale = ContentScale.Crop,
+                                    alignment = Alignment.Center,
+                                    onIntrinsicSize = { w, h ->
+                                        if (declaredAspect == null && w > 0f && h > 0f) measuredAspect = w / h
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                val cellDecodePx = if (visibleCount == 1 && !forceGridThumbSize) 1080 else 512
+                                val cellRequest = remember(shown, cellDecodePx, platformContext) {
+                                    ImageRequest.Builder(platformContext)
+                                        .data(shown)
+                                        .size(cellDecodePx, cellDecodePx)
+                                        .scale(Scale.FILL)
+                                        .precision(Precision.INEXACT)
+                                        .build()
+                                }
+                                AsyncImage(
+                                    model = cellRequest,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    alignment = if (isLong) Alignment.TopCenter else Alignment.Center,
+                                    onSuccess = { state ->
+                                        origins.putCacheKey(urls[index], state.result.memoryCacheKey)
+                                        if (declaredAspect == null) {
+                                            val s = state.painter.intrinsicSize
+                                            if (s.width > 0f && s.height > 0f) measuredAspect = s.width / s.height
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
-                            AsyncImage(
-                                model = cellRequest,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                alignment = if (isLong) Alignment.TopCenter else Alignment.Center,
-                                onSuccess = { state ->
-                                    origins.putCacheKey(urls[index], state.result.memoryCacheKey)
-                                    if (declaredAspect == null) {
-                                        val s = state.painter.intrinsicSize
-                                        if (s.width > 0f && s.height > 0f) measuredAspect = s.width / s.height
-                                    }
-                                },
-                                modifier = Modifier.fillMaxSize(),
-                            )
                             if (!isOverflowCell) {
                                 when {
                                     pic.isVideo -> {
@@ -2006,7 +2042,9 @@ fun ImageGrid(
                                         if (pic.isLive) {
                                             LiveBadge(urls[index], Modifier.align(Alignment.BottomStart).padding(GridBadgeInset))
                                         }
-                                        if (isLong) {
+                                        if (isGif) {
+                                            GifBadge(urls[index], Modifier.align(Alignment.BottomEnd).padding(4.dp))
+                                        } else if (isLong) {
                                             LongImageBadge(urls[index], Modifier.align(Alignment.BottomEnd).padding(4.dp))
                                         }
                                     }
@@ -2090,6 +2128,28 @@ internal fun LongImageBadge(url: String, modifier: Modifier = Modifier) {
     )
     Text(
         text = "长图",
+        color = Color.White,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = modifier
+            .graphicsLayer { alpha = fade.value }
+            .clip(RoundedCornerShape(4.dp))
+            .background(Color.Black.copy(alpha = 0.58f))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    )
+}
+
+/** 缩略图右下角的「GIF」角标，关闭自动播放时仍能辨识动图；看图页覆盖时同步淡出。 */
+@Composable
+internal fun GifBadge(url: String, modifier: Modifier = Modifier) {
+    val covered = LocalImageOrigins.current.viewing == url
+    val fade = animateFloatAsState(
+        targetValue = if (covered) 0f else 1f,
+        animationSpec = tween(LiveBadgeFadeMillis),
+        label = "gifBadge",
+    )
+    Text(
+        text = "GIF",
         color = Color.White,
         fontSize = 10.sp,
         fontWeight = FontWeight.Medium,

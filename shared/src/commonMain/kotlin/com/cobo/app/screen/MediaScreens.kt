@@ -1618,7 +1618,25 @@ private fun ZoomableImage(
                         }
                     }
                     // 点开看图第 0 帧即同步挂载大图请求（参考 BiliCO），不再等 440ms 入场动画结束才开始加载或读取高清缓存。
-                    AsyncImage(
+                    if (live.isBlank() && com.cobo.app.ui.components.isWeiboGifUrl(targetUrl)) {
+                        val gifUrl = com.cobo.app.ui.components.weiboGifLargeUrl(targetUrl)
+                        com.cobo.app.ui.components.AnimatedGifImage(
+                            url = gifUrl,
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.Center,
+                            maxEdgePx = 0,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(if (reveal < 1f) Modifier.graphicsLayer { alpha = reveal } else Modifier),
+                            onIntrinsicSize = { w, h ->
+                                loadedTargetUrl = targetUrl
+                                loaded = true
+                                if (w > 0f && h > 0f) {
+                                    frame.aspects[url] = w / h
+                                }
+                            },
+                        )
+                    } else AsyncImage(
                         model = model,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
@@ -1646,7 +1664,7 @@ private fun ZoomableImage(
                             }
                         },
                     )
-                    if (isCurrent && !frame.dismiss.active && !frame.dismiss.exiting && live.isBlank() && videoUrl.isBlank()) {
+                    if (isCurrent && !frame.dismiss.active && !frame.dismiss.exiting && live.isBlank() && videoUrl.isBlank() && !com.cobo.app.ui.components.isWeiboGifUrl(targetUrl)) {
                         PlatformTiledLongImageOverlay(
                             url = targetUrl,
                             original = original,

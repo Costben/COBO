@@ -819,6 +819,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var livePhotoSound by mutableStateOf(sp.getBoolean("live_photo_sound", true))
         private set
 
+    /** GIF 动图自动播放：开启后在微博正文与评论区自动播放 GIF，关闭时仅显示静态缩略图以减少卡顿。默认开。 */
+    var gifAutoPlay by mutableStateOf(sp.getBoolean("gif_auto_play", true))
+        private set
+
     /** Wi-Fi 下信息流短视频静音自动播放：仅在 Wi-Fi 环境静音预览屏幕中的非直播短视频，默认关。 */
     var feedVideoAutoPlay by mutableStateOf(sp.getBoolean("feed_video_auto_play", false))
         private set
@@ -1515,6 +1519,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun applyLivePhotoSound(value: Boolean) {
         livePhotoSound = value
         sp.edit().putBoolean("live_photo_sound", value).apply()
+    }
+
+    fun applyGifAutoPlay(value: Boolean) {
+        gifAutoPlay = value
+        sp.edit().putBoolean("gif_auto_play", value).apply()
     }
 
     fun applyFeedVideoAutoPlay(value: Boolean) {

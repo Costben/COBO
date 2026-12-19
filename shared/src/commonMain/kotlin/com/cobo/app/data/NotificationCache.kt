@@ -388,6 +388,13 @@ private fun messageToSnapshot(m: MessageItem): JSONObject = JSONObject().apply {
     if (m.unread > 0) put("unread", m.unread)
     if (m.scheme.isNotBlank()) put("scheme", m.scheme)
     if (m.gid.isNotBlank()) put("gid", m.gid)
+    if (m.isTop) put("isTop", true)
+    if (m.isMuted) put("isMuted", true)
+    if (m.hasMention) put("hasMention", true)
+    if (m.memberCount > 0) put("memberCount", m.memberCount)
+    if (m.bulletin.isNotBlank()) put("bulletin", m.bulletin)
+    if (m.senderName.isNotBlank()) put("senderName", m.senderName)
+    if (m.groupNotice.isNotBlank()) put("groupNotice", m.groupNotice)
 }
 
 private fun messageFromSnapshot(o: JSONObject?): MessageItem? {
@@ -400,5 +407,12 @@ private fun messageFromSnapshot(o: JSONObject?): MessageItem? {
         unread = o.int("unread"),
         scheme = o.str("scheme"),
         gid = o.str("gid"),
+        isTop = o.bool("isTop"),
+        isMuted = o.bool("isMuted"),
+        hasMention = o.bool("hasMention"),
+        memberCount = o.int("memberCount"),
+        bulletin = o.str("bulletin"),
+        senderName = o.str("senderName"),
+        groupNotice = o.str("groupNotice"),
     )
 }

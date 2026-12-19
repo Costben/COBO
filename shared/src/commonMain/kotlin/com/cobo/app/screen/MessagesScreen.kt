@@ -10,20 +10,29 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -34,29 +43,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.ContentScale
+import coil3.compose.AsyncImage
 import com.cobo.app.App
 import com.cobo.app.data.DirectMessageSnapshot
 import com.cobo.app.data.MessageItem
 import com.cobo.app.data.NotificationTab
+import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.chatPlainText
+import com.cobo.app.data.conversationStorageKey
 import com.cobo.app.data.formatWeiboTime
 import com.cobo.app.data.shouldOfferLocalConversationDelete
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.CoboSearchFilterTopAppBar
+import com.cobo.app.ui.FeedTitleRowHeight
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
+import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
@@ -76,21 +92,43 @@ import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
-import com.cobo.app.ui.rememberListScrollFraction
-import com.cobo.app.ui.rememberTopBarOverscrollTracker
-import com.cobo.app.ui.topBarOverscroll
+import com.cobo.app.ui.topBarScrollPx
+import com.cobo.app.ui.twoRowPagerScrollAlpha
+import io.github.suqi8.coui.kmp.basic.Badge
+import io.github.suqi8.coui.kmp.basic.BadgeBox
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
+import io.github.suqi8.coui.kmp.basic.Card
+import io.github.suqi8.coui.kmp.basic.CardDefaults
+import io.github.suqi8.coui.kmp.basic.Chip
+import io.github.suqi8.coui.kmp.basic.ChipTabData
+import io.github.suqi8.coui.kmp.basic.DropdownImpl
+import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
+import io.github.suqi8.coui.kmp.basic.Icon
+import io.github.suqi8.coui.kmp.basic.ListPopupColumn
+import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
-import io.github.suqi8.coui.kmp.basic.SearchBarActionButton
-import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.TagView
+import io.github.suqi8.coui.kmp.basic.TagViewDefaults
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
+import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Close
+import io.github.suqi8.coui.kmp.icon.extended.Delete
+import io.github.suqi8.coui.kmp.icon.extended.Messages
+import io.github.suqi8.coui.kmp.icon.extended.Pin
+import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
@@ -121,6 +159,8 @@ class MessagesTabState {
         internal set
     var loadedVersion by mutableIntStateOf(-1)
         internal set
+    var searchQuery by mutableStateOf("")
+    var searchExpanded by mutableStateOf(false)
 
     private var restoredOwner: String = currentOwner()
 
@@ -147,7 +187,7 @@ class MessagesTabState {
     private fun applySnapshot(snapshot: DirectMessageSnapshot?) {
         if (snapshot == null) return
         items.clear()
-        items.addAll(snapshot.items)
+        items.addAll(dedupeConversations(snapshot.items))
         page = snapshot.nextPage
         end = snapshot.end
         error = null
@@ -169,6 +209,14 @@ class MessagesTabState {
     fun removeConversation(target: MessageItem) {
         items.removeAll { it.sameConversation(target) }
         persistCache(currentOwner())
+    }
+
+    fun markConversationReadLocally(target: MessageItem) {
+        val index = items.indexOfFirst { it.sameConversation(target) }
+        if (index >= 0) {
+            items[index] = items[index].copy(unread = 0, hasMention = false)
+            persistCache(currentOwner())
+        }
     }
 
     suspend fun ensureLoadedForOwner(owner: String, hasUnreadDm: Boolean) {
@@ -221,13 +269,7 @@ class MessagesTabState {
             val nextPage = if (reset) 1 else page
             val list = App.repo.messages(nextPage, force)
             if (silent) {
-                val freshKeys = list.mapTo(HashSet()) { it.id.ifBlank { it.scheme } }
-                val existingTail = items.filter { (it.id.ifBlank { it.scheme }) !in freshKeys }
-                val merged = if (items.isEmpty() || !items.any { (it.id.ifBlank { it.scheme }) in freshKeys }) {
-                    list
-                } else {
-                    list + existingTail
-                }
+                val merged = mergeRefreshedConversations(items, list)
                 if (merged != items.toList()) {
                     items.clear()
                     items.addAll(merged)
@@ -243,9 +285,10 @@ class MessagesTabState {
                     items.clear()
                     end = false
                 }
-                val known = items.mapTo(HashSet()) { it.id.ifBlank { it.scheme } }
+                val known = items.mapTo(HashSet()) { conversationStorageKey(it) }
                 list.forEach { item ->
-                    if (known.add(item.id.ifBlank { item.scheme })) items.add(item)
+                    val key = conversationStorageKey(item)
+                    if (key.isBlank() || known.add(key)) items.add(item)
                 }
                 page = nextPage + 1
                 if (list.isEmpty()) end = true
@@ -270,14 +313,14 @@ class MessagesTabState {
 @Composable
 fun MessagesScreen(
     nav: NavState,
-    topInset: Dp,
+    @Suppress("UNUSED_PARAMETER") topInset: Dp,
     state: MessagesTabState = remember { MessagesTabState() },
 ) {
-    MessagesListContent(
+    MessagesTwoRowScaffold(
         nav = nav,
-        topInset = topInset,
         state = state,
-        modifier = Modifier.fillMaxSize(),
+        embeddedInMainBar = true,
+        guest = false,
     )
 }
 
@@ -299,35 +342,95 @@ fun MessagesRouteScreen(
         )
         return
     }
+    val state = remember { MessagesTabState() }
+    MessagesTwoRowScaffold(
+        nav = nav,
+        state = state,
+        embeddedInMainBar = false,
+        guest = guest,
+    )
+}
+
+@Composable
+private fun MessagesTwoRowScaffold(
+    nav: NavState,
+    state: MessagesTabState,
+    embeddedInMainBar: Boolean,
+    guest: Boolean,
+) {
+    val scope = rememberCoroutineScope()
     val blur = blurEffectsEnabled()
     val pageColor = pageContainerColor()
     val surfaceColor = pageSurfaceColor()
     val backdrop = rememberLayerBackdrop()
-    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
-    val state = remember { MessagesTabState() }
-    val topBarOverscroll = rememberTopBarOverscrollTracker(state.listState)
+    val horizontalPadding = searchHorizontalPadding()
+    val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight
+    val topBarHeight = pinnedHeight(
+        TwoRowTopAppBarDefaults.barHeight(
+            firstRowHeight = firstRowHeight,
+            secondRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
+        ),
+    )
+    val listTopPadding = glassBarContentTop(topBarHeight, 8.dp)
+    val bottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
+    val pagerState = rememberPagerState(pageCount = { ConversationFilter.entries.size })
+    val pageListStates = listOf(
+        state.listState,
+        rememberLazyListState(),
+        rememberLazyListState(),
+        rememberLazyListState(),
+    )
+    val effectiveUnreadOf: (MessageItem) -> Int = { item ->
+        val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else item.user?.id.orEmpty()
+        if (App.store.chatSeen(chatKey) == item.text) 0 else item.unread
+    }
+    val totalUnread by remember(state.items) {
+        derivedStateOf { dedupeConversations(state.items).sumOf { effectiveUnreadOf(it).coerceAtLeast(0) } }
+    }
+    val totalCount by remember(state.items) {
+        derivedStateOf { dedupeConversations(state.items).size }
+    }
+    val chipTabs = remember(totalCount, totalUnread) {
+        ConversationFilter.entries.map { tab ->
+            when (tab) {
+                ConversationFilter.All -> ChipTabData(label = "全部 ($totalCount)")
+                ConversationFilter.Unread -> ChipTabData(
+                    label = tab.label,
+                    showRedDot = totalUnread > 0,
+                    count = totalUnread.takeIf { it > 0 },
+                )
+                else -> ChipTabData(label = tab.label)
+            }
+        }
+    }
+    val selectedIdx = pagerState.currentPage.coerceIn(0, ConversationFilter.entries.lastIndex)
 
-    Box(Modifier.fillMaxSize().background(surfaceColor).testTag("messages_route_page")) {
+    Box(Modifier.fillMaxSize().background(surfaceColor).testTag(if (embeddedInMainBar) "messages_page" else "messages_route_page")) {
         Box(
             Modifier
                 .fillMaxSize()
                 .layerBackdropIf(blur, backdrop)
-                .background(surfaceColor)
-                .topBarOverscroll(topBarOverscroll),
+                .background(surfaceColor),
         ) {
             WallpaperBackdropLayer()
-            if (guest) {
-                LocalMessagesPlaceholder(nav, topInset = topBarHeight)
-            } else {
-                MessagesListContent(
-                    nav = nav,
-                    topInset = topBarHeight,
-                    state = state,
-                    modifier = Modifier.fillMaxSize(),
-                    listTopPadding = glassBarContentTop(topBarHeight, 8.dp),
-                    bottomPadding = 16.dp + navBottomPadding(),
-                    collectTopEvents = false,
-                )
+            CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
+                if (guest) {
+                    LocalMessagesPlaceholder(nav, topInset = topBarHeight)
+                } else {
+                    MessagesListContent(
+                        nav = nav,
+                        topInset = topBarHeight,
+                        state = state,
+                        modifier = Modifier.fillMaxSize(),
+                        listTopPadding = listTopPadding,
+                        bottomPadding = bottomPadding,
+                        collectTopEvents = embeddedInMainBar,
+                        bindScrollToTop = true,
+                        pagerState = pagerState,
+                        filterListStates = pageListStates,
+                        showInlineFilters = false,
+                    )
+                }
             }
         }
 
@@ -336,51 +439,149 @@ fun MessagesRouteScreen(
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val barDensity = LocalDensity.current
                 val railActive = LocalVerticalRailActive.current
                 val notifCount = if (!guest && App.isUnreadReady()) App.unread.state.notificationTotal else 0
-                PublishVerticalRailTopButtons(
-                    ownerKey = "messages_route",
-                    topButtons = buildList {
-                        add(backRailButton { nav.pop() })
-                        if (!guest) {
-                            add(
-                                VerticalRailButton(
-                                    icon = CoboIcons.Bell,
-                                    contentDescription = "通知",
-                                    badgeCount = notifCount,
-                                    slotKey = "notifications",
-                                    onClick = { nav.push(Route.Notifications()) },
-                                ),
-                            )
-                        }
-                    },
-                )
-                AppBarSurface(
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                    containerColor = pageColor,
-                    scrollFraction = if (guest) ({ 0f }) else rememberListScrollFraction(state.listState, topBarOverscroll),
-                ) {
-                    SmallTopAppBar(
-                        title = "消息",
-                        color = Color.Transparent,
-                        showDivider = false,
-                        gradientGlass = false,
-                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
-                        actions = {
-                            if (!railActive && !guest) {
-                                val badgeLabel = when {
-                                    notifCount <= 0 -> "通知"
-                                    notifCount > 99 -> "通知 99+"
-                                    else -> "通知 $notifCount"
-                                }
-                                SearchBarActionButton(
-                                    text = badgeLabel,
-                                    onClick = { nav.push(Route.Notifications()) },
-                                    modifier = Modifier.testTag("top_notice"),
+                if (!embeddedInMainBar) {
+                    PublishVerticalRailTopButtons(
+                        ownerKey = "messages_route",
+                        topButtons = buildList {
+                            add(backRailButton { nav.pop() })
+                            if (!guest) {
+                                add(
+                                    VerticalRailButton(
+                                        icon = CoboIcons.Bell,
+                                        contentDescription = "通知",
+                                        badgeCount = notifCount,
+                                        slotKey = "notifications",
+                                        onClick = { nav.push(Route.Notifications()) },
+                                    ),
                                 )
                             }
                         },
                     )
+                }
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                    CoboSearchFilterTopAppBar(
+                        filters = if (guest) null else chipTabs,
+                        selectedFilter = selectedIdx,
+                        onFilterSelected = { idx ->
+                            scope.launch { pagerState.animateScrollToPage(idx) }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        firstRowHeight = firstRowHeight,
+                        filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
+                        rowGap = TwoRowTopAppBarDefaults.SecondRowGap,
+                        filterContentPadding = PaddingValues(horizontal = horizontalPadding),
+                        containerColor = pageColor,
+                        scrollFraction = {
+                            if (guest) {
+                                0f
+                            } else {
+                                twoRowPagerScrollAlpha(
+                                    pagerState = pagerState,
+                                    pageCount = ConversationFilter.entries.size,
+                                    density = barDensity,
+                                ) { idx ->
+                                    pageListStates[idx].topBarScrollPx()
+                                }
+                            }
+                        },
+                    ) {
+                        Spacer(Modifier.fillMaxWidth().height(firstRowHeight))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .height(firstRowHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TopAppBarSearchBar(
+                            query = state.searchQuery,
+                            onQueryChange = { state.searchQuery = it },
+                            expanded = !guest && state.searchExpanded,
+                            onExpandedChange = { state.searchExpanded = it },
+                            onSearch = {},
+                            onCancel = {
+                                state.searchQuery = ""
+                                state.searchExpanded = false
+                            },
+                            placeholder = "搜索联系人、群聊或一条消息",
+                            cancelText = "取消",
+                            showSearchButton = !guest,
+                            searchButtonContentDescription = "搜索会话",
+                            backdrop = if (blur) backdrop else null,
+                            gradientColor = Color.Transparent,
+                            modifier = Modifier.fillMaxWidth().testTag("messages_search_bar"),
+                            titleContent = {
+                                if (embeddedInMainBar) {
+                                    Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                                        Text(
+                                            text = "消息",
+                                            color = COUITheme.colorScheme.onSurface,
+                                            fontSize = 24.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        if (!railActive) {
+                                            BackIconButton { nav.pop() }
+                                            Spacer(Modifier.width(10.dp))
+                                        }
+                                        Text(
+                                            text = "消息",
+                                            color = COUITheme.colorScheme.onSurface,
+                                            fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
+                                            fontWeight = FontWeight(550),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            },
+                            extraActions = if (!guest && (embeddedInMainBar || !railActive)) {
+                                {
+                                    HighlightedIconButton(
+                                        onClick = { nav.push(Route.Notifications()) },
+                                        redDot = if (notifCount > 0) 0 else null,
+                                        modifier = Modifier.couiTopAppBarActionItem().testTag("top_notice"),
+                                    ) {
+                                        Icon(
+                                            imageVector = CoboIcons.Bell,
+                                            contentDescription = "通知",
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            trailingIcon = {
+                                if (state.searchQuery.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .combinedClickable(onClick = { state.searchQuery = "" }),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = COUIIcons.Close,
+                                            contentDescription = "清空搜索",
+                                            modifier = Modifier.size(16.dp),
+                                            tint = COUITheme.colorScheme.onSurfaceSecondary,
+                                        )
+                                    }
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -401,6 +602,9 @@ fun MessagesListContent(
     pullState: FullPagePullToRefreshState = rememberFullPagePullToRefreshState(),
     collectTopEvents: Boolean = true,
     bindScrollToTop: Boolean = true,
+    pagerState: PagerState = rememberPagerState(pageCount = { ConversationFilter.entries.size }),
+    filterListStates: List<LazyListState>? = null,
+    showInlineFilters: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
     val sessionVersion = App.sessionVersion
@@ -412,7 +616,30 @@ fun MessagesListContent(
     var pendingDelete by remember { mutableStateOf<MessageItem?>(null) }
     var pendingLocalDelete by remember { mutableStateOf<Pair<MessageItem, String>?>(null) }
     var deleting by remember { mutableStateOf(false) }
-    BindScrollToTop(listState, enabled = bindScrollToTop)
+    val filter = ConversationFilter.entries[pagerState.currentPage.coerceIn(0, ConversationFilter.entries.lastIndex)]
+    val ownPageListStates = listOf(
+        listState,
+        rememberLazyListState(),
+        rememberLazyListState(),
+        rememberLazyListState(),
+    )
+    val pageListStates = filterListStates ?: ownPageListStates
+    val searchQuery = state.searchQuery
+    val activeChat = remember(nav.wide, nav.paneEntries) {
+        if (nav.wide) {
+            nav.paneEntries.lastOrNull { it.route is Route.Chat }?.route as? Route.Chat
+        } else {
+            null
+        }
+    }
+    val effectiveUnreadOf: (MessageItem) -> Int = { item ->
+        val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else item.user?.id.orEmpty()
+        if (App.store.chatSeen(chatKey) == item.text) 0 else item.unread
+    }
+    val totalUnread by remember {
+        derivedStateOf { items.sumOf { effectiveUnreadOf(it).coerceAtLeast(0) } }
+    }
+    BindScrollToTop(pageListStates[pagerState.settledPage], enabled = bindScrollToTop)
 
     // 首次进入或未读私信数增长后切回消息页时，先还原缓存再静默取最新数据；看完列表后同步清掉私信未读数。
     val hasUnreadDm = App.isUnreadReady() && App.unread.state.dmSingle > 0
@@ -474,66 +701,127 @@ fun MessagesListContent(
                 )
             },
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                contentPadding = PaddingValues(
-                    top = listTopPadding,
-                    bottom = bottomPadding,
-                ),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                if (items.isEmpty() && !showSkeleton) {
-                    item {
-                        when {
-                            state.error != null -> ErrorState(state.error!!) {
-                                scope.launch { state.load(true, force = true, showRefresh = true) }
+            val pagerBlock: @Composable (Modifier, Dp) -> Unit = { pagerModifier, pageTopPad ->
+                HorizontalPager(
+                    state = pagerState,
+                    beyondViewportPageCount = 1,
+                    modifier = pagerModifier.fillMaxWidth().testTag("messages_filter_pager"),
+                ) { pageIndex ->
+                    val tab = ConversationFilter.entries[pageIndex]
+                    val pageItems = filterConversations(items, tab, searchQuery, effectiveUnreadOf)
+                    val tabListState = pageListStates[pageIndex]
+                    LazyColumn(
+                        state = tabListState,
+                        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                        contentPadding = PaddingValues(
+                            start = 12.dp,
+                            top = pageTopPad,
+                            end = 12.dp,
+                            bottom = bottomPadding,
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (items.isEmpty() && !showSkeleton) {
+                            item(key = "im_empty_all_${tab.name}") {
+                                when {
+                                    state.error != null -> ErrorState(state.error!!) {
+                                        scope.launch { state.load(true, force = true, showRefresh = true) }
+                                    }
+                                    state.loaded -> EmptyState("还没有私信")
+                                }
                             }
-                            state.loaded -> EmptyState("还没有私信")
+                        } else if (pageItems.isEmpty() && !showSkeleton) {
+                            item(key = "im_empty_filtered_${tab.name}") {
+                                EmptyState("没有符合条件的会话")
+                            }
+                        }
+                        itemsIndexed(
+                            pageItems,
+                            key = { index, item ->
+                                val convKey = conversationStorageKey(item)
+                                if (convKey.isNotBlank()) "${tab.name}#$convKey" else "${tab.name}#$index"
+                            },
+                        ) { index, item ->
+                            val uid = item.user?.id.orEmpty()
+                            // 群聊没有 uid，已读记录改用 gid 当会话键，否则所有群聊会挤在同一条记录里。
+                            val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
+                            val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
+                            val unreadCount = effectiveUnreadOf(item)
+                            val isSelected = activeChat != null && (
+                                (item.isGroup && activeChat.gid == item.gid) ||
+                                    (!item.isGroup && activeChat.gid.isBlank() && activeChat.uid == uid)
+                                )
+                            val openChat = {
+                                App.store.markChatSeen(chatKey, item.text)
+                                state.markConversationReadLocally(item)
+                                nav.push(
+                                    Route.Chat(
+                                        uid = uid,
+                                        name = item.user?.name.orEmpty(),
+                                        gid = item.gid,
+                                        unread = unreadCount,
+                                        memberCount = item.memberCount,
+                                        bulletin = item.bulletin,
+                                    ),
+                                )
+                            }
+                            MessageRow(
+                                item = item,
+                                unreadCount = unreadCount,
+                                selected = isSelected,
+                                canDelete = canDelete,
+                                modifier = Modifier.testTag("message_row_$index"),
+                                onOpen = openChat,
+                                onMarkRead = if (unreadCount > 0 && canDelete) {
+                                    {
+                                        App.store.markChatSeen(chatKey, item.text)
+                                        state.markConversationReadLocally(item)
+                                        scope.launch {
+                                            runCatching { App.repo.markConversationRead(uid = uid, gid = item.gid) }
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                                onDelete = if (canDelete) {
+                                    {
+                                        if (!deleting) pendingDelete = item
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                        }
+                        if (items.isNotEmpty() && tab == ConversationFilter.All) {
+                            item(key = "im_footer") {
+                                if (state.loading) LoadingState()
+                                else if (state.end) Text(
+                                    "没有更多了",
+                                    fontSize = 12.sp,
+                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
+                            }
                         }
                     }
                 }
-                itemsIndexed(items, key = { index, item -> "${item.id.ifBlank { item.scheme }}#$index" }) { index, item ->
-                    val uid = item.user?.id.orEmpty()
-                    // 群聊没有 uid，已读记录改用 gid 当会话键，否则所有群聊会挤在同一条记录里。
-                    val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
-                    val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
-                    MessageRow(
-                        item = item,
-                        // 服务端没有已读接口，只能拿「上次点进去时这条会话的预览文字」比：文字变了就是新消息。
-                        seen = App.store.chatSeen(chatKey) == item.text,
-                        modifier = Modifier.testTag("message_row_$index"),
-                        onLongClick = if (canDelete) {
-                            {
-                                if (!deleting) pendingDelete = item
-                            }
-                        } else {
-                            null
+            }
+            if (showInlineFilters) {
+                Column(Modifier.fillMaxSize()) {
+                    Spacer(Modifier.height(listTopPadding))
+                    ConversationFilterChips(
+                        totalCount = items.size,
+                        totalUnread = totalUnread,
+                        selectedFilter = filter,
+                        onFilterChange = { tab ->
+                            scope.launch { pagerState.animateScrollToPage(tab.ordinal) }
                         },
-                    ) {
-                        val unreadCount = if (App.store.chatSeen(chatKey) == item.text) 0 else item.unread
-                        App.store.markChatSeen(chatKey, item.text)
-                        nav.push(
-                            Route.Chat(
-                                uid = uid,
-                                name = item.user?.name.orEmpty(),
-                                gid = item.gid,
-                                unread = unreadCount,
-                            ),
-                        )
-                    }
+                    )
+                    pagerBlock(Modifier.weight(1f), 4.dp)
                 }
-                if (items.isNotEmpty()) {
-                    item {
-                        if (state.loading) LoadingState()
-                        else if (state.end) Text(
-                            "没有更多了",
-                            fontSize = 12.sp,
-                            color = COUITheme.colorScheme.onSurfaceSecondary,
-                            modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        )
-                    }
-                }
+            } else {
+                pagerBlock(Modifier.fillMaxSize(), listTopPadding)
             }
         }
     }
@@ -604,62 +892,342 @@ fun MessagesListContent(
     }
 }
 
+internal enum class ConversationFilter(val label: String) {
+    All("全部"),
+    Unread("未读"),
+    Group("群聊"),
+    Direct("私信"),
+}
+
+internal fun dedupeConversations(items: List<MessageItem>): List<MessageItem> {
+    val seen = HashSet<String>(items.size)
+    val out = ArrayList<MessageItem>(items.size)
+    for (item in items) {
+        val key = conversationStorageKey(item)
+        if (key.isBlank() || seen.add(key)) out.add(item)
+    }
+    return out
+}
+
+internal fun mergeRefreshedConversations(
+    current: List<MessageItem>,
+    fresh: List<MessageItem>,
+): List<MessageItem> {
+    val dedupedFresh = dedupeConversations(fresh)
+    val freshKeys = dedupedFresh.mapNotNullTo(HashSet()) { conversationStorageKey(it).ifBlank { null } }
+    val dedupedCurrent = dedupeConversations(current)
+    val existingTail = dedupedCurrent.filter {
+        val key = conversationStorageKey(it)
+        key.isBlank() || key !in freshKeys
+    }
+    return if (dedupedCurrent.isEmpty() || dedupedCurrent.none { conversationStorageKey(it) in freshKeys }) {
+        dedupedFresh
+    } else {
+        dedupedFresh + existingTail
+    }
+}
+
+internal fun filterConversations(
+    items: List<MessageItem>,
+    filter: ConversationFilter,
+    query: String,
+    effectiveUnreadOf: (MessageItem) -> Int = { it.unread },
+): List<MessageItem> {
+    val q = query.trim().lowercase()
+    return dedupeConversations(items)
+        .filter { item ->
+            val matchesFilter = when (filter) {
+                ConversationFilter.All -> true
+                ConversationFilter.Unread -> effectiveUnreadOf(item) > 0 || item.hasMention
+                ConversationFilter.Group -> item.isGroup
+                ConversationFilter.Direct -> !item.isGroup
+            }
+            if (!matchesFilter) return@filter false
+            if (q.isEmpty()) return@filter true
+            val name = item.user?.name.orEmpty().lowercase()
+            val preview = chatPlainText(item.text).lowercase()
+            val sender = item.senderName.lowercase()
+            name.contains(q) || preview.contains(q) || sender.contains(q)
+        }
+        .sortedByDescending { it.isTop }
+}
+
+@Composable
+private fun ConversationFilterChips(
+    totalCount: Int,
+    totalUnread: Int,
+    selectedFilter: ConversationFilter,
+    onFilterChange: (ConversationFilter) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ConversationFilter.entries.forEach { tab ->
+            val label = if (tab == ConversationFilter.All) "全部 ($totalCount)" else tab.label
+            val chip = @Composable {
+                Chip(
+                    selected = selectedFilter == tab,
+                    onClick = { onFilterChange(tab) },
+                    label = label,
+                    modifier = Modifier.testTag("messages_filter_${tab.name}"),
+                )
+            }
+            if (tab == ConversationFilter.Unread && totalUnread > 0) {
+                BadgeBox(
+                    badge = {
+                        Badge(
+                            count = totalUnread.coerceAtMost(99),
+                            stroke = true,
+                        )
+                    },
+                    overhang = 4.dp,
+                ) {
+                    chip()
+                }
+            } else {
+                chip()
+            }
+        }
+    }
+}
+
 @Composable
 private fun MessageRow(
     item: MessageItem,
-    seen: Boolean,
+    unreadCount: Int,
+    selected: Boolean,
+    canDelete: Boolean,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null,
-    onClick: () -> Unit,
+    onOpen: () -> Unit,
+    onMarkRead: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
 ) {
     val scheme = COUITheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(pageSurfaceColor())
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick?.let { action ->
-                    {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        action()
-                    }
-                },
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Avatar(item.user?.avatar, 46.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    item.user?.name.orEmpty(),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                )
-                Text(
-                    formatWeiboTime(item.createdAt),
-                    fontSize = 11.sp,
-                    color = scheme.onSurfaceSecondary,
-                )
-            }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                chatPlainText(item.text),
-                fontSize = 13.sp,
-                color = scheme.onSurfaceSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+    var menuMounted by remember(item.id, item.gid) { mutableStateOf(false) }
+    var menuExpanded by remember(item.id, item.gid) { mutableStateOf(false) }
+    val previewBody = remember(item.text, item.senderName, item.groupNotice, item.isGroup) {
+        buildString {
+            if (item.groupNotice.isNotBlank()) append("[${item.groupNotice}] ")
+            if (item.isGroup && item.senderName.isNotBlank()) append("${item.senderName}：")
+            append(chatPlainText(item.text).ifBlank { "发来了一条消息" })
         }
-        if (item.unread > 0 && !seen) {
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.testTag("conversation_unread_count")) {
-                io.github.suqi8.coui.kmp.basic.Badge(count = item.unread.coerceAtMost(99))
+    }
+    Box(modifier = modifier.fillMaxWidth()) {
+        CoboFeedCardSurface(
+            modifier = Modifier.fillMaxWidth(),
+            insideMargin = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+            onClick = onOpen,
+            onLongClick = {
+                menuMounted = true
+                menuExpanded = true
+            },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (selected) {
+                            Modifier
+                                .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                                .background(scheme.primary.copy(alpha = 0.08f))
+                        } else {
+                            Modifier
+                        },
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(modifier = Modifier.size(46.dp)) {
+                    val avatarUrl = item.user?.avatar.orEmpty()
+                    var groupAvatarFailed by remember(avatarUrl) { mutableStateOf(false) }
+                    if (item.isGroup && (avatarUrl.isBlank() || groupAvatarFailed)) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = COUIIcons.Messages,
+                                contentDescription = null,
+                                tint = scheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    } else if (item.isGroup) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = COUIIcons.Messages,
+                                contentDescription = null,
+                                tint = scheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            AsyncImage(
+                                model = avatarUrl,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                onError = { groupAvatarFailed = true },
+                                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                            )
+                        }
+                    } else {
+                        Avatar(
+                            url = avatarUrl,
+                            size = 46.dp,
+                            verifiedKind = item.user?.verifiedKind ?: VerifiedKind.None,
+                        )
+                    }
+                    if (item.isGroup && avatarUrl.isNotBlank() && !groupAvatarFailed) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(16.dp)
+                                .clip(CircleShape)
+                                .background(scheme.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = COUIIcons.Messages,
+                                contentDescription = null,
+                                tint = scheme.onPrimary,
+                                modifier = Modifier.size(10.dp),
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (item.isTop) {
+                            Icon(
+                                imageVector = COUIIcons.Pin,
+                                contentDescription = "已置顶",
+                                tint = scheme.primary,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Spacer(Modifier.width(3.dp))
+                        }
+                        Text(
+                            item.user?.name.orEmpty().ifBlank { if (item.isGroup) "群聊" else "未知联系人" },
+                            fontSize = 15.sp,
+                            fontWeight = if (unreadCount > 0 || item.isTop) FontWeight.SemiBold else FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            formatWeiboTime(item.createdAt),
+                            fontSize = 11.sp,
+                            color = scheme.onSurfaceSecondary,
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (item.hasMention) {
+                            TagView(
+                                text = "有人@我",
+                                cornerRadius = 4.dp,
+                                colors = TagViewDefaults.tagViewColors(
+                                    containerColor = scheme.error.copy(alpha = 0.14f),
+                                    contentColor = scheme.error,
+                                ),
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                        } else if (item.isGroup && item.memberCount > 0) {
+                            TagView(
+                                text = "${item.memberCount}人",
+                                cornerRadius = 4.dp,
+                                colors = TagViewDefaults.tagViewColors(
+                                    containerColor = scheme.secondaryVariant,
+                                    contentColor = scheme.onSurfaceSecondary,
+                                ),
+                                modifier = Modifier.padding(end = 6.dp),
+                            )
+                        }
+                        Text(
+                            previewBody,
+                            fontSize = 13.sp,
+                            color = scheme.onSurfaceSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (item.isMuted) {
+                            Spacer(Modifier.width(6.dp))
+                            Icon(
+                                imageVector = CoboIcons.VolumeOff,
+                                contentDescription = "免打扰",
+                                tint = scheme.onSurfaceSecondary.copy(alpha = 0.7f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        if (unreadCount > 0) {
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.testTag("conversation_unread_count")) {
+                                Badge(count = unreadCount.coerceAtMost(99))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (menuMounted) {
+            OverlayListPopup(
+                show = menuExpanded,
+                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                val dismiss = LocalDismissState.current
+                ListPopupColumn {
+                    val actions = buildList {
+                        add(Triple("打开会话", COUIIcons.Messages, 0))
+                        if (onMarkRead != null) add(Triple("标为已读", CoboIcons.Check, 1))
+                        if (canDelete && onDelete != null) add(Triple("删除会话", COUIIcons.Delete, 2))
+                    }
+                    actions.forEachIndexed { idx, (label, icon, kind) ->
+                        DropdownImpl(
+                            item = DropdownItem(
+                                text = label,
+                                alert = kind == 2,
+                                icon = { iconModifier ->
+                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (kind == 2) scheme.error else scheme.onSurfaceContainer,
+                                        )
+                                    }
+                                },
+                            ),
+                            optionSize = actions.size,
+                            isSelected = false,
+                            index = idx,
+                            groupKey = "conversation_menu_${item.gid.ifBlank { item.user?.id.orEmpty() }}",
+                            onSelectedIndexChange = {
+                                dismiss?.invoke()
+                                menuExpanded = false
+                                when (kind) {
+                                    0 -> onOpen()
+                                    1 -> onMarkRead?.invoke()
+                                    else -> onDelete?.invoke()
+                                }
+                            },
+                        )
+                    }
+                }
             }
         }
     }

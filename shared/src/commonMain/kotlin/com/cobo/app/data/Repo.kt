@@ -3583,7 +3583,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             val last = data.optInt("max", 0)
             return CommentPage(
-                items = items,
+                items = enrichCommentAudioFromDesktop(id, sort, maxId, items),
                 maxId = "",
                 maxIdType = 0,
                 nextPage = if (items.isNotEmpty() && curPage < last) curPage + 1 else 0,
@@ -3611,7 +3611,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     val total = root.optInt("total_number", 0)
                     val hasMore = items.isNotEmpty() && (root.optLong("next_cursor", 0L) > 0L || curPage * 20 < total)
                     CommentPage(
-                        items = items,
+                        items = enrichCommentAudioFromDesktop(id, CommentSort.Time, maxId, items),
                         maxId = "",
                         maxIdType = 0,
                         nextPage = if (hasMore) curPage + 1 else 0,
@@ -3642,7 +3642,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 Comment.from(arr.optJSONObject(i))?.let(items::add)
             }
             return CommentPage(
-                items = items,
+                items = enrichCommentAudioFromDesktop(id, sort, maxId, items),
                 maxId = data.str("max_id"),
                 maxIdType = data.int("max_id_type"),
             )
@@ -3657,7 +3657,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     val hotflowPage = tryHotflowComments(id, mid, maxId, maxIdType, force, cookie())
                     if (hotflowPage != null) {
                         hotflowCommentIds.add(id)
-                        return hotflowPage
+                        return hotflowPage.copy(
+                            items = enrichCommentAudioFromDesktop(id, sort, maxId, hotflowPage.items),
+                        )
                     }
                     hotflowCommentIds.remove(id)
                 }
@@ -3680,7 +3682,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 }
                 val nextMax = root.str("max_id_str").ifBlank { root.str("max_id") }.let { if (it == "0") "" else it }
                 return CommentPage(
-                    items = items,
+                    items = enrichCommentAudioFromDesktop(id, sort, maxId, items),
                     maxId = nextMax,
                     maxIdType = root.int("max_id_type"),
                 )
@@ -3718,6 +3720,48 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 throw e
             }
         }
+    }
+
+    private fun needsVoiceAudioEnrich(c: Comment): Boolean =
+        (c.audio == null && c.textHtml.contains("语音评论")) ||
+            (c.reply?.let(::needsVoiceAudioEnrich) == true) ||
+            c.replies.any(::needsVoiceAudioEnrich)
+
+    private fun collectAudioMap(list: List<Comment>, out: MutableMap<String, CommentAudio>) {
+        for (c in list) {
+            c.audio?.let { out[c.id] = it }
+            c.reply?.let { r -> r.audio?.let { out[r.id] = it } }
+            if (c.replies.isNotEmpty()) collectAudioMap(c.replies, out)
+        }
+    }
+
+    private fun applyAudioMap(c: Comment, map: Map<String, CommentAudio>): Comment {
+        val audio = c.audio ?: map[c.id]
+        val textHtml = if (audio != null && c.audio == null) stripVoiceCommentPlaceholder(c.textHtml) else c.textHtml
+        val reply = c.reply?.let { applyAudioMap(it, map) }
+        val replies = if (c.replies.isEmpty()) c.replies else c.replies.map { applyAudioMap(it, map) }
+        return if (audio !== c.audio || textHtml != c.textHtml || reply !== c.reply || replies != c.replies) {
+            c.copy(audio = audio, textHtml = textHtml, reply = reply, replies = replies)
+        } else {
+            c
+        }
+    }
+
+    /** H5 与旧版客户端通道会剥离 `comment_audio`，仅在检测到 `[语音评论` 占位时按需补查桌面端接口。 */
+    private suspend fun enrichCommentAudioFromDesktop(
+        statusId: String,
+        sort: CommentSort,
+        maxId: String?,
+        items: List<Comment>,
+    ): List<Comment> {
+        if (items.none(::needsVoiceAudioEnrich)) return items
+        val desk = runCatching { fetchDesktopComments(statusId, sort, maxId, 1) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return items
+        val audioMap = HashMap<String, CommentAudio>()
+        collectAudioMap(desk.items, audioMap)
+        if (audioMap.isEmpty()) return items
+        return items.map { applyAudioMap(it, audioMap) }
     }
 
     private suspend fun fetchDesktopComments(
@@ -5063,7 +5107,28 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return filterVisibleConversations(raw, store.hiddenConversationKeys())
     }
 
+    private fun canTryWebIm(): Boolean {
+        val active = session ?: return false
+        if (active.loginType == LOGIN_TYPE_CLIENT && active.gsid.isNotBlank()) return true
+        return desktopCookieOrNull().orEmpty().contains("SUB=")
+    }
+
     private suspend fun fetchMessages(page: Int, force: Boolean): List<MessageItem> {
+        if (page <= 1) clientMessagesUsingWebIm = false
+        val tryWebIm = canTryWebIm() && (page <= 1 || clientMessagesUsingWebIm)
+        if (tryWebIm) {
+            try {
+                val items = clientMessages(page)
+                if (page <= 1) clientMessagesUsingWebIm = true
+                if (items.isNotEmpty() || page > 1 || !isClientChannel()) return items
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (page > 1 && clientMessagesUsingWebIm) throw t
+                clientMessagesUsingWebIm = false
+                if (isClientLogin() && !isClientChannel() && desktopCookieOrNull().orEmpty().isBlank()) throw t
+            }
+        }
         if (isClientChannel()) {
             val cursor = if (page <= 1) {
                 clientMessagesNextCursor = "0"
@@ -5078,7 +5143,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val next = root.str("next_cursor")
             clientMessagesNextCursor = if (next == cursor) "0" else next
             val arr = root.optJSONArray("user_list") ?: JSONArray()
-            return parseClientMessageEntries(arr)
+            return parseWebImContacts(arr)
         }
         val active = session
         if (active?.loginType == LOGIN_TYPE_CLIENT) {
@@ -5093,6 +5158,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val out = ArrayList<MessageItem>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
+            val gid = chatGidOf(o.str("scheme"))
             out.add(
                 MessageItem(
                     id = o.str("id"),
@@ -5101,7 +5167,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     user = User.from(o.optJSONObject("user")),
                     unread = o.int("unread"),
                     scheme = o.str("scheme"),
-                    gid = chatGidOf(o.str("scheme")),
+                    gid = gid,
                 )
             )
         }
@@ -5112,10 +5178,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      * 聊天记录。接口给的是**最新在前**，[ChatPage.messages] 保持这个顺序，
      * 界面用 `reverseLayout = true` 铺，index 0 落在屏幕最下面。
      *
-     * 群聊走 `api/groupchat/list`（参数 `gid`），返回是**旧→新**，这里统一翻成最新在前。
-     *
-     * @param maxId 取更早的一屏（传当前最旧那条的 id）
-     * @param sinceId 取更新的消息（轮询用）
+     * 优先走 WebIM 接口获取 `last_read_mid`、群赞、引用、撤回与群提醒等完整字段，
+     * 失败时回落客户端容器或 `m.weibo.cn` 接口。
      */
     suspend fun chat(
         uid: String = "",
@@ -5126,6 +5190,16 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         force: Boolean = false,
     ): ChatPage {
         val isGroup = gid.isNotBlank()
+        if (canTryWebIm()) {
+            try {
+                return clientChat(uid, gid, maxId, sinceId, count)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if ((t as? ApiException)?.errno == "20003" && !isGroup) throw t
+                if (isClientLogin() && !isClientChannel()) throw t
+            }
+        }
         if (isClientChannel() && !isGroup) {
             val params = LinkedHashMap<String, String?>()
             params["uid"] = uid
@@ -5136,8 +5210,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 params["since_id"] = sinceId
             }
             val root = containerGet("direct_messages/conversation", params)
-            val arr = root.optJSONArray("direct_messages") ?: return ChatPage(emptyList(), emptyMap(), "", 0)
-            return parseClientChatPage(arr)
+            val arr = root.optJSONArray("direct_messages") ?: return ChatPage(emptyList(), emptyMap(), "", 0, hasMore = false)
+            return parseWebImChatPage(root, arr, isGroup = false, conversationId = uid, requestedCount = count)
         }
         val active = session
         if (active?.loginType == LOGIN_TYPE_CLIENT) {
@@ -5164,26 +5238,163 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return parseChatPage(data, isGroup)
     }
 
-    /** 发一条纯文字私信。群聊传 [gid]，一对一传 [uid]。 */
-    suspend fun sendChat(uid: String, text: String, gid: String = ""): ChatMessage? {
+    /** 发一条纯文字私信/群消息。群聊传 [gid]，一对一传 [uid]，原生引用传 [replyTo]。 */
+    suspend fun sendChat(
+        uid: String,
+        text: String,
+        gid: String = "",
+        replyTo: String? = null,
+    ): ChatMessage? {
+        val cleanReplyTo = normalizeWebImRefId(replyTo).ifBlank { null }
+        if (canTryWebIm() && (gid.isNotBlank() || cleanReplyTo != null || isClientLogin())) {
+            try {
+                return clientSendChat(uid, gid, text, cleanReplyTo)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (isClientLogin() && !isClientChannel()) throw t
+            }
+        }
         if (isClientChannel() && gid.isBlank()) {
             val root = containerPost("direct_messages/create", mapOf("uid" to uid, "text" to text))
             return ChatMessage.fromClient(root)
         }
         if (isClientLogin()) {
-            return clientSendChat(uid, gid, text)
+            return clientSendChat(uid, gid, text, cleanReplyTo)
         }
         return if (gid.isNotBlank()) {
             sendChatForm(
                 "https://m.weibo.cn/api/groupchat/send",
-                mapOf("gid" to gid, "content" to text),
+                buildMap {
+                    put("gid", gid)
+                    put("content", text)
+                    if (cleanReplyTo != null) put("source_mid", cleanReplyTo)
+                },
             )
         } else {
             sendChatForm(
                 "https://m.weibo.cn/api/chat/send",
-                mapOf("uid" to uid, "content" to text),
+                buildMap {
+                    put("uid", uid)
+                    put("content", text)
+                    if (cleanReplyTo != null) put("source_msg_id", cleanReplyTo)
+                },
             )
         }
+    }
+
+    /** 群聊消息点赞 / 取消点赞（WebIM `groupchat/attitude.json`）。 */
+    suspend fun setGroupMessageLike(gid: String, mid: String, liked: Boolean) {
+        val cleanGid = gid.trim()
+        val cleanMid = mid.trim()
+        if (cleanGid.isBlank() || cleanMid.isBlank()) throw ApiException("缺少群消息标识")
+        val form = linkedMapOf(
+            "source" to WEBIM_SOURCE,
+            "gid" to cleanGid,
+            "mid" to cleanMid,
+            "attitude" to "good",
+            "type" to if (liked) "1" else "2",
+        )
+        val root = webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/attitude.json", form, it) }
+        if (root.has("result") && !root.bool("result")) {
+            throw ApiException("微博未确认点赞状态")
+        }
+    }
+
+    /** 标记会话已读（WebIM `clear_unread.json` / `set_unread_count.json`）。 */
+    suspend fun markConversationRead(uid: String, gid: String = "") {
+        val cleanGid = gid.trim()
+        val cleanUid = uid.trim()
+        val (endpoint, form) = if (cleanGid.isNotBlank()) {
+            "https://api.weibo.com/webim/groupchat/clear_unread.json" to linkedMapOf(
+                "id" to cleanGid,
+                "source" to WEBIM_SOURCE,
+            )
+        } else if (cleanUid.isNotBlank()) {
+            "https://api.weibo.com/webim/2/direct_messages/set_unread_count.json" to linkedMapOf(
+                "type" to "2",
+                "is_folder" to "1",
+                "uid" to cleanUid,
+                "source" to WEBIM_SOURCE,
+            )
+        } else {
+            return
+        }
+        webImRequest { Api.postWebIm(endpoint, form, it) }
+    }
+
+    private val webImPicCache = SynchronizedMap<String, String>()
+
+    /** 解析 WebIM 群聊/私信图片 `collection` 里的 `pid` → `sinaimg.cn` 图片 URL。 */
+    suspend fun resolveWebImPicUrl(pid: String): String? {
+        val clean = pid.trim()
+        if (clean.isBlank()) return null
+        webImPicCache[clean]?.let { return it.ifBlank { null } }
+        if (!canTryWebIm()) return null
+        val url = Api.url(
+            "https://api.weibo.com/webim/pic_infos.json",
+            linkedMapOf(
+                "pids" to clean,
+                "source" to WEBIM_SOURCE,
+            ),
+        )
+        val root = runCatching { webImRequest { Api.getWebIm(url, it) } }.getOrNull() ?: return null
+        val resolved = normalizeSinaPictureUrl(root.str(clean))
+        webImPicCache[clean] = resolved
+        return resolved.ifBlank { null }
+    }
+
+    /** 拉取 WebIM 群资料、通知设置与全量群成员（含男女分布统计）。 */
+    suspend fun fetchGroupDetail(gid: String): GroupDetailInfo {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) throw ApiException("缺少群聊标识")
+        val url = Api.url(
+            "https://api.weibo.com/webim/query_group.json",
+            linkedMapOf(
+                "id" to cleanGid,
+                "source" to WEBIM_SOURCE,
+                "is_pc" to "1",
+                "query_member" to "1",
+                "sort_by_jp" to "1",
+                "query_all_member" to "1",
+                "query_member_count" to "5000",
+                "t" to currentTimeMillis().toString(),
+            ),
+        )
+        val root = webImRequest { Api.getWebIm(url, it) }
+        return parseGroupDetailInfo(root, cleanGid, session?.uid.orEmpty())
+    }
+
+    /** 更新群通知设置（`0`=全部、`1`=免打扰、或逗号分隔自定义类型 `2,4,5,6`）并重新拉取确认。 */
+    suspend fun updateGroupNotificationSetting(gid: String, setting: String): GroupDetailInfo {
+        val cleanGid = gid.trim()
+        val cleanSetting = setting.trim().ifBlank { "1" }
+        if (cleanGid.isBlank()) throw ApiException("缺少群聊标识")
+        val form = linkedMapOf(
+            "id" to cleanGid,
+            "user_custom_msg_setting" to cleanSetting,
+            "source" to WEBIM_SOURCE,
+        )
+        webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/update_user_settings.json", form, it) }
+        return fetchGroupDetail(cleanGid)
+    }
+
+    /** 查询单条群聊消息详情（用于补全引用原消息内容）。 */
+    suspend fun fetchGroupMessageDetail(gid: String, mid: String): ChatMessage? {
+        val cleanGid = gid.trim()
+        val cleanMid = normalizeWebImRefId(mid)
+        if (cleanGid.isBlank() || cleanMid.isBlank() || !canTryWebIm()) return null
+        val url = Api.url(
+            "https://api.weibo.com/webim/groupchat/query_message.json",
+            linkedMapOf(
+                "id" to cleanGid,
+                "mid" to cleanMid,
+                "source" to WEBIM_SOURCE,
+                "t" to currentTimeMillis().toString(),
+            ),
+        )
+        val root = runCatching { webImRequest { Api.getWebIm(url, it) } }.getOrNull() ?: return null
+        return ChatMessage.fromClient(root.optJSONObject("message"))
     }
 
     private suspend fun desktopSuperTopicTab(
@@ -5235,6 +5446,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return root
     }
 
+    private var clientMessagesUsingWebIm: Boolean = false
+
     private suspend fun clientMessages(page: Int): List<MessageItem> {
         val cursor = if (page <= 1) {
             clientMessagesNextCursor = "0"
@@ -5246,64 +5459,21 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             "https://api.weibo.com/webim/2/direct_messages/contacts.json",
             linkedMapOf(
                 "special_source" to "3",
-                "source" to WEBIM_SOURCE,
+                "add_virtual_user" to "3,4",
+                "is_include_group" to "0",
+                "need_back" to "0,0",
+                "is_include_folder" to "1",
+                "count" to "50",
                 "cursor" to cursor,
-                "count" to "30",
-                "is_include_folder" to "0",
+                "source" to WEBIM_SOURCE,
+                "t" to currentTimeMillis().toString(),
             ),
         )
         val root = webImRequest { Api.getWebIm(url, it) }
         val next = root.str("next_cursor")
         clientMessagesNextCursor = if (next == cursor) "0" else next
         val arr = root.optJSONArray("contacts") ?: root.optJSONArray("user_list") ?: return emptyList()
-        return parseClientMessageEntries(arr)
-    }
-
-    private fun parseClientMessageEntries(arr: JSONArray): List<MessageItem> {
-        val out = ArrayList<MessageItem>(arr.length())
-        for (i in 0 until arr.length()) {
-            val entry = arr.optJSONObject(i) ?: continue
-            val userObj = entry.optJSONObject("user")
-            val dm = entry.optJSONObject("message") ?: entry.optJSONObject("direct_message")
-            val user = User.from(userObj) ?: continue
-            val numericId = user.id.toLongOrNull()
-            if (numericId != null && numericId <= 0L) continue
-            val userType = userObj?.int("type", 1) ?: 1
-            if (userType !in 1..2) continue
-            val folderId = dm?.str("folder_id").orEmpty()
-            if (folderId.isNotBlank() && folderId != "0") continue
-            val isGroup = userObj?.optJSONArray("members") != null ||
-                (userObj?.int("max_member_count") ?: 0) > 0 ||
-                userType == 2
-            val gid = dm?.str("gid").orEmpty().ifBlank { if (isGroup) user.id else "" }
-            val scheme = if (gid.isNotBlank()) {
-                "/message/chat?gid=$gid"
-            } else {
-                "/message/chat?uid=${user.id}"
-            }
-            val msgId = dm?.str("idstr").orEmpty()
-                .ifBlank { dm?.str("id").orEmpty() }
-                .ifBlank { user.id }
-            val previewText = dm?.str("text").orEmpty().ifBlank {
-                if (dm?.int("type") == 499) {
-                    runCatching { JSONObject(dm.str("msg")).str("content1") }.getOrNull().orEmpty()
-                } else {
-                    ""
-                }.ifBlank { dm?.str("msg").orEmpty() }
-            }
-            out.add(
-                MessageItem(
-                    id = msgId,
-                    text = previewText,
-                    createdAt = dm?.str("created_at").orEmpty(),
-                    user = user,
-                    unread = entry.int("unread_count"),
-                    scheme = scheme,
-                    gid = gid,
-                )
-            )
-        }
-        return out
+        return parseWebImContacts(arr)
     }
 
     private suspend fun clientChat(
@@ -5317,17 +5487,27 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val params = LinkedHashMap<String, String?>()
         params["source"] = WEBIM_SOURCE
         params["count"] = count.toString()
+        params["convert_emoji"] = "1"
+        params["t"] = currentTimeMillis().toString()
         if (isGroup) {
-            params["convert_emoji"] = "1"
             params["query_sender"] = "1"
             params["id"] = gid
+            params["max_mid"] = if (!maxId.isNullOrBlank()) {
+                maxId.toLongOrNull()?.minus(1)?.toString() ?: maxId
+            } else {
+                "0"
+            }
         } else {
             params["uid"] = uid
-        }
-        if (!maxId.isNullOrBlank()) {
-            params["max_id"] = maxId.toLongOrNull()?.minus(1)?.toString() ?: maxId
-        } else if (!sinceId.isNullOrBlank()) {
-            params["since_id"] = sinceId
+            params["is_include_group"] = "0"
+            params["from_contacts"] = "1"
+            if (!maxId.isNullOrBlank()) {
+                params["max_id"] = maxId.toLongOrNull()?.minus(1)?.toString() ?: maxId
+            } else if (!sinceId.isNullOrBlank()) {
+                params["since_id"] = sinceId
+            } else {
+                params["max_id"] = "0"
+            }
         }
         val endpoint = if (isGroup) {
             "https://api.weibo.com/webim/groupchat/query_messages.json"
@@ -5336,40 +5516,39 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val root = webImRequest { Api.getWebIm(Api.url(endpoint, params), it) }
         val arr = (if (isGroup) root.optJSONArray("messages") else root.optJSONArray("direct_messages"))
-            ?: return ChatPage(emptyList(), emptyMap(), "", 0)
-        return parseClientChatPage(arr)
+            ?: return ChatPage(emptyList(), emptyMap(), "", 0, hasMore = false)
+        return parseWebImChatPage(root, arr, isGroup = isGroup, conversationId = if (isGroup) gid else uid, requestedCount = count)
     }
 
-    private fun parseClientChatPage(arr: JSONArray): ChatPage {
-        val messages = ArrayList<ChatMessage>(arr.length())
-        val users = HashMap<String, User>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            ChatMessage.fromClient(o)?.let { messages.add(it) }
-            User.from(o.optJSONObject("sender"))?.let { u -> users[u.id] = u }
-            User.from(o.optJSONObject("from_user"))?.let { u -> users[u.id] = u }
-            User.from(o.optJSONObject("recipient"))?.let { u -> users[u.id] = u }
-        }
-        // 统一保证最新在前（index 0 落在 reverseLayout 底部）。
-        if (messages.size >= 2) {
-            val firstId = messages.first().id.toLongOrNull() ?: 0L
-            val lastId = messages.last().id.toLongOrNull() ?: 0L
-            if (firstId in 1 until lastId) messages.reverse()
-        }
-        return ChatPage(messages, users, "", messages.size)
-    }
-
-    private suspend fun clientSendChat(uid: String, gid: String, text: String): ChatMessage? {
+    private suspend fun clientSendChat(
+        uid: String,
+        gid: String,
+        text: String,
+        replyTo: String? = null,
+    ): ChatMessage? {
         val isGroup = gid.isNotBlank()
         val form = LinkedHashMap<String, String>()
         form["source"] = WEBIM_SOURCE
+        form["is_encoded"] = "0"
+        val cleanReplyTo = normalizeWebImRefId(replyTo).ifBlank { null }
+        val refJson = JSONObject().apply {
+            if (isGroup) put("webchat", 1)
+            put("clientid", "")
+            if (cleanReplyTo != null) put("source_msg_id", cleanReplyTo)
+        }.toString()
         if (isGroup) {
             form["id"] = gid
             form["content"] = text
+            form["media_type"] = "0"
             form["return_detail"] = "1"
+            form["annotations"] = refJson
+            if (cleanReplyTo != null) form["source_mid"] = cleanReplyTo
         } else {
             form["uid"] = uid
             form["text"] = text
+            form["decodetime"] = "1"
+            form["extensions"] = refJson
+            if (cleanReplyTo != null) form["source_msg_id"] = cleanReplyTo
         }
         val endpoint = if (isGroup) {
             "https://api.weibo.com/webim/groupchat/send_message.json"
@@ -5377,7 +5556,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             "https://api.weibo.com/webim/2/direct_messages/new.json"
         }
         val root = webImRequest { Api.postWebIm(endpoint, form, it) }
-        return ChatMessage.fromClient(root)
+        return ChatMessage.fromClient(root)?.let { msg ->
+            if (cleanReplyTo != null && msg.quoteId.isBlank()) msg.copy(quoteId = cleanReplyTo) else msg
+        }
     }
 
     suspend fun deleteConversation(uid: String, gid: String = "") {
@@ -8304,6 +8485,270 @@ internal fun extractHotTimelineNextCursor(root: JSONObject, currentCursor: Strin
     root.str("max_id_str")
         .ifBlank { root.str("max_id") }
         .takeIf { it.isNotBlank() && it != "0" && it != currentCursor }
+
+internal fun computeAvailableGroupSettingTypes(
+    validateType: Int,
+    ownerId: String,
+    affiliationFirstId: String,
+    ownUid: String,
+): List<String> {
+    val types = mutableListOf("5", "6")
+    if (validateType != 4 && affiliationFirstId.isBlank()) return types
+    if (ownUid.isNotBlank() && (ownerId == ownUid || affiliationFirstId == ownUid)) {
+        types.add(0, "2")
+    }
+    if (affiliationFirstId != ownUid || ownUid.isBlank()) {
+        types.add(0, "4")
+    }
+    return types
+}
+
+internal fun parseGroupDetailInfo(
+    root: JSONObject,
+    gid: String,
+    ownUid: String,
+): GroupDetailInfo {
+    val resolvedId = root.str("id").ifBlank { root.str("gid") }.ifBlank { gid }
+    val ownerId = root.str("owner").ifBlank {
+        root.optJSONObject("owner")?.str("id").orEmpty()
+    }.ifBlank { root.str("creator") }
+    val adminIds = HashSet<String>()
+    root.optJSONArray("admins")?.let { arr ->
+        for (i in 0 until arr.length()) {
+            val raw = arr.opt(i)
+            val id = when (raw) {
+                is JSONObject -> raw.str("id").ifBlank { raw.str("uid") }
+                null, JSONObject.NULL -> ""
+                else -> raw.toString()
+            }.trim()
+            if (id.isNotBlank() && id != "0") adminIds.add(id)
+        }
+    }
+    val memberArr = root.optJSONArray("member_infos") ?: JSONArray()
+    val members = ArrayList<GroupMemberInfo>(memberArr.length())
+    var maleCount = 0
+    var femaleCount = 0
+    var unknownGenderCount = 0
+    val seenMemberIds = HashSet<String>()
+    for (i in 0 until memberArr.length()) {
+        val m = memberArr.optJSONObject(i) ?: continue
+        val uid = m.str("uid").ifBlank { m.str("idstr") }.ifBlank { m.str("id") }.trim()
+        if (uid.isBlank() || uid == "0" || !seenMemberIds.add(uid)) continue
+        val name = m.str("screen_name").ifBlank { m.str("name") }.trim().ifBlank { "群成员" }
+        val avatar = normalizeSinaPictureUrl(
+            m.str("avatar_large").ifBlank { m.str("profile_image_url") },
+        ).ifBlank { m.str("profile_image_url") }
+        val rawGender = m.str("gender").ifBlank { m.str("sex") }.trim().lowercase()
+        val gender = when (rawGender) {
+            "m", "1", "男" -> {
+                maleCount++
+                "m"
+            }
+            "f", "2", "女" -> {
+                femaleCount++
+                "f"
+            }
+            else -> {
+                unknownGenderCount++
+                ""
+            }
+        }
+        val role = when {
+            uid == ownerId -> 2
+            uid in adminIds -> 1
+            else -> 0
+        }
+        members.add(
+            GroupMemberInfo(
+                id = uid,
+                name = name,
+                avatar = avatar,
+                gender = gender,
+                verified = m.bool("verified"),
+                verifiedType = m.int("verified_type", -1),
+                role = role,
+            ),
+        )
+    }
+    members.sortByDescending { it.role }
+    val memberCount = root.int("member_count", members.size).coerceAtLeast(members.size)
+    val maxMemberCount = root.int("max_member", 0).let { if (it > 0) it else root.int("max_member_count", 0) }
+    val shortNo = root.str("no").takeUnless { it == "null" || it == "0" }.orEmpty().trim()
+    val linkedTopic = root.optJSONObject("affi_topic")?.let { obj ->
+        obj.str("title").ifBlank { obj.str("name") }.ifBlank { obj.str("topic") }
+    } ?: root.str("affi_topic").takeUnless { it == "null" || it.startsWith("{") || it.startsWith("[") }.orEmpty().trim()
+    val bulletin = root.optJSONObject("bulletin")?.let { b ->
+        b.str("content").ifBlank { b.str("text") }.ifBlank { b.str("title") }
+    } ?: root.str("bulletin").takeUnless { it == "null" }.orEmpty()
+    val firstAffiliation = root.optJSONArray("affiliation")?.opt(0)
+    val affiliationFirstId = when (firstAffiliation) {
+        is JSONObject -> firstAffiliation.str("id").ifBlank { firstAffiliation.str("uid") }
+        null, JSONObject.NULL -> ""
+        else -> firstAffiliation.toString()
+    }.trim().takeUnless { it == "0" || it == "null" }.orEmpty()
+    val affiliationName = members.firstOrNull { it.id == affiliationFirstId }?.name.orEmpty()
+    val createTime = root.str("create_time").takeUnless { it == "null" || it == "0" }.orEmpty().trim()
+    val availableTypes = computeAvailableGroupSettingTypes(
+        validateType = root.int("validate_type", 0),
+        ownerId = ownerId,
+        affiliationFirstId = affiliationFirstId,
+        ownUid = ownUid,
+    )
+    return GroupDetailInfo(
+        id = resolvedId,
+        name = root.str("name").ifBlank { root.str("screen_name") }.trim().ifBlank { "群聊" },
+        avatar = normalizeSinaPictureUrl(
+            root.str("avatar_large").ifBlank { root.str("profile_image_url") }.ifBlank { root.str("avatar") },
+        ).ifBlank { root.str("profile_image_url") },
+        description = root.str("summary").takeUnless { it == "null" }.orEmpty()
+            .ifBlank { root.str("description").takeUnless { it == "null" }.orEmpty() }.trim(),
+        bulletin = bulletin.trim(),
+        memberCount = memberCount,
+        maxMemberCount = maxMemberCount,
+        ownerId = ownerId,
+        adminIds = adminIds,
+        userCustomMsgSetting = root.str("user_custom_msg_setting").ifBlank { "0" },
+        availableSettingTypes = availableTypes,
+        members = members,
+        maleCount = maleCount,
+        femaleCount = femaleCount,
+        unknownGenderCount = unknownGenderCount,
+        membersTruncated = memberCount > members.size && members.isNotEmpty(),
+        shortNo = shortNo,
+        linkedTopic = linkedTopic,
+        affiliationUid = affiliationFirstId,
+        affiliationName = affiliationName,
+        createTime = createTime,
+    )
+}
+
+internal fun parseWebImContacts(arr: JSONArray): List<MessageItem> {
+    val out = ArrayList<MessageItem>(arr.length())
+    for (i in 0 until arr.length()) {
+        val entry = arr.optJSONObject(i) ?: continue
+        val userObj = entry.optJSONObject("user")
+        val dm = entry.optJSONObject("message") ?: entry.optJSONObject("direct_message")
+        val user = User.from(userObj) ?: continue
+        val numericId = user.id.toLongOrNull()
+        if (numericId != null && numericId <= 0L) continue
+        val userType = userObj?.int("type", 1) ?: 1
+        if (userType !in 1..2) continue
+        val folderId = dm?.str("folder_id").orEmpty()
+        if (folderId.isNotBlank() && folderId != "0") continue
+        val isGroup = userObj?.optJSONArray("members") != null ||
+            (userObj?.int("max_member_count") ?: 0) > 0 ||
+            userType == 2
+        val gid = dm?.str("gid").orEmpty().ifBlank { if (isGroup) user.id else "" }
+        val scheme = if (gid.isNotBlank()) {
+            "/message/chat?gid=$gid"
+        } else {
+            "/message/chat?uid=${user.id}"
+        }
+        val msgId = dm?.str("idstr").orEmpty()
+            .ifBlank { dm?.str("mid").orEmpty() }
+            .ifBlank { dm?.str("id").orEmpty() }
+            .ifBlank { user.id }
+        val rawText = dm?.str("text").orEmpty()
+            .ifBlank { dm?.str("content").orEmpty() }
+            .ifBlank {
+                if (dm?.int("type") == 499) {
+                    runCatching { JSONObject(dm.str("msg")).str("content1") }.getOrNull().orEmpty()
+                } else {
+                    ""
+                }.ifBlank { dm?.str("msg").orEmpty() }
+            }
+        val previewText = rawText.ifBlank {
+            when (dm?.int("media_type")) {
+                1 -> "[图片]"
+                4 -> "[视频]"
+                5 -> "[文件]"
+                else -> ""
+            }
+        }
+        val groupSetting = userObj?.str("user_custom_msg_setting").orEmpty()
+            .ifBlank { entry.str("user_custom_msg_setting") }
+        val isMuted = if (isGroup && groupSetting.isNotBlank()) {
+            groupSetting != "0"
+        } else {
+            userObj?.int("remindSetting") == 1
+        }
+        val notices = if (isGroup) readSignificantGroupNotices(entry.optJSONArray("significant_msgs"), gid) else emptyMap()
+        val msgMid = normalizeWebImRefId(dm?.opt("mid") ?: dm?.opt("id"))
+        val groupNotice = notices[msgMid].orEmpty()
+            .ifBlank { if (isGroup && dm != null) resolveNativeAirborneNotice(dm) else "" }
+        val unread = entry.int("unread_count")
+        val hasMention = unread > 0 && dm?.optJSONObject("group_chat_xinfo")?.int("at") == 1
+        val fromUser = dm?.optJSONObject("from_user") ?: dm?.optJSONObject("sender")
+        val senderName = if (isGroup) {
+            dm?.str("sender_screen_name").orEmpty()
+                .ifBlank { fromUser?.str("screen_name").orEmpty() }
+                .ifBlank { fromUser?.str("name").orEmpty() }
+        } else {
+            ""
+        }
+        val bulletin = entry.optJSONObject("bulletin")?.let { b ->
+            b.str("content").ifBlank { b.str("text") }.ifBlank { b.str("title") }
+        } ?: entry.str("bulletin").takeUnless { it == "null" }.orEmpty()
+        out.add(
+            MessageItem(
+                id = msgId,
+                text = previewText,
+                createdAt = dm?.str("created_at").orEmpty().ifBlank {
+                    dm?.optLong("time", 0L)?.takeIf { it > 0L }?.let { (it * 1000L).toString() }.orEmpty()
+                },
+                user = user,
+                unread = unread,
+                scheme = scheme,
+                gid = gid,
+                isTop = entry.bool("is_top"),
+                isMuted = isMuted,
+                hasMention = hasMention,
+                memberCount = userObj?.int("member_count") ?: 0,
+                bulletin = bulletin.trim(),
+                senderName = senderName.trim(),
+                groupNotice = groupNotice,
+            )
+        )
+    }
+    return out
+}
+
+internal fun parseWebImChatPage(
+    root: JSONObject,
+    arr: JSONArray,
+    isGroup: Boolean,
+    conversationId: String,
+    requestedCount: Int = 0,
+): ChatPage {
+    val notices = if (isGroup) readSignificantGroupNotices(root.optJSONArray("significant_msgs"), conversationId) else emptyMap()
+    val messages = ArrayList<ChatMessage>(arr.length())
+    val users = HashMap<String, User>()
+    for (i in 0 until arr.length()) {
+        val o = arr.optJSONObject(i) ?: continue
+        if (isChatBroadcastNotice(o)) continue
+        val mid = normalizeWebImRefId(o.opt("mid") ?: o.opt("id"))
+        ChatMessage.fromClient(o, noticeOverride = notices[mid].orEmpty())?.let { messages.add(it) }
+        User.from(o.optJSONObject("sender"))?.let { u -> users[u.id] = u }
+        User.from(o.optJSONObject("from_user"))?.let { u -> users[u.id] = u }
+        User.from(o.optJSONObject("recipient"))?.let { u -> users[u.id] = u }
+    }
+    // 统一保证最新在前（index 0 落在 reverseLayout 底部）。
+    if (messages.size >= 2) {
+        val firstId = messages.first().id.toLongOrNull() ?: 0L
+        val lastId = messages.last().id.toLongOrNull() ?: 0L
+        if (firstId in 1 until lastId) messages.reverse()
+    }
+    val lastReadMid = normalizeWebImRefId(root.opt("last_read_mid"))
+    val hasMore = if (requestedCount > 0) arr.length() >= requestedCount else arr.length() > 0
+    return ChatPage(
+        messages = messages,
+        users = users,
+        title = "",
+        total = messages.size,
+        lastReadMid = lastReadMid,
+        hasMore = hasMore,
+    )
+}
 
 internal fun buildWebImDeleteConversationRequest(
     uid: String,

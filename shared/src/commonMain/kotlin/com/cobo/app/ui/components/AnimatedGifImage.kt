@@ -15,12 +15,39 @@ internal fun isWeiboGifPic(pic: Pic): Boolean {
     }
 }
 
+internal fun isWeiboGifUrl(url: String): Boolean {
+    val clean = url.substringBefore('?').substringBefore('#')
+    if (clean.endsWith(".gif", ignoreCase = true)) return true
+    val file = clean.substringAfterLast('/')
+    val pid = file.substringBefore('.')
+    return pid.length == 32 && pid[21] == 'g'
+}
+
+internal fun weiboGifLargeUrl(url: String): String {
+    val clean = url.substringBefore('?').substringBefore('#')
+    val host = clean.substringAfter("://", "").substringBefore('/')
+        .takeIf { it.endsWith("sinaimg.cn") } ?: return url
+    val pid = clean.substringAfterLast('/').substringBefore('.')
+    if (pid.length == 32 && pid[21] == 'g') return "https://$host/large/$pid.gif"
+    return url
+}
+
 internal fun weiboGifDisplayUrl(pic: Pic): String {
     val pid = pic.resolvedPicId()
     val source = pic.large.ifBlank { pic.thumb }
     val host = source.substringAfter("://", "").substringBefore('/')
         .takeIf { it.endsWith("sinaimg.cn") }
-    if (pid.isNotBlank() && host != null) return "https://$host/bmiddle/$pid.gif"
+    // 微博 CDN 的 /bmiddle/ 与 /mw690/ 都会把大尺寸动图压成单帧 GIF87a，只有 /large/ 稳定返回完整 GIF89a 动图。
+    if (pid.isNotBlank() && host != null) return "https://$host/large/$pid.gif"
+    return source
+}
+
+internal fun weiboGifStaticUrl(pic: Pic): String {
+    val pid = pic.resolvedPicId()
+    val source = pic.thumb.ifBlank { pic.large }
+    val host = source.substringAfter("://", "").substringBefore('/')
+        .takeIf { it.endsWith("sinaimg.cn") }
+    if (pid.isNotBlank() && host != null) return "https://$host/orj360/$pid.jpg"
     return source
 }
 
@@ -30,5 +57,6 @@ internal expect fun AnimatedGifImage(
     contentScale: ContentScale,
     alignment: Alignment,
     modifier: Modifier = Modifier,
+    maxEdgePx: Int = 480,
     onIntrinsicSize: (Float, Float) -> Unit = { _, _ -> },
 )

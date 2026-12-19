@@ -2883,6 +2883,8 @@ data class Comment(
     val liked: Boolean = false,
     /** 评论自带的配图（图片评论），按上传顺序。 */
     val pics: List<Pic> = emptyList(),
+    /** 评论自带的语音（如评论罗伯特的 `[语音评论3"]`），桌面端 `comment_audio` 字段提供真实 MP3 直链。 */
+    val audio: CommentAudio? = null,
     /** ID 后面那串粉丝标识（铁粉 / 钻粉…）。接口给的是现成的小图，直接按图渲染。 */
     val badges: List<CommentBadge> = emptyList(),
     /** 接口没给 `comment_badge` 小图但给了 `comment_bubble` / `comment_dynamic_message` 时的粉丝等级兜底（如「铁粉」「金粉」「钻粉」）。 */
@@ -2908,11 +2910,13 @@ data class Comment(
                     }
                 }
             }
-            val textHtml = formatContainerTextToHtml(
+            val audio = parseCommentAudio(o)
+            val rawTextHtml = formatContainerTextToHtml(
                 o.str("text"),
                 o.optJSONArray("url_struct"),
                 o.optJSONArray("topic_struct"),
             )
+            val textHtml = if (audio != null) stripVoiceCommentPlaceholder(rawTextHtml) else rawTextHtml
             val parsedPics = commentPicsOf(o)
                 .ifEmpty { picsFromUrlStruct(o.optJSONArray("url_struct")) }
                 .ifEmpty { inlinePicsFromHtml(textHtml) }
@@ -2925,6 +2929,7 @@ data class Comment(
                 likes = if (o.has("like_count")) o.int("like_count") else o.int("like_counts"),
                 liked = parseCommentLiked(o),
                 pics = parsedPics,
+                audio = audio,
                 badges = commentBadgesOf(o),
                 fanTier = commentFanTierOf(o),
                 reply = if (depth < 1) from(o.optJSONObject("reply") ?: o.optJSONObject("reply_comment"), depth + 1) else null,
@@ -2945,6 +2950,34 @@ internal fun parseCommentLiked(o: JSONObject): Boolean =
         o.int("liked") > 0 ||
         o.int("like_state") > 0 ||
         o.optBoolean("isLiked", false)
+
+data class CommentAudio(
+    val url: String,
+    val durationMs: Long = 0L,
+    val mediaId: String = "",
+)
+
+private val VoiceCommentPlaceholderRegex = Regex("""\s*\[语音评论\s*\d+\s*(?:&quot;|"|″|')?\]""")
+
+internal fun stripVoiceCommentPlaceholder(html: String): String =
+    VoiceCommentPlaceholderRegex.replace(html, "").trim()
+
+private fun parseCommentAudio(o: JSONObject): CommentAudio? {
+    val obj = o.optJSONObject("comment_audio") ?: return null
+    val rawUrl = obj.str("media_url").trim()
+    if (rawUrl.isBlank()) return null
+    val url = when {
+        rawUrl.startsWith("//") -> "https:$rawUrl"
+        rawUrl.startsWith("http://", ignoreCase = true) && rawUrl.contains("weibocdn.com", ignoreCase = true) ->
+            "https://" + rawUrl.removePrefix("http://")
+        else -> rawUrl
+    }
+    return CommentAudio(
+        url = url,
+        durationMs = obj.optLong("duration", 0L).coerceAtLeast(0L),
+        mediaId = obj.str("media_id").trim(),
+    )
+}
 
 private fun picsFromUrlStruct(urlStruct: JSONArray?): List<Pic> {
     if (urlStruct == null || urlStruct.length() == 0) return emptyList()
@@ -3309,7 +3342,16 @@ data class MessageItem(
     val scheme: String,
     /** 群聊会话的 gid；一对一私信为空串。 */
     val gid: String = "",
+    val isTop: Boolean = false,
+    val isMuted: Boolean = false,
+    val hasMention: Boolean = false,
+    val memberCount: Int = 0,
+    val bulletin: String = "",
+    val senderName: String = "",
+    val groupNotice: String = "",
 ) {
+    val isGroup: Boolean get() = gid.isNotBlank()
+
     fun sameConversation(other: MessageItem): Boolean {
         if (gid.isNotBlank() || other.gid.isNotBlank()) return gid == other.gid
         val uid = user?.id.orEmpty()
@@ -3319,6 +3361,58 @@ data class MessageItem(
         return id.isNotBlank() && id == other.id
     }
 }
+
+data class ChatReaction(
+    val name: String,
+    val count: Int,
+    val selected: Boolean = false,
+)
+
+data class ChatLinkCard(
+    val url: String,
+    val title: String,
+    val summary: String = "",
+    val imageUrl: String = "",
+    val sourceText: String = "",
+)
+
+data class GroupMemberInfo(
+    val id: String,
+    val name: String,
+    val avatar: String,
+    val gender: String = "",
+    val verified: Boolean = false,
+    val verifiedType: Int = -1,
+    val role: Int = 0, // 0 member, 1 admin, 2 owner
+)
+
+data class GroupDetailInfo(
+    val id: String,
+    val name: String,
+    val avatar: String,
+    val description: String,
+    val bulletin: String,
+    val memberCount: Int,
+    val maxMemberCount: Int,
+    val ownerId: String,
+    val adminIds: Set<String>,
+    val userCustomMsgSetting: String,
+    val availableSettingTypes: List<String>,
+    val members: List<GroupMemberInfo>,
+    val maleCount: Int,
+    val femaleCount: Int,
+    val unknownGenderCount: Int,
+    val membersTruncated: Boolean,
+    val shortNo: String = "",
+    val linkedTopic: String = "",
+    val affiliationUid: String = "",
+    val affiliationName: String = "",
+    val createTime: String = "",
+    val femaleRatioPercent: Int? = null,
+    val femaleStatCount: Int? = null,
+    val ironFanPercent: Int? = null,
+    val ironFanCount: Int? = null,
+)
 
 /**
  * 会话 scheme 里的群聊 id。
@@ -3362,6 +3456,173 @@ internal fun filterVisibleConversations(
  * - [dmType] 9 是系统提示（居中的灰条，不是气泡）；
  * - [pending] / [failed] 只用于本地乐观发送的那条，服务端回来的消息两者都是 false。
  */
+private val RecallTombstoneRegex = Regex("""^.{0,40}撤回了一条消息。?$""")
+private val GroupNoticeWrapperRegex = Regex("""^(?:\[(.+)\]|【(.+)】|［(.+)］)$""")
+private val PositiveIntIdRegex = Regex("""^[1-9]\d{0,18}$""")
+private val SinaPicIdSafeRegex = Regex("""^[A-Za-z0-9_-]{1,128}$""")
+private val ChatBroadcastSenders = setOf("粉丝群助手", "系统通知", "微博群助手", "微博管理员")
+private val AllowedGroupNotices = setOf("特别提醒", "红包通知", "空降通知")
+
+internal fun normalizeSinaPictureUrl(raw: String): String {
+    val candidate = raw.trim().let { if (it.startsWith("//")) "https:$it" else it }
+    if (!candidate.startsWith("http://", true) && !candidate.startsWith("https://", true)) return ""
+    val lower = candidate.lowercase()
+    return if (lower.startsWith("http://") && lower.contains("sinaimg.cn")) {
+        "https://" + candidate.removePrefix("http://").removePrefix("HTTP://")
+    } else {
+        candidate
+    }
+}
+
+internal fun extractChatPictureInfos(raw: JSONArray?): Triple<String, String, String> {
+    if (raw == null || raw.length() == 0) return Triple("", "", "")
+    for (i in 0 until raw.length()) {
+        val item = raw.optJSONObject(i) ?: continue
+        val thumb = normalizeSinaPictureUrl(item.str("thumbnail_pic"))
+        val mid = normalizeSinaPictureUrl(item.str("bmiddle_pic"))
+        val orig = normalizeSinaPictureUrl(item.str("original_pic"))
+        val large = orig.ifBlank { mid }.ifBlank { thumb }
+        val preview = thumb.ifBlank { mid }.ifBlank { orig }
+        val pid = item.str("pid").trim().takeIf { SinaPicIdSafeRegex.matches(it) }.orEmpty()
+        if (large.isNotBlank()) return Triple(large, preview, pid)
+    }
+    return Triple("", "", "")
+}
+
+internal fun extractChatUrlObjects(
+    arr: JSONArray?,
+    rawBody: String,
+): Pair<String, List<ChatLinkCard>> {
+    if (arr == null || arr.length() == 0) return "" to emptyList()
+    val trimmedBody = rawBody.trim()
+    var collectionPid = ""
+    val cards = ArrayList<ChatLinkCard>()
+    for (i in 0 until arr.length()) {
+        val entry = arr.optJSONObject(i) ?: continue
+        val outerObj = entry.optJSONObject("object")
+        val innerObj = outerObj?.optJSONObject("object")
+        val objType = outerObj?.str("object_type").orEmpty()
+        if (objType == "collection") {
+            if (collectionPid.isBlank()) {
+                val ids = innerObj?.optJSONArray("pic_ids") ?: outerObj?.optJSONArray("pic_ids")
+                if (ids != null) {
+                    for (j in 0 until ids.length()) {
+                        val id = ids.optString(j).trim()
+                        if (SinaPicIdSafeRegex.matches(id)) {
+                            collectionPid = id
+                            break
+                        }
+                    }
+                }
+            }
+            continue
+        }
+        val statusObj = entry.optJSONObject("status")
+        val infoObj = entry.optJSONObject("info")
+        if (outerObj == null && statusObj == null) continue
+        val url = listOf(
+            innerObj?.str("target_url").orEmpty(),
+            infoObj?.str("url_long").orEmpty(),
+            innerObj?.str("url").orEmpty(),
+            entry.str("url_ori"),
+            infoObj?.str("url_short").orEmpty(),
+        ).firstOrNull { it.startsWith("http://", true) || it.startsWith("https://", true) }.orEmpty()
+        if (url.isBlank()) continue
+        val statusUser = statusObj?.optJSONObject("user")
+        val title = statusUser?.str("screen_name").orEmpty()
+            .ifBlank { innerObj?.str("display_name").orEmpty() }
+            .ifBlank { outerObj?.str("display_name").orEmpty() }
+            .ifBlank { infoObj?.str("title").orEmpty() }
+        val summary = statusObj?.str("text").orEmpty()
+            .ifBlank { innerObj?.str("summary").orEmpty() }
+            .ifBlank { infoObj?.str("description").orEmpty() }
+        val img = normalizeSinaPictureUrl(
+            innerObj?.optJSONObject("image")?.str("url").orEmpty()
+                .ifBlank { statusObj?.str("thumbnail_pic").orEmpty() }
+                .ifBlank { statusObj?.str("bmiddle_pic").orEmpty() }
+                .ifBlank { statusObj?.str("original_pic").orEmpty() },
+        )
+        val sourceText = if (trimmedBody.isNotBlank() && trimmedBody in setOf(url, entry.str("url_ori"), infoObj?.str("url_short").orEmpty())) {
+            trimmedBody
+        } else {
+            ""
+        }
+        cards.add(ChatLinkCard(url = url, title = title, summary = summary, imageUrl = img, sourceText = sourceText))
+    }
+    return collectionPid to cards
+}
+
+internal fun normalizeWebImRefId(raw: Any?): String {
+    if (raw == null || raw == JSONObject.NULL) return ""
+    val s = raw.toString().trim()
+    if (!PositiveIntIdRegex.matches(s)) return ""
+    return if (s.length < 19 || s <= "9223372036854775807") s else ""
+}
+
+internal fun parseChatReactions(raw: JSONArray?): List<ChatReaction> {
+    if (raw == null || raw.length() == 0) return emptyList()
+    val out = ArrayList<ChatReaction>(raw.length())
+    for (i in 0 until raw.length()) {
+        val entry = raw.optJSONObject(i) ?: continue
+        val name = entry.str("name").trim()
+        val count = entry.int("count")
+        if (name.isBlank() || count <= 0) continue
+        out.add(ChatReaction(name = name, count = count, selected = entry.int("selected") == 1))
+    }
+    return out
+}
+
+internal fun readSignificantGroupNotices(raw: JSONArray?, groupId: String = ""): Map<String, String> {
+    if (raw == null || raw.length() == 0) return emptyMap()
+    val out = HashMap<String, String>()
+    for (i in 0 until raw.length()) {
+        val entry = raw.optJSONObject(i) ?: continue
+        val entryGid = entry.str("gid").trim()
+        if (groupId.isNotBlank() && entryGid.isNotBlank() && entryGid != groupId) continue
+        val mid = normalizeWebImRefId(entry.opt("mid"))
+        if (mid.isBlank()) continue
+        val rawTitle = entry.str("title").trim()
+        val title = GroupNoticeWrapperRegex.find(rawTitle)?.let { m ->
+            m.groupValues[1].ifBlank { m.groupValues[2] }.ifBlank { m.groupValues[3] }
+        } ?: rawTitle
+        if (title in AllowedGroupNotices) out[mid] = title
+    }
+    return out
+}
+
+internal fun resolveNativeAirborneNotice(o: JSONObject): String =
+    if (o.int("subtype") == 9 && o.int("group_chat_message_type") != 348) "空降通知" else ""
+
+internal fun isChatBroadcastNotice(o: JSONObject): Boolean {
+    val type = o.int("type", -1)
+    val subType = o.int("sub_type", -1)
+    if (type == 3 || type == 12 || subType == 102) return true
+    val fromUser = o.optJSONObject("from_user") ?: o.optJSONObject("sender")
+    val senderName = o.str("sender_screen_name")
+        .ifBlank { fromUser?.str("screen_name").orEmpty() }
+        .ifBlank { fromUser?.str("name").orEmpty() }
+    if (senderName in ChatBroadcastSenders) return true
+    val senderId = (o.str("from_uid").ifBlank { o.str("sender_id") }.ifBlank { fromUser?.str("id").orEmpty() }).toLongOrNull() ?: 0L
+    return senderId <= 0L && (senderName.contains("系统") || senderName.contains("助手"))
+}
+
+private enum class ClassifiedChatKind { SystemNotice, JoinNotice, Recalled, Chat }
+
+private fun classifyChatMessage(o: JSONObject, text: String, effectiveType: Int): ClassifiedChatKind {
+    if (isChatBroadcastNotice(o)) return ClassifiedChatKind.SystemNotice
+    if (effectiveType == 322) return ClassifiedChatKind.JoinNotice
+    val subType = o.int("sub_type", -1)
+    val trimmed = text.trim()
+    if (effectiveType == 344 && (subType != 101 || RecallTombstoneRegex.matches(trimmed))) {
+        return ClassifiedChatKind.Recalled
+    }
+    if (subType == 101) return ClassifiedChatKind.SystemNotice
+    if (o.int("recall_status") == 1 || RecallTombstoneRegex.matches(trimmed)) {
+        return ClassifiedChatKind.Recalled
+    }
+    return ClassifiedChatKind.Chat
+}
+
 data class ChatMessage(
     val id: String,
     val text: String,
@@ -3376,81 +3637,212 @@ data class ChatMessage(
     val height: Int = 0,
     val pending: Boolean = false,
     val failed: Boolean = false,
+    val quoteId: String = "",
+    val quoteSender: String = "",
+    val quoteText: String = "",
+    val reactions: List<ChatReaction> = emptyList(),
+    val isRecalled: Boolean = false,
+    val isJoinNotice: Boolean = false,
+    val isMentioned: Boolean = false,
+    val groupNotice: String = "",
+    val videoUrl: String = "",
+    val collectionPid: String = "",
+    val linkCards: List<ChatLinkCard> = emptyList(),
 ) {
-    val isImage: Boolean get() = mediaType == 1 && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())
-    val isNotice: Boolean get() = dmType == 9
+    val isImage: Boolean get() = (mediaType == 1 || mediaType == 15) && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())
+    val isVideo: Boolean get() = mediaType == 4 && videoUrl.isNotBlank()
+    val isNotice: Boolean get() = dmType == 9 || isJoinNotice
+    val isCenteredNotice: Boolean get() = isNotice || isRecalled
 
     companion object {
+        private fun extractQuoteFields(o: JSONObject): Triple<String, String, String> {
+            val groupInfo = o.optJSONObject("group_chat_xinfo")
+            val annotations = o.optJSONObject("annotations")
+            val extensions = o.optJSONObject("extensions")
+            val sourceObj = o.optJSONObject("source_msg")
+            val sourceId = sequenceOf(
+                groupInfo?.opt("source_mid"),
+                o.opt("source_msg_id"),
+                sourceObj?.opt("id"),
+                sourceObj?.opt("mid"),
+                annotations?.opt("source_msg_id"),
+                extensions?.opt("source_msg_id"),
+            ).map(::normalizeWebImRefId).firstOrNull { it.isNotBlank() }.orEmpty()
+            var sourceSender = ""
+            var sourceText = ""
+            if (sourceObj != null) {
+                val srcUser = sourceObj.optJSONObject("from_user") ?: sourceObj.optJSONObject("sender")
+                sourceSender = sourceObj.str("sender_screen_name")
+                    .ifBlank { srcUser?.str("screen_name").orEmpty() }
+                    .ifBlank { srcUser?.str("name").orEmpty() }
+                sourceText = sourceObj.str("content")
+                    .ifBlank { sourceObj.str("text") }
+                    .let(::chatPlainText)
+                    .ifBlank { if (sourceObj.int("media_type") == 1) "[图片]" else if (sourceId.isNotBlank()) "原消息" else "" }
+            }
+            return Triple(sourceId, sourceSender, sourceText)
+        }
+
+        private fun extractVideoUrl(o: JSONObject): String {
+            val urlObjects = o.optJSONArray("url_objects") ?: return ""
+            for (i in 0 until urlObjects.length()) {
+                val obj = urlObjects.optJSONObject(i) ?: continue
+                val info = obj.optJSONObject("object")?.optJSONObject("object") ?: obj.optJSONObject("object")
+                val stream = info?.optJSONObject("stream")
+                val url = stream?.str("hd_url").orEmpty()
+                    .ifBlank { stream?.str("url").orEmpty() }
+                    .ifBlank { info?.str("url").orEmpty() }
+                if (url.startsWith("http://") || url.startsWith("https://")) return url
+            }
+            return ""
+        }
+
         fun from(o: JSONObject?): ChatMessage? {
             if (o == null) return null
-            val id = o.str("id")
+            val id = o.str("id").ifBlank { o.str("mid") }
             if (id.isBlank()) return null
             val attachment = o.optJSONObject("attachment")
             val original = attachment?.optJSONObject("original_image")
             // 群聊消息的发送者有时不出 sender_id，只给一个 from_user 对象。
             val fromUser = o.optJSONObject("from_user")
+            val text = o.str("text").ifBlank { o.str("content") }
+            val effectiveType = o.int("type", o.int("group_chat_message_type", -1))
+            val kind = classifyChatMessage(o, chatPlainText(text), effectiveType)
+            val (quoteId, quoteSender, quoteText) = if (kind == ClassifiedChatKind.Recalled) {
+                Triple("", "", "")
+            } else {
+                extractQuoteFields(o)
+            }
+            val reactions = parseChatReactions(o.optJSONObject("attitude_info")?.optJSONArray("attitudes"))
+            val isMentioned = o.optJSONObject("group_chat_xinfo")?.int("at") == 1
+            val (picLarge, picThumb, _) = extractChatPictureInfos(o.optJSONArray("pic_infos"))
+            val (collectionPid, linkCards) = extractChatUrlObjects(o.optJSONArray("url_objects"), text)
+            val resolvedImage = original?.str("url").orEmpty().ifBlank { picLarge }
+            val resolvedThumb = attachment?.optJSONObject("thumbnail")?.str("url").orEmpty().ifBlank { picThumb }.ifBlank { resolvedImage }
+            val resolvedMediaType = o.int("media_type").let {
+                if (it == 0 && resolvedImage.isNotBlank()) 1 else it
+            }
             return ChatMessage(
                 id = id,
-                text = o.str("text"),
+                text = text,
                 senderId = o.str("sender_id").ifBlank { fromUser?.str("id").orEmpty() },
                 recipientId = o.str("recipient_id"),
                 createdAt = o.str("created_at"),
-                mediaType = o.int("media_type"),
-                dmType = o.int("dm_type"),
-                imageUrl = original?.str("url").orEmpty(),
-                thumbUrl = attachment?.optJSONObject("thumbnail")?.str("url").orEmpty(),
+                mediaType = resolvedMediaType,
+                dmType = if (kind == ClassifiedChatKind.SystemNotice) 9 else o.int("dm_type"),
+                imageUrl = resolvedImage,
+                thumbUrl = resolvedThumb,
                 width = original?.int("width") ?: 0,
                 height = original?.int("height") ?: 0,
+                quoteId = quoteId,
+                quoteSender = quoteSender,
+                quoteText = quoteText,
+                reactions = reactions,
+                isRecalled = kind == ClassifiedChatKind.Recalled,
+                isJoinNotice = kind == ClassifiedChatKind.JoinNotice,
+                isMentioned = isMentioned,
+                groupNotice = resolveNativeAirborneNotice(o),
+                videoUrl = extractVideoUrl(o),
+                collectionPid = collectionPid,
+                linkCards = linkCards,
             )
         }
 
-        /** 解析开放/客户端接口（`api.weibo.cn/2/direct_messages/...`）的单条私信。 */
-        fun fromClient(o: JSONObject?, gsid: String = ""): ChatMessage? {
+        /** 解析开放/客户端接口（`api.weibo.cn/2/direct_messages/...`）及 WebIM 接口的单条消息。 */
+        fun fromClient(o: JSONObject?, gsid: String = "", noticeOverride: String = ""): ChatMessage? {
             if (o == null) return null
-            val id = o.str("idstr").ifBlank { o.str("id") }
+            val id = o.str("idstr").ifBlank { o.str("mid") }.ifBlank { o.str("id") }
             if (id.isBlank()) return null
-            val sender = o.optJSONObject("sender")
+            val sender = o.optJSONObject("sender") ?: o.optJSONObject("from_user")
             val recipient = o.optJSONObject("recipient")
-            val senderId = o.str("sender_id").ifBlank { sender?.str("idstr").orEmpty() }.ifBlank { sender?.str("id").orEmpty() }
-            val recipientId = o.str("recipient_id").ifBlank { recipient?.str("idstr").orEmpty() }.ifBlank { recipient?.str("id").orEmpty() }
+            val senderId = o.str("sender_id")
+                .ifBlank { o.str("from_uid") }
+                .ifBlank { sender?.str("idstr").orEmpty() }
+                .ifBlank { sender?.str("id").orEmpty() }
+            val recipientId = o.str("recipient_id")
+                .ifBlank { o.str("gid") }
+                .ifBlank { recipient?.str("idstr").orEmpty() }
+                .ifBlank { recipient?.str("id").orEmpty() }
             val attachArr = o.optJSONArray("attachinfo")
             val firstAttach = attachArr?.optJSONObject(0)
-            val fid = firstAttach?.str("fid").orEmpty()
+            val fidsArr = o.optJSONArray("fids")
+            val rawMediaType = o.int("media_type")
+            val fid = firstAttach?.str("fid").orEmpty().ifBlank {
+                if (rawMediaType == 1 && fidsArr != null && fidsArr.length() > 0) {
+                    fidsArr.opt(0)?.toString().orEmpty()
+                } else {
+                    ""
+                }
+            }
             val s3Url = firstAttach?.str("s3_url").orEmpty()
             val rawThumb = firstAttach?.str("thumbnail_240").orEmpty()
                 .ifBlank { firstAttach?.str("thumbnail").orEmpty() }
+            val (picLarge, picThumb, _) = extractChatPictureInfos(o.optJSONArray("pic_infos"))
+            val rawText = o.str("text").ifBlank { o.str("content") }
+            val (collectionPid, linkCards) = extractChatUrlObjects(o.optJSONArray("url_objects"), rawText)
             val imageUrl = when {
-                s3Url.isNotBlank() -> s3Url
-                fid.isNotBlank() -> "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$fid"
+                picLarge.isNotBlank() && rawMediaType != 5 && rawMediaType != 10 -> picLarge
+                s3Url.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) -> s3Url
+                fid.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) ->
+                    "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$fid"
                 else -> ""
             }
             val thumbUrl = when {
-                rawThumb.isNotBlank() -> rawThumb
-                fid.isNotBlank() -> "https://upload.api.weibo.com/2/mss/msget_thumbnail?source=209678993&fid=$fid&high=240&width=240"
+                picThumb.isNotBlank() && rawMediaType != 5 && rawMediaType != 10 -> picThumb
+                rawThumb.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) -> rawThumb
+                fid.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) ->
+                    "https://upload.api.weibo.com/2/mss/msget_thumbnail?source=209678993&fid=$fid&high=240&width=240"
                 else -> imageUrl
             }
-            val mediaType = o.int("media_type").let { if (it == 0 && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())) 1 else it }
+            val mediaType = rawMediaType.let {
+                if (it == 0 && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())) 1 else it
+            }
+            val effectiveType = o.int("type", o.int("group_chat_message_type", -1))
+            val kind = classifyChatMessage(o, chatPlainText(rawText), effectiveType)
+            val (quoteId, quoteSender, quoteText) = if (kind == ClassifiedChatKind.Recalled) {
+                Triple("", "", "")
+            } else {
+                extractQuoteFields(o)
+            }
+            val reactions = parseChatReactions(o.optJSONObject("attitude_info")?.optJSONArray("attitudes"))
+            val isMentioned = o.optJSONObject("group_chat_xinfo")?.int("at") == 1
+            val createdAt = o.str("created_at").ifBlank {
+                o.optLong("time", 0L).takeIf { it > 0L }?.let { (it * 1000L).toString() }.orEmpty()
+            }
             return ChatMessage(
                 id = id,
-                text = o.str("text"),
+                text = rawText,
                 senderId = senderId,
                 recipientId = recipientId,
-                createdAt = o.str("created_at"),
+                createdAt = createdAt,
                 mediaType = mediaType,
-                dmType = o.int("dm_type"),
+                dmType = if (kind == ClassifiedChatKind.SystemNotice) 9 else o.int("dm_type"),
                 imageUrl = imageUrl,
                 thumbUrl = thumbUrl,
+                quoteId = quoteId,
+                quoteSender = quoteSender,
+                quoteText = quoteText,
+                reactions = reactions,
+                isRecalled = kind == ClassifiedChatKind.Recalled,
+                isJoinNotice = kind == ClassifiedChatKind.JoinNotice,
+                isMentioned = isMentioned,
+                groupNotice = noticeOverride.ifBlank { resolveNativeAirborneNotice(o) },
+                videoUrl = extractVideoUrl(o),
+                collectionPid = collectionPid,
+                linkCards = linkCards,
             )
         }
     }
 }
 
-/** 一次 `api/chat/list` 的结果。列表本身是最新在前，界面按 reverseLayout 铺。 */
+/** 一次 `api/chat/list` 或 WebIM 历史接口的结果。列表本身是最新在前，界面按 reverseLayout 铺。 */
 data class ChatPage(
     val messages: List<ChatMessage>,
     val users: Map<String, User>,
     val title: String,
     val total: Int,
+    val lastReadMid: String = "",
+    val hasMore: Boolean = true,
 )
 
 /**

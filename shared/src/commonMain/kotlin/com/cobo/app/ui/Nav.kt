@@ -319,7 +319,14 @@ sealed interface Route {
     data class Relations(val uid: String, val kind: RelationKind) : Route
     data class Publish(val draft: String = "", val initialMediaUris: List<String> = emptyList()) : Route
     data class EditStatus(val id: String, val mid: String = "") : Route
-    data class Chat(val uid: String = "", val name: String, val gid: String = "", val unread: Int = 0) : Route
+    data class Chat(
+        val uid: String = "",
+        val name: String,
+        val gid: String = "",
+        val unread: Int = 0,
+        val memberCount: Int = 0,
+        val bulletin: String = "",
+    ) : Route
     data class Messages(val initialTab: NotificationTab = NotificationTab.AtWeibo) : Route
     data class Notifications(val initialTab: NotificationTab = NotificationTab.AtWeibo) : Route
     data class Web(val url: String, val title: String) : Route

@@ -2120,6 +2120,7 @@ fun MainShell(nav: NavState) {
                 MainTitleRow(
                     tab = tab,
                     messagesAsNotifications = messagesAsNotifications,
+                    messagesState = messagesState,
                     nav = nav,
                     guest = guest,
                     minimalTopBar = minimalTopBar,
@@ -2340,7 +2341,7 @@ private fun MainBarUnderlay(
         label = "mainBarFeedWeight",
     )
     val messagesWeight = animateFloatAsState(
-        targetValue = if (tab == 1 && !messagesAsNotifications) 1f else 0f,
+        targetValue = if (tab == 1 && guest) 1f else 0f,
         animationSpec = tween(MainTabFadeMillis),
         label = "mainBarMessagesWeight",
     )
@@ -2386,10 +2387,10 @@ private fun MainBarUnderlay(
     }
 
     val singleRowFeed = !feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)
-    val singleRowMessages = !messagesAsNotifications && (tab == 1 || messagesWeight.value > 0.001f)
+    val singleRowMessages = guest && (tab == 1 || messagesWeight.value > 0.001f)
     val singleRowMe = !profileTabState.usingTabbedLayout && (tab == 2 || meWeight.value > 0.001f)
     val reportSingleRow = (!feedUsesTwoRowBar && tab == 0) ||
-        (!messagesAsNotifications && tab == 1) ||
+        (guest && tab == 1) ||
         (!profileTabState.usingTabbedLayout && tab == 2)
 
     Box(modifier) {
@@ -2739,6 +2740,7 @@ private fun HomeSearchOverlay(
 private fun MainTitleRow(
     tab: Int,
     messagesAsNotifications: Boolean,
+    messagesState: MessagesTabState,
     nav: NavState,
     guest: Boolean,
     minimalTopBar: Boolean,
@@ -2837,26 +2839,11 @@ private fun MainTitleRow(
                 expandedInlineHeader = expandedInlineHeader,
             )
 
-            1 -> if (!messagesAsNotifications) {
+            1 -> if (guest) {
                 PageTitleBar(
                     title = "消息",
                     verticalRailActive = verticalRailInlineTabs,
                     expandedInlineHeader = expandedInlineHeader,
-                    actions = {
-                        if (!guest && !verticalRailInlineTabs) {
-                            val notifCount = if (App.isUnreadReady()) App.unread.state.notificationTotal else 0
-                            val badgeLabel = when {
-                                notifCount <= 0 -> "通知"
-                                notifCount > 99 -> "通知 99+"
-                                else -> "通知 $notifCount"
-                            }
-                            SearchBarActionButton(
-                                text = badgeLabel,
-                                onClick = { nav.push(Route.Notifications()) },
-                                modifier = Modifier.testTag("top_notice"),
-                            )
-                        }
-                    },
                 )
             }
 
@@ -3058,8 +3045,8 @@ private fun PageTitleBar(
                 fontSize = 24.sp,
                 fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 16.dp, bottom = 6.dp),
+                    .align(Alignment.CenterStart)
+                    .padding(start = 16.dp),
             )
             Row(
                 modifier = Modifier
