@@ -5,7 +5,7 @@ set -euo pipefail
 # Usage:
 #   ios-sign-install <path-to-.app-or-.ipa> [--device <UDID>] [--bundle-id <id>] [--name <display-name>] [--out-ipa <path>] [--launch] [--no-install]
 
-DEFAULT_PROFILE="/Users/rinshibuya/Downloads/Erl-Project/P12 Sign/描述文件 2.mobileprovision"
+DEFAULT_PROFILE="${IOS_PROVISION_PROFILE:-}"
 DEFAULT_IDENTITY="420F38DF928050DDB376A08FB13915557B7FAB88"
 
 if [ $# -lt 1 ]; then
@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ -e "$INPUT" ] || { echo "Input not found: $INPUT" >&2; exit 1; }
-[ -f "$PROFILE" ] || { echo "Provisioning profile not found: $PROFILE" >&2; exit 1; }
+[ -n "$PROFILE" ] && [ -f "$PROFILE" ] || { echo "Provisioning profile not found: ${PROFILE:-<unset; pass --profile or IOS_PROVISION_PROFILE>}" >&2; exit 1; }
 
 WORKDIR="$(mktemp -d /tmp/ios-sign-XXXXXX)"
 trap 'rm -rf "$WORKDIR"' EXIT

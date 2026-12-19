@@ -4,7 +4,7 @@
 #   ./scripts/e2e.sh                          # all tests, read-only
 #   ./scripts/e2e.sh --destructive            # also run like/follow write tests
 #   ./scripts/e2e.sh --class com.cobo.app.e2e.UiSmokeTest
-#   ./scripts/e2e.sh --serial 192.168.31.132:5555
+#   ./scripts/e2e.sh --serial <DEVICE_SERIAL>
 #   ./scripts/e2e.sh --no-build --no-install  # reuse the APKs already on the device
 #
 # The device must be logged in: the suite reads the session stored by the app and
