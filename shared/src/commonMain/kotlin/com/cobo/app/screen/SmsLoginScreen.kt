@@ -510,6 +510,7 @@ private fun PasswordCredentialsSection(
         label = "登录密码",
         backgroundMode = TextFieldMode.Line,
         singleLine = true,
+        showClearButton = true,
         showPasswordToggle = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
     )
@@ -558,6 +559,7 @@ private fun DirectSmsSection(
             label = "短信验证码",
             backgroundMode = TextFieldMode.Line,
             singleLine = true,
+            showClearButton = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         )
         TextButton(
@@ -639,6 +641,7 @@ private fun SafetyVerifyContent(
                 label = "短信验证码",
                 backgroundMode = TextFieldMode.Line,
                 singleLine = true,
+                showClearButton = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
             TextButton(
@@ -711,6 +714,7 @@ private fun CaptchaVerifyContent(
             label = "图形验证码",
             backgroundMode = TextFieldMode.Line,
             singleLine = true,
+            showClearButton = true,
         )
         Spacer(Modifier.height(16.dp))
         Button(

@@ -510,8 +510,8 @@ private fun NearbyCityPickerDialog(
                     .testTag("nearby_city_query"),
                 label = "城市名",
                 backgroundMode = TextFieldMode.Rectangle,
-                maxLines = 1,
-                minLines = 1,
+                singleLine = true,
+                showClearButton = true,
             )
             val list = places
             val filtered = list?.filter { query.isBlank() || it.name.contains(query.trim()) }.orEmpty()

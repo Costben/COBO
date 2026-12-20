@@ -620,6 +620,7 @@ private fun AddKeywordDialog(
                 label = "输入关键词或正则表达式",
                 backgroundMode = TextFieldMode.Rectangle,
                 singleLine = true,
+                showClearButton = true,
             )
             if (validationError != null) {
                 Text(
@@ -710,6 +711,7 @@ private fun AddTopicDialog(
                 label = "输入话题名（无需带 #）",
                 backgroundMode = TextFieldMode.Rectangle,
                 singleLine = true,
+                showClearButton = true,
             )
             DialogButtonBar(
                 negative = DialogButtonBarAction(text = "取消", onClick = { show = false }),
