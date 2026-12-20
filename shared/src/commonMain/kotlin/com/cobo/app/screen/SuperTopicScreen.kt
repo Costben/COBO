@@ -87,6 +87,7 @@ import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.performToggleFeedback
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
+import com.cobo.app.ui.LocalActiveFeedWallpaper
 import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.topBarScrollPx
@@ -185,7 +186,10 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
     val defaultStore = storeFor(defaultTab)
     val pagerState = rememberPagerState(initialPage = 0, pageCount = { tabs.size })
     val backdrop = rememberLayerBackdrop()
+    val wallpaperBackdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
+    val hasWallpaper = LocalActiveFeedWallpaper.current != null
+    val followBackdrop = if (blur && hasWallpaper) wallpaperBackdrop else null
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val horizontalPadding = searchHorizontalPadding()
@@ -238,6 +242,11 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
     }
 
     Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("supertopic_page")) {
+        if (followBackdrop != null) {
+            Box(Modifier.matchParentSize().layerBackdropIf(true, wallpaperBackdrop)) {
+                WallpaperBackdropLayer()
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -329,6 +338,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                                     FollowCapsule(
                                                         text = label,
                                                         enabled = followChecked && !followBusy,
+                                                        backdrop = followBackdrop,
                                                         modifier = Modifier.testTag("supertopic_follow_button"),
                                                         onClick = {
                                                             if (!followBusy) {

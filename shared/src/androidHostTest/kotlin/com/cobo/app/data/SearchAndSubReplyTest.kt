@@ -84,6 +84,18 @@ class SearchAndSubReplyTest {
     }
 
     @Test
+    fun parsesProfileGenderAndVerifiedReason() {
+        val user = User.from(
+            com.cobo.app.json.JSONObject(
+                """{"id":"4","screen_name":"认证用户","verified":true,"verified_type":0,"gender":"f","verified_reason":"微博知名美食博主"}""",
+            ),
+        )!!
+
+        assertEquals("f", user.gender)
+        assertEquals("微博知名美食博主", user.verifiedReason)
+    }
+
+    @Test
     fun orderSubRepliesSupportsHotOldAndNew() {
         val cOld = Comment(
             id = "1",
@@ -110,5 +122,58 @@ class SearchAndSubReplyTest {
         assertEquals(listOf("2", "3", "1"), orderSubReplies(items, SubReplySort.Hot).map { it.id })
         assertEquals(listOf("1", "2", "3"), orderSubReplies(items, SubReplySort.Old).map { it.id })
         assertEquals(listOf("3", "2", "1"), orderSubReplies(items, SubReplySort.New).map { it.id })
+    }
+
+    @Test
+    fun extractsAndSortsProfileFanGroups() {
+        assertEquals("5211500894489005", extractGroupIdFromScheme("https://weibo.com/p/2304915211500894489005"))
+        assertEquals("4185365567283109", extractGroupIdFromScheme("sinaweibo://groupchat?gid=4185365567283109"))
+        assertEquals("", extractGroupIdFromScheme("https://m.weibo.cn/p/index?containerid=2302836048569942"))
+
+        val payload = com.cobo.app.json.JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "cards": [
+                  {
+                    "card_type": 11,
+                    "card_group": [
+                      {
+                        "title_sub": "数码交流2群",
+                        "desc1": "1456人",
+                        "scheme": "https://weibo.com/p/2304914185365567283109"
+                      },
+                      {
+                        "title_sub": "无关主页模块",
+                        "scheme": "https://m.weibo.cn/p/index?containerid=2302836048569942"
+                      }
+                    ]
+                  }
+                ],
+                "fans_group": [
+                  {
+                    "id": 5211500894489005,
+                    "name": "真爱粉群",
+                    "member_count": 1988,
+                    "max_member": 2000,
+                    "super_group_type": 1,
+                    "validate_type": 0,
+                    "is_member": false
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val extracted = extractFanGroupsFromProfilePayload(payload, ownerUid = "6048569942")
+        assertEquals(2, extracted.size)
+
+        val sorted = mergeAndSortFanGroups(extracted)
+        assertEquals("真爱粉群", sorted[0].name)
+        assertEquals(true, sorted[0].isTrueLoveGroup)
+        assertEquals(1988, sorted[0].memberCount)
+        assertEquals("4185365567283109", sorted[1].id)
+        assertEquals("数码交流2群", sorted[1].name)
     }
 }

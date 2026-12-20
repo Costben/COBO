@@ -1,6 +1,7 @@
 package com.cobo.app.data
 
 import com.cobo.app.json.JSONObject
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -215,5 +216,156 @@ class LikeSupportTest {
         assertTrue(msg.contains("尝试通道：客户端:"))
         assertTrue(msg.contains("→ 桌面端:"))
         assertEquals(1, Regex("客户端登录").findAll(msg).count())
+    }
+
+    @Test
+    fun http400FrequencyBodyIsRateLimitedAndShowsCooldown() {
+        val err = ApiHttpException(
+            code = 400,
+            body = """{"ok":0,"msg":"操作频繁，请您稍后再试"}""",
+            url = "https://api.weibo.cn/2/like/set_like",
+            channel = "客户端",
+        )
+        assertTrue(isLikeCooldownRateLimit(err))
+        assertTrue(shouldFallbackClientLikeToDesktop(err))
+        val message = formatLikeErrorMessage(err, cooldownRemainingSec = 30)
+        assertTrue(message.contains("HTTP 400"))
+        assertTrue(message.contains("30 秒后重试"))
+    }
+
+    @Test
+    fun reloginKeepsSameAccountCooldownButSwitchingAccountResetsIt() {
+        var now = 80_000L
+        val limiter = LikeRateLimiter(nowMs = { now }, jitterMs = { 0L })
+        val err = ApiException("操作频繁，请您稍后再试", errno = "100005")
+        limiter.bindAccount("u1")
+        limiter.recordFailure("s:1", "u1", err)
+        limiter.bindAccount("u1")
+        assertEquals(30, limiter.remainingCooldownSeconds("u1"))
+        limiter.bindAccount("u2")
+        assertEquals(0, limiter.remainingCooldownSeconds("u2"))
+    }
+
+    @Test
+    fun withMobileXsrfCookieUpsertsFreshToken() {
+        // C13: 确保 m.weibo.cn 回落请求携带与当次 st 一致的 XSRF-TOKEN，避免令牌错配导致 ok=0。
+        assertEquals(
+            "SUB=abc; XSRF-TOKEN=fresh123",
+            withMobileXsrfCookie("SUB=abc", "fresh123"),
+        )
+        assertEquals(
+            "SUB=abc; SUBP=xyz; XSRF-TOKEN=new999",
+            withMobileXsrfCookie("SUB=abc; XSRF-TOKEN=old111; SUBP=xyz", "new999"),
+        )
+        assertEquals(
+            "SUB=abc",
+            withMobileXsrfCookie("SUB=abc", ""),
+        )
+    }
+
+    @Test
+    fun executeLikeChannelsFallsBackClientToDesktopToMobileAndPreservesRateLimit() = runBlocking {
+        // C13: 客户端与桌面端均返回 HTTP 400 频控时继续尝试移动端；移动端成功则整条链路成功且保留客户端绕过。
+        val limiter = LikeRateLimiter(nowMs = { 100_000L }, jitterMs = { 0L })
+        val trace1 = mutableListOf<String>()
+        val http400 = ApiHttpException(
+            code = 400,
+            body = """{"ok":0,"msg":"操作频繁，请您稍后再试"}""",
+            url = "https://weibo.com/ajax/statuses/setLike",
+            channel = "桌面端",
+        )
+        executeLikeChannels(
+            isClientChannel = true,
+            hasDesktopCookie = true,
+            hasMobileCookie = true,
+            activeUid = "u1",
+            loginMode = "客户端登录",
+            limiter = limiter,
+            runClient = {
+                trace1.add("client")
+                throw ApiHttpException(400, """{"ok":0,"msg":"操作频繁，请您稍后再试"}""", "https://api.weibo.cn/2/like/set_like", "客户端")
+            },
+            runDesktop = {
+                trace1.add("desktop")
+                throw http400
+            },
+            runMobile = {
+                trace1.add("mobile")
+            },
+        )
+        assertEquals(listOf("client", "desktop", "mobile"), trace1)
+        assertTrue(limiter.shouldBypassClientLikeChannel("u1"))
+
+        // 客户端处于绕过状态时：桌面端再报 HTTP 400 频控 → 继续尝试移动端，不回头撞客户端；全失败时保留 HTTP 400 为主错。
+        val trace2 = mutableListOf<String>()
+        val err2 = runCatching {
+            executeLikeChannels(
+                isClientChannel = true,
+                hasDesktopCookie = true,
+                hasMobileCookie = true,
+                activeUid = "u1",
+                loginMode = "客户端登录",
+                limiter = limiter,
+                runClient = { trace2.add("client") },
+                runDesktop = {
+                    trace2.add("desktop")
+                    throw http400
+                },
+                runMobile = {
+                    trace2.add("mobile")
+                    throw attachEndpointDiagnostic(ApiException("操作失败"), "移动端", "https://m.weibo.cn/api/attitudes/create", "客户端登录")
+                },
+            )
+        }.exceptionOrNull()!!
+        assertEquals(listOf("desktop", "mobile"), trace2)
+        assertTrue(limiter.shouldBypassClientLikeChannel("u1"))
+        assertTrue(isLikeCooldownRateLimit(err2))
+        val formatted2 = formatLikeErrorMessage(err2, cooldownRemainingSec = 30)
+        assertTrue(formatted2.contains("HTTP 400"))
+        assertTrue(formatted2.contains("30 秒后重试"))
+        assertTrue(formatted2.contains("尝试通道：桌面端 weibo.com/ajax/statuses/setLike"))
+        assertTrue(formatted2.contains("→ 移动端:"))
+        assertEquals(1, Regex("客户端登录").findAll(formatted2).count())
+
+        // 绕过状态下遇到「该微博不存在(20101)」等目标业务错误时，直接透出且不清除客户端绕过、不重试客户端。
+        val traceBiz = mutableListOf<String>()
+        val errBiz = runCatching {
+            executeLikeChannels(
+                isClientChannel = true,
+                hasDesktopCookie = true,
+                hasMobileCookie = true,
+                activeUid = "u1",
+                loginMode = "客户端登录",
+                limiter = limiter,
+                runClient = { traceBiz.add("client") },
+                runDesktop = {
+                    traceBiz.add("desktop")
+                    throw ApiException("该微博不存在", errno = "20101")
+                },
+                runMobile = { traceBiz.add("mobile") },
+            )
+        }.exceptionOrNull()!!
+        assertEquals(listOf("desktop"), traceBiz)
+        assertTrue(limiter.shouldBypassClientLikeChannel("u1"))
+        assertEquals("20101", extractLikeErrorCode(errBiz))
+
+        // 绕过状态下桌面端若因非频控错误失败，则清除绕过并回退客户端成功。
+        val trace3 = mutableListOf<String>()
+        executeLikeChannels(
+            isClientChannel = true,
+            hasDesktopCookie = true,
+            hasMobileCookie = true,
+            activeUid = "u1",
+            loginMode = "客户端登录",
+            limiter = limiter,
+            runClient = { trace3.add("client") },
+            runDesktop = {
+                trace3.add("desktop")
+                throw ApiHttpException(502, "bad gateway", "https://weibo.com/ajax/statuses/setLike", "桌面端")
+            },
+            runMobile = { trace3.add("mobile") },
+        )
+        assertEquals(listOf("desktop", "client"), trace3)
+        assertFalse(limiter.shouldBypassClientLikeChannel("u1"))
     }
 }

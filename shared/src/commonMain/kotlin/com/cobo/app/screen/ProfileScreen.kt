@@ -26,6 +26,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.draggable
@@ -33,6 +34,8 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,11 +64,14 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -111,12 +117,17 @@ import io.github.suqi8.coui.kmp.utils.CouiSystemBarsEffect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
@@ -128,6 +139,8 @@ import com.cobo.app.data.DetailInitialSection
 import com.cobo.app.data.FollowTag
 import com.cobo.app.data.FollowTags
 import com.cobo.app.data.MeIconStyle
+import com.cobo.app.data.FanGroup
+import com.cobo.app.data.JoinGroupOutcome
 import com.cobo.app.data.MediaWallItem
 import com.cobo.app.data.MediaWallMonthGroup
 import com.cobo.app.data.MediaWallPostCluster
@@ -146,6 +159,7 @@ import com.cobo.app.data.Status
 import com.cobo.app.data.Updater
 import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
+import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.WEIBO_PROFILE_EDIT_URL
 import com.cobo.app.data.computeProfileRenameStatus
 import com.cobo.app.data.findMediaWallJumpTarget
@@ -163,6 +177,7 @@ import com.cobo.app.ui.TopBarBounds
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.LocalActiveFeedWallpaper
 import com.cobo.app.ui.LocalFeedWallpaperActive
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.WallpaperBackdropLayer
@@ -199,6 +214,7 @@ import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FoldableIntroText
 import com.cobo.app.ui.components.FollowTagBadge
+import com.cobo.app.ui.components.GenderBadge
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.MemberBadge
 import com.cobo.app.ui.components.ProfileEditDialog
@@ -207,6 +223,7 @@ import com.cobo.app.ui.components.ProfileInfoDialog
 import com.cobo.app.ui.components.ProfileQrDialog
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.VerifiedBadge
+import com.cobo.app.ui.components.VerifiedMiniIcon
 import com.cobo.app.ui.components.CoboFullPagePullToRefresh
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
@@ -299,6 +316,7 @@ import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.MaterialShadowEdgeDefaults
 import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
+import io.github.suqi8.coui.kmp.basic.couiGlassSurface
 import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.materialShadowEdge
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
@@ -312,8 +330,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.basic.ArrowUpDown
+import io.github.suqi8.coui.kmp.icon.extended.Add
+import io.github.suqi8.coui.kmp.icon.extended.Community
 import io.github.suqi8.coui.kmp.icon.extended.Ok
 import io.github.suqi8.coui.kmp.icon.extended.Undo
+import io.github.suqi8.coui.kmp.icon.solid.HeartFill
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
@@ -518,12 +539,12 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     val bleedTopBarColor = pageContainerColor()
     // 折叠态外屏下，将封面下沿分隔线精准贴合系统三合一状态胶囊底切线（约 157.5–158pt），消除胶囊底部探出白底，同时与返回键顶边（160pt）留出 2pt 干净间距。
     val duoAlignedCoverHeight: Dp? = if (useBleedCover && railCameraCenterY != null && railTopOffset > 0.dp) {
-        (railTopOffset - 2.0.dp).coerceAtLeast(topBarHeight + 68.dp)
+        (railTopOffset - 2.0.dp).coerceAtLeast(topBarHeight + ProfileAvatarOverlap + 16.dp)
     } else {
         null
     }
     val bleedBaseHeightPx = with(LocalDensity.current) {
-        (duoAlignedCoverHeight ?: (topBarHeight + ProfileAvatarRing * 1.5f)).roundToPx()
+        (duoAlignedCoverHeight ?: (topBarHeight + ProfileCoverExtraHeight)).roundToPx()
     }
     if (bleedSlot != null) {
         val bleedScheme = COUITheme.colorScheme
@@ -578,7 +599,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                             },
                             modifier = Modifier.fillMaxSize(),
                         )
-                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.30f)))
+                        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.14f)))
                         // 右上角轻度保护渐暗，保证右侧垂直系统栏的时间与信号环在封面高光处依旧清晰。
                         Box(
                             Modifier
@@ -625,7 +646,15 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         }
     }
     PlatformBackHandler(enabled = tabState.searchExpanded) { tabState.cancelSearch() }
+    val hasWallpaper = LocalActiveFeedWallpaper.current != null
+    val wallpaperBackdrop = rememberLayerBackdrop()
+    val followBackdrop = if (blur && hasWallpaper && !useBleedCover) wallpaperBackdrop else null
     Box(Modifier.fillMaxSize().background(if (useBleedCover) Color.Transparent else pageSurfaceColor())) {
+        if (followBackdrop != null) {
+            Box(Modifier.matchParentSize().layerBackdropIf(true, wallpaperBackdrop)) {
+                WallpaperBackdropLayer()
+            }
+        }
         // 内容铺到顶栏底下，滚动后顶栏的渐变玻璃才渐入；未滑动时完全透明不模糊封面。
         CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
             Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop)) {
@@ -672,6 +701,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                         state = tabState,
                         onActiveCover = { activeCoverUrl = it },
                         onUser = { profileUser = it },
+                        followBackdrop = followBackdrop,
                     )
                 }
             }
@@ -1397,6 +1427,7 @@ internal sealed interface ProfileScrollTarget {
 @Stable
 class ProfileTabState {
     var user by mutableStateOf<User?>(null)
+    var fanGroups by mutableStateOf<List<FanGroup>>(emptyList())
     val items = mutableStateListOf<Status>()
     var sinceId by mutableStateOf<String?>(null)
     var loading by mutableStateOf(false)
@@ -1693,6 +1724,7 @@ fun ProfileContent(
     state: ProfileTabState? = null,
     onActiveCover: (String?) -> Unit = {},
     onUser: (User?) -> Unit = {},
+    followBackdrop: Backdrop? = null,
 ) {
     val scope = rememberCoroutineScope()
     val tabState = state ?: remember(uid) { ProfileTabState() }
@@ -1707,6 +1739,7 @@ fun ProfileContent(
     var monthPickerTab by remember(uid) { mutableStateOf<ProfileContentTab?>(null) }
     var monthPickerInitial by remember(uid) { mutableStateOf<MediaWallYearMonth?>(null) }
     var selectedMediaCluster by remember(uid) { mutableStateOf<MediaWallPostCluster?>(null) }
+    var selectedFanGroup by remember(uid) { mutableStateOf<FanGroup?>(null) }
     val pullState = rememberFullPagePullToRefreshState()
     val density = LocalDensity.current
     val barDensity = rememberBarDensity()
@@ -2444,6 +2477,15 @@ fun ProfileContent(
         ensureMediaYearsResolved(openTab, showIndicator = true)
     }
 
+    LaunchedEffect(tabState.resolvedUid) {
+        val target = tabState.resolvedUid ?: return@LaunchedEffect
+        if (App.repo.guest || target.isBlank()) {
+            tabState.fanGroups = emptyList()
+            return@LaunchedEffect
+        }
+        tabState.fanGroups = runCatching { App.repo.fetchProfileFanGroups(target) }.getOrDefault(emptyList())
+    }
+
     // 顶栏菜单要用头像和昵称，资料加载完就往上同步一份。
     LaunchedEffect(tabState.user) { onUser(tabState.user) }
     LaunchedEffect(tabState) {
@@ -2715,11 +2757,19 @@ fun ProfileContent(
         )
     }
 
+    val wallpaperActive = LocalFeedWallpaperActive.current
     CoboFullPagePullToRefresh(
         isRefreshing = tabState.refreshing,
         onRefresh = {
             scope.launch {
-                tabState.resolvedUid?.let { tabState.user = runCatching { App.repo.profile(it, force = true) }.getOrNull() }
+                tabState.resolvedUid?.let { target ->
+                    tabState.user = runCatching { App.repo.profile(target, force = true) }.getOrNull()
+                    if (!App.repo.guest) {
+                        tabState.fanGroups = runCatching {
+                            App.repo.fetchProfileFanGroups(target, force = true)
+                        }.getOrDefault(tabState.fanGroups)
+                    }
+                }
                 if (selectedTab == ProfileContentTab.Posts) {
                     loadStatuses(true, force = true, showRefresh = true)
                 } else {
@@ -2732,14 +2782,17 @@ fun ProfileContent(
         contentPadding = PaddingValues(top = topInset),
         // 下拉时不让整页往下走，而是把封面往下拉长；自带的提示会被封面盖住，改由封面自己显示。
         colors = fullPagePullToRefreshColors(
-            backgroundColor = if (LocalVerticalRailBleedSlot.current != null) Color.Transparent else pageSurfaceColor(),
+            backgroundColor = if (LocalVerticalRailBleedSlot.current != null || wallpaperActive) {
+                Color.Transparent
+            } else {
+                pageSurfaceColor()
+            },
             textColor = Color.Transparent,
             indicatorColor = Color.Transparent,
         ),
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
-        val wallpaperActive = LocalFeedWallpaperActive.current
         val listTopPadding = with(density) {
             effectiveDockedBottomPx.toDp()
         } + 4.dp
@@ -2771,15 +2824,8 @@ fun ProfileContent(
                         )
                         val baseClipTop = ((1f - dockFrac) * effectiveDockedBottomPx)
                             .coerceAtLeast(0f)
-                        val headerBottom = if (wallpaperActive && tabState.baseHeaderHeightPx > 0) {
-                            (tabState.baseHeaderHeightPx + pullState.dragOffset + tabState.topBouncePx -
-                                tabState.headerCollapsePx - tabState.headerTailOffsetPx).coerceAtLeast(0f)
-                        } else {
-                            0f
-                        }
-                        val clipTop = maxOf(baseClipTop, headerBottom)
-                        if (clipTop > 0.5f) {
-                            clipRect(top = clipTop) { this@drawWithContent.drawContent() }
+                        if (baseClipTop > 0.5f) {
+                            clipRect(top = baseClipTop) { this@drawWithContent.drawContent() }
                         } else {
                             drawContent()
                         }
@@ -2921,7 +2967,13 @@ fun ProfileContent(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .background(if (LocalVerticalRailBleedSlot.current != null) Color.Transparent else pageSurfaceColor()),
+                        .background(
+                            if (LocalVerticalRailBleedSlot.current != null || wallpaperActive) {
+                                Color.Transparent
+                            } else {
+                                pageSurfaceColor()
+                            },
+                        ),
                 ) {
                     val haptic = LocalHapticFeedback.current
                     val currentUser = tabState.user
@@ -2936,6 +2988,22 @@ fun ProfileContent(
                         pullState = pullState,
                         extraStretchPx = { tabState.topBouncePx },
                         editableProfile = isSelf,
+                        followBackdrop = followBackdrop,
+                        fanGroups = tabState.fanGroups,
+                        onFanGroupClick = { group ->
+                            if (group.joined) {
+                                nav.push(
+                                    Route.Chat(
+                                        name = group.name,
+                                        gid = group.id,
+                                        memberCount = group.memberCount,
+                                        bulletin = group.summary,
+                                    ),
+                                )
+                            } else {
+                                selectedFanGroup = group
+                            }
+                        },
                         onActiveCover = onActiveCover,
                         onCover = { pics, i -> nav.push(Route.Images(pics, i)) },
                         onAvatar = { avatarUrl ->
@@ -3089,6 +3157,26 @@ fun ProfileContent(
         },
         onDismissRequest = { selectedMediaCluster = null },
     )
+    selectedFanGroup?.let { targetGroup ->
+        FanGroupJoinDialog(
+            group = targetGroup,
+            onDismiss = { selectedFanGroup = null },
+            onJoined = { joinedGroup ->
+                tabState.fanGroups = tabState.fanGroups.map { existing ->
+                    if (existing.id == joinedGroup.id) joinedGroup.copy(joined = true) else existing
+                }
+                selectedFanGroup = null
+                nav.push(
+                    Route.Chat(
+                        name = joinedGroup.name,
+                        gid = joinedGroup.id,
+                        memberCount = joinedGroup.memberCount,
+                        bulletin = joinedGroup.summary,
+                    ),
+                )
+            },
+        )
+    }
 }
 
 @Composable
@@ -3633,6 +3721,7 @@ fun ProfileHubContent(
             state.user = runCatching { App.repo.profile(target) }.getOrNull()
             if (state.user != null) state.loadedUid = target
         }
+        state.fanGroups = runCatching { App.repo.fetchProfileFanGroups(target) }.getOrDefault(emptyList())
     }
     LaunchedEffect(guest, state) {
         if (guest) return@LaunchedEffect
@@ -3699,6 +3788,17 @@ fun ProfileHubContent(
                         topInset = topInset,
                         pullState = pullState,
                         editableProfile = isSelf,
+                        fanGroups = state.fanGroups,
+                        onFanGroupClick = { group ->
+                            nav.push(
+                                Route.Chat(
+                                    name = group.name,
+                                    gid = group.id,
+                                    memberCount = group.memberCount,
+                                    bulletin = group.summary,
+                                ),
+                            )
+                        },
                         onActiveCover = onActiveCover,
                         onCover = { pics, i -> nav.push(Route.Images(pics, i)) },
                         onAvatar = { avatarUrl ->
@@ -3990,7 +4090,9 @@ internal fun SettingsGroup.hubTint(): MeIconTint = when (this) {
     SettingsGroup.Other -> MeIconTint.Neutral
 }
 
-private val ProfileAvatarRing = 68.dp
+private val ProfileAvatarRing = 74.dp
+private val ProfileAvatarOverlap = 34.dp
+private val ProfileCoverExtraHeight = 76.dp
 
 /** 封面下沿那道分隔线的粗细。 */
 private val CoverDivider = 0.5.dp
@@ -4005,9 +4107,16 @@ internal fun FollowCapsule(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    backdrop: Backdrop? = null,
 ) {
     val scheme = COUITheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
+    val blurEnabled = blurEffectsEnabled()
+    val useGlass = backdrop != null && blurEnabled
+    val density = LocalDensity.current
+    val glassBlurRadius = remember(density) {
+        with(density) { (25f / 0.45f).toDp().value }
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val press by animateFloatAsState(
@@ -4019,6 +4128,18 @@ internal fun FollowCapsule(
     val squircleEnabled = isSquircleEnabled()
     val capsuleShape = remember(squircleEnabled) {
         CapsuleOutlineShape(squircleEnabled = squircleEnabled)
+    }
+    val glassModifier = if (useGlass) {
+        Modifier.couiGlassSurface(
+            backdrop = backdrop,
+            shape = capsuleShape,
+            containerColor = Color.Transparent,
+            fallback = Modifier,
+            blurRadius = glassBlurRadius,
+            blendColors = TabRowDefaults.segmentBlurColors(isDark),
+        )
+    } else {
+        Modifier
     }
     var isWideCapsule by remember { mutableStateOf(true) }
     val capsuleCornerWeight = if (squircleEnabled && isWideCapsule) {
@@ -4037,22 +4158,29 @@ internal fun FollowCapsule(
                 alpha = if (enabled) 1f else 0.55f
             }
             .clip(capsuleShape)
+            .then(glassModifier)
             .drawBehind {
-                drawRect(
-                    Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0f to lerp(HighlightedIconButtonDefaults.fillCenter(isDark), Color.White, brighten)
-                                .copy(alpha = HighlightedIconButtonDefaults.FillAlpha),
-                            HighlightedIconButtonDefaults.FillEdgeStop to lerp(
-                                HighlightedIconButtonDefaults.fillEdge(isDark),
-                                Color.White,
-                                brighten,
-                            ).copy(alpha = HighlightedIconButtonDefaults.FillAlpha),
+                if (useGlass) {
+                    if (brighten > 0.001f) {
+                        drawRect(Color.White.copy(alpha = brighten))
+                    }
+                } else {
+                    drawRect(
+                        Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0f to lerp(HighlightedIconButtonDefaults.fillCenter(isDark), Color.White, brighten)
+                                    .copy(alpha = HighlightedIconButtonDefaults.FillAlpha),
+                                HighlightedIconButtonDefaults.FillEdgeStop to lerp(
+                                    HighlightedIconButtonDefaults.fillEdge(isDark),
+                                    Color.White,
+                                    brighten,
+                                ).copy(alpha = HighlightedIconButtonDefaults.FillAlpha),
+                            ),
+                            center = center,
+                            radius = size.maxDimension / 2f,
                         ),
-                        center = center,
-                        radius = size.maxDimension / 2f,
-                    ),
-                )
+                    )
+                }
             }
             .materialShadowEdge(
                 stroke = HighlightedIconButtonDefaults.stroke(isDark),
@@ -4065,19 +4193,35 @@ internal fun FollowCapsule(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
-            color = lerp(scheme.onBackground, Color.White, HighlightedIconButtonDefaults.PressedContentBrighten * press),
-            maxLines = 1,
-        )
+        val showPlus = text == "关注" || text == "本地关注"
+        val contentColor = lerp(scheme.onBackground, Color.White, HighlightedIconButtonDefaults.PressedContentBrighten * press)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            if (showPlus) {
+                Icon(
+                    imageVector = COUIIcons.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp),
+                    tint = contentColor,
+                )
+            }
+            Text(
+                text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileHeader(
     user: User?,
@@ -4089,6 +4233,9 @@ private fun ProfileHeader(
     topInset: Dp = 0.dp,
     extraStretchPx: () -> Float = { 0f },
     editableProfile: Boolean = false,
+    followBackdrop: Backdrop? = null,
+    fanGroups: List<FanGroup> = emptyList(),
+    onFanGroupClick: (FanGroup) -> Unit = {},
     onActiveCover: (String?) -> Unit = {},
     onCover: (List<Pic>, Int) -> Unit = { _, _ -> },
     onAvatar: ((String) -> Unit)? = null,
@@ -4097,9 +4244,9 @@ private fun ProfileHeader(
     onRelations: (RelationKind) -> Unit = {},
 ) {
     val scheme = COUITheme.colorScheme
+    val isDark = isDarkTheme()
     val covers = user?.covers.orEmpty()
     val hasCover = covers.isNotEmpty()
-    // 头像和昵称压在封面上；有封面图时整体压暗一层，文字统一用白色保证看得清。
     val onCoverColor = if (hasCover) Color.White else scheme.onSurface
     val pagerState = rememberPagerState { covers.size }
     LaunchedEffect(covers, pagerState.currentPage) {
@@ -4108,146 +4255,197 @@ private fun ProfileHeader(
     // 封面在列表里只露中间一条，真实宽高比要等图片解码完才知道。记下来交给看图页，
     // 点开时才能从这一条长出来，而不是从整张图的居中位置凭空出现。
     val bleedActive = LocalVerticalRailBleedSlot.current != null
+    val wallpaperActive = LocalFeedWallpaperActive.current
     val railCameraCenterY = LocalVerticalRailCameraCenterY.current
     val railTopOffset = LocalVerticalRailTopOffset.current
     val duoAlignedCoverHeight: Dp? = if (bleedActive && railCameraCenterY != null && railTopOffset > 0.dp) {
-        (railTopOffset - 2.0.dp).coerceAtLeast(topInset + ProfileAvatarRing)
+        (railTopOffset - 2.0.dp).coerceAtLeast(topInset + ProfileAvatarOverlap + 16.dp)
     } else {
         null
     }
     val coverAspects = remember(covers) { mutableStateMapOf<Int, Float>() }
+    val avatarBelowCover = ProfileAvatarRing - ProfileAvatarOverlap
+    val avatarRingColor = if (wallpaperActive) {
+        if (isDark) Color(0xFF1C1E24).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
+    } else {
+        pageSurfaceColor()
+    }
     Column(Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                // 顶栏下面露出的封面只截中间一条，高度取头像的 1.5 倍（折叠态 iPhone Duo 精确对齐
-                // 三合一信号环底部与返回键顶部的中线）；拉长时把上下被裁掉的部分逐渐露出来。
-                .layout { measurable, constraints ->
-                    val baseH = duoAlignedCoverHeight ?: (topInset + ProfileAvatarRing * 1.5f)
-                    val height = baseH.roundToPx() +
-                        (pullState.dragOffset + extraStretchPx()).roundToInt()
-                    val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
-                    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-                },
-        ) {
-            // 封面下沿是一条直线，再压一道分隔线把边界收实：封面很浅或白底时不至于像没铺满。
-            // 上沿在顶栏玻璃底下，由顶栏的渐变接住。
-            val dividerColor = scheme.dividerLine
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (bleedActive) {
-                            Modifier
-                        } else {
-                            Modifier
-                                .drawWithContent {
-                                    drawContent()
-                                    val stroke = CoverDivider.toPx()
-                                    drawLine(
-                                        color = dividerColor,
-                                        start = Offset(0f, size.height - stroke / 2),
-                                        end = Offset(size.width, size.height - stroke / 2),
-                                        strokeWidth = stroke,
-                                    )
-                                }
-                                .background(
-                                    Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
-                                )
+        // 封面与跨界头像+关注胶囊包在同一容器内，确保头像上半圆超出封面底边时依然完整响应点击，
+        // 且下拉拉伸封面时头像与按钮随底边严格同步移动。
+        Box(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .layout { measurable, constraints ->
+                            val baseH = duoAlignedCoverHeight ?: (topInset + ProfileCoverExtraHeight)
+                            val height = baseH.roundToPx() +
+                                (pullState.dragOffset + extraStretchPx()).roundToInt()
+                            val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
+                            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
                         },
-                    ),
-            ) {
-            if (hasCover) {
-                val origins = LocalImageOrigins.current
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier.fillMaxSize().testTag("profile_cover"),
-                    userScrollEnabled = covers.size > 1,
-                ) { page ->
-                    if (bleedActive) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
-                                .clickable {
-                                    onCover(covers.map { Pic(thumb = it, large = it) }, page)
-                                },
-                        )
-                    } else {
-                        AsyncImage(
-                            model = covers[page],
-                            contentDescription = "封面",
-                            contentScale = ContentScale.Crop,
-                            onSuccess = { state ->
-                                origins.putCacheKey(covers[page], state.result.memoryCacheKey)
-                                val size = state.painter.intrinsicSize
-                                if (size.width > 0f && size.height > 0f) {
-                                    coverAspects[page] = size.width / size.height
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
-                                .clickable {
-                                    onCover(covers.map { Pic(thumb = it, large = it) }, page)
-                                },
-                        )
-                    }
-                }
-                if (!bleedActive) {
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
-                }
-            }
-            }
-            if (hasCover) {
-                if (covers.size > 1) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        repeat(covers.size) { i ->
-                            Box(
-                                Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        Color.White.copy(
-                                            alpha = if (i == pagerState.currentPage) 0.95f else 0.45f
+                ) {
+                    val dividerColor = scheme.dividerLine
+                    val coverFadeColor = pageSurfaceColor()
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (bleedActive) {
+                                    Modifier
+                                } else {
+                                    Modifier
+                                        .background(
+                                            Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
                                         )
+                                        .drawWithContent {
+                                            drawContent()
+                                            if (wallpaperActive) {
+                                                // 自定义壁纸下取消硬切线，改为柔和渐暗收边。
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0f to Color.Transparent,
+                                                        1f to Color.Black.copy(alpha = 0.20f),
+                                                        startY = size.height - 44.dp.toPx(),
+                                                        endY = size.height,
+                                                    ),
+                                                )
+                                            } else {
+                                                drawRect(
+                                                    brush = Brush.verticalGradient(
+                                                        0f to Color.Transparent,
+                                                        1f to coverFadeColor,
+                                                        startY = size.height - 48.dp.toPx(),
+                                                        endY = size.height,
+                                                    ),
+                                                )
+                                            }
+                                        }
+                                },
+                            ),
+                    ) {
+                        if (hasCover) {
+                            val origins = LocalImageOrigins.current
+                            HorizontalPager(
+                                state = pagerState,
+                                modifier = Modifier.fillMaxSize().testTag("profile_cover"),
+                                userScrollEnabled = covers.size > 1,
+                            ) { page ->
+                                if (bleedActive) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
+                                            .clickable {
+                                                onCover(covers.map { Pic(thumb = it, large = it) }, page)
+                                            },
                                     )
-                            )
+                                } else {
+                                    AsyncImage(
+                                        model = covers[page],
+                                        contentDescription = "封面",
+                                        contentScale = ContentScale.Crop,
+                                        onSuccess = { state ->
+                                            origins.putCacheKey(covers[page], state.result.memoryCacheKey)
+                                            val size = state.painter.intrinsicSize
+                                            if (size.width > 0f && size.height > 0f) {
+                                                coverAspects[page] = size.width / size.height
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
+                                            .clickable {
+                                                onCover(covers.map { Pic(thumb = it, large = it) }, page)
+                                            },
+                                    )
+                                }
+                            }
+                            if (!bleedActive) {
+                                // 顶部轻暗渐变保证状态栏与顶栏标题在浅色封面上清晰，底部轻渐变衬托轮播圆点。
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopCenter)
+                                        .fillMaxWidth()
+                                        .height(topInset + 20.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0f to Color.Black.copy(alpha = 0.36f),
+                                                0.6f to Color.Black.copy(alpha = 0.14f),
+                                                1f to Color.Transparent,
+                                            ),
+                                        ),
+                                )
+                                Box(
+                                    Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0f to Color.Transparent,
+                                                1f to Color.Black.copy(alpha = 0.24f),
+                                            ),
+                                        ),
+                                )
+                            }
                         }
                     }
+                    if (hasCover && covers.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            repeat(covers.size) { i ->
+                                Box(
+                                    Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Color.White.copy(
+                                                alpha = if (i == pagerState.currentPage) 0.95f else 0.45f
+                                            )
+                                        )
+                                )
+                            }
+                        }
+                    }
+                    val hint = when (pullState.refreshState) {
+                        FullPageRefreshState.Pulling -> FullPageRefreshTexts.pulling
+                        FullPageRefreshState.ThresholdReached -> FullPageRefreshTexts.thresholdReached
+                        FullPageRefreshState.Refreshing -> FullPageRefreshTexts.refreshing
+                        FullPageRefreshState.RefreshComplete -> FullPageRefreshTexts.complete
+                        else -> ""
+                    }
+                    if (hint.isNotEmpty()) {
+                        Text(
+                            hint,
+                            fontSize = 12.sp,
+                            color = onCoverColor.copy(alpha = 0.85f),
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = topInset + 10.dp)
+                                .graphicsLayer { alpha = pullState.pullProgress },
+                        )
+                    }
                 }
-            }
-            val hint = when (pullState.refreshState) {
-                FullPageRefreshState.Pulling -> FullPageRefreshTexts.pulling
-                FullPageRefreshState.ThresholdReached -> FullPageRefreshTexts.thresholdReached
-                FullPageRefreshState.Refreshing -> FullPageRefreshTexts.refreshing
-                FullPageRefreshState.RefreshComplete -> FullPageRefreshTexts.complete
-                else -> ""
-            }
-            if (hint.isNotEmpty()) {
-                Text(
-                    hint,
-                    fontSize = 12.sp,
-                    color = onCoverColor.copy(alpha = 0.85f),
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = topInset + 12.dp)
-                        .graphicsLayer { alpha = pullState.pullProgress },
+                Spacer(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(avatarBelowCover)
+                        .background(if (bleedActive) pageSurfaceColor() else Color.Transparent),
                 )
             }
-            // 头像一行贴着封面底部：不拉时居中，折叠态 iPhone Duo 缩短封面后略收底部留白避免顶到标题。
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = if (duoAlignedCoverHeight != null) 12.dp else (ProfileAvatarRing * 0.5f) / 2),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Box(modifier = Modifier.size(ProfileAvatarRing)) {
                     val avatarUrl = user?.avatar.orEmpty()
@@ -4256,12 +4454,12 @@ private fun ProfileHeader(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.9f))
-                            .padding(2.dp)
+                            .background(avatarRingColor)
+                            .padding(3.5.dp)
                             .then(
                                 if (canOpenAvatar) {
                                     Modifier
-                                        .imageOrigin(avatarUrl, 32.dp, aspect = 1f, model = avatarUrl)
+                                        .imageOrigin(avatarUrl, 34.dp, aspect = 1f, model = avatarUrl)
                                         .clickable(role = Role.Image) { onAvatar.invoke(avatarUrl) }
                                         .testTag("profile_avatar")
                                 } else {
@@ -4269,288 +4467,16 @@ private fun ProfileHeader(
                                 },
                             ),
                     ) {
-                        Avatar(user?.avatar, 64.dp)
+                        Avatar(user?.avatar, ProfileAvatarRing - 7.dp)
                     }
                     if (user != null) {
                         VerifiedBadge(
                             kind = user.verifiedKind,
-                            size = 20.dp,
+                            size = 22.dp,
+                            ringColor = avatarRingColor,
                             modifier = Modifier.align(Alignment.BottomEnd),
                         )
                     }
-                }
-                Spacer(Modifier.width(12.dp))
-                val renameScope = rememberCoroutineScope()
-                val keyboardController = LocalSoftwareKeyboardController.current
-                var editingName by remember(user?.id) { mutableStateOf(false) }
-                var originalName by remember(user?.id) { mutableStateOf("") }
-                var nameDraft by remember(user?.id) { mutableStateOf(TextFieldValue("")) }
-                var savingName by remember(user?.id) { mutableStateOf(false) }
-                var pendingRenameConfirm by remember(user?.id) { mutableStateOf<String?>(null) }
-                val nameFocus = remember { FocusRequester() }
-                val editProgress by animateFloatAsState(
-                    targetValue = if (editingName) 1f else 0f,
-                    animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                    label = "profileNameEdit",
-                )
-                val nameFontSize = (20f - 1.5f * editProgress).sp
-                LaunchedEffect(editingName) {
-                    if (editingName) {
-                        nameFocus.requestFocus()
-                        runCatching { App.repo.syncServerRenameHint() }
-                    }
-                }
-                PlatformBackHandler(enabled = editingName && !savingName) {
-                    nameDraft = TextFieldValue(originalName, TextRange(originalName.length))
-                    editingName = false
-                }
-                fun commitRename() {
-                    val trimmed = nameDraft.text.trim()
-                    if (trimmed.isEmpty()) {
-                        App.toast("昵称不能为空")
-                        return
-                    }
-                    if (trimmed == originalName) {
-                        editingName = false
-                        return
-                    }
-                    if (onRename == null || savingName) return
-                    keyboardController?.hide()
-                    pendingRenameConfirm = trimmed
-                }
-                pendingRenameConfirm?.let { targetName ->
-                    ConfirmDialog(
-                        title = "确认修改昵称",
-                        message = "确定将微博昵称修改为「$targetName」吗？",
-                        confirmText = "确认修改",
-                        onDismiss = { pendingRenameConfirm = null },
-                        onConfirm = {
-                            pendingRenameConfirm = null
-                            val handler = onRename ?: return@ConfirmDialog
-                            if (savingName) return@ConfirmDialog
-                            savingName = true
-                            renameScope.launch {
-                                handler(targetName)
-                                    .onSuccess {
-                                        editingName = false
-                                        App.toast("昵称已更新")
-                                    }
-                                    .onFailure {
-                                        App.toast(it.message ?: "修改昵称失败")
-                                    }
-                                savingName = false
-                            }
-                        },
-                    )
-                }
-                Column(Modifier.weight(1f)) {
-                    val membership = user?.membership ?: Membership.None
-                    if (tag != null || membership != Membership.None) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (tag != null) {
-                                FollowTagBadge(tag)
-                            }
-                            if (membership != Membership.None) {
-                                MemberBadge(membership, rank = user?.mbrank ?: 0)
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .drawBehind {
-                                if (editProgress > 0.01f) {
-                                    val stroke = 1.5.dp.toPx()
-                                    drawLine(
-                                        color = onCoverColor.copy(alpha = 0.85f * editProgress),
-                                        start = Offset(0f, size.height),
-                                        end = Offset(size.width * editProgress, size.height),
-                                        strokeWidth = stroke,
-                                    )
-                                }
-                            }
-                            .padding(bottom = (3f * editProgress).dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (editingName) {
-                            BasicTextField(
-                                value = nameDraft,
-                                onValueChange = { next ->
-                                    val clean = next.text.replace("\n", "").take(30)
-                                    nameDraft = if (clean == next.text) next else next.copy(text = clean)
-                                },
-                                singleLine = true,
-                                enabled = !savingName,
-                                textStyle = TextStyle(
-                                    color = onCoverColor,
-                                    fontSize = nameFontSize,
-                                    fontWeight = FontWeight.SemiBold,
-                                ),
-                                cursorBrush = SolidColor(onCoverColor),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                keyboardActions = KeyboardActions(onDone = { commitRename() }),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(nameFocus)
-                                    .testTag("profile_my_id_input"),
-                            )
-                        } else {
-                            val canInlineRename = editableProfile && user != null && onRename != null
-                            val activeRemark = if (!editableProfile) UserRemarks[user?.id] else null
-                            val shownProfileName = activeRemark ?: user?.name ?: "加载中…"
-                            Text(
-                                text = if (editProgress > 0.01f) nameDraft.text else shownProfileName,
-                                color = onCoverColor,
-                                fontSize = nameFontSize,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .then(
-                                        if (canInlineRename) {
-                                            Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    val current = user.name
-                                                    originalName = current
-                                                    nameDraft = TextFieldValue(current, TextRange(current.length))
-                                                    editingName = true
-                                                }
-                                                .testTag("profile_my_id")
-                                        } else {
-                                            Modifier
-                                        },
-                                    ),
-                            )
-                        }
-                        AnimatedVisibility(
-                            visible = editingName,
-                            enter = fadeIn(tween(220)) +
-                                scaleIn(
-                                    initialScale = 0.72f,
-                                    animationSpec = tween(220, easing = FastOutSlowInEasing),
-                                ) +
-                                expandHorizontally(
-                                    expandFrom = Alignment.End,
-                                    animationSpec = tween(220, easing = FastOutSlowInEasing),
-                                ),
-                            exit = fadeOut(tween(180)) +
-                                scaleOut(
-                                    targetScale = 0.72f,
-                                    animationSpec = tween(180, easing = FastOutSlowInEasing),
-                                ) +
-                                shrinkHorizontally(
-                                    shrinkTowards = Alignment.End,
-                                    animationSpec = tween(180, easing = FastOutSlowInEasing),
-                                ),
-                        ) {
-                            val trimmedDraft = nameDraft.text.trim()
-                            val canSave = !savingName && trimmedDraft.isNotEmpty() && trimmedDraft != originalName
-                            val saveAlpha by animateFloatAsState(
-                                targetValue = if (canSave) 0.95f else 0.35f,
-                                animationSpec = tween(durationMillis = 160),
-                                label = "profileNameSaveAlpha",
-                            )
-                            Row(
-                                modifier = Modifier.padding(start = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .clickable(enabled = !savingName, role = Role.Button) {
-                                            nameDraft = TextFieldValue(originalName, TextRange(originalName.length))
-                                            editingName = false
-                                        }
-                                        .testTag("profile_name_restore"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = COUIIcons.Undo,
-                                        contentDescription = "撤回",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = onCoverColor.copy(alpha = 0.9f),
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .clickable(enabled = canSave, role = Role.Button) {
-                                            commitRename()
-                                        }
-                                        .testTag("profile_name_save"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = COUIIcons.Ok,
-                                        contentDescription = if (savingName) "保存中" else "保存",
-                                        modifier = Modifier.size(16.dp),
-                                        tint = onCoverColor.copy(alpha = saveAlpha),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = editingName,
-                        enter = fadeIn(tween(200)) + expandVertically(animationSpec = tween(200)),
-                        exit = fadeOut(tween(150)) + shrinkVertically(animationSpec = tween(150)),
-                    ) {
-                        val renameVersion = App.profileRenameVersion
-                        val renameUid = user?.id.orEmpty().ifBlank { runCatching { App.repo.session?.uid.orEmpty() }.getOrDefault("") }
-                        val renameRecord = remember(renameUid, renameVersion) {
-                            runCatching { App.store.profileRenameRecord(renameUid) }.getOrDefault(ProfileRenameRecord())
-                        }
-                        val renameStatus = remember(renameRecord, membership) {
-                            computeProfileRenameStatus(renameRecord, membership)
-                        }
-                        Text(
-                            text = renameStatus.summary,
-                            fontSize = 11.sp,
-                            lineHeight = 15.sp,
-                            color = if (renameStatus.limited) {
-                                if (hasCover) Color(0xFFFFD180) else scheme.error
-                            } else {
-                                onCoverColor.copy(alpha = 0.78f)
-                            },
-                            modifier = Modifier
-                                .padding(top = 4.dp)
-                                .testTag("profile_name_hint"),
-                        )
-                    }
-                    val headerRemark = if (!editableProfile) UserRemarks[user?.id] else null
-                    if (headerRemark != null && user != null && headerRemark != user.name && user.name.isNotBlank()) {
-                        Text(
-                            text = "原昵称：${user.name}",
-                            fontSize = 11.sp,
-                            color = onCoverColor.copy(alpha = 0.78f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (user?.verified == true) {
-                        Text(
-                            "已认证",
-                            fontSize = 11.sp,
-                            color = if (hasCover) Color.White.copy(alpha = 0.85f) else scheme.primary,
-                        )
-                    }
-                }
-                if (onFollow != null) {
-                    Spacer(Modifier.width(8.dp))
-                    FollowCapsule(
-                        text = followLabel,
-                        onClick = onFollow,
-                        modifier = Modifier.testTag("follow_button"),
-                    )
                 }
             }
         }
@@ -4560,8 +4486,309 @@ private fun ProfileHeader(
                 .background(if (bleedActive) pageSurfaceColor() else Color.Transparent)
                 .padding(horizontal = 18.dp),
         ) {
+            Spacer(Modifier.height(10.dp))
+            val renameScope = rememberCoroutineScope()
+            val keyboardController = LocalSoftwareKeyboardController.current
+            var editingName by remember(user?.id) { mutableStateOf(false) }
+            var originalName by remember(user?.id) { mutableStateOf("") }
+            var nameDraft by remember(user?.id) { mutableStateOf(TextFieldValue("")) }
+            var savingName by remember(user?.id) { mutableStateOf(false) }
+            var pendingRenameConfirm by remember(user?.id) { mutableStateOf<String?>(null) }
+            val nameFocus = remember { FocusRequester() }
+            val editProgress by animateFloatAsState(
+                targetValue = if (editingName) 1f else 0f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+                label = "profileNameEdit",
+            )
+            val nameFontSize = (21f - 1.5f * editProgress).sp
+            LaunchedEffect(editingName) {
+                if (editingName) {
+                    nameFocus.requestFocus()
+                    runCatching { App.repo.syncServerRenameHint() }
+                }
+            }
+            PlatformBackHandler(enabled = editingName && !savingName) {
+                nameDraft = TextFieldValue(originalName, TextRange(originalName.length))
+                editingName = false
+            }
+            fun commitRename() {
+                val trimmed = nameDraft.text.trim()
+                if (trimmed.isEmpty()) {
+                    App.toast("昵称不能为空")
+                    return
+                }
+                if (trimmed == originalName) {
+                    editingName = false
+                    return
+                }
+                if (onRename == null || savingName) return
+                keyboardController?.hide()
+                pendingRenameConfirm = trimmed
+            }
+            pendingRenameConfirm?.let { targetName ->
+                ConfirmDialog(
+                    title = "确认修改昵称",
+                    message = "确定将微博昵称修改为「$targetName」吗？",
+                    confirmText = "确认修改",
+                    onDismiss = { pendingRenameConfirm = null },
+                    onConfirm = {
+                        pendingRenameConfirm = null
+                        val handler = onRename ?: return@ConfirmDialog
+                        if (savingName) return@ConfirmDialog
+                        savingName = true
+                        renameScope.launch {
+                            handler(targetName)
+                                .onSuccess {
+                                    editingName = false
+                                    App.toast("昵称已更新")
+                                }
+                                .onFailure {
+                                    App.toast(it.message ?: "修改昵称失败")
+                                }
+                            savingName = false
+                        }
+                    },
+                )
+            }
+            val membership = user?.membership ?: Membership.None
+            val canInlineRename = editableProfile && user != null && onRename != null
+            val activeRemark = if (!editableProfile) UserRemarks[user?.id] else null
+            val shownProfileName = activeRemark ?: user?.name ?: "加载中…"
+            if (editingName || editProgress > 0.01f) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawBehind {
+                            if (editProgress > 0.01f) {
+                                val stroke = 1.5.dp.toPx()
+                                drawLine(
+                                    color = scheme.primary.copy(alpha = 0.85f * editProgress),
+                                    start = Offset(0f, size.height),
+                                    end = Offset(size.width * editProgress, size.height),
+                                    strokeWidth = stroke,
+                                )
+                            }
+                        }
+                        .padding(bottom = (3f * editProgress).dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (editingName) {
+                        BasicTextField(
+                            value = nameDraft,
+                            onValueChange = { next ->
+                                val clean = next.text.replace("\n", "").take(30)
+                                nameDraft = if (clean == next.text) next else next.copy(text = clean)
+                            },
+                            singleLine = true,
+                            enabled = !savingName,
+                            textStyle = TextStyle(
+                                color = scheme.onSurface,
+                                fontSize = nameFontSize,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            cursorBrush = SolidColor(scheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { commitRename() }),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(nameFocus)
+                                .testTag("profile_my_id_input"),
+                        )
+                    } else {
+                        Text(
+                            text = nameDraft.text,
+                            color = scheme.onSurface,
+                            fontSize = nameFontSize,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    AnimatedVisibility(
+                        visible = editingName,
+                        enter = fadeIn(tween(220)) +
+                            scaleIn(
+                                initialScale = 0.72f,
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            ) +
+                            expandHorizontally(
+                                expandFrom = Alignment.End,
+                                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                            ),
+                        exit = fadeOut(tween(180)) +
+                            scaleOut(
+                                targetScale = 0.72f,
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            ) +
+                            shrinkHorizontally(
+                                shrinkTowards = Alignment.End,
+                                animationSpec = tween(180, easing = FastOutSlowInEasing),
+                            ),
+                    ) {
+                        val trimmedDraft = nameDraft.text.trim()
+                        val canSave = !savingName && trimmedDraft.isNotEmpty() && trimmedDraft != originalName
+                        val saveAlpha by animateFloatAsState(
+                            targetValue = if (canSave) 0.95f else 0.35f,
+                            animationSpec = tween(durationMillis = 160),
+                            label = "profileNameSaveAlpha",
+                        )
+                        Row(
+                            modifier = Modifier.padding(start = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !savingName, role = Role.Button) {
+                                        nameDraft = TextFieldValue(originalName, TextRange(originalName.length))
+                                        editingName = false
+                                    }
+                                    .testTag("profile_name_restore"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = COUIIcons.Undo,
+                                    contentDescription = "撤回",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = scheme.onSurface.copy(alpha = 0.85f),
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = canSave, role = Role.Button) {
+                                        commitRename()
+                                    }
+                                    .testTag("profile_name_save"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = COUIIcons.Ok,
+                                    contentDescription = if (savingName) "保存中" else "保存",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = scheme.primary.copy(alpha = saveAlpha),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val gender = user?.gender.orEmpty().takeIf { it == "m" || it == "f" }
+                val nameAnnotated = remember(shownProfileName, gender) {
+                    buildAnnotatedString {
+                        append(shownProfileName)
+                        if (gender != null) {
+                            appendInlineContent("profile_gender", if (gender == "m") "男" else "女")
+                        }
+                    }
+                }
+                val nameInlineContent = remember(gender) {
+                    if (gender == null) {
+                        emptyMap()
+                    } else {
+                        mapOf(
+                            "profile_gender" to InlineTextContent(
+                                Placeholder(
+                                    width = 23.sp,
+                                    height = 18.sp,
+                                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                                ),
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().padding(start = 5.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    GenderBadge(gender = gender, size = 18.dp)
+                                }
+                            },
+                        )
+                    }
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = nameAnnotated,
+                        inlineContent = nameInlineContent,
+                        color = scheme.onSurface,
+                        fontSize = 21.sp,
+                        lineHeight = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (canInlineRename) {
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    val current = user.name
+                                    originalName = current
+                                    nameDraft = TextFieldValue(current, TextRange(current.length))
+                                    editingName = true
+                                }
+                                .testTag("profile_my_id")
+                        } else {
+                            Modifier
+                        },
+                    )
+                    if (membership != Membership.None) {
+                        MemberBadge(membership, rank = user?.mbrank ?: 0, height = 18.dp)
+                    }
+                    if (tag != null) {
+                        FollowTagBadge(tag, height = 18.dp)
+                    }
+                }
+            }
+            AnimatedVisibility(
+                visible = editingName,
+                enter = fadeIn(tween(200)) + expandVertically(animationSpec = tween(200)),
+                exit = fadeOut(tween(150)) + shrinkVertically(animationSpec = tween(150)),
+            ) {
+                val renameVersion = App.profileRenameVersion
+                val renameUid = user?.id.orEmpty().ifBlank { runCatching { App.repo.session?.uid.orEmpty() }.getOrDefault("") }
+                val renameRecord = remember(renameUid, renameVersion) {
+                    runCatching { App.store.profileRenameRecord(renameUid) }.getOrDefault(ProfileRenameRecord())
+                }
+                val renameStatus = remember(renameRecord, membership) {
+                    computeProfileRenameStatus(renameRecord, membership)
+                }
+                Text(
+                    text = renameStatus.summary,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    color = if (renameStatus.limited) scheme.error else scheme.onSurfaceSecondary,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .testTag("profile_name_hint"),
+                )
+            }
+            val headerRemark = if (!editableProfile) UserRemarks[user?.id] else null
+            if (headerRemark != null && user != null && headerRemark != user.name && user.name.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "原昵称：${user.name}",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (user?.verified == true) {
+                Spacer(Modifier.height(6.dp))
+                ProfileVerificationRow(
+                    kind = user.verifiedKind,
+                    reason = user.verifiedReason,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (!user?.description.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(6.dp))
                 FoldableIntroText(
                     text = user.description,
                     fontSize = 13.sp,
@@ -4569,18 +4796,369 @@ private fun ProfileHeader(
                     color = scheme.onSurfaceSecondary,
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            if (fanGroups.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                ProfileFanGroupsRow(
+                    groups = fanGroups,
+                    backdrop = followBackdrop,
+                    onGroupClick = onFanGroupClick,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(scheme.dividerLine),
+            )
+            // 方案 C：统计栏同行操作——左侧三项竖排统计，右侧等高毛玻璃关注胶囊，长昵称与简介吃满整行。
             Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(26.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 9.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Stat("微博", user?.statuses ?: 0, testTag = "profile_statuses", onClick = onStatusesClick)
-                Stat("关注", user?.friends ?: 0, testTag = "profile_following") {
-                    onRelations(RelationKind.Following)
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Stat("微博", user?.statuses ?: 0, stacked = true, testTag = "profile_statuses", onClick = onStatusesClick)
+                    Stat("关注", user?.friends ?: 0, stacked = true, testTag = "profile_following") {
+                        onRelations(RelationKind.Following)
+                    }
+                    Stat("粉丝", user?.followers ?: 0, stacked = true, testTag = "profile_followers") {
+                        onRelations(RelationKind.Followers)
+                    }
                 }
-                Stat("粉丝", user?.followers ?: 0, testTag = "profile_followers") {
-                    onRelations(RelationKind.Followers)
+                if (onFollow != null) {
+                    Spacer(Modifier.width(12.dp))
+                    FollowCapsule(
+                        text = followLabel,
+                        onClick = onFollow,
+                        backdrop = followBackdrop,
+                        modifier = Modifier.testTag("follow_button"),
+                    )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileFanGroupsRow(
+    groups: List<FanGroup>,
+    backdrop: Backdrop?,
+    onGroupClick: (FanGroup) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = COUITheme.colorScheme
+    val isDark = isDarkTheme()
+    val blurEnabled = blurEffectsEnabled()
+    val density = LocalDensity.current
+    val squircleEnabled = isSquircleEnabled()
+    val chipShape = remember(squircleEnabled) { CapsuleOutlineShape(squircleEnabled = squircleEnabled) }
+    val blurRadius = remember(density) { with(density) { (18f / 0.45f).toDp().value } }
+    Row(
+        modifier = modifier
+            .horizontalScroll(rememberScrollState())
+            .testTag("profile_fan_groups"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        groups.forEach { group ->
+            val isTrueLove = group.isTrueLoveGroup
+            val accentBg = if (isTrueLove) {
+                if (isDark) Color(0x38FB923C) else Color(0x1FEA580C)
+            } else {
+                if (isDark) Color(0x1FFFFFFF) else Color(0x14000000)
+            }
+            val accentFg = if (isTrueLove) {
+                if (isDark) Color(0xFFFDBA74) else Color(0xFFC2410C)
+            } else {
+                scheme.onSurface
+            }
+            val glassMod = if (backdrop != null && blurEnabled && !isTrueLove) {
+                Modifier.couiGlassSurface(
+                    backdrop = backdrop,
+                    shape = chipShape,
+                    containerColor = Color.Transparent,
+                    fallback = Modifier.background(accentBg),
+                    blurRadius = blurRadius,
+                    blendColors = TabRowDefaults.segmentBlurColors(isDark),
+                )
+            } else {
+                Modifier.background(accentBg)
+            }
+            Row(
+                modifier = Modifier
+                    .height(28.dp)
+                    .clip(chipShape)
+                    .then(glassMod)
+                    .clickable(role = Role.Button) { onGroupClick(group) }
+                    .padding(horizontal = 10.dp)
+                    .testTag("profile_fan_group_chip_${group.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = if (isTrueLove) COUIIcons.Solid.HeartFill else COUIIcons.Community,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                    tint = accentFg,
+                )
+                Text(
+                    text = group.name,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = accentFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val suffix = when {
+                    group.joined -> "已加入"
+                    group.memberCount > 0 -> fmtCount(group.memberCount)
+                    else -> ""
+                }
+                if (suffix.isNotEmpty()) {
+                    Text(
+                        text = suffix,
+                        fontSize = 10.5.sp,
+                        color = accentFg.copy(alpha = 0.72f),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FanGroupJoinDialog(
+    group: FanGroup,
+    onDismiss: () -> Unit,
+    onJoined: (FanGroup) -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var detail by remember(group.id) { mutableStateOf(group) }
+    var loadingInfo by remember(group.id) { mutableStateOf(true) }
+    var joining by remember(group.id) { mutableStateOf(false) }
+    var errorText by remember(group.id) { mutableStateOf<String?>(null) }
+    var applyMsg by remember(group.id) { mutableStateOf("") }
+
+    LaunchedEffect(group.id) {
+        loadingInfo = true
+        val fetched = runCatching { App.repo.fetchFanGroupInfo(group.id) }.getOrNull()
+        if (fetched != null) {
+            detail = fetched.copy(
+                name = fetched.name.ifBlank { group.name },
+                avatar = fetched.avatar.ifBlank { group.avatar },
+                summary = fetched.summary.ifBlank { group.summary },
+            )
+            if (detail.joined) {
+                onJoined(detail)
+                return@LaunchedEffect
+            }
+        }
+        loadingInfo = false
+    }
+
+    val confirmLabel = when {
+        joining -> "处理中…"
+        detail.joined -> "进入群聊"
+        detail.needsApproval -> "提交申请"
+        else -> "加入群聊"
+    }
+
+    OverlayDialog(
+        show = true,
+        title = detail.name.ifBlank { "微博群聊" },
+        onDismissRequest = { if (!joining) onDismiss() },
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Avatar(detail.avatar, 44.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val countText = when {
+                        detail.memberCount > 0 && detail.maxMember > 0 -> "${detail.memberCount} / ${detail.maxMember} 人"
+                        detail.memberCount > 0 -> "${detail.memberCount} 人"
+                        loadingInfo -> "正在加载群信息…"
+                        else -> "微博粉丝群"
+                    }
+                    Text(countText, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = scheme.onSurface)
+                    val modeHint = when {
+                        detail.validateType == 4 -> "该群为专属/V+ 群聊，可能需要对应资格"
+                        detail.isFull -> "群人数已满，可能无法加入"
+                        detail.needsApproval -> "需群主/管理员审核通过后入群"
+                        else -> "点击即可申请加入并进入群聊"
+                    }
+                    Text(modeHint, fontSize = 12.sp, color = scheme.onSurfaceSecondary)
+                }
+            }
+            if (detail.summary.isNotBlank()) {
+                Text(
+                    text = detail.summary,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = scheme.onSurfaceSecondary,
+                    maxLines = 4,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (detail.needsApproval) {
+                TextField(
+                    value = applyMsg,
+                    onValueChange = { applyMsg = it },
+                    label = "入群申请备注（可选）",
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (!errorText.isNullOrBlank()) {
+                Text(
+                    text = errorText.orEmpty(),
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    color = scheme.error,
+                )
+            }
+            DialogButtonBar(
+                positive = DialogButtonBarAction(
+                    text = confirmLabel,
+                    enabled = !joining,
+                    onClick = {
+                        if (detail.joined) {
+                            onJoined(detail)
+                            return@DialogButtonBarAction
+                        }
+                        if (joining) return@DialogButtonBarAction
+                        joining = true
+                        errorText = null
+                        scope.launch {
+                            runCatching {
+                                App.repo.joinFanGroup(
+                                    gid = detail.id,
+                                    message = applyMsg,
+                                    autoFollow = true,
+                                    needsApply = detail.needsApproval,
+                                )
+                            }.onSuccess { outcome ->
+                                when (outcome) {
+                                    is JoinGroupOutcome.Joined -> {
+                                        App.toast("已加入群聊")
+                                        onJoined(detail.copy(joined = true))
+                                    }
+                                    is JoinGroupOutcome.Applied -> {
+                                        App.toast(outcome.message)
+                                        onDismiss()
+                                    }
+                                }
+                            }.onFailure { err ->
+                                errorText = err.message ?: "加入群聊失败"
+                                App.toast(errorText ?: "加入群聊失败")
+                            }
+                            joining = false
+                        }
+                    },
+                ),
+                negative = DialogButtonBarAction(
+                    text = "取消",
+                    enabled = !joining,
+                    onClick = onDismiss,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileVerificationRow(
+    kind: VerifiedKind,
+    reason: String,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = COUITheme.colorScheme
+    val displayReason = remember(reason) { reason.trim().ifBlank { "已认证" } }
+    var widthPx by remember { mutableIntStateOf(0) }
+    var expanded by remember(displayReason) { mutableStateOf(false) }
+    var collapsedOverflow by remember(displayReason, widthPx) { mutableStateOf(false) }
+    val canToggle = expanded || collapsedOverflow
+    val textColor = scheme.onSurface.copy(alpha = 0.86f)
+    Row(
+        modifier = modifier
+            .onSizeChanged { widthPx = it.width }
+            .clip(RoundedCornerShape(8.dp))
+            .then(
+                if (canToggle) {
+                    Modifier.clickable(role = Role.Button) { expanded = !expanded }
+                } else {
+                    Modifier
+                },
+            )
+            .padding(vertical = 1.dp)
+            .testTag("profile_verified_reason"),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        VerifiedMiniIcon(
+            kind = kind,
+            size = 15.dp,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+        if (expanded) {
+            val expandedText = remember(displayReason, scheme.primary) {
+                buildAnnotatedString {
+                    append(displayReason)
+                    append(" ")
+                    withStyle(SpanStyle(color = scheme.primary, fontWeight = FontWeight.Medium)) {
+                        append("收起")
+                    }
+                }
+            }
+            Text(
+                text = expandedText,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = textColor,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Text(
+                text = displayReason,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = textColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                onTextLayout = { result ->
+                    if (result.hasVisualOverflow != collapsedOverflow) {
+                        collapsedOverflow = result.hasVisualOverflow
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            )
+            if (collapsedOverflow) {
+                Text(
+                    text = "展开",
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.primary,
+                    modifier = Modifier
+                        .align(Alignment.Bottom)
+                        .padding(start = 2.dp)
+                        .testTag("profile_verified_toggle"),
+                )
             }
         }
     }
@@ -4590,25 +5168,37 @@ private fun ProfileHeader(
 private fun Stat(
     label: String,
     value: Int,
+    stacked: Boolean = false,
     testTag: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(role = Role.Button, onClick = onClick)
-                } else {
-                    Modifier
-                }
-            )
-            .padding(vertical = 2.dp)
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(fmtCount(value), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.width(4.dp))
-        Text(label, fontSize = 12.sp, color = COUITheme.colorScheme.onSurfaceSecondary)
+    val clickMod = if (onClick != null) {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+    } else {
+        Modifier
+    }
+    val baseMod = Modifier
+        .clip(RoundedCornerShape(8.dp))
+        .then(clickMod)
+        .padding(vertical = 2.dp, horizontal = if (stacked) 2.dp else 0.dp)
+        .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    if (stacked) {
+        Column(
+            modifier = baseMod,
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            Text(fmtCount(value), fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+            Text(label, fontSize = 11.sp, lineHeight = 14.sp, color = COUITheme.colorScheme.onSurfaceSecondary)
+        }
+    } else {
+        Row(
+            modifier = baseMod,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(fmtCount(value), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.width(4.dp))
+            Text(label, fontSize = 12.sp, color = COUITheme.colorScheme.onSurfaceSecondary)
+        }
     }
 }

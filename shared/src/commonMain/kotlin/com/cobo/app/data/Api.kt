@@ -325,7 +325,13 @@ internal fun enrichFallbackFailure(
     val diag = listOf(mode, trail).filter { it.isNotBlank() }.joinToString(" · ")
     if (diag.isBlank()) return primary
     return when (primary) {
-        is ApiHttpException -> primary.withDiagnostic(diag)
+        is ApiHttpException -> {
+            val effectiveDiag = listOf(
+                mode.takeIf { it.isNotEmpty() && !primary.diagnostic.contains(it) }.orEmpty(),
+                trail,
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            if (effectiveDiag.isBlank()) primary else primary.withDiagnostic(effectiveDiag)
+        }
         is ApiException -> {
             val base = primary.message.orEmpty().ifBlank { "请求失败" }
             val existingDiag = base.substringAfter("\n诊断：", "")

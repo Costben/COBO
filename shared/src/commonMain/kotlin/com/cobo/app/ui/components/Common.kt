@@ -68,6 +68,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -404,6 +406,10 @@ fun Avatar(
 
 private val VerifiedGoldBg = Color(0xFFFFA000)
 private val VerifiedBlueBg = Color(0xFF2B90FF)
+private val GenderMaleStart = Color(0xFF43A4FF)
+private val GenderMaleEnd = Color(0xFF1E7AE8)
+private val GenderFemaleStart = Color(0xFFFF74A7)
+private val GenderFemaleEnd = Color(0xFFE6427D)
 
 /** 微博蓝V / 金V 圆形认证角标：外圈留一圈浅色描边与头像隔开，内绘白色居中 V 字。 */
 @Composable
@@ -411,12 +417,11 @@ fun VerifiedBadge(
     modifier: Modifier = Modifier,
     size: Dp = 14.dp,
     kind: VerifiedKind = VerifiedKind.Gold,
+    ringColor: Color = COUITheme.colorScheme.surfaceContainer,
 ) {
     val showVerified = runCatching { com.cobo.app.App.settings.showVerifiedBadge }.getOrDefault(true)
     if (kind == VerifiedKind.None || !showVerified) return
-    val scheme = COUITheme.colorScheme
     val fill = if (kind == VerifiedKind.Blue) VerifiedBlueBg else VerifiedGoldBg
-    val ringColor = scheme.surfaceContainer
     Canvas(modifier = modifier.size(size)) {
         val radius = this.size.minDimension / 2f
         drawCircle(color = ringColor, radius = radius)
@@ -438,6 +443,116 @@ fun VerifiedBadge(
                 join = StrokeJoin.Round,
             ),
         )
+    }
+}
+
+/** 认证文案行前的轻量圆形 V 图标，浅底高对比，兼容浅深色主题与蓝/黄 V。 */
+@Composable
+fun VerifiedMiniIcon(
+    kind: VerifiedKind,
+    modifier: Modifier = Modifier,
+    size: Dp = 15.dp,
+) {
+    val isBlue = kind == VerifiedKind.Blue
+    val tint = if (isBlue) Color(0xFF207EF0) else Color(0xFFE5860D)
+    val bg = if (isBlue) VerifiedBlueBg.copy(alpha = 0.15f) else VerifiedGoldBg.copy(alpha = 0.18f)
+    Canvas(modifier = modifier.size(size)) {
+        drawCircle(color = bg, radius = this.size.minDimension / 2f)
+        val w = this.size.width
+        val h = this.size.height
+        val vPath = Path().apply {
+            moveTo(w * 0.30f, h * 0.33f)
+            lineTo(w * 0.50f, h * 0.71f)
+            lineTo(w * 0.70f, h * 0.33f)
+        }
+        drawPath(
+            path = vPath,
+            color = tint,
+            style = Stroke(
+                width = (this.size.minDimension * 0.145f).coerceAtLeast(1.2.dp.toPx()),
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+            ),
+        )
+    }
+}
+
+/** 性别圆形微徽章（男蓝/女粉圆底 + 白色矢量符号），保证浅深色与壁纸背景下的清晰度。 */
+@Composable
+fun GenderBadge(
+    gender: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 18.dp,
+) {
+    val isMale = when (gender) {
+        "m" -> true
+        "f" -> false
+        else -> return
+    }
+    val colors = if (isMale) {
+        listOf(GenderMaleStart, GenderMaleEnd)
+    } else {
+        listOf(GenderFemaleStart, GenderFemaleEnd)
+    }
+    val label = if (isMale) "男" else "女"
+    Canvas(
+        modifier = modifier
+            .size(size)
+            .semantics { contentDescription = label }
+            .testTag(if (isMale) "profile_gender_male" else "profile_gender_female"),
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        val radius = this.size.minDimension / 2f
+        drawCircle(
+            brush = Brush.linearGradient(
+                colors = colors,
+                start = Offset.Zero,
+                end = Offset(w, h),
+            ),
+            radius = radius,
+        )
+        val strokeWidth = (this.size.minDimension * 0.112f).coerceAtLeast(1.35.dp.toPx())
+        val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        if (isMale) {
+            val cx = w * 0.42f
+            val cy = h * 0.58f
+            val r = w * 0.205f
+            drawCircle(color = Color.White, radius = r, center = Offset(cx, cy), style = stroke)
+            val diag = r * 0.7071f
+            drawLine(
+                color = Color.White,
+                start = Offset(cx + diag, cy - diag),
+                end = Offset(w * 0.78f, h * 0.22f),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+            )
+            val arrow = Path().apply {
+                moveTo(w * 0.58f, h * 0.22f)
+                lineTo(w * 0.78f, h * 0.22f)
+                lineTo(w * 0.78f, h * 0.42f)
+            }
+            drawPath(path = arrow, color = Color.White, style = stroke)
+        } else {
+            val cx = w * 0.50f
+            val cy = h * 0.40f
+            val r = w * 0.205f
+            drawCircle(color = Color.White, radius = r, center = Offset(cx, cy), style = stroke)
+            drawLine(
+                color = Color.White,
+                start = Offset(cx, cy + r),
+                end = Offset(cx, h * 0.83f),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = Color.White,
+                start = Offset(w * 0.35f, h * 0.71f),
+                end = Offset(w * 0.65f, h * 0.71f),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+            )
+        }
     }
 }
 

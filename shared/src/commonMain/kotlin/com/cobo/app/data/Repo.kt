@@ -756,7 +756,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private fun loginCookie(): String =
         session?.takeIf { it.loggedIn }?.cookie ?: throw ApiException(LOGIN_REQUIRED)
 
-    private fun loginModeLabel(): String = when {
+    internal fun loginModeLabel(): String = when {
         session == null -> "未登录/访客"
         session?.loginType == LOGIN_TYPE_CLIENT -> "客户端登录"
         else -> "网页登录"
@@ -988,6 +988,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         App.settings.applyLocalMode(false)
         store.saveSession(cookie, uid)
         session = store.session()
+        syncLikeAccountState()
         syncSuperTopicCheckInsForToday()
         App.notifySessionChanged()
     }
@@ -1009,6 +1010,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             store.saveSession(account.cookie, account.uid)
         }
         session = store.session()
+        syncLikeAccountState()
         syncSuperTopicCheckInsForToday()
         App.notifySessionChanged()
     }
@@ -1019,6 +1021,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         ClientLogin.resetValidator()
         store.clearSession()
         session = null
+        App.clearLikeCooldown()
         syncNotificationSchedule(
             enabled = App.settings.backgroundNotifications,
             screenOnEnabled = App.settings.notifyOnScreenOn,
@@ -1030,6 +1033,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     fun reloadSessionFromStore() {
         resetAccountCaches(clearGroupTabs = true, clearSnapshotsAndScrolls = true)
         session = store.session()
+        syncLikeAccountState()
         visitorCookie = store.visitorCookie()
         syncSuperTopicCheckInsForToday()
         App.notifySessionChanged()
@@ -1075,8 +1079,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         clientMobileRejectedAt = 0L
         hotflowCommentIds.clear()
         hotflowReplyCids.clear()
-        likeRateLimiter.reset()
-        App.clearLikeCooldown()
+        joinedGroupsCache = null
+        joinedGroupsAtMs = 0L
         statusLikeEvents.clear()
         likeVersion++
         followStateOverrides.clear()
@@ -1100,6 +1104,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private suspend fun configFor(cookie: String, force: Boolean = false): Config {
         val fresh = currentTimeMillis() - cachedConfigAt < ST_TTL_MS
         if (!force && fresh && cachedConfig != null && configCookie == cookie) return cachedConfig!!
+        val tracksSession = cookie == session?.cookie
         var effectiveCookie = cookie
         val root = try {
             Api.get("https://m.weibo.cn/api/config", effectiveCookie, force = true)
@@ -1131,7 +1136,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             loggedIn = data?.optBoolean("login", false) == true || !data?.str("uid").isNullOrBlank(),
         )
         cachedConfig = config
-        configCookie = effectiveCookie
+        configCookie = if (tracksSession) session?.cookie ?: effectiveCookie else effectiveCookie
         cachedConfigAt = currentTimeMillis()
         return config
     }
@@ -1154,6 +1159,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         App.settings.applyLocalMode(false)
         store.saveSession(cookie, cfg.uid, cookies)
         session = store.session()
+        syncLikeAccountState()
         cachedConfig = cfg
         configCookie = cookie
         cachedConfigAt = currentTimeMillis()
@@ -1397,6 +1403,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             gsidAt = now,
         )
         session = store.session()
+        syncLikeAccountState()
         cachedConfig = cfg
         configCookie = effectiveCookie
         cachedConfigAt = now
@@ -1462,6 +1469,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val cookies = if (result.cookies.isEmpty()) active.cookies else result.cookies
         store.updateClientSession(gsid, cookie, result.accessToken, result.expires, cookies)
         session = store.session()
+        syncLikeAccountState()
         App.cache.clear()
         cachedConfig = null
         configCookie = null
@@ -4020,18 +4028,31 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     private suspend fun postJson(url: String, form: Map<String, String>): JSONObject {
-        val cookie = loginCookie()
-        var st = st()
+        suspend fun sendOnce(forceConfig: Boolean): JSONObject {
+            var cfg = config(force = forceConfig)
+            if (!forceConfig && cfg.st.isBlank()) {
+                cfg = config(force = true)
+            }
+            val st = cfg.st
+            val freshCookie = withMobileXsrfCookie(loginCookie(), st)
+            return Api.post(url, form + ("st" to st), freshCookie, st)
+        }
+        var forcedRetryUsed = false
         var root = try {
-            Api.post(url, form + ("st" to st), cookie, st)
+            sendOnce(forceConfig = false)
         } catch (e: ApiHttpException) {
             if (!e.isCsrfRejection()) throw e
-            st = config(force = true).st
-            Api.post(url, form + ("st" to st), cookie, st)
+            forcedRetryUsed = true
+            sendOnce(forceConfig = true)
         }
-        if (root.optInt("ok", 0) != 1 && (root.str("msg").contains("st", ignoreCase = true) || isCsrfBody(root))) {
-            st = config(force = true).st
-            root = Api.post(url, form + ("st" to st), cookie, st)
+        val emptyFailure = root.optInt("ok", 0) != 1 &&
+            root.str("msg").isBlank() &&
+            root.str("errmsg").isBlank() &&
+            extractJsonErrorCode(root).isNullOrBlank()
+        if (!forcedRetryUsed && root.optInt("ok", 0) != 1 &&
+            (root.str("msg").contains("st", ignoreCase = true) || isCsrfBody(root) || emptyFailure)
+        ) {
+            root = sendOnce(forceConfig = true)
         }
         return root
     }
@@ -4064,11 +4085,24 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     private suspend fun postOk(url: String, form: Map<String, String>): Boolean {
         val root = postJson(url, form)
-        if (root.optInt("ok", 0) != 1) {
+        val ok = root.optInt("ok", 0)
+        if (ok != 1) {
+            if (ok == -100) {
+                throw ApiException("移动端登录态失效", "-100")
+            }
+            val dataObj = root.optJSONObject("data")
             val msg = root.str("msg")
                 .ifBlank { root.str("errmsg") }
-                .ifBlank { root.str("message", "操作失败") }
-            throw ApiException(msg, extractJsonErrorCode(root))
+                .ifBlank { root.str("message") }
+                .ifBlank { root.str("error") }
+                .ifBlank { dataObj?.str("msg").orEmpty() }
+                .ifBlank { "操作失败" }
+            val errno = extractJsonErrorCode(root) ?: dataObj?.let(::extractJsonErrorCode)
+            if (msg == "操作失败" && errno.isNullOrBlank()) {
+                val keys = root.keys().asSequence().take(8).joinToString(",")
+                logDebug("CoboLike", "postOk_empty_fail endpoint=${sanitizeEndpointForDiagnostic(url)} ok=$ok keys=$keys")
+            }
+            throw ApiException(msg, errno)
         }
         return true
     }
@@ -4096,6 +4130,32 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     fun isCommentLikeInFlight(id: String): Boolean = id.isNotBlank() && commentLikeInFlight.contains(id)
 
     fun remainingLikeCooldownSeconds(): Int = likeRateLimiter.remainingCooldownSeconds(session?.uid)
+
+    internal fun likeDiagnostics(): com.cobo.app.mcp.LikeDiagnosticsSnapshot {
+        val uid = session?.uid.orEmpty()
+        return com.cobo.app.mcp.LikeDiagnosticsSnapshot(
+            uid = uid,
+            loginMode = loginModeLabel(),
+            hasDesktopCookie = hasDesktopCookie(),
+            hasMobileCookie = session?.cookie?.contains("SUB=") == true,
+            remainingCooldownSec = likeRateLimiter.remainingCooldownSeconds(uid),
+            activeErrno = likeRateLimiter.activeErrno(),
+            clientBypassRemainingSec = likeRateLimiter.clientBypassRemainingSeconds(uid),
+            inFlightStatuses = likeInFlight.toSet().toList(),
+            inFlightComments = commentLikeInFlight.toSet().toList(),
+        )
+    }
+
+    private fun syncLikeAccountState() {
+        val uid = session?.uid
+        likeRateLimiter.bindAccount(uid)
+        val remaining = likeRateLimiter.remainingCooldownSeconds(uid)
+        if (remaining > 0) {
+            App.updateLikeCooldown(likeRateLimiter.cooldownDeadlineMs(uid), remaining)
+        } else {
+            App.clearLikeCooldown()
+        }
+    }
 
     private fun hasDesktopCookie(): Boolean {
         val active = session ?: return false
@@ -4131,8 +4191,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             try {
                 sendOnce()
+                recordLikeDiag("channel=desktop result=success endpoint=$desktopPath")
             } catch (deskErr: Throwable) {
                 if (deskErr is CancellationException) throw deskErr
+                recordLikeDiag("channel=desktop result=failed endpoint=$desktopPath error=${compactThrowableSummary(deskErr)}")
                 val shouldRefreshClient = isClientLogin() &&
                     !isLikeCooldownRateLimit(deskErr) &&
                     isDesktopAuthRejection(deskErr)
@@ -4140,6 +4202,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     refreshDesktopAuth()
                     try {
                         sendOnce()
+                        recordLikeDiag("channel=desktop result=success_after_refresh endpoint=$desktopPath")
                         return
                     } catch (retryErr: Throwable) {
                         if (retryErr is CancellationException) throw retryErr
@@ -4152,78 +4215,34 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         suspend fun runMobile() {
             try {
                 postOk(mobileUrl, mobileForm)
+                recordLikeDiag("channel=mobile result=success endpoint=${sanitizeEndpointForDiagnostic(mobileUrl)}")
             } catch (mobErr: Throwable) {
                 if (mobErr is CancellationException) throw mobErr
+                recordLikeDiag("channel=mobile result=failed endpoint=${sanitizeEndpointForDiagnostic(mobileUrl)} error=${compactThrowableSummary(mobErr)}")
                 throw attachEndpointDiagnostic(mobErr, "移动端", mobileUrl, mode)
             }
         }
-        if (isClientChannel()) {
-            val attempts = ArrayList<Pair<String, Throwable>>(3)
-            if (likeRateLimiter.shouldBypassClientLikeChannel(activeUid) && hasDesktopCookie()) {
-                try {
-                    runDesktop()
-                    return
-                } catch (deskErr: Throwable) {
-                    if (deskErr is CancellationException) throw deskErr
-                    if (isLikeCooldownRateLimit(deskErr)) throw deskErr
-                    likeRateLimiter.clearClientLikeChannelBypass(activeUid)
-                    attempts.add("桌面端" to deskErr)
-                }
-            }
+        suspend fun runClient() {
             try {
                 containerPost(clientPath, form = clientForm)
-                return
+                recordLikeDiag("channel=client result=success endpoint=$clientPath")
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                val primaryErr = attachEndpointDiagnostic(e, "客户端", "https://api.weibo.cn/2/$clientPath", mode)
-                if (!shouldFallbackClientLikeToDesktop(e)) {
-                    throw if (attempts.isEmpty()) primaryErr else enrichFallbackFailure(primaryErr, attempts + ("客户端" to primaryErr), mode)
-                }
-                attempts.add("客户端" to primaryErr)
-                if (hasDesktopCookie() && attempts.none { it.first == "桌面端" }) {
-                    try {
-                        runDesktop()
-                        if (shouldCacheClientLikeFallback(e)) {
-                            likeRateLimiter.markClientLikeChannelBypass(activeUid)
-                        }
-                        return
-                    } catch (deskErr: Throwable) {
-                        if (deskErr is CancellationException) throw deskErr
-                        attempts.add("桌面端" to deskErr)
-                        if (isLikeCooldownRateLimit(deskErr)) {
-                            throw enrichFallbackFailure(deskErr, attempts, mode)
-                        }
-                    }
-                }
-                if (session?.cookie?.contains("SUB=") == true) {
-                    try {
-                        runMobile()
-                        return
-                    } catch (mobErr: Throwable) {
-                        if (mobErr is CancellationException) throw mobErr
-                        attempts.add("移动端" to mobErr)
-                    }
-                }
-                val lead = attempts.lastOrNull { isLikeCooldownRateLimit(it.second) }?.second ?: primaryErr
-                throw enrichFallbackFailure(lead, attempts, mode)
+                recordLikeDiag("channel=client result=failed endpoint=$clientPath error=${compactThrowableSummary(e)}")
+                throw attachEndpointDiagnostic(e, "客户端", "https://api.weibo.cn/2/$clientPath", mode)
             }
         }
-        try {
-            postOk(mobileUrl, mobileForm)
-        } catch (e: Throwable) {
-            if (e is CancellationException) throw e
-            val primaryErr = attachEndpointDiagnostic(e, "移动端", mobileUrl, mode)
-            if (!shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
-                throw primaryErr
-            }
-            try {
-                runDesktop()
-            } catch (deskErr: Throwable) {
-                if (deskErr is CancellationException) throw deskErr
-                val lead = if (isLikeCooldownRateLimit(deskErr)) deskErr else primaryErr
-                throw enrichFallbackFailure(lead, listOf("移动端" to primaryErr, "桌面端" to deskErr), mode)
-            }
-        }
+        executeLikeChannels(
+            isClientChannel = isClientChannel(),
+            hasDesktopCookie = hasDesktopCookie(),
+            hasMobileCookie = session?.cookie?.contains("SUB=") == true,
+            activeUid = activeUid,
+            loginMode = mode,
+            limiter = likeRateLimiter,
+            runClient = { runClient() },
+            runDesktop = { runDesktop() },
+            runMobile = { runMobile() },
+        )
     }
 
     private suspend fun performCommentLike(id: String, liked: Boolean) {
@@ -4254,6 +4273,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     /** C13: 串行节流点赞请求，首次 20016 延迟 2–3s 自动重试，再失败或触发频控则进入 30–60s 本地冷却。 */
     private suspend fun executeRateLimitedLike(targetKey: String, block: suspend () -> Unit) {
         val activeUid = session?.uid
+        likeRateLimiter.bindAccount(activeUid)
         val preCooldown = likeRateLimiter.remainingCooldownSeconds(activeUid)
         if (preCooldown > 0) {
             val errno = likeRateLimiter.activeErrno()
@@ -5342,6 +5362,228 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val resolved = normalizeSinaPictureUrl(root.str(clean))
         webImPicCache[clean] = resolved
         return resolved.ifBlank { null }
+    }
+
+    private var joinedGroupsCache: List<FanGroup>? = null
+    private var joinedGroupsAtMs: Long = 0L
+
+    /** 拉取当前账号已加入的全部微博群（优先 WebIM `query_join_groups.json`，客户端容器兜底）。 */
+    suspend fun fetchJoinedGroups(force: Boolean = false): List<FanGroup> {
+        if (!hasSession()) return emptyList()
+        val now = currentTimeMillis()
+        if (!force) {
+            joinedGroupsCache?.takeIf { now - joinedGroupsAtMs < 20_000L }?.let { return it }
+        }
+        val parsed = if (canTryWebIm()) {
+            runCatching {
+                val url = Api.url(
+                    "https://api.weibo.com/webim/groupchat/query_join_groups.json",
+                    linkedMapOf(
+                        "source" to WEBIM_SOURCE,
+                        "t" to now.toString(),
+                    ),
+                )
+                val root = webImRequest { Api.getWebIm(url, it) }
+                val arr = root.optJSONArray("join_groups") ?: root.optJSONArray("groups") ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        parseFanGroupObject(arr.optJSONObject(i), joinedFallback = true)?.let(::add)
+                    }
+                }
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        } else {
+            null
+        } ?: if (isClientChannel()) {
+            runCatching {
+                val root = containerGet("groupchat/query_join_groups")
+                val arr = root.optJSONArray("join_groups")
+                    ?: root.optJSONArray("groups")
+                    ?: root.optJSONArray("list")
+                    ?: JSONArray()
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        parseFanGroupObject(arr.optJSONObject(i), joinedFallback = true)?.let(::add)
+                    }
+                }
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        } else {
+            null
+        } ?: return joinedGroupsCache.orEmpty()
+        joinedGroupsCache = parsed
+        joinedGroupsAtMs = currentTimeMillis()
+        return parsed
+    }
+
+    /** 批量校验当前账号是否已加入指定群聊（WebIM `groupchat/is_members.json`）。 */
+    suspend fun checkGroupMembership(gids: List<String>): Map<String, Boolean> {
+        val clean = gids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty() || !canTryWebIm()) return emptyMap()
+        val url = Api.url(
+            "https://api.weibo.com/webim/groupchat/is_members.json",
+            linkedMapOf(
+                "gids" to clean.joinToString(","),
+                "source" to WEBIM_SOURCE,
+                "t" to currentTimeMillis().toString(),
+            ),
+        )
+        val root = runCatching { webImRequest { Api.getWebIm(url, it) } }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return emptyMap()
+        return buildMap {
+            for (gid in clean) {
+                val raw = root.opt(gid) ?: continue
+                val isIn = when (raw) {
+                    is Boolean -> raw
+                    is Number -> raw.toInt() != 0
+                    is String -> raw == "1" || raw.equals("true", ignoreCase = true)
+                    else -> false
+                }
+                put(gid, isIn)
+            }
+        }
+    }
+
+    /** 查询单个微博群资料（未加群前也能拉取简介、人数、入群校验方式）。 */
+    suspend fun fetchFanGroupInfo(gid: String): FanGroup? {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank() || !hasSession()) return null
+        val fromWebIm = if (canTryWebIm()) {
+            runCatching {
+                val url = Api.url(
+                    "https://api.weibo.com/webim/query_group.json",
+                    linkedMapOf(
+                        "id" to cleanGid,
+                        "query_affi_friendship" to "1",
+                        "source" to WEBIM_SOURCE,
+                        "t" to currentTimeMillis().toString(),
+                    ),
+                )
+                val root = webImRequest { Api.getWebIm(url, it) }
+                parseFanGroupObject(root.optJSONObject("group") ?: root)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        } else {
+            null
+        }
+        if (fromWebIm != null) return fromWebIm
+        if (!isClientChannel()) return null
+        return runCatching {
+            val root = containerGet("groupchat/query", mapOf("id" to cleanGid))
+            parseFanGroupObject(root.optJSONObject("group") ?: root)
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+    }
+
+    /**
+     * 拉取博主个人主页关联的微博群（真爱粉群 / 粉丝群）：
+     * 汇总客户端资料卡片、移动容器 `230283<uid>`、桌面资料详情，并融合当前账号已加入的群聊状态。
+     */
+    suspend fun fetchProfileFanGroups(uid: String, force: Boolean = false): List<FanGroup> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank() || !hasSession()) return emptyList()
+        val collected = mutableListOf<FanGroup>()
+        if (isClientChannel()) {
+            runCatching {
+                val root = containerGet("profile", mapOf("uid" to cleanUid))
+                collected.addAll(extractFanGroupsFromProfilePayload(root, cleanUid))
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+        runCatching {
+            val infoUrl = Api.url(
+                "https://m.weibo.cn/api/container/getIndex",
+                mapOf("containerid" to "230283${cleanUid}_-_INFO"),
+            )
+            val root = get(infoUrl, cookie(), force)
+            collected.addAll(extractFanGroupsFromProfilePayload(root, cleanUid))
+        }.onFailure { if (it is CancellationException) throw it }
+        if (collected.isEmpty()) {
+            runCatching {
+                val altUrl = Api.url(
+                    "https://m.weibo.cn/api/container/getIndex",
+                    mapOf("containerid" to "230283$cleanUid"),
+                )
+                val root = get(altUrl, cookie(), force)
+                collected.addAll(extractFanGroupsFromProfilePayload(root, cleanUid))
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+        runCatching {
+            val joined = fetchJoinedGroups(force = force)
+            val joinedIds = joined.mapTo(HashSet()) { it.id }
+            val matching = joined.filter { g ->
+                g.ownerUid == cleanUid || cleanUid in g.affiliationUids
+            }
+            collected.addAll(matching)
+            for (idx in collected.indices) {
+                val g = collected[idx]
+                if (!g.joined && g.id in joinedIds) {
+                    collected[idx] = g.copy(joined = true)
+                }
+            }
+        }.onFailure { if (it is CancellationException) throw it }
+        val merged = mergeAndSortFanGroups(collected)
+        val unconfirmedIds = merged.filter { !it.joined }.map { it.id }
+        if (unconfirmedIds.isEmpty()) return merged
+        val memberships = runCatching { checkGroupMembership(unconfirmedIds) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrDefault(emptyMap())
+        if (memberships.isEmpty()) return merged
+        return mergeAndSortFanGroups(
+            merged.map { g -> if (memberships[g.id] == true) g.copy(joined = true) else g },
+        )
+    }
+
+    /** 加入或申请加入微博群（WebIM `groupchat/apply_join.json`，客户端容器兜底）。 */
+    suspend fun joinFanGroup(
+        gid: String,
+        message: String = "",
+        autoFollow: Boolean = true,
+        needsApply: Boolean = false,
+    ): JoinGroupOutcome {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) throw ApiException("缺少群聊标识")
+        val cleanMsg = message.trim()
+        val form = linkedMapOf(
+            "id" to cleanGid,
+            "source" to WEBIM_SOURCE,
+        )
+        if (needsApply || cleanMsg.isNotBlank()) {
+            if (cleanMsg.isNotBlank()) form["msg"] = cleanMsg
+            form["create_attention"] = if (autoFollow) "1" else "0"
+        }
+        var webImErr: Throwable? = null
+        val root = if (canTryWebIm()) {
+            try {
+                webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/apply_join.json", form, it) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Throwable) {
+                webImErr = e
+                null
+            }
+        } else {
+            null
+        } ?: if (isClientChannel() && (webImErr == null || webImErr is ApiHttpException || webImErr.message?.contains("登录") == true)) {
+            val clientForm = linkedMapOf("id" to cleanGid)
+            if (cleanMsg.isNotBlank()) clientForm["msg"] = cleanMsg
+            if (needsApply || cleanMsg.isNotBlank()) {
+                clientForm["create_attention"] = if (autoFollow) "1" else "0"
+            }
+            containerPost("groupchat/apply_join", clientForm)
+        } else {
+            throw (webImErr ?: ApiException(LOGIN_REQUIRED))
+        }
+        val errText = root.str("error").trim()
+        if (errText.isNotBlank()) throw ApiException(errText, root.str("error_code"))
+        val hint = root.str("msg").ifBlank { root.str("message") }.trim()
+        val pendingApproval = needsApply ||
+            cleanMsg.isNotBlank() ||
+            hint.contains("审核") ||
+            hint.contains("申请已发送")
+        return if (pendingApproval) {
+            JoinGroupOutcome.Applied(hint.ifBlank { "申请已发送，请耐心等待群组审核" })
+        } else {
+            joinedGroupsCache = null
+            joinedGroupsAtMs = 0L
+            JoinGroupOutcome.Joined(cleanGid)
+        }
     }
 
     /** 拉取 WebIM 群资料、通知设置与全量群成员（含男女分布统计）。 */
@@ -7991,7 +8233,7 @@ internal fun shouldFallbackLikeToDesktop(err: Throwable): Boolean {
     if (err is ApiException) {
         val errno = err.errno.orEmpty()
         if (errno == "-100") return false
-        val msg = err.message.orEmpty()
+        val msg = extractLikeHeadlineText(err)
         if (msg == LOGIN_REQUIRED || msg.contains("未登录")) return false
         return errno in setOf("100005", "100006", "20016", "20031") ||
             msg.contains("频繁") ||
@@ -8033,7 +8275,7 @@ internal fun shouldFallbackFavoriteToDesktop(err: Throwable): Boolean {
     if (err is ApiException) {
         val errno = err.errno.orEmpty()
         if (errno == "-100") return false
-        val msg = err.message.orEmpty()
+        val msg = extractLikeHeadlineText(err)
         if (msg == LOGIN_REQUIRED || msg.contains("未登录")) return false
         return true
     }

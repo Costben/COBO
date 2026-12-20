@@ -218,6 +218,8 @@ data class User(
     val avatar: String,
     val verified: Boolean = false,
     val verifiedType: Int = -1,
+    val gender: String = "",
+    val verifiedReason: String = "",
     val following: Boolean = false,
     val description: String = "",
     val followers: Int = 0,
@@ -272,6 +274,15 @@ data class User(
                 ).firstOrNull { !isPlaceholderWeiboMediaUrl(it) }.orEmpty(),
                 verified = o.bool("verified", false),
                 verifiedType = o.optInt("verified_type", -1),
+                gender = o.str("gender").ifBlank { o.str("sex") }.trim().lowercase()
+                    .let { raw ->
+                        when (raw) {
+                            "m", "male", "1", "男" -> "m"
+                            "f", "female", "2", "女" -> "f"
+                            else -> ""
+                        }
+                    },
+                verifiedReason = o.str("verified_reason").trim(),
                 following = o.bool("following", false),
                 description = o.str("description"),
                 followers = o.count("followers_count", o.count("followers_count_str")),
@@ -3905,6 +3916,242 @@ data class ProfileDetail(
     val labels: List<String> = emptyList(),
     val description: String = "",
 )
+
+/** 博主个人主页关联的微博群（真爱粉群 / 粉丝群 / 交流群）。 */
+data class FanGroup(
+    val id: String,
+    val name: String,
+    val avatar: String = "",
+    val summary: String = "",
+    val memberCount: Int = 0,
+    val maxMember: Int = 0,
+    val ownerUid: String = "",
+    val validateType: Int = 0,
+    val superGroupType: Int = 0,
+    val groupType: Int = 0,
+    val joined: Boolean = false,
+    val payScheme: String = "",
+    val groupUrl: String = "",
+    val affiliationUids: Set<String> = emptySet(),
+) {
+    val isTrueLoveGroup: Boolean
+        get() = name.contains("真爱") || name.contains("铁粉") || superGroupType == 1
+
+    val needsApproval: Boolean
+        get() = validateType != 0
+
+    val isFull: Boolean
+        get() = maxMember > 0 && memberCount >= maxMember
+}
+
+sealed interface JoinGroupOutcome {
+    data class Joined(val gid: String) : JoinGroupOutcome
+    data class Applied(val message: String) : JoinGroupOutcome
+}
+
+private val FanGroupContainerRegex = Regex("""230491(\d{10,22})""")
+private val FanGroupQueryIdRegex = Regex("""(?:[?&]|%3[fF]|%26)(?:gid|group_id|groupid)=(\d{10,22})""", RegexOption.IGNORE_CASE)
+private val FanGroupPlainIdRegex = Regex("""[?&]id=(\d{12,22})""")
+private val FanGroupNameHintRegex = Regex("""粉丝群|真爱粉|铁粉群|交流群|群聊|后援会|粉丝俱乐部""")
+
+internal fun extractGroupIdFromScheme(raw: String): String {
+    if (raw.isBlank()) return ""
+    FanGroupContainerRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+    FanGroupQueryIdRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+    val lower = raw.lowercase()
+    if (lower.contains("groupchat") || lower.contains("userchat") || lower.contains("group/info") || lower.contains("group_info")) {
+        FanGroupPlainIdRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
+    }
+    return ""
+}
+
+internal fun parseFanGroupObject(
+    o: JSONObject?,
+    joinedFallback: Boolean = false,
+    ownerFallback: String = "",
+    requireGroupSignal: Boolean = false,
+): FanGroup? {
+    if (o == null) return null
+    val scheme = o.str("group_url").ifBlank { o.str("scheme") }.ifBlank { o.str("url") }
+    val rawId = o.str("idstr")
+        .ifBlank { o.str("gid") }
+        .ifBlank { o.str("group_id") }
+        .ifBlank { o.str("groupid") }
+        .ifBlank {
+            val idStr = o.str("id")
+            if (idStr.all { it.isDigit() } && idStr.length >= 10) idStr else ""
+        }
+        .ifBlank { extractGroupIdFromScheme(scheme) }
+    val id = rawId.trim().takeIf { it.length >= 10 && it.all(Char::isDigit) } ?: return null
+    val name = o.str("name")
+        .ifBlank { o.str("system_name") }
+        .ifBlank { o.str("title_sub") }
+        .ifBlank { o.str("title") }
+        .ifBlank { o.str("desc") }
+        .trim()
+    val hasStrongSignal = scheme.contains("230491") ||
+        scheme.contains("groupchat", ignoreCase = true) ||
+        scheme.contains("userchat", ignoreCase = true) ||
+        o.has("group_type") ||
+        o.has("super_group_type") ||
+        o.has("validate_type") ||
+        o.has("max_member") ||
+        o.has("member_count") ||
+        o.has("members_count") ||
+        FanGroupNameHintRegex.containsMatchIn(name)
+    if (requireGroupSignal && !hasStrongSignal) return null
+    val avatar = normalizeSinaPictureUrl(
+        o.str("round_avatar")
+            .ifBlank { o.str("avatar") }
+            .ifBlank { o.str("avatar_large") }
+            .ifBlank { o.str("avatar_s") }
+            .ifBlank { o.str("pic") }
+            .ifBlank { o.str("icon") },
+    )
+    val summary = o.str("summary")
+        .ifBlank { o.str("desc1") }
+        .ifBlank { o.str("desc2") }
+        .ifBlank { o.str("desc") }
+        .trim()
+    val memberCount = o.int("member_count", o.int("members_count", 0))
+    val maxMember = o.int("max_member", 0)
+    val ownerUid = o.str("owner")
+        .ifBlank { o.str("owner_id") }
+        .ifBlank { o.optJSONObject("owner_info")?.str("id").orEmpty() }
+        .ifBlank { ownerFallback }
+    val affi = buildSet {
+        val arr = o.optJSONArray("affiliation")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val entry = arr.opt(i)
+                when (entry) {
+                    is JSONObject -> entry.str("id").ifBlank { entry.str("uid") }.takeIf(String::isNotBlank)?.let(::add)
+                    null -> Unit
+                    else -> entry.toString().trim().takeIf { it.isNotBlank() && it != "0" }?.let(::add)
+                }
+            }
+        }
+    }
+    val joined = joinedFallback ||
+        o.bool("is_member", false) ||
+        o.bool("joined", false) ||
+        o.int("is_join", 0) == 1
+    return FanGroup(
+        id = id,
+        name = name.ifBlank { "微博群聊" },
+        avatar = avatar,
+        summary = summary,
+        memberCount = memberCount.coerceAtLeast(0),
+        maxMember = maxMember.coerceAtLeast(0),
+        ownerUid = ownerUid,
+        validateType = o.int("validate_type", 0),
+        superGroupType = o.int("super_group_type", 0),
+        groupType = o.int("group_type", 0),
+        joined = joined,
+        payScheme = o.str("pay_scheme"),
+        groupUrl = scheme,
+        affiliationUids = affi,
+    )
+}
+
+/** 从个人主页接口响应（容器卡片/按钮/群列表数组）里抽取微博群入口并按群 ID 去重。 */
+internal fun extractFanGroupsFromProfilePayload(
+    root: JSONObject?,
+    ownerUid: String = "",
+): List<FanGroup> {
+    if (root == null) return emptyList()
+    val found = LinkedHashMap<String, FanGroup>()
+
+    fun record(group: FanGroup?) {
+        group ?: return
+        val existing = found[group.id]
+        found[group.id] = if (existing == null) {
+            group
+        } else {
+            existing.copy(
+                name = if (existing.name == "微博群聊" && group.name != "微博群聊") group.name else existing.name,
+                avatar = existing.avatar.ifBlank { group.avatar },
+                summary = existing.summary.ifBlank { group.summary },
+                memberCount = maxOf(existing.memberCount, group.memberCount),
+                maxMember = maxOf(existing.maxMember, group.maxMember),
+                ownerUid = existing.ownerUid.ifBlank { group.ownerUid },
+                validateType = if (existing.validateType != 0) existing.validateType else group.validateType,
+                superGroupType = maxOf(existing.superGroupType, group.superGroupType),
+                groupType = maxOf(existing.groupType, group.groupType),
+                joined = existing.joined || group.joined,
+                payScheme = existing.payScheme.ifBlank { group.payScheme },
+                groupUrl = existing.groupUrl.ifBlank { group.groupUrl },
+                affiliationUids = existing.affiliationUids + group.affiliationUids,
+            )
+        }
+    }
+
+    fun walkArray(arr: JSONArray?, explicitGroupList: Boolean) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            record(
+                parseFanGroupObject(
+                    o = obj,
+                    ownerFallback = ownerUid,
+                    requireGroupSignal = !explicitGroupList,
+                ),
+            )
+            walkArray(obj.optJSONArray("card_group"), explicitGroupList = false)
+            walkArray(obj.optJSONArray("group_list"), explicitGroupList = true)
+            walkArray(obj.optJSONArray("fans_group"), explicitGroupList = true)
+            walkArray(obj.optJSONArray("buttons"), explicitGroupList = false)
+        }
+    }
+
+    fun walkObject(obj: JSONObject?) {
+        if (obj == null) return
+        walkArray(obj.optJSONArray("join_groups"), explicitGroupList = true)
+        walkArray(obj.optJSONArray("fans_group"), explicitGroupList = true)
+        walkArray(obj.optJSONArray("fans_groups"), explicitGroupList = true)
+        walkArray(obj.optJSONArray("group_list"), explicitGroupList = true)
+        walkArray(obj.optJSONArray("groups"), explicitGroupList = true)
+        walkArray(obj.optJSONArray("cards"), explicitGroupList = false)
+        walkArray(obj.optJSONArray("buttons"), explicitGroupList = false)
+        walkArray(obj.optJSONObject("tabsInfo")?.optJSONArray("tabs"), explicitGroupList = false)
+    }
+
+    walkObject(root)
+    walkObject(root.optJSONObject("data"))
+    walkObject(root.optJSONObject("userInfo"))
+    walkObject(root.optJSONObject("data")?.optJSONObject("userInfo"))
+    return found.values.toList()
+}
+
+internal fun mergeAndSortFanGroups(groups: List<FanGroup>): List<FanGroup> {
+    val merged = LinkedHashMap<String, FanGroup>()
+    for (g in groups) {
+        val existing = merged[g.id]
+        merged[g.id] = if (existing == null) {
+            g
+        } else {
+            existing.copy(
+                name = if (existing.name == "微博群聊" && g.name != "微博群聊") g.name else existing.name,
+                avatar = existing.avatar.ifBlank { g.avatar },
+                summary = existing.summary.ifBlank { g.summary },
+                memberCount = maxOf(existing.memberCount, g.memberCount),
+                maxMember = maxOf(existing.maxMember, g.maxMember),
+                ownerUid = existing.ownerUid.ifBlank { g.ownerUid },
+                validateType = if (existing.validateType != 0) existing.validateType else g.validateType,
+                superGroupType = maxOf(existing.superGroupType, g.superGroupType),
+                groupType = maxOf(existing.groupType, g.groupType),
+                joined = existing.joined || g.joined,
+                payScheme = existing.payScheme.ifBlank { g.payScheme },
+                groupUrl = existing.groupUrl.ifBlank { g.groupUrl },
+                affiliationUids = existing.affiliationUids + g.affiliationUids,
+            )
+        }
+    }
+    return merged.values.sortedWith(
+        compareByDescending<FanGroup> { it.isTrueLoveGroup }
+            .thenByDescending { it.joined },
+    )
+}
 
 data class Account(
     val uid: String,

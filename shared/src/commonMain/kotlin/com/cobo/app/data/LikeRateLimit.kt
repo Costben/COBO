@@ -1,7 +1,10 @@
 package com.cobo.app.data
 
+import com.cobo.app.mcp.McpAppBridge
 import com.cobo.app.platform.SynchronizedMap
 import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.platform.logDebug
+import kotlinx.coroutines.CancellationException
 import kotlin.concurrent.Volatile
 import kotlin.random.Random
 
@@ -48,8 +51,19 @@ internal fun isLikeCooldownRateLimit(err: Throwable): Boolean {
     if (isTransient20016RateLimit(err)) return true
     val errno = extractLikeErrorCode(err)
     if (errno == "100005" || errno == LIKE_TOO_FAST_ERRNO) return true
-    val httpCode = (err as? ApiHttpException)?.code ?: (err.cause as? ApiHttpException)?.code
+    val httpErr = (err as? ApiHttpException) ?: (err.cause as? ApiHttpException)
+    val httpCode = httpErr?.code
     if (httpCode == 429) return true
+    if (httpCode == 400) {
+        val body = httpErr.body
+        val (bodyMessage, bodyCode) = extractHttpJsonMessageAndCode(body)
+        if (bodyCode == "100005" || bodyCode == LIKE_TOO_FAST_ERRNO) return true
+        if (listOf(bodyMessage, body).any { text ->
+                text.contains("操作频繁") || text.contains("太频繁") ||
+                    text.contains("请求过于频繁") || text.contains("赞得太快")
+            }
+        ) return true
+    }
     val raw = extractLikeHeadlineText(err)
     if (httpCode == 432 && (errno == "100003" || raw.contains("频繁") || raw.contains("频率"))) {
         return true
@@ -70,8 +84,13 @@ internal fun isLocalLikeGuardError(err: Throwable): Boolean {
         raw.startsWith("点赞冷却中")
 }
 
+internal fun isNonRetryableLikeTargetError(err: Throwable): Boolean {
+    val errno = extractLikeErrorCode(err)
+    return errno in setOf("20101", "20112", "20019")
+}
+
 internal fun shouldFallbackClientLikeToDesktop(err: Throwable): Boolean {
-    if (isLocalLikeGuardError(err)) return false
+    if (isLocalLikeGuardError(err) || isNonRetryableLikeTargetError(err)) return false
     // 客户端通道 (api.weibo.cn/2/like/*) 的 20016/100005/429 频控桶与桌面/H5 相互独立，允许回落到网页端兜底。
     if (isLikeCooldownRateLimit(err)) return true
     if (err is ApiHttpException) return err.code in setOf(403, 418, 432)
@@ -118,6 +137,17 @@ internal class LikeRateLimiter(
     @Volatile
     private var clientBypassUid: String = ""
 
+    /** Keep cooldown strikes account-scoped across a session refresh or relogin. */
+    @Volatile
+    private var boundUid: String = ""
+
+    fun bindAccount(uid: String?) {
+        val next = uid.orEmpty()
+        if (next.isBlank()) return
+        if (boundUid.isNotBlank() && boundUid != next) reset()
+        boundUid = next
+    }
+
     fun shouldBypassClientLikeChannel(uid: String?): Boolean {
         val until = clientBypassUntilMs
         if (until <= 0L) return false
@@ -129,6 +159,12 @@ internal class LikeRateLimiter(
             return false
         }
         return true
+    }
+
+    fun clientBypassRemainingSeconds(uid: String?): Int {
+        if (!shouldBypassClientLikeChannel(uid)) return 0
+        val rem = clientBypassUntilMs - nowMs()
+        return if (rem <= 0L) 0 else ((rem + 999L) / 1000L).toInt().coerceAtLeast(1)
     }
 
     fun markClientLikeChannelBypass(uid: String?) {
@@ -226,6 +262,7 @@ internal class LikeRateLimiter(
         lastLikeApiAt = 0L
         clientBypassUntilMs = 0L
         clientBypassUid = ""
+        boundUid = ""
         likeBusy.clear()
     }
 }
@@ -277,6 +314,15 @@ internal fun formatLikeErrorMessage(
                 } else {
                     "点赞太频繁了（HTTP 429），请稍后再试"
                 }
+                400 -> if (isLikeCooldownRateLimit(err) && cooldownRemainingSec > 0) {
+                    "微博限制点赞频率（HTTP 400），请 ${cooldownRemainingSec} 秒后重试"
+                } else if (isLikeCooldownRateLimit(err)) {
+                    "微博限制点赞频率（HTTP 400），请稍后再试"
+                } else if (parsed.isNotBlank()) {
+                    "$parsed（HTTP 400）"
+                } else {
+                    "操作失败（HTTP 400）"
+                }
                 432 -> "微博风控拦截（HTTP 432），请重试或重新登录"
                 401 -> "登录态已失效（HTTP 401），请重新登录"
                 403 -> if (parsed.isNotBlank()) "$parsed（HTTP 403）" else "请求被微博拒绝（HTTP 403），请重试或重新登录"
@@ -300,4 +346,117 @@ internal fun formatLikeErrorMessage(
     }
 
     return if (diag.isNotBlank()) "$headline\n诊断：$diag" else headline
+}
+
+/** C13: 确保发往 m.weibo.cn 的 Cookie 与当次 X-XSRF-TOKEN / st 保持一致，避免 st 刷新后 Cookie 仍携带旧令牌。 */
+internal fun withMobileXsrfCookie(cookie: String, st: String): String {
+    val token = st.trim()
+    if (token.isBlank()) return cookie
+    val pairs = CookieVault.parseHeader(cookie)
+        .filterNot { it.substringBefore('=').trim().equals("XSRF-TOKEN", ignoreCase = true) }
+        .toMutableList()
+    pairs.add("XSRF-TOKEN=$token")
+    return CookieVault.joinHeader(pairs)
+}
+
+internal fun recordLikeDiag(message: String) {
+    logDebug("CoboLike", message)
+    McpAppBridge.recordLikeEvent(message)
+}
+
+/** C13: 可注入的三通道点赞回落编排，覆盖客户端绕过、桌面端频控续接移动端与网页端回落。 */
+internal suspend fun executeLikeChannels(
+    isClientChannel: Boolean,
+    hasDesktopCookie: Boolean,
+    hasMobileCookie: Boolean,
+    activeUid: String?,
+    loginMode: String,
+    limiter: LikeRateLimiter,
+    runClient: suspend () -> Unit,
+    runDesktop: suspend () -> Unit,
+    runMobile: suspend () -> Unit,
+) {
+    if (isClientChannel) {
+        val attempts = ArrayList<Pair<String, Throwable>>(3)
+        if (limiter.shouldBypassClientLikeChannel(activeUid) && hasDesktopCookie) {
+            try {
+                runDesktop()
+                return
+            } catch (deskErr: Throwable) {
+                if (deskErr is CancellationException) throw deskErr
+                if (isNonRetryableLikeTargetError(deskErr)) throw deskErr
+                attempts.add("桌面端" to deskErr)
+                if (isLikeCooldownRateLimit(deskErr)) {
+                    recordLikeDiag("channel=desktop result=failed_while_bypassing_client error=${compactThrowableSummary(deskErr)}; continuing=mobile")
+                    if (hasMobileCookie) {
+                        try {
+                            runMobile()
+                            return
+                        } catch (mobileErr: Throwable) {
+                            if (mobileErr is CancellationException) throw mobileErr
+                            attempts.add("移动端" to mobileErr)
+                        }
+                    }
+                    val lead = attempts.lastOrNull { isLikeCooldownRateLimit(it.second) }?.second ?: deskErr
+                    recordLikeDiag("result=failed_bypass attempts=${attempts.joinToString(",") { it.first + ":" + compactThrowableSummary(it.second) }}")
+                    throw enrichFallbackFailure(lead, attempts, loginMode)
+                }
+                limiter.clearClientLikeChannelBypass(activeUid)
+                recordLikeDiag("channel=desktop result=failed_while_bypassing_client error=${compactThrowableSummary(deskErr)}; continuing=client")
+            }
+        }
+        try {
+            runClient()
+            return
+        } catch (primaryErr: Throwable) {
+            if (primaryErr is CancellationException) throw primaryErr
+            if (!shouldFallbackClientLikeToDesktop(primaryErr)) {
+                throw if (attempts.isEmpty()) primaryErr else enrichFallbackFailure(primaryErr, attempts + ("客户端" to primaryErr), loginMode)
+            }
+            attempts.add("客户端" to primaryErr)
+            if (shouldCacheClientLikeFallback(primaryErr)) {
+                limiter.markClientLikeChannelBypass(activeUid)
+            }
+            if (hasDesktopCookie && attempts.none { it.first == "桌面端" }) {
+                try {
+                    runDesktop()
+                    return
+                } catch (deskErr: Throwable) {
+                    if (deskErr is CancellationException) throw deskErr
+                    if (isNonRetryableLikeTargetError(deskErr)) throw deskErr
+                    attempts.add("桌面端" to deskErr)
+                    recordLikeDiag("channel=desktop result=failed_after_client_fallback error=${compactThrowableSummary(deskErr)}; continuing=mobile")
+                }
+            }
+            if (hasMobileCookie) {
+                try {
+                    runMobile()
+                    return
+                } catch (mobErr: Throwable) {
+                    if (mobErr is CancellationException) throw mobErr
+                    attempts.add("移动端" to mobErr)
+                }
+            }
+            val lead = attempts.lastOrNull { isLikeCooldownRateLimit(it.second) }?.second ?: primaryErr
+            recordLikeDiag("result=failed attempts=${attempts.joinToString(",") { it.first + ":" + compactThrowableSummary(it.second) }}")
+            throw enrichFallbackFailure(lead, attempts, loginMode)
+        }
+    }
+    try {
+        runMobile()
+    } catch (primaryErr: Throwable) {
+        if (primaryErr is CancellationException) throw primaryErr
+        if (!shouldFallbackLikeToDesktop(primaryErr) || !hasDesktopCookie) {
+            throw primaryErr
+        }
+        recordLikeDiag("channel=mobile result=failed_web_primary error=${compactThrowableSummary(primaryErr)}; continuing=desktop")
+        try {
+            runDesktop()
+        } catch (deskErr: Throwable) {
+            if (deskErr is CancellationException) throw deskErr
+            val lead = if (isLikeCooldownRateLimit(deskErr)) deskErr else primaryErr
+            recordLikeDiag("result=failed_web attempts=移动端:${compactThrowableSummary(primaryErr)},桌面端:${compactThrowableSummary(deskErr)}")
+            throw enrichFallbackFailure(lead, listOf("移动端" to primaryErr, "桌面端" to deskErr), loginMode)
+        }
+    }
 }
