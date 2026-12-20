@@ -317,7 +317,6 @@ private class SettingsUiState(context: PlatformContext) {
     var showFeedCenterArrow by mutableStateOf(App.settings.showFeedCenterArrow)
     var feedTopBarStyle by mutableStateOf(App.settings.feedTopBarStyle)
     var feedTopBarAvatar by mutableStateOf(App.settings.feedTopBarAvatar)
-    var feedTopBarMessages by mutableStateOf(App.settings.feedTopBarMessages)
     var feedCardFrame by mutableStateOf(App.settings.feedCardFrame)
     var detailCardFrame by mutableStateOf(App.settings.detailCardFrame)
     var foldLongText by mutableStateOf(App.settings.foldLongText)
@@ -404,7 +403,6 @@ private class SettingsUiState(context: PlatformContext) {
         showFeedCenterArrow = App.settings.showFeedCenterArrow
         feedTopBarStyle = App.settings.feedTopBarStyle
         feedTopBarAvatar = App.settings.feedTopBarAvatar
-        feedTopBarMessages = App.settings.feedTopBarMessages
         feedCardFrame = App.settings.feedCardFrame
         detailCardFrame = App.settings.detailCardFrame
         foldLongText = App.settings.foldLongText
@@ -1369,24 +1367,6 @@ private fun displayTopBarSubEntries(
             title = "顶栏显示登录头像",
             summary = "点击主页左上角头像可切号",
             modifier = Modifier.testTag("settings_feed_top_bar_avatar"),
-            cardListPosition = pos,
-        )
-    },
-    SettingsEntry(
-        id = "feed_top_bar_messages",
-        title = "顶栏显示消息入口",
-        summary = "在首页顶栏快速切换到消息页",
-        keywords = "顶栏 消息 快捷 入口 切换 messages",
-    ) { pos ->
-        SettingsSwitchRow(
-            checked = state.feedTopBarMessages,
-            onCheckedChange = {
-                state.feedTopBarMessages = it
-                App.settings.applyFeedTopBarMessages(it)
-            },
-            title = "顶栏显示消息入口",
-            summary = "在首页顶栏快速切换到消息页",
-            modifier = Modifier.testTag("settings_feed_top_bar_messages"),
             cardListPosition = pos,
         )
     },

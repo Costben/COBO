@@ -2156,7 +2156,6 @@ fun MainShell(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
-                val topFeedMessagesUnread = if (!guest && App.isUnreadReady()) App.unread.state.messagesBadgeTotal else 0
                 MainTitleRow(
                     tab = tab,
                     messagesAsNotifications = messagesAsNotifications,
@@ -2167,17 +2166,6 @@ fun MainShell(nav: NavState) {
                     minimalTopBarTiny = minimalTopBarTiny,
                     showCenterArrow = showCenterArrow,
                     showTopBarAvatar = feedTopBarAvatar && !guest,
-                    showFeedMessagesButton = !guest && App.settings.feedTopBarMessages,
-                    feedMessagesUnread = topFeedMessagesUnread,
-                    onOpenFeedMessages = {
-                        if (!feedPanelCovering && mainBarHideProgress.value < FloatingBarNonInteractiveThreshold) {
-                            if (BottomBarItem.Messages in bottomBarOrder) {
-                                nav.setTab(1)
-                            } else {
-                                nav.push(Route.Messages())
-                            }
-                        }
-                    },
                     topBarAvatarUrl = profileAvatarUrl,
                     onTopBarAvatarClick = {
                         if (!feedPanelCovering && mainBarHideProgress.value < FloatingBarNonInteractiveThreshold) {
@@ -2798,9 +2786,6 @@ private fun MainTitleRow(
     minimalTopBarTiny: Boolean,
     showCenterArrow: Boolean,
     showTopBarAvatar: Boolean,
-    showFeedMessagesButton: Boolean = false,
-    feedMessagesUnread: Int = 0,
-    onOpenFeedMessages: () -> Unit = {},
     topBarAvatarUrl: String?,
     onTopBarAvatarClick: () -> Unit,
     topAvatarMenuExpanded: Boolean,
@@ -2858,9 +2843,6 @@ private fun MainTitleRow(
                 minimalTopBarTiny = minimalTopBarTiny,
                 showCenterArrow = showCenterArrow,
                 showTopBarAvatar = showTopBarAvatar,
-                showMessagesButton = showFeedMessagesButton,
-                messagesUnread = feedMessagesUnread,
-                onOpenMessages = onOpenFeedMessages,
                 topBarAvatarUrl = topBarAvatarUrl,
                 onTopBarAvatarClick = onTopBarAvatarClick,
                 topAvatarMenuExpanded = topAvatarMenuExpanded,
@@ -3142,9 +3124,6 @@ private fun FeedTitleRow(
     minimalTopBarTiny: Boolean,
     showCenterArrow: Boolean,
     showTopBarAvatar: Boolean,
-    showMessagesButton: Boolean = false,
-    messagesUnread: Int = 0,
-    onOpenMessages: () -> Unit = {},
     topBarAvatarUrl: String?,
     onTopBarAvatarClick: () -> Unit,
     topAvatarMenuExpanded: Boolean,
@@ -3508,35 +3487,13 @@ private fun FeedTitleRow(
                         searchButtonContentDescription = "搜索",
                         backdrop = LocalBackdrop.current,
                         gradientColor = Color.Transparent,
-                        extraActions = if (showMessagesButton && !searchExpanded) {
-                            {
-                                HighlightedIconButton(
-                                    onClick = onOpenMessages,
-                                    redDot = if (messagesUnread > 0) 0 else null,
-                                    modifier = Modifier.couiTopAppBarActionItem().testTag("top_feed_messages"),
-                                ) {
-                                    Icon(
-                                        imageVector = CoboIcons.MessagesOutline,
-                                        contentDescription = "消息",
-                                        modifier = Modifier.size(22.dp),
-                                    )
-                                }
-                            }
-                        } else {
-                            null
-                        },
                         trailingIcon = feedSearchTrailing,
                         titleContent = feedTitleContent,
                     )
                 }
             }
             if (showSearchSemantics && !verticalRailInlineTabs) {
-                val baseEndInset = if (blur) 20.dp else 16.dp
-                val endInset = if (showMessagesButton && !searchExpanded) {
-                    16.dp + 48.dp
-                } else {
-                    baseEndInset
-                }
+                val endInset = if (blur) 20.dp else 16.dp
                 Box(
                     Modifier
                         .align(Alignment.CenterEnd)

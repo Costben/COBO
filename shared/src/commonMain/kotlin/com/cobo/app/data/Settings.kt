@@ -851,10 +851,6 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var feedTopBarAvatar by mutableStateOf(sp.getBoolean("feed_top_bar_avatar", false))
         private set
 
-    /** 主页顶栏显示消息快捷入口，方便从首页直接切到消息页，默认开。 */
-    var feedTopBarMessages by mutableStateOf(sp.getBoolean("feed_top_bar_messages", true))
-        private set
-
     /** 首页搜索面板的展开方式：上下扩展、淡入淡出、从搜索按钮展开。默认淡入淡出。 */
     var searchPanelAnimation by mutableStateOf(
         SearchPanelAnimation.fromKey(sp.getString("search_panel_animation", null))
@@ -1548,11 +1544,6 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("feed_top_bar_avatar", value).apply()
     }
 
-    fun applyFeedTopBarMessages(value: Boolean) {
-        feedTopBarMessages = value
-        sp.edit().putBoolean("feed_top_bar_messages", value).apply()
-    }
-
     fun applySearchPanelAnimation(value: SearchPanelAnimation) {
         searchPanelAnimation = value
         sp.edit().putString("search_panel_animation", value.key).apply()
@@ -1861,7 +1852,6 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         minimalTopBar = minimalTopBar,
         feedTopBarStyleKey = feedTopBarStyle.key,
         feedTopBarAvatar = feedTopBarAvatar,
-        feedTopBarMessages = feedTopBarMessages,
         hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
         foldSearchHistory = foldSearchHistory,
         showHotDetail = showHotDetail,
@@ -2015,7 +2005,6 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             backup.minimalTopBar != null -> applyMinimalTopBar(backup.minimalTopBar)
         }
         backup.feedTopBarAvatar?.let(::applyFeedTopBarAvatar)
-        backup.feedTopBarMessages?.let(::applyFeedTopBarMessages)
         backup.hotBoardKeys?.let { keys ->
             val keySet = keys.toSet()
             applyHotBoards(HotBoard.entries.filter { it.filterType in keySet }.toSet())

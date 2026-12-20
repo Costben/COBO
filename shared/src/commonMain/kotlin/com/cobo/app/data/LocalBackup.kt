@@ -54,7 +54,6 @@ data class SettingsBackup(
     val minimalTopBar: Boolean? = null,
     val feedTopBarStyleKey: String? = null,
     val feedTopBarAvatar: Boolean? = null,
-    val feedTopBarMessages: Boolean? = null,
     val hotBoardKeys: List<String>? = null,
     val foldSearchHistory: Boolean? = null,
     val showHotDetail: Boolean? = null,
@@ -505,7 +504,6 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.minimalTopBar?.let { put("minimalTopBar", it) }
     s.feedTopBarStyleKey?.let { put("feedTopBarStyleKey", it) }
     s.feedTopBarAvatar?.let { put("feedTopBarAvatar", it) }
-    s.feedTopBarMessages?.let { put("feedTopBarMessages", it) }
     s.hotBoardKeys?.let { keys ->
         val arr = JSONArray()
         keys.forEach(arr::put)
@@ -647,7 +645,6 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         minimalTopBar = optBoolOrNull("minimalTopBar"),
         feedTopBarStyleKey = optStrOrNull("feedTopBarStyleKey"),
         feedTopBarAvatar = optBoolOrNull("feedTopBarAvatar"),
-        feedTopBarMessages = optBoolOrNull("feedTopBarMessages"),
         hotBoardKeys = hotBoardKeys,
         foldSearchHistory = optBoolOrNull("foldSearchHistory"),
         showHotDetail = optBoolOrNull("showHotDetail"),
