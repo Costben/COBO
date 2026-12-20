@@ -698,15 +698,8 @@ private fun buildAllSettingsGroups(
     includeLibraryShortcuts: Boolean,
 ): List<SettingsGroupSection> = buildList {
     fun addGroupSections(group: SettingsGroup, sections: List<SettingsGroupSection>) {
-        val headerKey = group.name.lowercase()
         sections.forEach { section ->
-            add(
-                section.copy(
-                    title = group.title,
-                    headerGroupKey = headerKey,
-                    group = group,
-                ),
-            )
+            add(section.copy(group = group))
         }
     }
     addGroupSections(SettingsGroup.Display, displayOverviewSections(nav = nav, state = state))
@@ -1930,7 +1923,7 @@ private fun mediaOverviewSections(
 ): List<SettingsGroupSection> = listOf(
     SettingsGroupSection(
         key = "media_top_bar",
-        title = "",
+        title = "顶栏",
         entries = mediaTopBarEntries(nav = nav),
         group = SettingsGroup.Media,
     ),
