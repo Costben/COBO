@@ -69,6 +69,7 @@ data class SettingsBackup(
     val showVipLevel: Boolean? = null,
     val showFanLevel: Boolean? = null,
     val showVerifiedBadge: Boolean? = null,
+    val showGenderBadge: Boolean? = null,
     val confirmLike: Boolean? = null,
     val autoPromptFollowGroup: Boolean? = null,
     val mergeTimeCommentReplies: Boolean? = null,
@@ -519,6 +520,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.showVipLevel?.let { put("showVipLevel", it) }
     s.showFanLevel?.let { put("showFanLevel", it) }
     s.showVerifiedBadge?.let { put("showVerifiedBadge", it) }
+    s.showGenderBadge?.let { put("showGenderBadge", it) }
     s.confirmLike?.let { put("confirmLike", it) }
     s.autoPromptFollowGroup?.let { put("autoPromptFollowGroup", it) }
     s.mergeTimeCommentReplies?.let { put("mergeTimeCommentReplies", it) }
@@ -650,6 +652,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         showVipLevel = optBoolOrNull("showVipLevel"),
         showFanLevel = optBoolOrNull("showFanLevel"),
         showVerifiedBadge = optBoolOrNull("showVerifiedBadge"),
+        showGenderBadge = optBoolOrNull("showGenderBadge"),
         confirmLike = optBoolOrNull("confirmLike"),
         autoPromptFollowGroup = optBoolOrNull("autoPromptFollowGroup"),
         mergeTimeCommentReplies = optBoolOrNull("mergeTimeCommentReplies"),

@@ -482,6 +482,8 @@ fun GenderBadge(
     modifier: Modifier = Modifier,
     size: Dp = 15.dp,
 ) {
+    val showGender = runCatching { com.cobo.app.App.settings.showGenderBadge }.getOrDefault(true)
+    if (!showGender) return
     val isMale = when (gender) {
         "m" -> true
         "f" -> false

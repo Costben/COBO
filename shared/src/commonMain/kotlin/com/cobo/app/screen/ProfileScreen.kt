@@ -4837,7 +4837,11 @@ private fun ProfileHeader(
                     }
                 }
             } else {
-                val gender = user?.gender.orEmpty().takeIf { it == "m" || it == "f" }
+                val gender = if (App.settings.showGenderBadge) {
+                    user?.gender.orEmpty().takeIf { it == "m" || it == "f" }
+                } else {
+                    null
+                }
                 val nameAnnotated = remember(shownProfileName, gender) {
                     buildAnnotatedString {
                         append(shownProfileName)

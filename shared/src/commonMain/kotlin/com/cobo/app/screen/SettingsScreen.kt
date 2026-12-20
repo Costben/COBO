@@ -317,6 +317,7 @@ private class SettingsUiState(context: PlatformContext) {
     var showVipLevel by mutableStateOf(App.settings.showVipLevel)
     var showFanLevel by mutableStateOf(App.settings.showFanLevel)
     var showVerifiedBadge by mutableStateOf(App.settings.showVerifiedBadge)
+    var showGenderBadge by mutableStateOf(App.settings.showGenderBadge)
     var message by mutableStateOf("")
     var logout by mutableStateOf(false)
     var localFollowUid by mutableStateOf(App.settings.localFollowUid)
@@ -400,6 +401,7 @@ private class SettingsUiState(context: PlatformContext) {
         showVipLevel = App.settings.showVipLevel
         showFanLevel = App.settings.showFanLevel
         showVerifiedBadge = App.settings.showVerifiedBadge
+        showGenderBadge = App.settings.showGenderBadge
         localFollowUid = App.settings.localFollowUid
         feedLeftTab = App.settings.feedLeftTab
         feedCenterTab = App.settings.feedCenterTab
@@ -2411,6 +2413,24 @@ private fun feedUserBadgesSubEntries(
             cardListPosition = pos,
         )
     },
+    SettingsEntry(
+        id = "show_gender_badge",
+        title = "显示性别标识",
+        summary = "控制个人主页与群成员中的男女标识",
+        keywords = "性别 男女 男 女 标识 徽章 gender",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.showGenderBadge,
+            onCheckedChange = {
+                state.showGenderBadge = it
+                App.settings.applyShowGenderBadge(it)
+            },
+            title = "显示性别标识",
+            summary = "控制个人主页与群成员中的男女标识",
+            modifier = Modifier.testTag("settings_show_gender_badge"),
+            cardListPosition = pos,
+        )
+    },
 )
 
 @Composable
@@ -2690,6 +2710,7 @@ private fun feedOverviewSections(
         App.settings.showVipLevel,
         App.settings.showFanLevel,
         App.settings.showVerifiedBadge,
+        App.settings.showGenderBadge,
     ).count { it }
     val homeAndCardEntries = listOf(
         SettingsEntry(
@@ -2723,12 +2744,12 @@ private fun feedOverviewSections(
         SettingsEntry(
             id = "sub_user_badges",
             title = SettingsSubPage.UserBadges.title,
-            summary = "已开启 $badgeCount/3",
-            keywords = "VIP 会员 铁粉 认证 V标 标识",
+            summary = "已开启 $badgeCount/4",
+            keywords = "VIP 会员 铁粉 认证 V标 性别 男女 标识",
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.UserBadges.title,
-                summary = "已开启 $badgeCount/3",
+                summary = "已开启 $badgeCount/4",
                 modifier = Modifier.testTag("settings_sub_user_badges"),
                 cardListPosition = pos,
                 onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.UserBadges)) },

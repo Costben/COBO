@@ -752,6 +752,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var showVerifiedBadge by mutableStateOf(sp.getBoolean("show_verified_badge", true))
         private set
 
+    /** 个人主页与群成员列表是否显示男女标识。默认开启。 */
+    var showGenderBadge by mutableStateOf(sp.getBoolean("show_gender_badge", true))
+        private set
+
     /** 倒序浏览：刷新先回顶，再将新微博补在原顶部上方，补齐后停在原顶部不回顶并支持断点补拉。默认关。 */
     var reverseBrowse by mutableStateOf(sp.getBoolean("reverse_browse", false))
         private set
@@ -1413,6 +1417,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("show_verified_badge", value).apply()
     }
 
+    fun applyShowGenderBadge(value: Boolean) {
+        showGenderBadge = value
+        sp.edit().putBoolean("show_gender_badge", value).apply()
+    }
+
     fun applyReverseBrowse(value: Boolean) {
         reverseBrowse = value
         sp.edit().putBoolean("reverse_browse", value).apply()
@@ -1784,6 +1793,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         showVipLevel = showVipLevel,
         showFanLevel = showFanLevel,
         showVerifiedBadge = showVerifiedBadge,
+        showGenderBadge = showGenderBadge,
         confirmLike = confirmLike,
         autoPromptFollowGroup = autoPromptFollowGroup,
         mergeTimeCommentReplies = mergeTimeCommentReplies,
@@ -1934,6 +1944,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.showVipLevel?.let(::applyShowVipLevel)
         backup.showFanLevel?.let(::applyShowFanLevel)
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)
+        backup.showGenderBadge?.let(::applyShowGenderBadge)
         backup.confirmLike?.let(::applyConfirmLike)
         backup.autoPromptFollowGroup?.let(::applyAutoPromptFollowGroup)
         backup.mergeTimeCommentReplies?.let(::applyMergeTimeCommentReplies)

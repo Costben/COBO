@@ -513,7 +513,7 @@ internal fun GroupInfoDialog(
                                         modifier = Modifier.padding(end = 6.dp),
                                     )
                                 }
-                                if (member.gender == "m" || member.gender == "f") {
+                                if (App.settings.showGenderBadge && (member.gender == "m" || member.gender == "f")) {
                                     Text(
                                         if (member.gender == "m") "男" else "女",
                                         fontSize = 11.sp,
