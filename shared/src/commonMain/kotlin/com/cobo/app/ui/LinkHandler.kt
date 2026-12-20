@@ -21,6 +21,9 @@ val LocalLinkHandler = staticCompositionLocalOf<(String) -> Unit> { {} }
 /** 卡片菜单触发「编辑微博」时由根节点推入编辑页。 */
 val LocalStatusEditor = staticCompositionLocalOf<(Status) -> Unit> { {} }
 
+/** 卡片菜单触发「自定义」时由根节点推入微博菜单自定义页。 */
+val LocalStatusMenuCustomizer = staticCompositionLocalOf<() -> Unit> { {} }
+
 /**
  * Weibo's HTML mixes absolute URLs with site-relative paths (`/status/<id>` for the
  * "全文" link, `/n/<name>` for a mention). A relative path handed straight to a WebView

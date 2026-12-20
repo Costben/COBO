@@ -2898,6 +2898,34 @@ data class EditVersion(
     }
 }
 
+private val CommentNonRegionSourceRegex = Regex(
+    """微博|客户端|网页版|浏览器|超话|手机|平板|iPhone|iPad|iPod|Android|Harmony|HUAWEI|华为|小米|Xiaomi|Redmi|红米|OPPO|vivo|OnePlus|一加|HONOR|荣耀|realme|真我|iQOO|魅族|Meizu|Samsung|三星|Pixel|Sony|索尼|Windows|Mac|Linux|Pro|Max|Ultra|Plus|Note|Fold|Flip|[0-9]""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun extractCommentRegion(o: JSONObject): String {
+    val explicit = o.str("region_name").trim().ifBlank { o.str("ip_location").trim() }
+    if (explicit.isNotBlank()) {
+        return explicit
+            .removePrefix("发布于")
+            .removePrefix("来自")
+            .removePrefix("IP属地：")
+            .removePrefix("IP属地:")
+            .removePrefix("IP属地")
+            .trim()
+    }
+    val src = stripHtml(o.str("source")).trim()
+    if (src.isBlank()) return ""
+    if (src.startsWith("来自")) {
+        val place = src.removePrefix("来自").trim()
+        return if (place.isNotBlank() && !CommentNonRegionSourceRegex.containsMatchIn(place)) place else ""
+    }
+    if (src.startsWith("发布于")) {
+        return src.removePrefix("发布于").trim()
+    }
+    return if (src.length in 1..16 && !CommentNonRegionSourceRegex.containsMatchIn(src)) src else ""
+}
+
 data class Comment(
     val id: String,
     val textHtml: String,
@@ -2960,12 +2988,7 @@ data class Comment(
                 reply = if (depth < 1) from(o.optJSONObject("reply") ?: o.optJSONObject("reply_comment"), depth + 1) else null,
                 replies = replies,
                 replyCount = o.optInt("total_number", replies.size),
-                region = formatIpRegionLabel(
-                    o.str("region_name").trim().ifBlank {
-                        val src = stripHtml(o.str("source")).trim()
-                        if (src.startsWith("来自")) src else ""
-                    },
-                ),
+                region = extractCommentRegion(o),
             )
         }
     }
@@ -3513,7 +3536,7 @@ internal fun extractChatPictureInfos(raw: JSONArray?): Triple<String, String, St
         val mid = normalizeSinaPictureUrl(item.str("bmiddle_pic"))
         val orig = normalizeSinaPictureUrl(item.str("original_pic"))
         val large = orig.ifBlank { mid }.ifBlank { thumb }
-        val preview = thumb.ifBlank { mid }.ifBlank { orig }
+        val preview = mid.ifBlank { orig }.ifBlank { thumb }
         val pid = item.str("pid").trim().takeIf { SinaPicIdSafeRegex.matches(it) }.orEmpty()
         if (large.isNotBlank()) return Triple(large, preview, pid)
     }
@@ -3977,7 +4000,11 @@ data class ChatMessage(
                 }
             }
             val s3Url = firstAttach?.str("s3_url").orEmpty()
-            val rawThumb = firstAttach?.str("thumbnail_240").orEmpty()
+            val rawThumb = firstAttach?.str("thumbnail_720").orEmpty()
+                .ifBlank { firstAttach?.str("thumbnail_600").orEmpty() }
+                .ifBlank { firstAttach?.str("thumbnail_480").orEmpty() }
+                .ifBlank { firstAttach?.str("bmiddle_pic").orEmpty() }
+                .ifBlank { firstAttach?.str("thumbnail_240").orEmpty() }
                 .ifBlank { firstAttach?.str("thumbnail").orEmpty() }
             val (picLarge, picThumb, _) = extractChatPictureInfos(o.optJSONArray("pic_infos"))
             val rawText = o.str("text").ifBlank { o.str("content") }
@@ -3995,7 +4022,7 @@ data class ChatMessage(
                 picThumb.isNotBlank() && rawMediaType != 5 && rawMediaType != 10 -> picThumb
                 rawThumb.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) && !hasVideo -> rawThumb
                 fid.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) && !hasVideo ->
-                    "https://upload.api.weibo.com/2/mss/msget_thumbnail?source=209678993&fid=$fid&high=240&width=240"
+                    "https://upload.api.weibo.com/2/mss/msget_thumbnail?source=209678993&fid=$fid&high=720&width=720"
                 else -> imageUrl
             }
             val mediaType = rawMediaType.let {

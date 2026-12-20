@@ -87,6 +87,7 @@ import com.cobo.app.data.Membership
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.Status
 import com.cobo.app.data.StatusMemory
+import com.cobo.app.data.StatusMoreMenuItem
 import com.cobo.app.data.StatusVisibility
 import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
@@ -111,6 +112,7 @@ import com.cobo.app.ui.LocalFeedVideoAutoPlay
 import com.cobo.app.ui.LocalFeedVideoRouteActive
 import com.cobo.app.ui.LocalLinkHandler
 import com.cobo.app.ui.LocalStatusEditor
+import com.cobo.app.ui.LocalStatusMenuCustomizer
 import com.cobo.app.ui.LiveBadgeSize
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.isLongImageAspect
@@ -243,6 +245,8 @@ fun StatusCard(
     val haptic = LocalHapticFeedback.current
     val linkHandler = LocalLinkHandler.current
     val statusEditor = LocalStatusEditor.current
+    val menuCustomizer = LocalStatusMenuCustomizer.current
+    val hiddenMenuItems = App.settings.hiddenStatusMoreMenuItems
     val hideFeedMedia = App.settings.noImageMode && !isDetail
     val effectiveFavorited = App.repo.isFavorited(displayStatus.id)
     val inReadLater = ReadLater.contains(displayStatus.id)
@@ -416,6 +420,8 @@ fun StatusCard(
             onReport = handleReport,
             onEdit = handleEdit,
             onDelete = handleDelete,
+            onCustomize = menuCustomizer,
+            hiddenMenuItems = hiddenMenuItems,
             deletedBadge = deletedBadge,
         )
         val effectiveExpandTruncated: (() -> Unit)? = when {
@@ -648,6 +654,8 @@ fun StatusCard(
                 onReport = handleReport,
                 onEdit = handleEdit,
                 onDelete = handleDelete,
+                onCustomize = menuCustomizer,
+                hiddenMenuItems = hiddenMenuItems,
                 onClose = { longPressMenuExpanded = false },
             )
         }
@@ -747,6 +755,8 @@ fun StatusHeader(
     onReport: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
+    onCustomize: (() -> Unit)? = null,
+    hiddenMenuItems: Set<StatusMoreMenuItem> = App.settings.hiddenStatusMoreMenuItems,
     deletedBadge: Boolean = false,
 ) {
     val scheme = COUITheme.colorScheme
@@ -806,7 +816,7 @@ fun StatusHeader(
                         )
                     }
                 }
-                if (showMore && (onCopyText != null || onCopyLink != null || onShareLink != null || onShareToDm != null || onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null)) {
+                if (showMore && (onCopyText != null || onCopyLink != null || onShareLink != null || onShareToDm != null || onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null || onCustomize != null)) {
                     Spacer(Modifier.width(6.dp))
                     StatusMoreButton(
                         statusId = status.id,
@@ -828,6 +838,8 @@ fun StatusHeader(
                         onReport = onReport,
                         onEdit = onEdit,
                         onDelete = onDelete,
+                        onCustomize = onCustomize,
+                        hiddenMenuItems = hiddenMenuItems,
                     )
                 }
             }
@@ -939,6 +951,8 @@ private fun StatusMoreButton(
     onReport: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onDelete: (() -> Unit)?,
+    onCustomize: (() -> Unit)?,
+    hiddenMenuItems: Set<StatusMoreMenuItem>,
 ) {
     val scheme = COUITheme.colorScheme
     var menuMounted by remember(statusId) { mutableStateOf(false) }
@@ -997,6 +1011,8 @@ private fun StatusMoreButton(
                     onReport = onReport,
                     onEdit = onEdit,
                     onDelete = onDelete,
+                    onCustomize = onCustomize,
+                    hiddenMenuItems = hiddenMenuItems,
                     onClose = { expanded = false },
                 )
             }
@@ -1026,27 +1042,43 @@ private fun StatusMoreMenuContent(
     onReport: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onDelete: (() -> Unit)?,
+    onCustomize: (() -> Unit)? = null,
+    hiddenMenuItems: Set<StatusMoreMenuItem> = App.settings.hiddenStatusMoreMenuItems,
     onClose: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
     val dismiss = LocalDismissState.current
+    val visibleShareCard = onShareCard.takeIf { StatusMoreMenuItem.ShareCard !in hiddenMenuItems }
+    val visibleShareLink = onShareLink.takeIf { StatusMoreMenuItem.ShareLink !in hiddenMenuItems }
+    val visibleShareToDm = onShareToDm.takeIf { StatusMoreMenuItem.ShareToDm !in hiddenMenuItems }
+    val visibleCopyText = onCopyText.takeIf { StatusMoreMenuItem.CopyText !in hiddenMenuItems }
+    val visibleCopyLink = onCopyLink.takeIf { StatusMoreMenuItem.CopyLink !in hiddenMenuItems }
+    val visibleFavorite = onToggleFavorite.takeIf { StatusMoreMenuItem.LocalFavorite !in hiddenMenuItems }
+    val visibleCloudFavorite = onToggleCloudFavorite.takeIf { StatusMoreMenuItem.CloudFavorite !in hiddenMenuItems }
+    val visibleReadLater = onToggleReadLater.takeIf { StatusMoreMenuItem.ReadLater !in hiddenMenuItems }
+    val visibleFollow = onToggleFollow.takeIf { StatusMoreMenuItem.Follow !in hiddenMenuItems }
+    val visibleLocalMute = onLocalMute.takeIf { StatusMoreMenuItem.LocalMute !in hiddenMenuItems }
+    val visibleReport = onReport.takeIf { StatusMoreMenuItem.Report !in hiddenMenuItems }
+    val visibleEdit = onEdit.takeIf { StatusMoreMenuItem.Edit !in hiddenMenuItems }
+    val visibleDelete = onDelete.takeIf { StatusMoreMenuItem.Delete !in hiddenMenuItems }
     val optionSize =
-        (if (onShareCard != null) 1 else 0) +
-            (if (onShareLink != null) 1 else 0) +
-            (if (onShareToDm != null) 1 else 0) +
-            (if (onCopyText != null) 1 else 0) +
-            (if (onCopyLink != null) 1 else 0) +
-            (if (onToggleCloudFavorite != null) 1 else 0) +
-            (if (onToggleFavorite != null) 1 else 0) +
-            (if (onToggleReadLater != null) 1 else 0) +
-            (if (onToggleFollow != null) 1 else 0) +
-            (if (onLocalMute != null) 1 else 0) +
-            (if (onReport != null) 1 else 0) +
-            (if (onEdit != null) 1 else 0) +
-            (if (onDelete != null) 1 else 0)
+        (if (visibleShareCard != null) 1 else 0) +
+            (if (visibleShareLink != null) 1 else 0) +
+            (if (visibleShareToDm != null) 1 else 0) +
+            (if (visibleCopyText != null) 1 else 0) +
+            (if (visibleCopyLink != null) 1 else 0) +
+            (if (visibleCloudFavorite != null) 1 else 0) +
+            (if (visibleFavorite != null) 1 else 0) +
+            (if (visibleReadLater != null) 1 else 0) +
+            (if (visibleFollow != null) 1 else 0) +
+            (if (visibleLocalMute != null) 1 else 0) +
+            (if (visibleReport != null) 1 else 0) +
+            (if (visibleEdit != null) 1 else 0) +
+            (if (visibleDelete != null) 1 else 0) +
+            (if (onCustomize != null) 1 else 0)
     ListPopupColumn {
         var idx = 0
-        if (onShareCard != null) {
+        if (visibleShareCard != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "图文分享",
@@ -1064,11 +1096,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onShareCard()
+                    visibleShareCard()
                 },
             )
         }
-        if (onShareLink != null) {
+        if (visibleShareLink != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "分享微博链接",
@@ -1086,11 +1118,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onShareLink()
+                    visibleShareLink()
                 },
             )
         }
-        if (onShareToDm != null) {
+        if (visibleShareToDm != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "分享到微博私信",
@@ -1108,11 +1140,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onShareToDm()
+                    visibleShareToDm()
                 },
             )
         }
-        if (onCopyText != null) {
+        if (visibleCopyText != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "复制微博正文",
@@ -1130,11 +1162,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onCopyText()
+                    visibleCopyText()
                 },
             )
         }
-        if (onCopyLink != null) {
+        if (visibleCopyLink != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "复制微博链接",
@@ -1152,11 +1184,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onCopyLink()
+                    visibleCopyLink()
                 },
             )
         }
-        if (onToggleFavorite != null) {
+        if (visibleFavorite != null) {
             val favIcon = if (favorited) CoboIcons.StarFill else CoboIcons.Star
             val favTint = if (favorited) scheme.primary else scheme.onSurfaceContainer
             val favColors = if (favorited) {
@@ -1181,11 +1213,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onToggleFavorite()
+                    visibleFavorite()
                 },
             )
         }
-        if (onToggleCloudFavorite != null) {
+        if (visibleCloudFavorite != null) {
             val cloudIcon = if (cloudFavorited) CoboIcons.CloudFill else CoboIcons.Cloud
             val cloudTint = if (cloudFavorited) scheme.primary else scheme.onSurfaceContainer
             val cloudColors = if (cloudFavorited) {
@@ -1210,11 +1242,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onToggleCloudFavorite()
+                    visibleCloudFavorite()
                 },
             )
         }
-        if (onToggleReadLater != null) {
+        if (visibleReadLater != null) {
             val markIcon = if (inReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
             val markTint = if (inReadLater) scheme.primary else scheme.onSurfaceContainer
             val markColors = if (inReadLater) {
@@ -1239,11 +1271,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onToggleReadLater()
+                    visibleReadLater()
                 },
             )
         }
-        if (onToggleFollow != null) {
+        if (visibleFollow != null) {
             val followIcon = if (following) CoboIcons.Unfollow else CoboIcons.Follow
             val followTint = if (following) scheme.primary else scheme.onSurfaceContainer
             val followColors = if (following) {
@@ -1268,11 +1300,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onToggleFollow()
+                    visibleFollow()
                 },
             )
         }
-        if (onLocalMute != null) {
+        if (visibleLocalMute != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "本地屏蔽",
@@ -1289,11 +1321,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onLocalMute()
+                    visibleLocalMute()
                 },
             )
         }
-        if (onReport != null) {
+        if (visibleReport != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "举报微博",
@@ -1311,11 +1343,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onReport()
+                    visibleReport()
                 },
             )
         }
-        if (onEdit != null) {
+        if (visibleEdit != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "编辑微博",
@@ -1332,11 +1364,11 @@ private fun StatusMoreMenuContent(
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onEdit()
+                    visibleEdit()
                 },
             )
         }
-        if (onDelete != null) {
+        if (visibleDelete != null) {
             DropdownImpl(
                 item = DropdownItem(
                     text = "删除微博",
@@ -1349,12 +1381,34 @@ private fun StatusMoreMenuContent(
                 ),
                 optionSize = optionSize,
                 isSelected = false,
-                index = idx,
+                index = idx++,
                 groupKey = "status_more_$statusId",
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    onDelete()
+                    visibleDelete()
+                },
+            )
+        }
+        if (onCustomize != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "自定义",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(CoboIcons.TuneOutline, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx,
+                modifier = Modifier.testTag("status_customize_menu"),
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onCustomize()
                 },
             )
         }
@@ -2678,26 +2732,6 @@ fun RetweetBlock(
             onCard = !onCard,
             hideMedia = hideMedia,
         )
-        val retweetRegion = status.region.trim()
-        if (retweetRegion.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = CoboIcons.LocationOutline,
-                    contentDescription = null,
-                    tint = scheme.onSurfaceSecondary,
-                    modifier = Modifier.size(10.dp),
-                )
-                Spacer(Modifier.width(3.dp))
-                Text(
-                    text = retweetRegion,
-                    fontSize = 10.sp,
-                    color = scheme.onSurfaceSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
     }
 }
 

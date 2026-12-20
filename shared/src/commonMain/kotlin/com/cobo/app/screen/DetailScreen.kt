@@ -2256,6 +2256,10 @@ private fun RepostRowCard(
                 }
                 val meta = buildString {
                     append(formatWeiboTime(repost.createdAt))
+                    if (repost.region.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(repost.region)
+                    }
                     if (repost.source.isNotBlank()) {
                         if (isNotEmpty()) append(" 来自 ")
                         append(repost.source)

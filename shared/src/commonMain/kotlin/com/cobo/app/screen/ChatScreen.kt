@@ -804,8 +804,12 @@ fun ChatScreen(
                                         } else {
                                             null
                                         },
-                                        senderName = if (isGroup && item.senderId != me) {
-                                            sender?.name.orEmpty().ifBlank { "群成员" }
+                                        senderName = if (item.senderId != me) {
+                                            if (isGroup) {
+                                                sender?.name.orEmpty().ifBlank { "群成员" }
+                                            } else {
+                                                sender?.name?.takeIf { it.isNotBlank() } ?: peerName
+                                            }
                                         } else {
                                             null
                                         },
@@ -1809,7 +1813,7 @@ private fun ChatBubble(
                                         )
                                     } else {
                                         AsyncImage(
-                                            model = effectiveThumbUrl.ifBlank { effectiveImageUrl },
+                                            model = effectiveImageUrl.ifBlank { effectiveThumbUrl },
                                             contentDescription = if (isSticker) "动画表情" else "图片消息",
                                             contentScale = imageScale,
                                             modifier = Modifier.fillMaxSize(),
@@ -1950,7 +1954,7 @@ private fun ChatBubble(
                 Surface(
                     onClick = { onOpenQuote(quote) },
                     shape = SquircleShape(8.dp, squircleEnabled = squircle),
-                    color = scheme.surfaceContainerHigh.copy(alpha = 0.78f),
+                    color = if (isDark) scheme.surfaceContainer else scheme.surfaceContainerHigh.copy(alpha = scheme.surfaceContainerHigh.alpha * 0.78f),
                     modifier = Modifier
                         .padding(top = 4.dp)
                         .widthIn(max = 264.dp)

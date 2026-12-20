@@ -257,7 +257,7 @@ class WebImFormatTest {
         )
         val (large, thumb, pid) = extractChatPictureInfos(pics)
         assertEquals("https://wx1.sinaimg.cn/large/006abc123.jpg", large)
-        assertEquals("https://wx1.sinaimg.cn/orj360/006abc123.jpg", thumb)
+        assertEquals("https://wx1.sinaimg.cn/large/006abc123.jpg", thumb)
         assertEquals("006abc123", pid)
 
         val urlObjects = JSONArray()
@@ -416,7 +416,12 @@ class WebImFormatTest {
         val commentWithIp = com.cobo.app.data.Comment.from(
             JSONObject().put("id", "c1").put("text", "不错").put("source", "来自北京"),
         )!!
-        assertEquals("来自北京", commentWithIp.region)
+        assertEquals("北京", commentWithIp.region)
+
+        val commentWithBareIp = com.cobo.app.data.Comment.from(
+            JSONObject().put("id", "c1b").put("text", "不错").put("source", "黑龙江"),
+        )!!
+        assertEquals("黑龙江", commentWithBareIp.region)
 
         val commentWithDevice = com.cobo.app.data.Comment.from(
             JSONObject().put("id", "c2").put("text", "不错").put("source", "微博网页版"),
@@ -437,5 +442,48 @@ class WebImFormatTest {
             note = "快看",
         )
         assertEquals("快看\n@阿夏：今天的晚霞真好看\nhttps://m.weibo.cn/status/123", dmText)
+    }
+
+    @Test
+    fun parsesHiddenStatusMoreMenuItems() {
+        assertTrue(com.cobo.app.data.parseHiddenStatusMoreMenuItems(null).isEmpty())
+        assertTrue(com.cobo.app.data.parseHiddenStatusMoreMenuItems("   ").isEmpty())
+        val parsed = com.cobo.app.data.parseHiddenStatusMoreMenuItems("share_card, unknown, report, copy_link")
+        assertEquals(
+            setOf(
+                com.cobo.app.data.StatusMoreMenuItem.ShareCard,
+                com.cobo.app.data.StatusMoreMenuItem.Report,
+                com.cobo.app.data.StatusMoreMenuItem.CopyLink,
+            ),
+            parsed,
+        )
+    }
+
+    @Test
+    fun prefersSharpChatImagePreviewUrls() {
+        val (large, preview, pid) = com.cobo.app.data.extractChatPictureInfos(
+            JSONArray().put(
+                JSONObject()
+                    .put("pid", "006abc123")
+                    .put("thumbnail_pic", "http://wx1.sinaimg.cn/thumbnail/006abc123.jpg")
+                    .put("bmiddle_pic", "http://wx1.sinaimg.cn/bmiddle/006abc123.jpg")
+                    .put("original_pic", "http://wx1.sinaimg.cn/large/006abc123.jpg"),
+            ),
+        )
+        assertEquals("https://wx1.sinaimg.cn/large/006abc123.jpg", large)
+        assertEquals("https://wx1.sinaimg.cn/bmiddle/006abc123.jpg", preview)
+        assertEquals("006abc123", pid)
+
+        val msg = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "901")
+                .put("media_type", 1)
+                .put("fids", JSONArray().put("fid_img_1")),
+        )!!
+        assertEquals("https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=fid_img_1", msg.imageUrl)
+        assertEquals(
+            "https://upload.api.weibo.com/2/mss/msget_thumbnail?source=209678993&fid=fid_img_1&high=720&width=720",
+            msg.thumbUrl,
+        )
     }
 }

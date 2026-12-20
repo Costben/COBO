@@ -312,6 +312,7 @@ internal sealed class FeedTabSpec {
                 FeedTabItem.Secret -> "还没有悄悄关注的人"
                 FeedTabItem.Favorites -> "还没有收藏的微博"
                 FeedTabItem.Nearby -> "附近需要定位\n到设置的「附近」里打开定位，或选一座城市"
+                FeedTabItem.Messages -> "还没有消息"
                 FeedTabItem.Group -> "在顶栏的「更多」里选一个关注分组"
                 FeedTabItem.None -> "这里还没有微博"
             }
@@ -503,6 +504,7 @@ fun MainShell(nav: NavState) {
         FeedTabItem.Secret -> filterStores.getValue(FeedFilter.Secret)
         FeedTabItem.Favorites -> filterStores.getValue(FeedFilter.Favorites)
         FeedTabItem.Nearby -> nearbyStore
+        FeedTabItem.Messages -> friendsStore
         FeedTabItem.Group -> selection.group?.let { group ->
             groupStores.getOrPut(group.gid) {
                 FeedStore("group_${group.gid}", resumable = true, supportsReverseBrowse = true, snapshotOwner = { accountOwner }) { cursor, _ ->
@@ -531,6 +533,11 @@ fun MainShell(nav: NavState) {
         }
     }
     val feedEmptyTexts = feedTabs.map { it.emptyText }
+    val messageTabIndices = remember(feedTabs) {
+        feedTabs.mapIndexedNotNull { idx, spec ->
+            if (spec is FeedTabSpec.Custom && spec.selection.item == FeedTabItem.Messages) idx else null
+        }.toSet()
+    }
 
     // 「更多」菜单里的关注分组。分组列表在网页版，只在打开菜单时取一次（Repo 里还有一层缓存）；
     // 拉不到就只显示内置流，不影响其它栏。
@@ -1269,6 +1276,9 @@ fun MainShell(nav: NavState) {
                                     syncTopFold = !minimalTopBar,
                                     slotKeys = feedSlotKeys,
                                     scrollHolder = timelineScrollHolder,
+                                    messageTabIndices = messageTabIndices,
+                                    messagesState = messagesState,
+                                    guest = guest,
                                 )
                                 1 -> if (guest) {
                                     LocalMessagesPlaceholder(nav, topBarHeight)
@@ -1335,7 +1345,7 @@ fun MainShell(nav: NavState) {
                         contentGap = if (feedUsesTwoRowBar) 16.dp else 0.dp,
                     ) { idx ->
                         val slotKey = feedSlotKeys.getOrElse(idx) { idx.toString() }
-                        if (isWaterfall) {
+                        if (isWaterfall && idx !in messageTabIndices) {
                             timelineScrollHolder.gridStateFor(slotKey).topBarScrollPx()
                         } else {
                             timelineScrollHolder.listStateFor(slotKey).topBarScrollPx()
@@ -1343,7 +1353,7 @@ fun MainShell(nav: NavState) {
                     }
                 } else {
                     val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
-                    if (isWaterfall) {
+                    if (isWaterfall && feedPager.currentPage !in messageTabIndices) {
                         staggeredGridScrollAlpha(timelineScrollHolder.gridStateFor(slotKey), barDensity)
                     } else {
                         listScrollAlpha(timelineScrollHolder.listStateFor(slotKey), barDensity)

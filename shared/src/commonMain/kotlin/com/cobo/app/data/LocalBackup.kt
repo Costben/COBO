@@ -67,6 +67,7 @@ data class SettingsBackup(
     val foldLongText: Boolean? = null,
     val hideRepostPreview: Boolean? = null,
     val statusLongPressMoreMenu: Boolean? = null,
+    val hiddenStatusMoreMenuKeys: List<String>? = null,
     val showVipLevel: Boolean? = null,
     val showFanLevel: Boolean? = null,
     val showVerifiedBadge: Boolean? = null,
@@ -521,6 +522,9 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.foldLongText?.let { put("foldLongText", it) }
     s.hideRepostPreview?.let { put("hideRepostPreview", it) }
     s.statusLongPressMoreMenu?.let { put("statusLongPressMoreMenu", it) }
+    s.hiddenStatusMoreMenuKeys?.let { keys ->
+        put("hiddenStatusMoreMenuKeys", JSONArray().apply { keys.forEach(::put) })
+    }
     s.showVipLevel?.let { put("showVipLevel", it) }
     s.showFanLevel?.let { put("showFanLevel", it) }
     s.showVerifiedBadge?.let { put("showVerifiedBadge", it) }
@@ -656,6 +660,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         foldLongText = optBoolOrNull("foldLongText"),
         hideRepostPreview = optBoolOrNull("hideRepostPreview"),
         statusLongPressMoreMenu = optBoolOrNull("statusLongPressMoreMenu"),
+        hiddenStatusMoreMenuKeys = optStringListOrNull("hiddenStatusMoreMenuKeys"),
         showVipLevel = optBoolOrNull("showVipLevel"),
         showFanLevel = optBoolOrNull("showFanLevel"),
         showVerifiedBadge = optBoolOrNull("showVerifiedBadge"),

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -86,6 +87,7 @@ import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
@@ -108,6 +110,7 @@ import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 private data class AggregatePreviews(
@@ -153,22 +156,27 @@ private fun readCachedAggregatePreviews(owner: String): AggregatePreviews {
 }
 
 /**
- * 消息聚合页（参考 Share / 微博）：同一页自上而下依次展示「赞」「评论」「通知」与全部展开的私信会话。
+ * 消息聚合页主体（参考 Share / 微博）：自上而下依次展示「赞」「评论」「通知」与全部展开的私信会话。
+ * 可独立承载在 [MessagesAggregateScreen] 中，也可直接嵌入首页顶栏左侧或右侧分栏内（保留首页顶栏）。
  */
 @Composable
-fun MessagesAggregateScreen(
+fun MessagesAggregateContent(
     nav: NavState,
-    @Suppress("UNUSED_PARAMETER") topInset: Dp,
-    state: MessagesTabState = remember { MessagesTabState() },
-    embeddedInMainBar: Boolean = true,
+    state: MessagesTabState,
+    listState: LazyListState,
+    topInset: Dp,
+    listTopPadding: Dp,
+    bottomPadding: Dp,
+    modifier: Modifier = Modifier,
+    pullState: FullPagePullToRefreshState = rememberFullPagePullToRefreshState(),
+    active: Boolean = true,
+    refreshEvents: Flow<Unit>? = null,
+    onPullState: ((FullPagePullToRefreshState) -> Unit)? = null,
+    testTag: String = "messages_aggregate_content",
 ) {
     val scope = rememberCoroutineScope()
-    val blur = blurEffectsEnabled()
-    val pageColor = pageContainerColor()
     val surfaceColor = pageSurfaceColor()
     val scheme = COUITheme.colorScheme
-    val backdrop = rememberLayerBackdrop()
-    val pullState = rememberFullPagePullToRefreshState()
     val sessionVersion = App.sessionVersion
     val activeOwner = remember(sessionVersion) {
         if (App.isRepoReady()) App.repo.currentUidOrNull().orEmpty() else ""
@@ -178,12 +186,10 @@ fun MessagesAggregateScreen(
     var pendingLocalDelete by remember { mutableStateOf<Pair<MessageItem, String>?>(null) }
     var deleting by remember { mutableStateOf(false) }
 
-    val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight
-    val topBarHeight = pinnedHeight(firstRowHeight)
-    val listTopPadding = glassBarContentTop(topBarHeight, 8.dp)
-    val bottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
-    val listState = state.listState
-    BindScrollToTop(listState)
+    LaunchedEffect(pullState, onPullState) {
+        onPullState?.invoke(pullState)
+    }
+    BindScrollToTop(listState, enabled = active)
 
     val items = state.items
     val effectiveUnreadOf: (MessageItem) -> Int = { item ->
@@ -234,31 +240,30 @@ fun MessagesAggregateScreen(
 
     val unread = if (App.isUnreadReady()) App.unread.state else UnreadState()
     val hasUnreadDm = unread.dmSingle > 0
-    LaunchedEffect(state, activeOwner) {
+    LaunchedEffect(active, state, activeOwner) {
+        if (!active) return@LaunchedEffect
         state.ensureLoadedForOwner(activeOwner, hasUnreadDm = hasUnreadDm)
         previews = readCachedAggregatePreviews(activeOwner)
         refreshPreviews(activeOwner)
     }
-    LaunchedEffect(state, hasUnreadDm) {
-        if (state.loaded && hasUnreadDm && !state.loading && !state.silentRefreshing) {
+    LaunchedEffect(active, state, hasUnreadDm) {
+        if (active && state.loaded && hasUnreadDm && !state.loading && !state.silentRefreshing) {
             state.load(true, force = true, showRefresh = false, silent = true)
         }
     }
-    LaunchedEffect(state, App.messagesVersion) {
-        if (state.loaded && state.loadedVersion != App.messagesVersion && !state.loading && !state.silentRefreshing) {
+    LaunchedEffect(active, state, App.messagesVersion) {
+        if (active && state.loaded && state.loadedVersion != App.messagesVersion && !state.loading && !state.silentRefreshing) {
             state.load(true, force = true, showRefresh = false, silent = state.items.isNotEmpty())
         }
     }
-    LaunchedEffect(state.loaded, state.loading, state.silentRefreshing, state.error) {
-        if (state.loaded && !state.loading && !state.silentRefreshing && state.error == null && App.isUnreadReady()) {
+    LaunchedEffect(active, state.loaded, state.loading, state.silentRefreshing, state.error) {
+        if (active && state.loaded && !state.loading && !state.silentRefreshing && state.error == null && App.isUnreadReady()) {
             App.unread.markDmReadIfNeeded()
         }
     }
-    LaunchedEffect(state, embeddedInMainBar) {
-        if (embeddedInMainBar) {
-            App.messagesTopEvents.collect {
-                pullState.startRefresh { scope.launch { refreshAll(showRefresh = true) } }
-            }
+    LaunchedEffect(state, refreshEvents, pullState) {
+        refreshEvents?.collect {
+            pullState.startRefresh { scope.launch { refreshAll(showRefresh = true) } }
         }
     }
     LaunchedEffect(listState, items.size) {
@@ -275,6 +280,258 @@ fun MessagesAggregateScreen(
         state.error == null &&
         (state.loading || state.refreshing || (state.cacheChecked && !state.loaded))
 
+    CoboFullPagePullToRefresh(
+        isRefreshing = state.refreshing,
+        onRefresh = { scope.launch { refreshAll(showRefresh = true) } },
+        modifier = modifier.fillMaxSize().testTag(testTag),
+        state = pullState,
+        contentPadding = PaddingValues(top = topInset),
+        colors = fullPagePullToRefreshColors(backgroundColor = surfaceColor),
+        refreshTexts = FullPageRefreshTexts,
+        completeHoldDurationMillis = FullPageRefreshHoldMillis,
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+            contentPadding = PaddingValues(
+                top = listTopPadding,
+                bottom = bottomPadding,
+            ),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "agg_top_categories") {
+                val likeCount = unread.attitude
+                val commentCount = unread.comment
+                val noticeCount = (unread.mentionStatus + unread.mentionComment).coerceAtLeast(0)
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .testTag("agg_categories_card"),
+                    cornerRadius = CardDefaults.GroupCornerRadius,
+                    insideMargin = PaddingValues(0.dp),
+                    colors = wallpaperCardColors(),
+                    weight = CardDefaults.GroupWeight,
+                ) {
+                    AggregateEntryRow(
+                        title = "赞",
+                        summary = previews.like.ifBlank { "收到的微博与评论点赞" },
+                        icon = MeIcons.ReceivedLikes,
+                        tint = MeIconTint.Orange,
+                        badgeCount = likeCount,
+                        position = CardListPosition.Head,
+                        modifier = Modifier.testTag("agg_entry_like"),
+                        onClick = { nav.push(Route.Notifications(NotificationTab.Like)) },
+                    )
+                    AggregateEntryRow(
+                        title = "评论",
+                        summary = previews.comment.ifBlank { "收到的评论与回复" },
+                        icon = MeIcons.ReceivedComments,
+                        tint = MeIconTint.Blue,
+                        badgeCount = commentCount,
+                        position = CardListPosition.Middle,
+                        modifier = Modifier.testTag("agg_entry_comment"),
+                        onClick = { nav.push(Route.Notifications(NotificationTab.Comment)) },
+                    )
+                    AggregateEntryRow(
+                        title = "通知",
+                        summary = previews.notice.ifBlank { "提及微博、提及评论与提醒" },
+                        icon = CoboIcons.Bell,
+                        tint = MeIconTint.Green,
+                        badgeCount = noticeCount,
+                        position = CardListPosition.Tail,
+                        modifier = Modifier.testTag("agg_entry_notice"),
+                        onClick = { nav.push(Route.Notifications(NotificationTab.AtWeibo)) },
+                    )
+                }
+            }
+
+            if (showSkeleton) {
+                item(key = "agg_dm_skeleton") {
+                    DirectMessageSkeletonList(
+                        topPadding = 0.dp,
+                        bottomPadding = 16.dp,
+                    )
+                }
+            } else if (items.isEmpty()) {
+                item(key = "agg_dm_empty") {
+                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                        when {
+                            state.error != null -> ErrorState(state.error!!) {
+                                scope.launch { refreshAll(showRefresh = true) }
+                            }
+                            state.loaded -> EmptyState("还没有私信")
+                        }
+                    }
+                }
+            } else if (filteredItems.isEmpty()) {
+                item(key = "agg_dm_empty_filtered") {
+                    EmptyState("没有符合条件的会话")
+                }
+            } else {
+                itemsIndexed(
+                    filteredItems,
+                    key = { index, item ->
+                        val convKey = conversationStorageKey(item)
+                        if (convKey.isNotBlank()) "agg#$convKey" else "agg#$index"
+                    },
+                ) { index, item ->
+                    val uid = item.user?.id.orEmpty()
+                    val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
+                    val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
+                    val unreadCount = effectiveUnreadOf(item)
+                    val isSelected = activeChat != null && (
+                        (item.isGroup && activeChat.gid == item.gid) ||
+                            (!item.isGroup && activeChat.gid.isBlank() && activeChat.uid == uid)
+                        )
+                    val openChat = {
+                        App.store.markChatSeen(chatKey, item.text)
+                        state.markConversationReadLocally(item)
+                        nav.push(
+                            Route.Chat(
+                                uid = uid,
+                                name = item.user?.name.orEmpty(),
+                                gid = item.gid,
+                                unread = unreadCount,
+                                memberCount = item.memberCount,
+                                bulletin = item.bulletin,
+                            ),
+                        )
+                    }
+                    Box(Modifier.padding(horizontal = 12.dp)) {
+                        MessageRow(
+                            item = item,
+                            unreadCount = unreadCount,
+                            selected = isSelected,
+                            canDelete = canDelete,
+                            modifier = Modifier.testTag("agg_message_row_$index"),
+                            onOpen = openChat,
+                            onMarkRead = if (unreadCount > 0 && canDelete) {
+                                {
+                                    App.store.markChatSeen(chatKey, item.text)
+                                    state.markConversationReadLocally(item)
+                                    scope.launch {
+                                        runCatching { App.repo.markConversationRead(uid = uid, gid = item.gid) }
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                            onDelete = if (canDelete) {
+                                { if (!deleting) pendingDelete = item }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                }
+                item(key = "agg_dm_footer") {
+                    if (state.loading) LoadingState()
+                    else if (state.end) Text(
+                        "没有更多了",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceSecondary,
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+
+    pendingDelete?.let { target ->
+        val displayName = target.user?.name?.trim().orEmpty()
+        val isGroup = target.gid.isNotBlank()
+        ConfirmDialog(
+            title = if (isGroup) "删除群聊会话" else "删除私信会话",
+            message = when {
+                isGroup && displayName.isNotBlank() ->
+                    "删除「$displayName」的会话记录后将从私信列表移除，不会退出该群，确定删除吗？"
+                isGroup ->
+                    "删除该群聊会话记录后将从私信列表移除，不会退出该群，确定删除吗？"
+                displayName.isNotBlank() ->
+                    "删除与「$displayName」的私信会话后，聊天记录将一并清空，确定删除吗？"
+                else ->
+                    "删除后该私信会话与聊天记录将被清空，确定删除吗？"
+            },
+            confirmText = "删除",
+            onDismiss = { pendingDelete = null },
+            onConfirm = {
+                pendingDelete = null
+                if (deleting) return@ConfirmDialog
+                deleting = true
+                scope.launch {
+                    val targetUid = target.user?.id.orEmpty()
+                    val chatKey = if (isGroup) "gid:${target.gid}" else targetUid
+                    runCatching { App.repo.deleteConversation(uid = targetUid, gid = target.gid) }
+                        .onSuccess {
+                            state.removeConversation(target)
+                            App.store.removeChatSeen(chatKey)
+                            App.notifyMessagesChanged()
+                            state.loadedVersion = App.messagesVersion
+                            App.toast("已删除")
+                        }
+                        .onFailure { err ->
+                            if (shouldOfferLocalConversationDelete(err, target.gid)) {
+                                pendingLocalDelete = target to (err.message?.trim().orEmpty().ifBlank { "群不存在" })
+                            } else {
+                                App.toast(err.message ?: "删除失败")
+                            }
+                        }
+                    deleting = false
+                }
+            },
+        )
+    }
+
+    pendingLocalDelete?.let { (target, reason) ->
+        ConfirmDialog(
+            title = "群聊已不存在",
+            message = "服务端提示「$reason」，无法从云端删除该会话。是否改为本地删除，使其不再显示在私信列表中？",
+            confirmText = "本地删除",
+            onDismiss = { pendingLocalDelete = null },
+            onConfirm = {
+                pendingLocalDelete = null
+                val chatKey = if (target.gid.isNotBlank()) "gid:${target.gid}" else target.user?.id.orEmpty()
+                App.store.hideConversation(target)
+                App.cache.clear()
+                state.removeConversation(target)
+                App.store.removeChatSeen(chatKey)
+                App.notifyMessagesChanged()
+                state.loadedVersion = App.messagesVersion
+                App.toast("已从本地删除")
+            },
+        )
+    }
+}
+
+/**
+ * 消息聚合页（参考 Share / 微博）：同一页自上而下依次展示「赞」「评论」「通知」与全部展开的私信会话。
+ */
+@Composable
+fun MessagesAggregateScreen(
+    nav: NavState,
+    @Suppress("UNUSED_PARAMETER") topInset: Dp,
+    state: MessagesTabState = remember { MessagesTabState() },
+    embeddedInMainBar: Boolean = true,
+) {
+    val blur = blurEffectsEnabled()
+    val pageColor = pageContainerColor()
+    val surfaceColor = pageSurfaceColor()
+    val scheme = COUITheme.colorScheme
+    val backdrop = rememberLayerBackdrop()
+    val pullState = rememberFullPagePullToRefreshState()
+    val manualRefresh = remember { kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
+
+    val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight
+    val topBarHeight = pinnedHeight(firstRowHeight)
+    val listTopPadding = glassBarContentTop(topBarHeight, 8.dp)
+    val bottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
+    val listState = state.listState
+    val mergedRefreshEvents = remember(embeddedInMainBar, manualRefresh) {
+        if (embeddedInMainBar) kotlinx.coroutines.flow.merge(App.messagesTopEvents, manualRefresh) else manualRefresh
+    }
+
     Box(
         Modifier
             .fillMaxSize()
@@ -289,164 +546,18 @@ fun MessagesAggregateScreen(
         ) {
             WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
-                CoboFullPagePullToRefresh(
-                    isRefreshing = state.refreshing,
-                    onRefresh = { scope.launch { refreshAll(showRefresh = true) } },
-                    modifier = Modifier.fillMaxSize(),
-                    state = pullState,
-                    contentPadding = PaddingValues(top = topBarHeight),
-                    colors = fullPagePullToRefreshColors(backgroundColor = surfaceColor),
-                    refreshTexts = FullPageRefreshTexts,
-                    completeHoldDurationMillis = FullPageRefreshHoldMillis,
-                ) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                        contentPadding = PaddingValues(
-                            top = listTopPadding,
-                            bottom = bottomPadding,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        item(key = "agg_top_categories") {
-                            val likeCount = unread.attitude
-                            val commentCount = unread.comment
-                            val noticeCount = (unread.mentionStatus + unread.mentionComment).coerceAtLeast(0)
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp)
-                                    .testTag("agg_categories_card"),
-                                cornerRadius = CardDefaults.GroupCornerRadius,
-                                insideMargin = PaddingValues(0.dp),
-                                colors = wallpaperCardColors(),
-                                weight = CardDefaults.GroupWeight,
-                            ) {
-                                AggregateEntryRow(
-                                    title = "赞",
-                                    summary = previews.like.ifBlank { "收到的微博与评论点赞" },
-                                    icon = MeIcons.ReceivedLikes,
-                                    tint = MeIconTint.Orange,
-                                    badgeCount = likeCount,
-                                    position = CardListPosition.Head,
-                                    modifier = Modifier.testTag("agg_entry_like"),
-                                    onClick = { nav.push(Route.Notifications(NotificationTab.Like)) },
-                                )
-                                AggregateEntryRow(
-                                    title = "评论",
-                                    summary = previews.comment.ifBlank { "收到的评论与回复" },
-                                    icon = MeIcons.ReceivedComments,
-                                    tint = MeIconTint.Blue,
-                                    badgeCount = commentCount,
-                                    position = CardListPosition.Middle,
-                                    modifier = Modifier.testTag("agg_entry_comment"),
-                                    onClick = { nav.push(Route.Notifications(NotificationTab.Comment)) },
-                                )
-                                AggregateEntryRow(
-                                    title = "通知",
-                                    summary = previews.notice.ifBlank { "提及微博、提及评论与提醒" },
-                                    icon = CoboIcons.Bell,
-                                    tint = MeIconTint.Green,
-                                    badgeCount = noticeCount,
-                                    position = CardListPosition.Tail,
-                                    modifier = Modifier.testTag("agg_entry_notice"),
-                                    onClick = { nav.push(Route.Notifications(NotificationTab.AtWeibo)) },
-                                )
-                            }
-                        }
-
-                        if (showSkeleton) {
-                            item(key = "agg_dm_skeleton") {
-                                DirectMessageSkeletonList(
-                                    topPadding = 0.dp,
-                                    bottomPadding = 16.dp,
-                                )
-                            }
-                        } else if (items.isEmpty()) {
-                            item(key = "agg_dm_empty") {
-                                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                                    when {
-                                        state.error != null -> ErrorState(state.error!!) {
-                                            scope.launch { refreshAll(showRefresh = true) }
-                                        }
-                                        state.loaded -> EmptyState("还没有私信")
-                                    }
-                                }
-                            }
-                        } else if (filteredItems.isEmpty()) {
-                            item(key = "agg_dm_empty_filtered") {
-                                EmptyState("没有符合条件的会话")
-                            }
-                        } else {
-                            itemsIndexed(
-                                filteredItems,
-                                key = { index, item ->
-                                    val convKey = conversationStorageKey(item)
-                                    if (convKey.isNotBlank()) "agg#$convKey" else "agg#$index"
-                                },
-                            ) { index, item ->
-                                val uid = item.user?.id.orEmpty()
-                                val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
-                                val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
-                                val unreadCount = effectiveUnreadOf(item)
-                                val isSelected = activeChat != null && (
-                                    (item.isGroup && activeChat.gid == item.gid) ||
-                                        (!item.isGroup && activeChat.gid.isBlank() && activeChat.uid == uid)
-                                    )
-                                val openChat = {
-                                    App.store.markChatSeen(chatKey, item.text)
-                                    state.markConversationReadLocally(item)
-                                    nav.push(
-                                        Route.Chat(
-                                            uid = uid,
-                                            name = item.user?.name.orEmpty(),
-                                            gid = item.gid,
-                                            unread = unreadCount,
-                                            memberCount = item.memberCount,
-                                            bulletin = item.bulletin,
-                                        ),
-                                    )
-                                }
-                                Box(Modifier.padding(horizontal = 12.dp)) {
-                                    MessageRow(
-                                        item = item,
-                                        unreadCount = unreadCount,
-                                        selected = isSelected,
-                                        canDelete = canDelete,
-                                        modifier = Modifier.testTag("agg_message_row_$index"),
-                                        onOpen = openChat,
-                                        onMarkRead = if (unreadCount > 0 && canDelete) {
-                                            {
-                                                App.store.markChatSeen(chatKey, item.text)
-                                                state.markConversationReadLocally(item)
-                                                scope.launch {
-                                                    runCatching { App.repo.markConversationRead(uid = uid, gid = item.gid) }
-                                                }
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onDelete = if (canDelete) {
-                                            { if (!deleting) pendingDelete = item }
-                                        } else {
-                                            null
-                                        },
-                                    )
-                                }
-                            }
-                            item(key = "agg_dm_footer") {
-                                if (state.loading) LoadingState()
-                                else if (state.end) Text(
-                                    "没有更多了",
-                                    fontSize = 12.sp,
-                                    color = scheme.onSurfaceSecondary,
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
-                }
+                MessagesAggregateContent(
+                    nav = nav,
+                    state = state,
+                    listState = listState,
+                    topInset = topBarHeight,
+                    listTopPadding = listTopPadding,
+                    bottomPadding = bottomPadding,
+                    pullState = pullState,
+                    active = true,
+                    refreshEvents = mergedRefreshEvents,
+                    testTag = if (embeddedInMainBar) "messages_aggregate_inner" else "messages_aggregate_route_inner",
+                )
             }
         }
 
@@ -524,7 +635,7 @@ fun MessagesAggregateScreen(
                             },
                             extraActions = {
                                 HighlightedIconButton(
-                                    onClick = { scope.launch { refreshAll(showRefresh = true) } },
+                                    onClick = { manualRefresh.tryEmit(Unit) },
                                     modifier = Modifier.couiTopAppBarActionItem().testTag("messages_agg_refresh"),
                                 ) {
                                     Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
@@ -553,71 +664,6 @@ fun MessagesAggregateScreen(
                 }
             }
         }
-    }
-
-    pendingDelete?.let { target ->
-        val displayName = target.user?.name?.trim().orEmpty()
-        val isGroup = target.gid.isNotBlank()
-        ConfirmDialog(
-            title = if (isGroup) "删除群聊会话" else "删除私信会话",
-            message = when {
-                isGroup && displayName.isNotBlank() ->
-                    "删除「$displayName」的会话记录后将从私信列表移除，不会退出该群，确定删除吗？"
-                isGroup ->
-                    "删除该群聊会话记录后将从私信列表移除，不会退出该群，确定删除吗？"
-                displayName.isNotBlank() ->
-                    "删除与「$displayName」的私信会话后，聊天记录将一并清空，确定删除吗？"
-                else ->
-                    "删除后该私信会话与聊天记录将被清空，确定删除吗？"
-            },
-            confirmText = "删除",
-            onDismiss = { pendingDelete = null },
-            onConfirm = {
-                pendingDelete = null
-                if (deleting) return@ConfirmDialog
-                deleting = true
-                scope.launch {
-                    val targetUid = target.user?.id.orEmpty()
-                    val chatKey = if (isGroup) "gid:${target.gid}" else targetUid
-                    runCatching { App.repo.deleteConversation(uid = targetUid, gid = target.gid) }
-                        .onSuccess {
-                            state.removeConversation(target)
-                            App.store.removeChatSeen(chatKey)
-                            App.notifyMessagesChanged()
-                            state.loadedVersion = App.messagesVersion
-                            App.toast("已删除")
-                        }
-                        .onFailure { err ->
-                            if (shouldOfferLocalConversationDelete(err, target.gid)) {
-                                pendingLocalDelete = target to (err.message?.trim().orEmpty().ifBlank { "群不存在" })
-                            } else {
-                                App.toast(err.message ?: "删除失败")
-                            }
-                        }
-                    deleting = false
-                }
-            },
-        )
-    }
-
-    pendingLocalDelete?.let { (target, reason) ->
-        ConfirmDialog(
-            title = "群聊已不存在",
-            message = "服务端提示「$reason」，无法从云端删除该会话。是否改为本地删除，使其不再显示在私信列表中？",
-            confirmText = "本地删除",
-            onDismiss = { pendingLocalDelete = null },
-            onConfirm = {
-                pendingLocalDelete = null
-                val chatKey = if (target.gid.isNotBlank()) "gid:${target.gid}" else target.user?.id.orEmpty()
-                App.store.hideConversation(target)
-                App.cache.clear()
-                state.removeConversation(target)
-                App.store.removeChatSeen(chatKey)
-                App.notifyMessagesChanged()
-                state.loadedVersion = App.messagesVersion
-                App.toast("已从本地删除")
-            },
-        )
     }
 }
 

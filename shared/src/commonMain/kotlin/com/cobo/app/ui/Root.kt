@@ -151,6 +151,7 @@ import com.cobo.app.screen.NotificationsScreen
 import com.cobo.app.screen.MediaTopBarSettingsScreen
 import com.cobo.app.screen.BottomBarOrderSettingsScreen
 import com.cobo.app.screen.CenterMenuSettingsScreen
+import com.cobo.app.screen.StatusMoreMenuSettingsScreen
 import com.cobo.app.screen.PredictiveBackSettingsScreen
 import com.cobo.app.screen.WallpaperSettingsScreen
 import com.cobo.app.screen.ProfileScreen
@@ -393,6 +394,9 @@ fun CoboRoot(
         LocalStatusEditor provides { target ->
             com.cobo.app.data.StatusMemory.remember(target)
             nav.push(Route.EditStatus(target.id, target.mid))
+        },
+        LocalStatusMenuCustomizer provides {
+            nav.push(Route.StatusMoreMenuSettings)
         },
         LocalImageSaver provides imageSaver,
         LocalImageOrigins provides imageOrigins,
@@ -2190,6 +2194,7 @@ private fun RouteContent(route: Route, nav: NavState) {
         Route.MediaTopBarSettings,
         Route.BottomBarOrderSettings,
         Route.CenterMenuSettings,
+        Route.StatusMoreMenuSettings,
         Route.AnywhereSettings,
         Route.AnywhereRuleEditor,
         Route.AnywherePageSelect,
@@ -2275,6 +2280,7 @@ private fun RouteContentBody(route: Route, nav: NavState) {
         Route.MediaTopBarSettings -> MediaTopBarSettingsScreen(nav)
         Route.BottomBarOrderSettings -> BottomBarOrderSettingsScreen(nav)
         Route.CenterMenuSettings -> CenterMenuSettingsScreen(nav)
+        Route.StatusMoreMenuSettings -> StatusMoreMenuSettingsScreen(nav)
         Route.AnywhereSettings -> AnywhereSettingsScreen(nav)
         Route.AnywhereRuleEditor -> AnywhereRuleEditorScreen(nav)
         Route.AnywherePageSelect -> AnywherePageSelectScreen(nav)

@@ -24,6 +24,7 @@ enum class FeedTabItem(val key: String, val label: String, val tag: String) {
     Secret("secret", "悄悄关注", "feed_tab_secret"),
     Favorites("favorites", "收藏", "feed_tab_favorites"),
     Nearby("nearby", "附近", "feed_tab_nearby"),
+    Messages("messages", "消息", "feed_tab_messages"),
 
     /**
      * 自建的关注分组。分组本身是账号里的数据，页面上按分组逐个列出，选中哪个由
@@ -33,13 +34,14 @@ enum class FeedTabItem(val key: String, val label: String, val tag: String) {
     ;
 
     companion object {
-        val DefaultCenterMenuItems: List<FeedTabItem> = entries.filter { it != None && it != Group }
+        val DefaultCenterMenuItems: List<FeedTabItem> =
+            entries.filter { it != None && it != Group && it != Messages }
 
         fun centerMenuLabel(item: FeedTabItem): String =
             if (item == Follow) "全部" else item.label
 
         fun normalizeCenterMenuItems(items: List<FeedTabItem>): List<FeedTabItem> {
-            val cleaned = items.filter { it != None && it != Group }.distinct()
+            val cleaned = items.filter { it != None && it != Group && it != Messages }.distinct()
             return cleaned.ifEmpty { listOf(Follow) }
         }
 
@@ -85,10 +87,15 @@ fun feedTabOptions(
     groups: List<FollowGroup>,
     allowNone: Boolean,
     current: FeedTabSelection? = null,
+    allowMessages: Boolean = false,
 ): List<FeedTabSelection> = buildList {
     if (allowNone) add(FeedTabSelection(FeedTabItem.None))
     FeedTabItem.entries
-        .filter { it != FeedTabItem.None && it != FeedTabItem.Group }
+        .filter {
+            it != FeedTabItem.None &&
+                it != FeedTabItem.Group &&
+                (allowMessages || it != FeedTabItem.Messages)
+        }
         .forEach { add(FeedTabSelection(it)) }
     groups.forEach { add(FeedTabSelection(FeedTabItem.Group, it)) }
     current?.takeIf { it.isGroup && groups.none { group -> group.gid == it.group?.gid } }
@@ -139,6 +146,33 @@ enum class FeedTopBarStyle(val key: String, val label: String) {
         fun fromKey(key: String?, legacyMinimal: Boolean = false): FeedTopBarStyle =
             entries.firstOrNull { it.key == key }
                 ?: if (legacyMinimal) MinimalFull else Default
+    }
+}
+
+/** 微博卡片长按与右上角三点菜单中可开关显示的操作项（顺序与弹窗一致）。 */
+enum class StatusMoreMenuItem(
+    val key: String,
+    val label: String,
+    val summary: String? = null,
+) {
+    ShareCard("share_card", "图文分享", "生成微博长图或卡片分享"),
+    ShareLink("share_link", "分享微博链接", "调用系统分享面板发送链接"),
+    ShareToDm("share_to_dm", "分享到微博私信", "需登录，选择会话直接发送"),
+    CopyText("copy_text", "复制微博正文"),
+    CopyLink("copy_link", "复制微博链接"),
+    LocalFavorite("local_favorite", "收藏到本地"),
+    CloudFavorite("cloud_favorite", "收藏到微博账号", "需登录"),
+    ReadLater("read_later", "稍后再看"),
+    Follow("follow", "关注 / 取消关注", "非自己发出的微博显示"),
+    LocalMute("local_mute", "本地屏蔽", "非自己发出的微博显示"),
+    Report("report", "举报微博", "需登录，非自己发出的微博显示"),
+    Edit("edit", "编辑微博", "仅自己发出的微博显示"),
+    Delete("delete", "删除微博", "仅自己发出的微博显示"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): StatusMoreMenuItem? =
+            entries.firstOrNull { it.key == key }
     }
 }
 
@@ -649,8 +683,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var messagesAggregatePage by mutableStateOf(sp.getBoolean("messages_aggregate_page", false))
         private set
 
-    /** 切换到消息页时自动刷新未读与列表，默认开。 */
-    var autoRefreshOnMessagesSwitch by mutableStateOf(sp.getBoolean("auto_refresh_on_messages_switch", true))
+    /** 切换到消息页时自动刷新未读与列表，默认关。 */
+    var autoRefreshOnMessagesSwitch by mutableStateOf(sp.getBoolean("auto_refresh_on_messages_switch", false))
         private set
 
     /** 前台停留期间定时同步未读消息数（评论 / @ / 赞 / 私信），默认开。 */
@@ -746,6 +780,12 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 长按信息流微博卡片默认弹出更多菜单；关闭后长按卡片直接复制本条微博链接。默认开启。 */
     var statusLongPressMoreMenu by mutableStateOf(sp.getBoolean("status_long_press_more_menu", true))
+        private set
+
+    /** 微博长按与右上角三点菜单中隐藏的操作项集合（默认全部显示；「自定义」入口始终保留）。 */
+    var hiddenStatusMoreMenuItems by mutableStateOf(
+        parseHiddenStatusMoreMenuItems(sp.getString("hidden_status_more_menu_items", null)),
+    )
         private set
 
     /** 昵称旁是否显示 VIP / SVIP / VVIP 等级标识。默认开启。 */
@@ -1046,7 +1086,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     }
 
     fun applyFeedCenterTab(selection: FeedTabSelection) {
-        if (selection.item == FeedTabItem.None) return
+        if (selection.item == FeedTabItem.None || selection.item == FeedTabItem.Messages) return
         feedCenterTab = selection
         saveFeedSelection("feed_center", selection)
     }
@@ -1422,6 +1462,22 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun applyStatusLongPressMoreMenu(value: Boolean) {
         statusLongPressMoreMenu = value
         sp.edit().putBoolean("status_long_press_more_menu", value).apply()
+    }
+
+    fun applyHiddenStatusMoreMenuItems(items: Set<StatusMoreMenuItem>) {
+        val ordered = StatusMoreMenuItem.entries.filter { it in items }.toSet()
+        hiddenStatusMoreMenuItems = ordered
+        if (ordered.isEmpty()) {
+            sp.edit().remove("hidden_status_more_menu_items").apply()
+        } else {
+            sp.edit()
+                .putString("hidden_status_more_menu_items", ordered.joinToString(",") { it.key })
+                .apply()
+        }
+    }
+
+    fun resetStatusMoreMenuItems() {
+        applyHiddenStatusMoreMenuItems(emptySet())
     }
 
     fun applyShowVipLevel(value: Boolean) {
@@ -1818,6 +1874,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         foldLongText = foldLongText,
         hideRepostPreview = hideRepostPreview,
         statusLongPressMoreMenu = statusLongPressMoreMenu,
+        hiddenStatusMoreMenuKeys = hiddenStatusMoreMenuItems.map { it.key },
         showVipLevel = showVipLevel,
         showFanLevel = showFanLevel,
         showVerifiedBadge = showVerifiedBadge,
@@ -1931,7 +1988,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.feedCenterTabKey?.let { key ->
             FeedTabItem.entries.firstOrNull {
-                it.key == key && it != FeedTabItem.Group && it != FeedTabItem.None
+                it.key == key && it != FeedTabItem.Group && it != FeedTabItem.None && it != FeedTabItem.Messages
             }?.let { applyFeedCenterTab(FeedTabSelection(it)) }
         }
         backup.feedRightTabKey?.let { key ->
@@ -1940,7 +1997,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.centerMenuItemKeys?.let { keys ->
             val items = keys.mapNotNull { key ->
-                FeedTabItem.entries.firstOrNull { it.key == key && it != FeedTabItem.None && it != FeedTabItem.Group }
+                FeedTabItem.entries.firstOrNull {
+                    it.key == key && it != FeedTabItem.None && it != FeedTabItem.Group && it != FeedTabItem.Messages
+                }
             }
             if (items.isNotEmpty()) applyCenterMenuItems(items)
         }
@@ -1972,6 +2031,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.foldLongText?.let(::applyFoldLongText)
         backup.hideRepostPreview?.let(::applyHideRepostPreview)
         backup.statusLongPressMoreMenu?.let(::applyStatusLongPressMoreMenu)
+        backup.hiddenStatusMoreMenuKeys?.let { keys ->
+            applyHiddenStatusMoreMenuItems(keys.mapNotNull(StatusMoreMenuItem::fromKey).toSet())
+        }
         backup.showVipLevel?.let(::applyShowVipLevel)
         backup.showFanLevel?.let(::applyShowFanLevel)
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)
@@ -2055,7 +2117,9 @@ internal fun parseCenterMenuItems(raw: String?): List<FeedTabItem> {
     if (raw == null) return FeedTabItem.DefaultCenterMenuItems
     val items = raw.split(',').mapNotNull { token ->
         val key = token.trim()
-        FeedTabItem.entries.firstOrNull { it.key == key && it != FeedTabItem.None && it != FeedTabItem.Group }
+        FeedTabItem.entries.firstOrNull {
+            it.key == key && it != FeedTabItem.None && it != FeedTabItem.Group && it != FeedTabItem.Messages
+        }
     }
     return FeedTabItem.normalizeCenterMenuItems(items)
 }
@@ -2063,6 +2127,13 @@ internal fun parseCenterMenuItems(raw: String?): List<FeedTabItem> {
 internal fun parseStringSet(raw: String?): Set<String> {
     if (raw.isNullOrBlank()) return emptySet()
     return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+}
+
+internal fun parseHiddenStatusMoreMenuItems(raw: String?): Set<StatusMoreMenuItem> {
+    if (raw.isNullOrBlank()) return emptySet()
+    return raw.split(',')
+        .mapNotNull { StatusMoreMenuItem.fromKey(it.trim()) }
+        .toSet()
 }
 
 /** `null` 表示从没设置过（默认全部显示）；空串表示用户明确全不勾，热搜区块隐藏。 */

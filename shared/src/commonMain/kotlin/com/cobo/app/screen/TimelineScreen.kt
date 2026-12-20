@@ -892,6 +892,9 @@ fun TimelineScreen(
     syncTopFold: Boolean = true,
     slotKeys: List<String> = stores.indices.map { it.toString() },
     scrollHolder: TimelineScrollHolder = remember { TimelineScrollHolder() },
+    messageTabIndices: Set<Int> = emptySet(),
+    messagesState: MessagesTabState? = null,
+    guest: Boolean = false,
 ) {
     val screenConfig = LocalScreenConfig.current
     val isWaterfall = shouldUseWaterfallFeed(
@@ -899,6 +902,8 @@ fun TimelineScreen(
         mode = App.settings.landscapeLayoutMode,
     )
     val waterfallColumns = resolveWaterfallColumns(App.settings.landscapeFeedColumns)
+    val verticalRailActive = LocalVerticalRailActive.current
+    val embeddedMessagesRefresh = remember { kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
 
     // The list/grid states live in scrollHolder so bottom-tab switches keep each page's position.
     val listStates = stores.indices.map { index ->
@@ -914,37 +919,38 @@ fun TimelineScreen(
     val pageMemory = stores.indices.map { index ->
         scrollHolder.memoryFor(slotKeys.getOrElse(index) { index.toString() })
     }
-    fun firstIndexFor(page: Int): Int = if (isWaterfall) {
+    fun useGridFor(page: Int): Boolean = isWaterfall && page !in messageTabIndices
+    fun firstIndexFor(page: Int): Int = if (useGridFor(page)) {
         gridStates.getOrNull(page)?.firstVisibleItemIndex ?: 0
     } else {
         listStates.getOrNull(page)?.firstVisibleItemIndex ?: 0
     }
-    fun firstOffsetFor(page: Int): Int = if (isWaterfall) {
+    fun firstOffsetFor(page: Int): Int = if (useGridFor(page)) {
         gridStates.getOrNull(page)?.firstVisibleItemScrollOffset ?: 0
     } else {
         listStates.getOrNull(page)?.firstVisibleItemScrollOffset ?: 0
     }
-    fun isScrollingFor(page: Int): Boolean = if (isWaterfall) {
+    fun isScrollingFor(page: Int): Boolean = if (useGridFor(page)) {
         gridStates.getOrNull(page)?.isScrollInProgress == true
     } else {
         listStates.getOrNull(page)?.isScrollInProgress == true
     }
     fun requestScrollFor(page: Int, index: Int, offset: Int) {
-        if (isWaterfall) {
+        if (useGridFor(page)) {
             gridStates.getOrNull(page)?.requestScrollToItem(index, offset)
         } else {
             listStates.getOrNull(page)?.requestScrollToItem(index, offset)
         }
     }
     suspend fun animateScrollFor(page: Int, index: Int, offset: Int) {
-        if (isWaterfall) {
+        if (useGridFor(page)) {
             gridStates.getOrNull(page)?.animateScrollToItem(index, offset)
         } else {
             listStates.getOrNull(page)?.animateScrollToItem(index, offset)
         }
     }
     suspend fun glideToTopFor(page: Int) {
-        if (isWaterfall) {
+        if (useGridFor(page)) {
             gridStates.getOrNull(page)?.glideToTop()
         } else {
             listStates.getOrNull(page)?.glideToTop()
@@ -960,7 +966,7 @@ fun TimelineScreen(
     LaunchedEffect(pagerState, listStates, gridStates, isWaterfall, foldPx, syncTopFold) {
         snapshotFlow {
             val current = pagerState.currentPage
-            val hasState = if (isWaterfall) gridStates.getOrNull(current) != null else listStates.getOrNull(current) != null
+            val hasState = if (useGridFor(current)) gridStates.getOrNull(current) != null else listStates.getOrNull(current) != null
             val offset = when {
                 !hasState -> 0f
                 firstIndexFor(current) > 0 -> Float.MAX_VALUE
@@ -1112,7 +1118,7 @@ fun TimelineScreen(
     LaunchedEffect(pagerState, listStates, gridStates, isWaterfall, pageMemory) {
         snapshotFlow {
             val current = pagerState.currentPage
-            val hasState = if (isWaterfall) gridStates.getOrNull(current) != null else listStates.getOrNull(current) != null
+            val hasState = if (useGridFor(current)) gridStates.getOrNull(current) != null else listStates.getOrNull(current) != null
             if (!hasState) {
                 Triple(current, false, true)
             } else {
@@ -1147,8 +1153,9 @@ fun TimelineScreen(
                 topActionJob?.cancel()
             }
             val page = pagerState.currentPage
+            val isMessagesPage = page in messageTabIndices
             val store = currentStores.getOrNull(page) ?: return@collect
-            val hasState = if (isWaterfall) gridStates.getOrNull(page) != null else listStates.getOrNull(page) != null
+            val hasState = if (useGridFor(page)) gridStates.getOrNull(page) != null else listStates.getOrNull(page) != null
             val memory = pageMemory.getOrNull(page)
             val atTop = !hasState || isFeedAtTop(firstIndexFor(page), firstOffsetFor(page))
             val effect = resolveFeedTopEffect(
@@ -1172,8 +1179,13 @@ fun TimelineScreen(
                     FeedTopEffect.ReturnToSavedAnchor -> {
                         val target = memory?.returnAnchor
                         memory?.returnAnchor = null
-                        if (target != null && hasState && store.entryCount() > 0) {
-                            val clampedIndex = target.index.coerceIn(0, store.entryCount() - 1)
+                        val maxCount = if (isMessagesPage) {
+                            (messagesState?.items?.size ?: 0) + 2
+                        } else {
+                            store.entryCount()
+                        }
+                        if (target != null && hasState && maxCount > 0) {
+                            val clampedIndex = target.index.coerceIn(0, maxCount - 1)
                             runProgrammaticScroll {
                                 animateScrollFor(page, clampedIndex, target.offset.coerceAtLeast(0))
                             }
@@ -1181,6 +1193,13 @@ fun TimelineScreen(
                     }
                     FeedTopEffect.GlideToTopThenRefresh -> {
                         memory?.returnAnchor = null
+                        if (isMessagesPage) {
+                            runProgrammaticScroll { glideToTopFor(page) }
+                            if (!guest && messagesState != null) {
+                                embeddedMessagesRefresh.tryEmit(Unit)
+                            }
+                            return@launch
+                        }
                         if (store.refreshing) {
                             runProgrammaticScroll { glideToTopFor(page) }
                             return@launch
@@ -1280,28 +1299,49 @@ fun TimelineScreen(
         val emptyText = emptyTexts.getOrNull(page).orEmpty()
         val listState = listStates.getOrNull(page) ?: return@HorizontalPager
         val gridState = gridStates.getOrNull(page) ?: return@HorizontalPager
-        if (isWaterfall) {
+        val isMessagesPage = page in messageTabIndices
+        if (useGridFor(page)) {
             BindScrollToTop(gridState, enabled = page == pagerState.settledPage)
         } else {
             BindScrollToTop(listState, enabled = page == pagerState.settledPage)
         }
         CompositionLocalProvider(
-            LocalFeedVideoRouteActive provides (feedVideoRouteActive && page == pagerState.settledPage),
+            LocalFeedVideoRouteActive provides (feedVideoRouteActive && page == pagerState.settledPage && !isMessagesPage),
         ) {
-            TimelinePage(
-                nav = nav,
-                store = store,
-                page = page,
-                topInset = topInset,
-                emptyText = emptyText,
-                listState = listState,
-                gridState = gridState,
-                isWaterfall = isWaterfall,
-                waterfallColumns = waterfallColumns,
-                memory = pageMemory.getOrNull(page) ?: return@CompositionLocalProvider,
-                onPullState = { if (page < pullStates.size) pullStates[page] = it },
-                isActivePage = page == pagerState.settledPage,
-            )
+            if (isMessagesPage) {
+                if (guest) {
+                    LocalMessagesPlaceholder(nav = nav, topInset = topInset)
+                } else {
+                    val effectiveMessagesState = messagesState ?: remember { MessagesTabState() }
+                    MessagesAggregateContent(
+                        nav = nav,
+                        state = effectiveMessagesState,
+                        listState = listState,
+                        topInset = topInset,
+                        listTopPadding = topInset + 16.dp,
+                        bottomPadding = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
+                        active = page == pagerState.settledPage,
+                        refreshEvents = embeddedMessagesRefresh,
+                        onPullState = { if (page < pullStates.size) pullStates[page] = it },
+                        testTag = "feed_tab_messages_aggregate",
+                    )
+                }
+            } else {
+                TimelinePage(
+                    nav = nav,
+                    store = store,
+                    page = page,
+                    topInset = topInset,
+                    emptyText = emptyText,
+                    listState = listState,
+                    gridState = gridState,
+                    isWaterfall = isWaterfall,
+                    waterfallColumns = waterfallColumns,
+                    memory = pageMemory.getOrNull(page) ?: return@CompositionLocalProvider,
+                    onPullState = { if (page < pullStates.size) pullStates[page] = it },
+                    isActivePage = page == pagerState.settledPage,
+                )
+            }
         }
     }
 }

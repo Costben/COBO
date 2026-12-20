@@ -171,9 +171,23 @@ class FeedTabCustomizationTest {
 
         assertEquals(FeedTabItem.None, options.first().item)
         assertEquals(
-            FeedTabItem.entries.count { it != FeedTabItem.None && it != FeedTabItem.Group },
+            FeedTabItem.entries.count { it != FeedTabItem.None && it != FeedTabItem.Group && it != FeedTabItem.Messages },
             options.count { !it.isGroup && it.item != FeedTabItem.None },
         )
+        assertTrue(options.none { it.item == FeedTabItem.Messages })
+        val sideOptions = feedTabOptions(groups, allowNone = true, allowMessages = true)
+        assertTrue(sideOptions.any { it.item == FeedTabItem.Messages })
+        assertTrue(FeedTabItem.Messages !in FeedTabItem.DefaultCenterMenuItems)
+        assertEquals(listOf(FeedTabItem.Follow), FeedTabItem.normalizeCenterMenuItems(listOf(FeedTabItem.Messages)))
+        val tabsWithMessages = resolveFeedTabSpecs(
+            leftTab = FeedTabSelection(FeedTabItem.Messages),
+            centerTab = FeedTabSelection(FeedTabItem.Follow),
+            rightTab = FeedTabSelection(FeedTabItem.Recommend),
+            filter = FeedFilter.All,
+            guest = false,
+        )
+        assertEquals("left", tabsWithMessages[0].position)
+        assertEquals("消息", tabsWithMessages[0].label)
         assertEquals(listOf("同事", "朋友"), options.filter { it.isGroup }.map { it.label })
         assertTrue(options.none { it.item == FeedTabItem.Group && it.group == null })
     }

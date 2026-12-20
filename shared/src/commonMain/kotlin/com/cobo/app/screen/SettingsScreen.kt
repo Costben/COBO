@@ -83,6 +83,7 @@ import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.FeedTabItem
+import com.cobo.app.data.StatusMoreMenuItem
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FeedTopBarStyle
 import com.cobo.app.data.FeedWallpaperStore
@@ -208,9 +209,14 @@ import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Close
+import io.github.suqi8.coui.kmp.icon.extended.Copy
 import io.github.suqi8.coui.kmp.icon.extended.Delete
+import io.github.suqi8.coui.kmp.icon.extended.Edit
+import io.github.suqi8.coui.kmp.icon.extended.Forward
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
+import io.github.suqi8.coui.kmp.icon.extended.Report
 import io.github.suqi8.coui.kmp.icon.extended.Search
+import io.github.suqi8.coui.kmp.icon.extended.Share
 import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
@@ -648,7 +654,7 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
                 group = page.group,
             ),
         )
-        SettingsSubPage.FeedCardStyle -> feedCardStyleSubSections(state = state)
+        SettingsSubPage.FeedCardStyle -> feedCardStyleSubSections(nav = nav, state = state)
         SettingsSubPage.UserBadges -> listOf(
             SettingsGroupSection(
                 key = "sub_${page.name}",
@@ -2358,6 +2364,7 @@ private fun feedCardAppearanceSubEntries(
 
 @Composable
 private fun feedCardActionSubEntries(
+    nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> {
     return listOf(
@@ -2377,6 +2384,20 @@ private fun feedCardActionSubEntries(
                 summary = "关闭后长按直接复制链接",
                 modifier = Modifier.testTag("settings_status_long_press_more_menu"),
                 cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "status_more_menu_settings",
+            title = "自定义微博菜单",
+            summary = formatStatusMoreMenuSummary(),
+            keywords = "自定义 长按 三点 更多 菜单 隐藏 精简 显示 分享 复制 收藏 关注 屏蔽 举报 编辑 删除 menu customize",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "自定义微博菜单",
+                summary = formatStatusMoreMenuSummary(),
+                modifier = Modifier.testTag("settings_status_more_menu"),
+                cardListPosition = pos,
+                onClick = { nav.push(Route.StatusMoreMenuSettings) },
             )
         },
         SettingsEntry(
@@ -2402,6 +2423,7 @@ private fun feedCardActionSubEntries(
 
 @Composable
 private fun feedCardStyleSubSections(
+    nav: NavState,
     state: SettingsUiState,
 ): List<SettingsGroupSection> = listOf(
     SettingsGroupSection(
@@ -2413,7 +2435,7 @@ private fun feedCardStyleSubSections(
     SettingsGroupSection(
         key = "feed_card_actions",
         title = "卡片操作与发博",
-        entries = feedCardActionSubEntries(state),
+        entries = feedCardActionSubEntries(nav = nav, state = state),
         group = SettingsGroup.Feed,
     ),
 )
@@ -2789,12 +2811,12 @@ private fun feedOverviewSections(
         SettingsEntry(
             id = "sub_feed_card_style",
             title = SettingsSubPage.FeedCardStyle.title,
-            summary = "外框、长文折叠、长按与转发",
-            keywords = "卡片 正文 外框 长文 折叠 长按 菜单 转发 预览",
+            summary = "外框、长文折叠、长按菜单与转发",
+            keywords = "卡片 正文 外框 长文 折叠 长按 三点 菜单 自定义 转发 预览",
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.FeedCardStyle.title,
-                summary = "外框、长文折叠、长按与转发",
+                summary = "外框、长文折叠、长按菜单与转发",
                 modifier = Modifier.testTag("settings_sub_feed_card_style"),
                 cardListPosition = pos,
                 onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.FeedCardStyle)) },
@@ -2859,7 +2881,7 @@ private fun feedAllSearchableEntries(
 ): List<SettingsEntry> =
     feedTabsSubEntries(nav = nav, state = state) +
         feedCardAppearanceSubEntries(state) +
-        feedCardActionSubEntries(state) +
+        feedCardActionSubEntries(nav = nav, state = state) +
         feedUserBadgesSubEntries(state) +
         feedReadingInteractionEntries(state) +
         feedFilterCoreEntries(nav = nav, state = state) +
@@ -3824,9 +3846,24 @@ private fun SettingsDialogs(
     state: SettingsUiState,
 ) {
     val accounts = remember(state.localFollowUid) { App.store.accounts() }
-    val leftOptions = feedTabOptions(state.feedGroups, allowNone = true, current = if (state.guest) null else state.feedLeftTab)
-    val centerOptions = feedTabOptions(state.feedGroups, allowNone = false, current = if (state.guest) null else state.feedCenterTab)
-    val rightOptions = feedTabOptions(state.feedGroups, allowNone = true, current = if (state.guest) null else state.feedRightTab)
+    val leftOptions = feedTabOptions(
+        state.feedGroups,
+        allowNone = true,
+        current = if (state.guest) null else state.feedLeftTab,
+        allowMessages = true,
+    )
+    val centerOptions = feedTabOptions(
+        state.feedGroups,
+        allowNone = false,
+        current = if (state.guest) null else state.feedCenterTab,
+        allowMessages = false,
+    )
+    val rightOptions = feedTabOptions(
+        state.feedGroups,
+        allowNone = true,
+        current = if (state.guest) null else state.feedRightTab,
+        allowMessages = true,
+    )
 
     state.pendingImportBackup?.let { bundle ->
         ConfirmDialog(
@@ -5941,6 +5978,189 @@ fun CenterMenuSettingsScreen(nav: NavState) {
                 }
             },
         )
+    }
+}
+
+private fun formatStatusMoreMenuSummary(): String {
+    val total = StatusMoreMenuItem.entries.size
+    val hidden = App.settings.hiddenStatusMoreMenuItems.size
+    val visible = (total - hidden).coerceAtLeast(0)
+    return if (hidden == 0) "全部显示（$total 项）" else "已显示 $visible/$total 项"
+}
+
+private fun statusMoreMenuItemIcon(item: StatusMoreMenuItem) = when (item) {
+    StatusMoreMenuItem.ShareCard -> COUIIcons.Forward
+    StatusMoreMenuItem.ShareLink -> COUIIcons.Share
+    StatusMoreMenuItem.ShareToDm -> CoboIcons.MessagesOutline
+    StatusMoreMenuItem.CopyText -> COUIIcons.Copy
+    StatusMoreMenuItem.CopyLink -> COUIIcons.Copy
+    StatusMoreMenuItem.LocalFavorite -> CoboIcons.Star
+    StatusMoreMenuItem.CloudFavorite -> CoboIcons.Cloud
+    StatusMoreMenuItem.ReadLater -> CoboIcons.Bookmark
+    StatusMoreMenuItem.Follow -> CoboIcons.Follow
+    StatusMoreMenuItem.LocalMute -> CoboIcons.Block
+    StatusMoreMenuItem.Report -> COUIIcons.Report
+    StatusMoreMenuItem.Edit -> COUIIcons.Edit
+    StatusMoreMenuItem.Delete -> COUIIcons.Delete
+}
+
+/** 「设置 → 微博浏览 → 卡片与正文 → 自定义微博菜单」页面（也可由微博菜单底部「自定义」直达）。 */
+@Composable
+fun StatusMoreMenuSettingsScreen(nav: NavState) {
+    val blurEffects = blurEffectsEnabled()
+    val pageColor = pageContainerColor()
+    val backdrop = rememberLayerBackdrop()
+    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    val listState = rememberLazyListState()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
+    BindScrollToTop(listState)
+
+    val hiddenItems = App.settings.hiddenStatusMoreMenuItems
+    val total = StatusMoreMenuItem.entries.size
+    val visibleCount = (total - hiddenItems.size).coerceAtLeast(0)
+
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageSurfaceColor())
+                .topBarOverscroll(topBarOverscroll),
+        ) {
+            WallpaperBackdropLayer()
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = glassBarContentTop(topBarHeight, 10.dp),
+                    end = 12.dp,
+                    bottom = 24.dp + navBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        text = "选择需要在长按微博或右上角三点菜单中显示的选项；菜单底部的「自定义」入口始终保留，方便随时调整。",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+
+                item {
+                    SectionTitle("菜单选项（已显示 $visibleCount/$total 项）")
+                }
+
+                item {
+                    CoboFeedCardSurface(
+                        modifier = Modifier.fillMaxWidth(),
+                        insideMargin = PaddingValues(vertical = 4.dp),
+                    ) {
+                        StatusMoreMenuItem.entries.forEach { item ->
+                            val visible = item !in hiddenItems
+                            val toggle = {
+                                val next = if (visible) hiddenItems + item else hiddenItems - item
+                                App.settings.applyHiddenStatusMoreMenuItems(next)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { toggle() }
+                                    .padding(horizontal = 16.dp, vertical = 11.dp)
+                                    .testTag("status_menu_item_${item.key}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = statusMoreMenuItemIcon(item),
+                                    contentDescription = null,
+                                    tint = if (visible) {
+                                        if (item == StatusMoreMenuItem.Report || item == StatusMoreMenuItem.Delete) {
+                                            COUITheme.colorScheme.error
+                                        } else {
+                                            COUITheme.colorScheme.onSurfaceContainer
+                                        }
+                                    } else {
+                                        COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f)
+                                    },
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.label,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (visible) {
+                                            COUITheme.colorScheme.onSurface
+                                        } else {
+                                            COUITheme.colorScheme.onSurfaceSecondary
+                                        },
+                                    )
+                                    item.summary?.let { desc ->
+                                        Text(
+                                            text = desc,
+                                            fontSize = 12.sp,
+                                            color = COUITheme.colorScheme.onSurfaceSecondary,
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Switch(
+                                    checked = visible,
+                                    onCheckedChange = { show ->
+                                        val next = if (show) hiddenItems - item else hiddenItems + item
+                                        App.settings.applyHiddenStatusMoreMenuItems(next)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blurEffects) backdrop else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                val resetMenu = {
+                    App.settings.resetStatusMoreMenuItems()
+                    App.toast("已恢复全部菜单选项")
+                }
+                PublishVerticalRailTopButtons(
+                    ownerKey = "status_more_menu_settings",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        textRailButton("重置", onClick = resetMenu, slotKey = "reset"),
+                    ),
+                )
+                AppBarSurface(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
+                ) {
+                    SmallTopAppBar(
+                        title = "自定义微博菜单",
+                        color = Color.Transparent,
+                        showDivider = false,
+                        gradientGlass = false,
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
+                        actions = {
+                            if (!railActive) {
+                                TextButton(
+                                    text = "重置",
+                                    onClick = resetMenu,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 
