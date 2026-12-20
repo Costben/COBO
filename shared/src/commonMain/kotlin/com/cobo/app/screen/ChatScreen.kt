@@ -794,6 +794,16 @@ fun ChatScreen(
                                             isGroup -> sender?.avatar
                                             else -> peer?.avatar
                                         },
+                                        onAvatarClick = if (item.senderId != me) {
+                                            val targetUid = item.senderId.ifBlank { if (!isGroup) uid else "" }
+                                            if (targetUid.isNotBlank()) {
+                                                { nav.push(Route.Profile(targetUid)) }
+                                            } else {
+                                                null
+                                            }
+                                        } else {
+                                            null
+                                        },
                                         senderName = if (isGroup && item.senderId != me) {
                                             sender?.name.orEmpty().ifBlank { "群成员" }
                                         } else {
@@ -1078,15 +1088,7 @@ fun ChatScreen(
                                         )
                                     }
                                 }
-                                if (!isGroup && uid.isNotBlank()) {
-                                    Avatar(
-                                        url = peer?.avatar,
-                                        size = 34.dp,
-                                        modifier = Modifier
-                                            .clickable { nav.push(Route.Profile(uid)) }
-                                            .testTag("chat_peer_avatar"),
-                                    )
-                                } else if (isGroup) {
+                                if (isGroup) {
                                     Box {
                                         HighlightedIconButton(
                                             onClick = {
@@ -1548,6 +1550,7 @@ private fun ChatBubble(
     isGroup: Boolean,
     continued: Boolean,
     avatar: String?,
+    onAvatarClick: (() -> Unit)? = null,
     senderName: String? = null,
     highlighted: Boolean = false,
     likeBusy: Boolean = false,
@@ -1667,7 +1670,18 @@ private fun ChatBubble(
             if (continued) {
                 Spacer(Modifier.width(42.dp))
             } else {
-                Avatar(avatar, 34.dp)
+                Avatar(
+                    url = avatar,
+                    size = 34.dp,
+                    modifier = if (onAvatarClick != null) {
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onAvatarClick)
+                            .testTag("chat_sender_avatar")
+                    } else {
+                        Modifier
+                    },
+                )
                 Spacer(Modifier.width(8.dp))
             }
         }

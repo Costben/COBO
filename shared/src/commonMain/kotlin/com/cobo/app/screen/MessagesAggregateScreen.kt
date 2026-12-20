@@ -173,7 +173,6 @@ fun MessagesAggregateScreen(
     val activeOwner = remember(sessionVersion) {
         if (App.isRepoReady()) App.repo.currentUidOrNull().orEmpty() else ""
     }
-    var selectedFilter by remember { mutableStateOf(ConversationFilter.All) }
     var previews by remember(activeOwner) { mutableStateOf(readCachedAggregatePreviews(activeOwner)) }
     var pendingDelete by remember { mutableStateOf<MessageItem?>(null) }
     var pendingLocalDelete by remember { mutableStateOf<Pair<MessageItem, String>?>(null) }
@@ -191,14 +190,8 @@ fun MessagesAggregateScreen(
         val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else item.user?.id.orEmpty()
         if (App.store.chatSeen(chatKey) == item.text) 0 else item.unread
     }
-    val totalCount by remember(items) {
-        derivedStateOf { dedupeConversations(items).size }
-    }
-    val totalUnread by remember(items) {
-        derivedStateOf { dedupeConversations(items).sumOf { effectiveUnreadOf(it).coerceAtLeast(0) } }
-    }
-    val filteredItems by remember(items, selectedFilter, state.searchQuery) {
-        derivedStateOf { filterConversations(items, selectedFilter, state.searchQuery, effectiveUnreadOf) }
+    val filteredItems by remember(items, state.searchQuery) {
+        derivedStateOf { filterConversations(items, ConversationFilter.All, state.searchQuery, effectiveUnreadOf) }
     }
     val activeChat = remember(nav.wide, nav.paneEntries) {
         if (nav.wide) {
@@ -363,43 +356,15 @@ fun MessagesAggregateScreen(
                         }
 
                         item(key = "agg_dm_header") {
-                            Column(
+                            Text(
+                                text = "私信",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurfaceSecondary,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "私信",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = scheme.onSurfaceSecondary,
-                                    )
-                                    if (totalCount > 0) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = "($totalCount)",
-                                            fontSize = 12.sp,
-                                            color = scheme.onSurfaceSecondary,
-                                        )
-                                    }
-                                    if (totalUnread > 0) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Badge(count = totalUnread.coerceAtMost(99))
-                                    }
-                                }
-                                ConversationFilterChips(
-                                    totalCount = totalCount,
-                                    totalUnread = totalUnread,
-                                    selectedFilter = selectedFilter,
-                                    onFilterChange = { selectedFilter = it },
-                                )
-                            }
+                                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp),
+                            )
                         }
 
                         if (showSkeleton) {
@@ -481,17 +446,15 @@ fun MessagesAggregateScreen(
                                     )
                                 }
                             }
-                            if (selectedFilter == ConversationFilter.All) {
-                                item(key = "agg_dm_footer") {
-                                    if (state.loading) LoadingState()
-                                    else if (state.end) Text(
-                                        "没有更多了",
-                                        fontSize = 12.sp,
-                                        color = scheme.onSurfaceSecondary,
-                                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    )
-                                }
+                            item(key = "agg_dm_footer") {
+                                if (state.loading) LoadingState()
+                                else if (state.end) Text(
+                                    "没有更多了",
+                                    fontSize = 12.sp,
+                                    color = scheme.onSurfaceSecondary,
+                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                )
                             }
                         }
                     }
