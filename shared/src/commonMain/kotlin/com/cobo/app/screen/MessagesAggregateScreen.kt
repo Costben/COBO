@@ -264,7 +264,7 @@ fun MessagesAggregateScreen(
     LaunchedEffect(listState, items.size) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .collect { last ->
-                val totalRows = 2 + filteredItems.size
+                val totalRows = 1 + filteredItems.size
                 if (items.isNotEmpty() && last >= totalRows - 2 && !state.end && !state.loading) {
                     state.load(false)
                 }
@@ -353,18 +353,6 @@ fun MessagesAggregateScreen(
                                     onClick = { nav.push(Route.Notifications(NotificationTab.AtWeibo)) },
                                 )
                             }
-                        }
-
-                        item(key = "agg_dm_header") {
-                            Text(
-                                text = "私信",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.onSurfaceSecondary,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp),
-                            )
                         }
 
                         if (showSkeleton) {
