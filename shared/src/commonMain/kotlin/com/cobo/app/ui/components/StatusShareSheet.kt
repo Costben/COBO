@@ -411,7 +411,7 @@ internal fun StatusShareSheet(
     OverlayBottomSheet(
         show = show,
         showDragHandle = true,
-        insideMargin = DpSize(12.dp, 0.dp),
+        insideMargin = DpSize(16.dp, 0.dp),
         allowDismiss = !busy,
         onDismissRequest = { if (!busy) show = false },
         onDismissFinished = {
@@ -425,7 +425,6 @@ internal fun StatusShareSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
                 .padding(top = 4.dp, bottom = 14.dp)
                 .testTag("status_share_sheet"),
         ) {

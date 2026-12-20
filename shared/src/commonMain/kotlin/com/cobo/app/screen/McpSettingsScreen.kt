@@ -69,6 +69,7 @@ import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.layout.DialogDefaults
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
@@ -339,30 +340,33 @@ fun McpSettingsScreen(nav: NavState) {
             onDismissRequest = { show = false },
             onDismissFinished = { showPortDialog = false },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                TextField(
-                    value = portInput,
-                    onValueChange = {
-                        portInput = it
-                        portError = null
-                    },
-                    label = "端口（1024 - 65535）",
-                    backgroundMode = TextFieldMode.Line,
-                    insideMargin = DpSize(0.dp, 8.dp),
-                    colors = TextFieldDefaults.textFieldColors(
-                        unfocusedBorderColor = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f),
-                    ),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                portError?.let { msg ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = msg,
-                        fontSize = 12.sp,
-                        color = COUITheme.colorScheme.error,
+            val textMargin = DialogDefaults.insideMargin.width
+            Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = textMargin)) {
+                    TextField(
+                        value = portInput,
+                        onValueChange = {
+                            portInput = it
+                            portError = null
+                        },
+                        label = "端口（1024 - 65535）",
+                        backgroundMode = TextFieldMode.Line,
+                        insideMargin = DpSize(0.dp, 8.dp),
+                        colors = TextFieldDefaults.textFieldColors(
+                            unfocusedBorderColor = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f),
+                        ),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    portError?.let { msg ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = msg,
+                            fontSize = 12.sp,
+                            color = COUITheme.colorScheme.error,
+                        )
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 DialogButtonBar(
@@ -397,29 +401,32 @@ fun McpSettingsScreen(nav: NavState) {
             onDismissRequest = { show = false },
             onDismissFinished = { showCustomTokenDialog = false },
         ) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                TextField(
-                    value = tokenInput,
-                    onValueChange = {
-                        tokenInput = it
-                        tokenError = null
-                    },
-                    label = "Bearer 密钥（32 - 128 位可见 ASCII）",
-                    backgroundMode = TextFieldMode.Line,
-                    insideMargin = DpSize(0.dp, 8.dp),
-                    colors = TextFieldDefaults.textFieldColors(
-                        unfocusedBorderColor = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f),
-                    ),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("settings_mcp_custom_token_input"),
-                )
-                tokenError?.let { msg ->
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = msg,
-                        fontSize = 12.sp,
-                        color = COUITheme.colorScheme.error,
+            val textMargin = DialogDefaults.insideMargin.width
+            Column(Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = textMargin)) {
+                    TextField(
+                        value = tokenInput,
+                        onValueChange = {
+                            tokenInput = it
+                            tokenError = null
+                        },
+                        label = "Bearer 密钥（32 - 128 位可见 ASCII）",
+                        backgroundMode = TextFieldMode.Line,
+                        insideMargin = DpSize(0.dp, 8.dp),
+                        colors = TextFieldDefaults.textFieldColors(
+                            unfocusedBorderColor = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f),
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_mcp_custom_token_input"),
                     )
+                    tokenError?.let { msg ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = msg,
+                            fontSize = 12.sp,
+                            color = COUITheme.colorScheme.error,
+                        )
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 DialogButtonBar(

@@ -311,6 +311,7 @@ import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.RegisterScrollToTopHeaderReset
 import androidx.compose.ui.layout.onSizeChanged
 import io.github.suqi8.coui.kmp.basic.TextField
+import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
@@ -337,6 +338,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.icon.solid.HeartFill
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
+import io.github.suqi8.coui.kmp.layout.DialogDefaults
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -4287,7 +4289,6 @@ private fun ProfileHeader(
                         },
                 ) {
                     val dividerColor = scheme.dividerLine
-                    val coverFadeColor = pageSurfaceColor()
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -4296,32 +4297,19 @@ private fun ProfileHeader(
                                     Modifier
                                 } else {
                                     Modifier
+                                        .drawWithContent {
+                                            drawContent()
+                                            val stroke = CoverDivider.toPx()
+                                            drawLine(
+                                                color = dividerColor,
+                                                start = Offset(0f, size.height - stroke / 2),
+                                                end = Offset(size.width, size.height - stroke / 2),
+                                                strokeWidth = stroke,
+                                            )
+                                        }
                                         .background(
                                             Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
                                         )
-                                        .drawWithContent {
-                                            drawContent()
-                                            if (wallpaperActive) {
-                                                // 自定义壁纸下取消硬切线，改为柔和渐暗收边。
-                                                drawRect(
-                                                    brush = Brush.verticalGradient(
-                                                        0f to Color.Transparent,
-                                                        1f to Color.Black.copy(alpha = 0.20f),
-                                                        startY = size.height - 44.dp.toPx(),
-                                                        endY = size.height,
-                                                    ),
-                                                )
-                                            } else {
-                                                drawRect(
-                                                    brush = Brush.verticalGradient(
-                                                        0f to Color.Transparent,
-                                                        1f to coverFadeColor,
-                                                        startY = size.height - 48.dp.toPx(),
-                                                        endY = size.height,
-                                                    ),
-                                                )
-                                            }
-                                        }
                                 },
                             ),
                     ) {
@@ -4363,7 +4351,7 @@ private fun ProfileHeader(
                                 }
                             }
                             if (!bleedActive) {
-                                // 顶部轻暗渐变保证状态栏与顶栏标题在浅色封面上清晰，底部轻渐变衬托轮播圆点。
+                                // 顶部轻暗渐变保证状态栏与顶栏标题在浅色封面上清晰。
                                 Box(
                                     Modifier
                                         .align(Alignment.TopCenter)
@@ -4374,18 +4362,6 @@ private fun ProfileHeader(
                                                 0f to Color.Black.copy(alpha = 0.36f),
                                                 0.6f to Color.Black.copy(alpha = 0.14f),
                                                 1f to Color.Transparent,
-                                            ),
-                                        ),
-                                )
-                                Box(
-                                    Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .height(44.dp)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                0f to Color.Transparent,
-                                                1f to Color.Black.copy(alpha = 0.24f),
                                             ),
                                         ),
                                 )
@@ -4806,17 +4782,11 @@ private fun ProfileHeader(
                 )
             }
             Spacer(Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(scheme.dividerLine),
-            )
             // 方案 C：统计栏同行操作——左侧三项竖排统计，右侧等高毛玻璃关注胶囊，长昵称与简介吃满整行。
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 9.dp, bottom = 10.dp),
+                    .padding(bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -4949,6 +4919,11 @@ private fun FanGroupJoinDialog(
     var errorText by remember(group.id) { mutableStateOf<String?>(null) }
     var applyMsg by remember(group.id) { mutableStateOf("") }
 
+    var show by remember(group.id) { mutableStateOf(false) }
+    var settled by remember(group.id) { mutableStateOf(false) }
+    var pendingJoined by remember(group.id) { mutableStateOf<FanGroup?>(null) }
+    LaunchedEffect(group.id) { show = true }
+
     LaunchedEffect(group.id) {
         loadingInfo = true
         val fetched = runCatching { App.repo.fetchFanGroupInfo(group.id) }.getOrNull()
@@ -4959,7 +4934,8 @@ private fun FanGroupJoinDialog(
                 summary = fetched.summary.ifBlank { group.summary },
             )
             if (detail.joined) {
-                onJoined(detail)
+                pendingJoined = detail
+                show = false
                 return@LaunchedEffect
             }
         }
@@ -4973,72 +4949,92 @@ private fun FanGroupJoinDialog(
         else -> "加入群聊"
     }
 
+    val textMargin = DialogDefaults.insideMargin.width
     OverlayDialog(
-        show = true,
+        show = show,
         title = detail.name.ifBlank { "微博群聊" },
-        onDismissRequest = { if (!joining) onDismiss() },
+        outsideMargin = DpSize(16.dp, 8.dp),
+        onDismissRequest = { if (!joining) show = false },
+        onDismissFinished = {
+            if (!settled) {
+                settled = true
+                val joined = pendingJoined
+                if (joined != null) onJoined(joined) else onDismiss()
+            }
+        },
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = textMargin),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Avatar(detail.avatar, 44.dp)
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val countText = when {
-                        detail.memberCount > 0 && detail.maxMember > 0 -> "${detail.memberCount} / ${detail.maxMember} 人"
-                        detail.memberCount > 0 -> "${detail.memberCount} 人"
-                        loadingInfo -> "正在加载群信息…"
-                        else -> "微博粉丝群"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Avatar(detail.avatar, 44.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val countText = when {
+                            detail.memberCount > 0 && detail.maxMember > 0 -> "${detail.memberCount} / ${detail.maxMember} 人"
+                            detail.memberCount > 0 -> "${detail.memberCount} 人"
+                            loadingInfo -> "正在加载群信息…"
+                            else -> "微博粉丝群"
+                        }
+                        Text(countText, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = scheme.onSurface)
+                        val modeHint = when {
+                            detail.validateType == 4 -> "该群为专属/V+ 群聊，可能需要对应资格"
+                            detail.isFull -> "群人数已满，可能无法加入"
+                            detail.needsApproval -> "需群主/管理员审核通过后入群"
+                            else -> "点击即可申请加入并进入群聊"
+                        }
+                        Text(modeHint, fontSize = 12.sp, color = scheme.onSurfaceSecondary)
                     }
-                    Text(countText, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = scheme.onSurface)
-                    val modeHint = when {
-                        detail.validateType == 4 -> "该群为专属/V+ 群聊，可能需要对应资格"
-                        detail.isFull -> "群人数已满，可能无法加入"
-                        detail.needsApproval -> "需群主/管理员审核通过后入群"
-                        else -> "点击即可申请加入并进入群聊"
-                    }
-                    Text(modeHint, fontSize = 12.sp, color = scheme.onSurfaceSecondary)
+                }
+                if (detail.summary.isNotBlank()) {
+                    Text(
+                        text = detail.summary,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = scheme.onSurfaceSecondary,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (detail.needsApproval) {
+                    TextField(
+                        value = applyMsg,
+                        onValueChange = { applyMsg = it },
+                        label = "入群申请备注（可选）",
+                        backgroundMode = TextFieldMode.Line,
+                        insideMargin = DpSize(0.dp, 8.dp),
+                        colors = TextFieldDefaults.textFieldColors(
+                            unfocusedBorderColor = scheme.onSurfaceSecondary.copy(alpha = 0.45f),
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (!errorText.isNullOrBlank()) {
+                    Text(
+                        text = errorText.orEmpty(),
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = scheme.error,
+                    )
                 }
             }
-            if (detail.summary.isNotBlank()) {
-                Text(
-                    text = detail.summary,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = scheme.onSurfaceSecondary,
-                    maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (detail.needsApproval) {
-                TextField(
-                    value = applyMsg,
-                    onValueChange = { applyMsg = it },
-                    label = "入群申请备注（可选）",
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            if (!errorText.isNullOrBlank()) {
-                Text(
-                    text = errorText.orEmpty(),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = scheme.error,
-                )
-            }
+            Spacer(Modifier.height(10.dp))
             DialogButtonBar(
                 positive = DialogButtonBarAction(
                     text = confirmLabel,
                     enabled = !joining,
                     onClick = {
                         if (detail.joined) {
-                            onJoined(detail)
+                            pendingJoined = detail
+                            show = false
                             return@DialogButtonBarAction
                         }
                         if (joining) return@DialogButtonBarAction
@@ -5056,11 +5052,12 @@ private fun FanGroupJoinDialog(
                                 when (outcome) {
                                     is JoinGroupOutcome.Joined -> {
                                         App.toast("已加入群聊")
-                                        onJoined(detail.copy(joined = true))
+                                        pendingJoined = detail.copy(joined = true)
+                                        show = false
                                     }
                                     is JoinGroupOutcome.Applied -> {
                                         App.toast(outcome.message)
-                                        onDismiss()
+                                        show = false
                                     }
                                 }
                             }.onFailure { err ->
@@ -5074,7 +5071,7 @@ private fun FanGroupJoinDialog(
                 negative = DialogButtonBarAction(
                     text = "取消",
                     enabled = !joining,
-                    onClick = onDismiss,
+                    onClick = { show = false },
                 ),
             )
         }
