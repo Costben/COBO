@@ -144,6 +144,15 @@
         </service>
 
         <service
+            android:name=".mcp.McpForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled local MCP HTTP server for AI client integration" />
+        </service>
+
+        <service
             android:name="com.cobo.app.playback.VideoPlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />

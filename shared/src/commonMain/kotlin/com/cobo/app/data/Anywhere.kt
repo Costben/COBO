@@ -792,6 +792,7 @@ internal fun isSameLogicalRoute(
     Route.AnywhereActionSelect -> b is Route.AnywhereActionSelect
     Route.AnywhereSuperTopicSelect -> b is Route.AnywhereSuperTopicSelect
     Route.ContentFilterSettings -> b is Route.ContentFilterSettings
+    Route.McpSettings -> b is Route.McpSettings
     Route.About -> b is Route.About
     Route.Changelog -> b is Route.Changelog
     Route.Nearby -> b is Route.Nearby

@@ -133,7 +133,9 @@ import com.cobo.app.screen.AnywhereSuperTopicSelectScreen
 import com.cobo.app.screen.ChangelogScreen
 import com.cobo.app.screen.ChatScreen
 import com.cobo.app.screen.ContainerScreen
+import com.cobo.app.mcp.McpAppBridge
 import com.cobo.app.screen.ContentFilterSettingsScreen
+import com.cobo.app.screen.McpSettingsScreen
 import com.cobo.app.screen.DetailScreen
 import com.cobo.app.screen.DraftsScreen
 import com.cobo.app.screen.EditHistoryScreen
@@ -238,6 +240,10 @@ fun CoboRoot(
     val backDispatcher = remember { BackDispatcher() }
     val scope = rememberCoroutineScope()
     SideEffect { nav.attach(scope) }
+    androidx.compose.runtime.DisposableEffect(nav) {
+        McpAppBridge.attachNav(nav)
+        onDispose { McpAppBridge.detachNav(nav) }
+    }
     TrackRecomposeCount("root")
 
     // The pane belongs to the tab it was opened from: switching tabs closes it, so the left list
@@ -2190,6 +2196,7 @@ private fun RouteContent(route: Route, nav: NavState) {
         Route.AnywhereActionSelect,
         Route.AnywhereSuperTopicSelect,
         Route.ContentFilterSettings,
+        Route.McpSettings,
         Route.About,
         Route.Changelog,
         Route.Nearby,
@@ -2274,6 +2281,7 @@ private fun RouteContentBody(route: Route, nav: NavState) {
         Route.AnywhereActionSelect -> AnywhereActionSelectScreen(nav)
         Route.AnywhereSuperTopicSelect -> AnywhereSuperTopicSelectScreen(nav)
         Route.ContentFilterSettings -> ContentFilterSettingsScreen(nav)
+        Route.McpSettings -> McpSettingsScreen(nav)
         Route.About -> AboutScreen(nav)
         Route.Changelog -> ChangelogScreen(nav)
         Route.Nearby -> NearbyScreen(nav)

@@ -31,6 +31,7 @@ import com.cobo.app.data.Updater
 import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.WeiboEmojiBitmaps
+import com.cobo.app.mcp.McpService
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformHttp
 import com.cobo.app.platform.currentTimeMillis
@@ -92,8 +93,12 @@ object App {
         private set
     lateinit var unread: UnreadCenter
         private set
+    lateinit var mcpService: McpService
+        private set
 
     fun isRepoReady(): Boolean = ::repo.isInitialized
+
+    fun isMcpReady(): Boolean = ::mcpService.isInitialized
 
     fun isSettingsReady(): Boolean = ::settings.isInitialized
 
@@ -420,9 +425,11 @@ object App {
         unread.hydrateCurrentAccount()
         notificationCache.preloadAsync(repo.currentUidOrNull().orEmpty())
         settings = Settings(this.context)
+        mcpService = McpService()
         WeiboEmojiBitmaps.attach(this.context)
         PlatformHttp.installCoilImageLoader { host -> imageHeadersForHost(host) }
         CoroutineScope(SupervisorJob() + ioDispatcher).launch {
+            runCatching { mcpService.restore() }
             runCatching { store.history() }
             runCatching { repo.emotions() }
         }

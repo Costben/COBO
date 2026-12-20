@@ -236,7 +236,7 @@ enum class SettingsGroup(val title: String, val summary: String) {
     Feed("微博浏览", "主页分栏、卡片正文、阅读互动、屏蔽与热搜"),
     Media("图片与视频", "媒体顶栏、图片画质与裁剪、实况图与视频播放"),
     AccountAndContent("账号与通知", "账号管理、消息提醒、本地同步与备份缓存"),
-    Other("更新与关于", "应用更新、更新频道、讨论群、关于与退出"),
+    Other("更新与关于", "应用更新、MCP 服务、更新频道、关于与退出"),
 }
 
 /**
@@ -3497,6 +3497,12 @@ private fun otherOverviewSections(
         group = SettingsGroup.Other,
     ),
     SettingsGroupSection(
+        key = "other_mcp",
+        title = "AI 与调试",
+        entries = mcpSettingsEntries(nav = nav),
+        group = SettingsGroup.Other,
+    ),
+    SettingsGroupSection(
         key = "other_community_about",
         title = "社区与关于",
         entries = communityAndAboutEntries(nav = nav, state = state, context = context),
@@ -3511,6 +3517,41 @@ private fun otherOverviewSections(
 )
 
 @Composable
+private fun mcpSettingsEntries(nav: NavState): List<SettingsEntry> {
+    val mcp = App.mcpService
+    val statusText = if (mcp.running) "运行中 · :${mcp.port}" else "已关闭"
+    val summary = if (mcp.running) {
+        if (mcp.allowWrite) "已开启完全接管（读写与界面操控）" else "只读模式运行中"
+    } else {
+        "本地 Streamable HTTP 接口，支持 AI 接管读取、互动与调试"
+    }
+    return listOf(
+        SettingsEntry(
+            id = "mcp_service",
+            title = "MCP 服务",
+            summary = summary,
+            keywords = "mcp acmcp ai agent 接管 调试 接口 服务 端口 密钥 局域网 streamable http",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "MCP 服务",
+                modifier = Modifier.testTag("settings_mcp_entry"),
+                summary = summary,
+                endActions = {
+                    Text(
+                        text = statusText,
+                        fontSize = 13.sp,
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                },
+                cardListPosition = pos,
+                onClick = { nav.push(Route.McpSettings) },
+            )
+        },
+    )
+}
+
+@Composable
 private fun otherAllSearchableEntries(
     nav: NavState,
     state: SettingsUiState,
@@ -3518,6 +3559,7 @@ private fun otherAllSearchableEntries(
     context: PlatformContext,
 ): List<SettingsEntry> =
     updateSettingsEntries(nav = nav, state = state, scope = scope) +
+        mcpSettingsEntries(nav = nav) +
         communityAndAboutEntries(nav = nav, state = state, context = context) +
         logoutSettingsEntries(nav = nav, state = state)
 

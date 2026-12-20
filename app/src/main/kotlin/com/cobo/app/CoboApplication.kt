@@ -1,6 +1,7 @@
 package com.cobo.app
 
 import android.app.Application
+import com.cobo.app.mcp.McpForegroundService
 import com.cobo.app.notifications.UnreadNotificationManager
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformContext
@@ -17,6 +18,9 @@ class CoboApplication : Application() {
         }
         AndroidPlatformHolder.onRunNotificationCheckNow = {
             UnreadNotificationManager.checkAndNotify(this, isManualTrigger = true)
+        }
+        AndroidPlatformHolder.onSyncMcpForegroundService = { running, port, lan ->
+            McpForegroundService.sync(this, running, port, lan)
         }
         App.init(PlatformContext())
         UnreadNotificationManager.syncSchedule(

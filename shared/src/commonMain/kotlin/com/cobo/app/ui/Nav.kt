@@ -354,6 +354,7 @@ sealed interface Route {
     data object AnywhereActionSelect : Route
     data object AnywhereSuperTopicSelect : Route
     data object ContentFilterSettings : Route
+    data object McpSettings : Route
     data object About : Route
     data object Changelog : Route
     data object Nearby : Route

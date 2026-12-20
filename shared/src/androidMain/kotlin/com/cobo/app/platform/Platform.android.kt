@@ -62,6 +62,9 @@ object AndroidPlatformHolder {
     @Volatile
     var onRunNotificationCheckNow: (suspend () -> Int)? = null
 
+    @Volatile
+    var onSyncMcpForegroundService: ((running: Boolean, port: Int, lan: Boolean) -> Unit)? = null
+
     val systemPipActiveState = mutableStateOf(false)
 
     private val pipListeners = CopyOnWriteListenerSet<((Boolean) -> Unit)>()
