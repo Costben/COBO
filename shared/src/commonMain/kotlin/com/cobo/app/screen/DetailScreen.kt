@@ -2769,7 +2769,13 @@ private fun CommentCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = formatWeiboTime(comment.createdAt),
+                text = buildString {
+                    append(formatWeiboTime(comment.createdAt))
+                    if (comment.region.isNotBlank()) {
+                        append(" · ")
+                        append(comment.region)
+                    }
+                },
                 fontSize = 11.sp,
                 color = scheme.onSurfaceSecondary,
                 maxLines = 1,
@@ -3326,7 +3332,13 @@ internal fun ReplyRow(
             Spacer(Modifier.height(bottomGap))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = formatWeiboTime(reply.createdAt),
+                    text = buildString {
+                        append(formatWeiboTime(reply.createdAt))
+                        if (reply.region.isNotBlank()) {
+                            append(" · ")
+                            append(reply.region)
+                        }
+                    },
                     fontSize = 11.sp,
                     color = scheme.onSurfaceSecondary,
                     maxLines = 1,

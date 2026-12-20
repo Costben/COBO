@@ -309,4 +309,133 @@ class WebImFormatTest {
         assertTrue(decorated.startsWith("""<a href="https://weibo.com/u/9">@已有</a> """))
         assertTrue(decorated.contains("emimage/aa11.png"))
     }
+
+    @Test
+    fun parsesFlexibleQuoteFormatsAndResolvesMissingOriginalFromMessages() {
+        // C1: 兼容不同分隔线长度、尾随空格、空行、换行引用与无括号「引用+分隔线」格式。
+        val spacedTrailing = "「@阿夏：明天一起去看展」 \r\n\r\n- - - - - - - - - - - - - - - \r\n好呀"
+        val p1 = parseChatQuote(spacedTrailing)
+        assertNotNull(p1)
+        assertEquals("阿夏", p1?.name)
+        assertEquals("明天一起去看展", p1?.snippet)
+        assertEquals("好呀", p1?.reply)
+
+        val solidDivider = "「@小林：第一行\n第二行」\n---------------\n收到！"
+        val p2 = parseChatQuote(solidDivider)
+        assertNotNull(p2)
+        assertEquals("小林", p2?.name)
+        assertEquals("第一行 第二行", p2?.snippet)
+        assertEquals("收到！", p2?.reply)
+
+        val unbracketed = "原来的消息内容\n$ChatQuoteDivider\n这是回复"
+        val p3 = parseChatQuote(unbracketed)
+        assertNotNull(p3)
+        assertEquals("", p3?.name)
+        assertEquals("原来的消息内容", p3?.snippet)
+        assertEquals("这是回复", p3?.reply)
+
+        val msgWithStringAnnotations = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "200")
+                .put("content", "「@阿夏：你好」\n$ChatQuoteDivider\n收到")
+                .put("annotations", """{"source_msg_id":"100"}"""),
+        )!!
+        assertEquals("100", msgWithStringAnnotations.quoteId)
+
+        val original = ChatMessage(id = "100", text = "你好呀世界", senderId = "u2", recipientId = "g1", createdAt = "")
+        val resolved = resolveChatQuote(
+            message = msgWithStringAnnotations,
+            rawPlainText = "「@阿夏：你好」\n$ChatQuoteDivider\n收到",
+            lookupMessageById = { if (it == "100") original else null },
+            nameOf = { if (it.senderId == "u2") "阿夏" else "我" },
+        )
+        assertNotNull(resolved)
+        assertEquals("收到", resolved?.reply)
+        assertEquals("阿夏", resolved?.name)
+        assertEquals("你好", resolved?.snippet)
+    }
+
+    @Test
+    fun extractsChatVideosFromAttachInfoAndUrlObjects() {
+        val fromAttach = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "801")
+                .put("media_type", 4)
+                .put("text", "[视频]")
+                .put(
+                    "attachinfo",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("fid", "fid_video_1")
+                            .put("thumbnail_240", "http://wx1.sinaimg.cn/thumb/cover.jpg"),
+                    ),
+                ),
+        )!!
+        assertTrue(fromAttach.isVideo)
+        assertEquals("https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=fid_video_1", fromAttach.videoUrl)
+        assertEquals("https://wx1.sinaimg.cn/thumb/cover.jpg", fromAttach.videoCover)
+        assertEquals("https://api.weibo.com/chat/", defaultRefererFor(fromAttach.videoUrl))
+        assertTrue(isDirectVideoStream(fromAttach.videoUrl))
+
+        val fromUrlObject = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "802")
+                .put("media_type", 0)
+                .put("content", "分享了一个视频")
+                .put(
+                    "url_objects",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "object",
+                            JSONObject()
+                                .put("object_type", "video")
+                                .put("object_id", "1034:abc123def456")
+                                .put(
+                                    "object",
+                                    JSONObject()
+                                        .put("stream", JSONObject().put("hd_url", "//f.video.weibocdn.com/o0/test.mp4"))
+                                        .put("image", JSONObject().put("url", "http://wx2.sinaimg.cn/large/vcover.jpg")),
+                                ),
+                        ),
+                    ),
+                ),
+        )!!
+        assertTrue(fromUrlObject.isVideo)
+        assertEquals("https://f.video.weibocdn.com/o0/test.mp4", fromUrlObject.videoUrl)
+        assertEquals("1034:abc123def456", fromUrlObject.videoFid)
+        assertEquals("https://wx2.sinaimg.cn/large/vcover.jpg", fromUrlObject.videoCover)
+        assertTrue(fromUrlObject.linkCards.isEmpty())
+    }
+
+    @Test
+    fun formatsIpRegionAndDmShareText() {
+        assertEquals("发布于 广东", com.cobo.app.data.formatIpRegionLabel("广东"))
+        assertEquals("发布于 陕西", com.cobo.app.data.formatIpRegionLabel("发布于 陕西"))
+        assertEquals("来自上海", com.cobo.app.data.formatIpRegionLabel("来自上海"))
+
+        val commentWithIp = com.cobo.app.data.Comment.from(
+            JSONObject().put("id", "c1").put("text", "不错").put("source", "来自北京"),
+        )!!
+        assertEquals("来自北京", commentWithIp.region)
+
+        val commentWithDevice = com.cobo.app.data.Comment.from(
+            JSONObject().put("id", "c2").put("text", "不错").put("source", "微博网页版"),
+        )!!
+        assertEquals("", commentWithDevice.region)
+
+        val status = com.cobo.app.data.Status(
+            id = "123",
+            mid = "123",
+            textHtml = "今天的晚霞真好看",
+            createdAt = "",
+            source = "",
+            user = User("u1", "阿夏", ""),
+        )
+        val dmText = com.cobo.app.ui.components.buildStatusDmShareText(
+            status = status,
+            shareUrl = "https://m.weibo.cn/status/123",
+            note = "快看",
+        )
+        assertEquals("快看\n@阿夏：今天的晚霞真好看\nhttps://m.weibo.cn/status/123", dmText)
+    }
 }

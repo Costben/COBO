@@ -54,6 +54,7 @@ data class SettingsBackup(
     val minimalTopBar: Boolean? = null,
     val feedTopBarStyleKey: String? = null,
     val feedTopBarAvatar: Boolean? = null,
+    val feedTopBarMessages: Boolean? = null,
     val hotBoardKeys: List<String>? = null,
     val foldSearchHistory: Boolean? = null,
     val showHotDetail: Boolean? = null,
@@ -75,6 +76,8 @@ data class SettingsBackup(
     val mergeTimeCommentReplies: Boolean? = null,
     val inAppBrowser: Boolean? = null,
     val messagesShowNotifications: Boolean? = null,
+    val messagesAggregatePage: Boolean? = null,
+    val autoRefreshOnMessagesSwitch: Boolean? = null,
     val foregroundUnreadPolling: Boolean? = null,
     val unreadForegroundIntervalSec: Int? = null,
     val backgroundNotifications: Boolean? = null,
@@ -501,6 +504,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.minimalTopBar?.let { put("minimalTopBar", it) }
     s.feedTopBarStyleKey?.let { put("feedTopBarStyleKey", it) }
     s.feedTopBarAvatar?.let { put("feedTopBarAvatar", it) }
+    s.feedTopBarMessages?.let { put("feedTopBarMessages", it) }
     s.hotBoardKeys?.let { keys ->
         val arr = JSONArray()
         keys.forEach(arr::put)
@@ -526,6 +530,8 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.mergeTimeCommentReplies?.let { put("mergeTimeCommentReplies", it) }
     s.inAppBrowser?.let { put("inAppBrowser", it) }
     s.messagesShowNotifications?.let { put("messagesShowNotifications", it) }
+    s.messagesAggregatePage?.let { put("messagesAggregatePage", it) }
+    s.autoRefreshOnMessagesSwitch?.let { put("autoRefreshOnMessagesSwitch", it) }
     s.foregroundUnreadPolling?.let { put("foregroundUnreadPolling", it) }
     s.unreadForegroundIntervalSec?.let { put("unreadForegroundIntervalSec", it) }
     s.backgroundNotifications?.let { put("backgroundNotifications", it) }
@@ -637,6 +643,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         minimalTopBar = optBoolOrNull("minimalTopBar"),
         feedTopBarStyleKey = optStrOrNull("feedTopBarStyleKey"),
         feedTopBarAvatar = optBoolOrNull("feedTopBarAvatar"),
+        feedTopBarMessages = optBoolOrNull("feedTopBarMessages"),
         hotBoardKeys = hotBoardKeys,
         foldSearchHistory = optBoolOrNull("foldSearchHistory"),
         showHotDetail = optBoolOrNull("showHotDetail"),
@@ -658,6 +665,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         mergeTimeCommentReplies = optBoolOrNull("mergeTimeCommentReplies"),
         inAppBrowser = optBoolOrNull("inAppBrowser"),
         messagesShowNotifications = optBoolOrNull("messagesShowNotifications"),
+        messagesAggregatePage = optBoolOrNull("messagesAggregatePage"),
+        autoRefreshOnMessagesSwitch = optBoolOrNull("autoRefreshOnMessagesSwitch"),
         foregroundUnreadPolling = optBoolOrNull("foregroundUnreadPolling"),
         unreadForegroundIntervalSec = optIntOrNull("unreadForegroundIntervalSec"),
         backgroundNotifications = optBoolOrNull("backgroundNotifications"),

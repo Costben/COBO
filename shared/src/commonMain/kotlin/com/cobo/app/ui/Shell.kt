@@ -172,6 +172,7 @@ import com.cobo.app.screen.FeedFilter
 import com.cobo.app.screen.FeedStore
 import com.cobo.app.screen.LocalHome
 import com.cobo.app.screen.LocalMessagesPlaceholder
+import com.cobo.app.screen.MessagesAggregateScreen
 import com.cobo.app.screen.MessagesScreen
 import com.cobo.app.screen.MessagesTabState
 import com.cobo.app.screen.NotificationsScreen
@@ -637,7 +638,18 @@ fun MainShell(nav: NavState) {
     var feedCollapse by remember { mutableFloatStateOf(0f) }
     val timelineScrollHolder = remember { TimelineScrollHolder() }
     val messagesState = remember { MessagesTabState() }
-    val messagesAsNotifications = !guest && App.settings.messagesShowNotifications
+    val messagesAggregate = !guest && App.settings.messagesAggregatePage
+    val messagesAsNotifications = !guest && !messagesAggregate && App.settings.messagesShowNotifications
+    var lastMainTabForRefresh by remember { mutableIntStateOf(tab) }
+    LaunchedEffect(tab, guest) {
+        val switchedToMessages = tab == 1 && lastMainTabForRefresh != 1
+        lastMainTabForRefresh = tab
+        if (switchedToMessages && !guest && App.settings.autoRefreshOnMessagesSwitch) {
+            launch { if (App.isUnreadReady()) App.unread.refresh(force = true) }
+            delay(120L)
+            App.requestMessagesTop()
+        }
+    }
     var embeddedNotifListState by remember { mutableStateOf<LazyListState?>(null) }
     var embeddedNotifTab by remember { mutableStateOf(NotificationTab.AtWeibo) }
     val profileTabState = remember { ProfileTabState() }
@@ -1098,7 +1110,7 @@ fun MainShell(nav: NavState) {
     val activeProfileTarget = if (tab >= 2) profileTabState.activeScrollTargetOrNull() else null
     val activeMainListState = when (tab) {
         0 -> if (isWaterfall) null else timelineScrollHolder.listStateFor(activeFeedSlotKey)
-        1 -> if (guest) null else if (messagesAsNotifications) embeddedNotifListState else messagesState.listState
+        1 -> if (guest) null else if (messagesAggregate || !messagesAsNotifications) messagesState.listState else embeddedNotifListState
         else -> if (activeProfileTarget != null) null else profileListState
     }
     val mainTopSafeZone = if (tab == 0) FeedTitleRowHeight + 8.dp else 16.dp
@@ -1260,6 +1272,13 @@ fun MainShell(nav: NavState) {
                                 )
                                 1 -> if (guest) {
                                     LocalMessagesPlaceholder(nav, topBarHeight)
+                                } else if (messagesAggregate) {
+                                    MessagesAggregateScreen(
+                                        nav = nav,
+                                        topInset = topBarHeight,
+                                        state = messagesState,
+                                        embeddedInMainBar = true,
+                                    )
                                 } else if (messagesAsNotifications) {
                                     NotificationsScreen(
                                         nav = nav,
@@ -1517,15 +1536,19 @@ fun MainShell(nav: NavState) {
                         railEndMoreOpen = false
                     }
                     val openMessagesRail = {
-                        val unreadTab = if (!guest && App.isUnreadReady()) unreadState.firstUnreadTab() else null
-                        when {
-                            unreadTab == null -> nav.setTab(1)
-                            messagesAsNotifications -> {
-                                nav.setTab(1)
-                                App.requestMessagesNotificationTab(unreadTab)
+                        if (messagesAggregate) {
+                            nav.setTab(1)
+                        } else {
+                            val unreadTab = if (!guest && App.isUnreadReady()) unreadState.firstUnreadTab() else null
+                            when {
+                                unreadTab == null -> nav.setTab(1)
+                                messagesAsNotifications -> {
+                                    nav.setTab(1)
+                                    App.requestMessagesNotificationTab(unreadTab)
+                                }
+                                unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
+                                else -> nav.push(Route.Notifications(unreadTab))
                             }
-                            unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
-                            else -> nav.push(Route.Notifications(unreadTab))
                         }
                     }
                     val triggerRailItemAction: (BottomBarItem) -> Unit = { item ->
@@ -1915,19 +1938,23 @@ fun MainShell(nav: NavState) {
                     val messagesUnread = unreadState.messagesBadgeTotal
                     val notificationsUnread = unreadState.notificationTotal
                     val openMessages = {
-                        val unreadTab = if (!guest && App.isUnreadReady()) {
-                            unreadState.firstUnreadTab()
+                        if (messagesAggregate) {
+                            nav.setTab(1)
                         } else {
-                            null
-                        }
-                        when {
-                            unreadTab == null -> nav.setTab(1)
-                            messagesAsNotifications -> {
-                                nav.setTab(1)
-                                App.requestMessagesNotificationTab(unreadTab)
+                            val unreadTab = if (!guest && App.isUnreadReady()) {
+                                unreadState.firstUnreadTab()
+                            } else {
+                                null
                             }
-                            unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
-                            else -> nav.push(Route.Notifications(unreadTab))
+                            when {
+                                unreadTab == null -> nav.setTab(1)
+                                messagesAsNotifications -> {
+                                    nav.setTab(1)
+                                    App.requestMessagesNotificationTab(unreadTab)
+                                }
+                                unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
+                                else -> nav.push(Route.Notifications(unreadTab))
+                            }
                         }
                     }
                     FloatingBottomBar(
@@ -2119,6 +2146,7 @@ fun MainShell(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
+                val topFeedMessagesUnread = if (!guest && App.isUnreadReady()) App.unread.state.messagesBadgeTotal else 0
                 MainTitleRow(
                     tab = tab,
                     messagesAsNotifications = messagesAsNotifications,
@@ -2129,6 +2157,17 @@ fun MainShell(nav: NavState) {
                     minimalTopBarTiny = minimalTopBarTiny,
                     showCenterArrow = showCenterArrow,
                     showTopBarAvatar = feedTopBarAvatar && !guest,
+                    showFeedMessagesButton = !guest && App.settings.feedTopBarMessages,
+                    feedMessagesUnread = topFeedMessagesUnread,
+                    onOpenFeedMessages = {
+                        if (!feedPanelCovering && mainBarHideProgress.value < FloatingBarNonInteractiveThreshold) {
+                            if (BottomBarItem.Messages in bottomBarOrder) {
+                                nav.setTab(1)
+                            } else {
+                                nav.push(Route.Messages())
+                            }
+                        }
+                    },
                     topBarAvatarUrl = profileAvatarUrl,
                     onTopBarAvatarClick = {
                         if (!feedPanelCovering && mainBarHideProgress.value < FloatingBarNonInteractiveThreshold) {
@@ -2749,6 +2788,9 @@ private fun MainTitleRow(
     minimalTopBarTiny: Boolean,
     showCenterArrow: Boolean,
     showTopBarAvatar: Boolean,
+    showFeedMessagesButton: Boolean = false,
+    feedMessagesUnread: Int = 0,
+    onOpenFeedMessages: () -> Unit = {},
     topBarAvatarUrl: String?,
     onTopBarAvatarClick: () -> Unit,
     topAvatarMenuExpanded: Boolean,
@@ -2806,6 +2848,9 @@ private fun MainTitleRow(
                 minimalTopBarTiny = minimalTopBarTiny,
                 showCenterArrow = showCenterArrow,
                 showTopBarAvatar = showTopBarAvatar,
+                showMessagesButton = showFeedMessagesButton,
+                messagesUnread = feedMessagesUnread,
+                onOpenMessages = onOpenFeedMessages,
                 topBarAvatarUrl = topBarAvatarUrl,
                 onTopBarAvatarClick = onTopBarAvatarClick,
                 topAvatarMenuExpanded = topAvatarMenuExpanded,
@@ -3087,6 +3132,9 @@ private fun FeedTitleRow(
     minimalTopBarTiny: Boolean,
     showCenterArrow: Boolean,
     showTopBarAvatar: Boolean,
+    showMessagesButton: Boolean = false,
+    messagesUnread: Int = 0,
+    onOpenMessages: () -> Unit = {},
     topBarAvatarUrl: String?,
     onTopBarAvatarClick: () -> Unit,
     topAvatarMenuExpanded: Boolean,
@@ -3450,13 +3498,35 @@ private fun FeedTitleRow(
                         searchButtonContentDescription = "搜索",
                         backdrop = LocalBackdrop.current,
                         gradientColor = Color.Transparent,
+                        extraActions = if (showMessagesButton && !searchExpanded) {
+                            {
+                                HighlightedIconButton(
+                                    onClick = onOpenMessages,
+                                    redDot = if (messagesUnread > 0) 0 else null,
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("top_feed_messages"),
+                                ) {
+                                    Icon(
+                                        imageVector = CoboIcons.MessagesOutline,
+                                        contentDescription = "消息",
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
                         trailingIcon = feedSearchTrailing,
                         titleContent = feedTitleContent,
                     )
                 }
             }
             if (showSearchSemantics && !verticalRailInlineTabs) {
-                val endInset = if (blur) 20.dp else 16.dp
+                val baseEndInset = if (blur) 20.dp else 16.dp
+                val endInset = if (showMessagesButton && !searchExpanded) {
+                    16.dp + 48.dp
+                } else {
+                    baseEndInset
+                }
                 Box(
                     Modifier
                         .align(Alignment.CenterEnd)

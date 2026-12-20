@@ -4,6 +4,7 @@ import com.cobo.app.generated.resources.Res
 import com.cobo.app.generated.resources.ic_live_photo
 import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.platformScreenSizePx
+import com.cobo.app.platform.shareText
 import com.cobo.app.platform.urlEncode
 import org.jetbrains.compose.resources.painterResource as kmpPainterResource
 
@@ -153,6 +154,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Lock
 import io.github.suqi8.coui.kmp.icon.extended.More
 import io.github.suqi8.coui.kmp.icon.extended.Play
 import io.github.suqi8.coui.kmp.icon.extended.Report
+import io.github.suqi8.coui.kmp.icon.extended.Share
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
@@ -270,6 +272,7 @@ fun StatusCard(
     var deleting by remember(displayStatus.id) { mutableStateOf(false) }
     var showMuteDialog by remember(displayStatus.id) { mutableStateOf(false) }
     var showShareSheet by remember(displayStatus.id) { mutableStateOf(false) }
+    var showShareToDmSheet by remember(displayStatus.id) { mutableStateOf(false) }
     var longPressMenuMounted by remember(displayStatus.id) { mutableStateOf(false) }
     var longPressMenuExpanded by remember(displayStatus.id) { mutableStateOf(false) }
     val cardPrecise = rememberPreciseClickState()
@@ -293,6 +296,16 @@ fun StatusCard(
             copyToClipboard(copyLinkTarget, "url")
             App.toast("已复制微博链接")
         }
+    } else {
+        null
+    }
+    val handleShareLink: (() -> Unit)? = if (copyLinkTarget.isNotBlank()) {
+        { shareText(copyLinkTarget, title = "分享微博链接") }
+    } else {
+        null
+    }
+    val handleShareToDm: (() -> Unit)? = if (!isGuest && copyLinkTarget.isNotBlank()) {
+        { showShareToDmSheet = true }
     } else {
         null
     }
@@ -389,6 +402,8 @@ fun StatusCard(
             inReadLater = inReadLater,
             onCopyText = handleCopyText,
             onCopyLink = handleCopyLink,
+            onShareLink = handleShareLink,
+            onShareToDm = handleShareToDm,
             onToggleFavorite = handleFavorite,
             onToggleReadLater = handleReadLater,
             onShareCard = { showShareSheet = true },
@@ -518,14 +533,25 @@ fun StatusCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (region.isNotEmpty()) {
-                    Text(
-                        text = region,
-                        fontSize = 11.sp,
-                        color = scheme.onSurfaceSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Row(
                         modifier = Modifier.weight(1f),
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = CoboIcons.LocationOutline,
+                            contentDescription = null,
+                            tint = scheme.onSurfaceSecondary,
+                            modifier = Modifier.size(11.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = region,
+                            fontSize = 11.sp,
+                            color = scheme.onSurfaceSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
@@ -609,6 +635,8 @@ fun StatusCard(
                 cloudFavorited = cloudFavorited,
                 onCopyText = handleCopyText,
                 onCopyLink = handleCopyLink,
+                onShareLink = handleShareLink,
+                onShareToDm = handleShareToDm,
                 onShareCard = { showShareSheet = true },
                 onToggleFavorite = handleFavorite,
                 onToggleReadLater = handleReadLater,
@@ -660,6 +688,13 @@ fun StatusCard(
             onDismiss = { showShareSheet = false },
         )
     }
+    if (showShareToDmSheet && copyLinkTarget.isNotBlank()) {
+        ShareToDirectMessageSheet(
+            status = displayStatus,
+            shareUrl = copyLinkTarget,
+            onDismiss = { showShareToDmSheet = false },
+        )
+    }
 }
 
 /** C13: 仅在点赞按钮槽位订阅冷却倒计时，避免倒计时期间整张卡片每秒重组。 */
@@ -699,6 +734,8 @@ fun StatusHeader(
     showMore: Boolean = true,
     onCopyText: (() -> Unit)? = null,
     onCopyLink: (() -> Unit)? = null,
+    onShareLink: (() -> Unit)? = null,
+    onShareToDm: (() -> Unit)? = null,
     onToggleFavorite: (() -> Unit)? = null,
     onToggleReadLater: (() -> Unit)? = null,
     onShareCard: (() -> Unit)? = null,
@@ -769,7 +806,7 @@ fun StatusHeader(
                         )
                     }
                 }
-                if (showMore && (onCopyText != null || onCopyLink != null || onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null)) {
+                if (showMore && (onCopyText != null || onCopyLink != null || onShareLink != null || onShareToDm != null || onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null)) {
                     Spacer(Modifier.width(6.dp))
                     StatusMoreButton(
                         statusId = status.id,
@@ -778,6 +815,8 @@ fun StatusHeader(
                         cloudFavorited = cloudFavorited,
                         onCopyText = onCopyText,
                         onCopyLink = onCopyLink,
+                        onShareLink = onShareLink,
+                        onShareToDm = onShareToDm,
                         onShareCard = onShareCard,
                         onToggleFavorite = onToggleFavorite,
                         onToggleReadLater = onToggleReadLater,
@@ -887,6 +926,8 @@ private fun StatusMoreButton(
     cloudFavorited: Boolean,
     onCopyText: (() -> Unit)?,
     onCopyLink: (() -> Unit)?,
+    onShareLink: (() -> Unit)?,
+    onShareToDm: (() -> Unit)?,
     onShareCard: (() -> Unit)?,
     onToggleFavorite: (() -> Unit)?,
     onToggleReadLater: (() -> Unit)?,
@@ -943,6 +984,8 @@ private fun StatusMoreButton(
                     cloudFavorited = cloudFavorited,
                     onCopyText = onCopyText,
                     onCopyLink = onCopyLink,
+                    onShareLink = onShareLink,
+                    onShareToDm = onShareToDm,
                     onShareCard = onShareCard,
                     onToggleFavorite = onToggleFavorite,
                     onToggleReadLater = onToggleReadLater,
@@ -970,6 +1013,8 @@ private fun StatusMoreMenuContent(
     cloudFavorited: Boolean,
     onCopyText: (() -> Unit)?,
     onCopyLink: (() -> Unit)?,
+    onShareLink: (() -> Unit)?,
+    onShareToDm: (() -> Unit)?,
     onShareCard: (() -> Unit)?,
     onToggleFavorite: (() -> Unit)?,
     onToggleReadLater: (() -> Unit)?,
@@ -987,6 +1032,8 @@ private fun StatusMoreMenuContent(
     val dismiss = LocalDismissState.current
     val optionSize =
         (if (onShareCard != null) 1 else 0) +
+            (if (onShareLink != null) 1 else 0) +
+            (if (onShareToDm != null) 1 else 0) +
             (if (onCopyText != null) 1 else 0) +
             (if (onCopyLink != null) 1 else 0) +
             (if (onToggleCloudFavorite != null) 1 else 0) +
@@ -1018,6 +1065,50 @@ private fun StatusMoreMenuContent(
                     dismiss?.invoke()
                     onClose()
                     onShareCard()
+                },
+            )
+        }
+        if (onShareLink != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "分享微博链接",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(COUIIcons.Share, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                modifier = Modifier.testTag("status_share_link"),
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onShareLink()
+                },
+            )
+        }
+        if (onShareToDm != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "分享到微博私信",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(CoboIcons.MessagesOutline, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                modifier = Modifier.testTag("status_share_to_dm"),
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    onShareToDm()
                 },
             )
         }
@@ -2587,6 +2678,26 @@ fun RetweetBlock(
             onCard = !onCard,
             hideMedia = hideMedia,
         )
+        val retweetRegion = status.region.trim()
+        if (retweetRegion.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = CoboIcons.LocationOutline,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceSecondary,
+                    modifier = Modifier.size(10.dp),
+                )
+                Spacer(Modifier.width(3.dp))
+                Text(
+                    text = retweetRegion,
+                    fontSize = 10.sp,
+                    color = scheme.onSurfaceSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

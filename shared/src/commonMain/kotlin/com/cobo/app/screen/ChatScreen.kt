@@ -741,6 +741,8 @@ fun ChatScreen(
                                         likeBusy = item.id in likingMessageIds,
                                         knownUsers = users,
                                         resolvedCollectionUrl = resolvedCollectionUrl,
+                                        lookupMessageById = { targetId -> messages.firstOrNull { it.id == targetId } },
+                                        nameOf = ::nameOf,
                                         onOpenLink = linkHandler,
                                         onQuote = {
                                             quoting = item
@@ -773,8 +775,18 @@ fun ChatScreen(
                                             }
                                         },
                                         onOpenVideo = {
-                                            if (item.videoUrl.isNotBlank()) {
-                                                nav.push(Route.Video(url = item.videoUrl, title = peerName))
+                                            val playUrl = item.videoUrl.ifBlank {
+                                                if (item.videoFid.isNotBlank()) "https://video.weibo.com/show?fid=${item.videoFid}" else ""
+                                            }
+                                            if (playUrl.isNotBlank()) {
+                                                nav.push(
+                                                    Route.Video(
+                                                        url = playUrl,
+                                                        title = peerName,
+                                                        fid = item.videoFid,
+                                                        cover = item.videoCover,
+                                                    ),
+                                                )
                                             }
                                         },
                                         avatar = when {
@@ -1541,6 +1553,8 @@ private fun ChatBubble(
     likeBusy: Boolean = false,
     knownUsers: Map<String, User> = emptyMap(),
     resolvedCollectionUrl: String? = null,
+    lookupMessageById: ((String) -> ChatMessage?)? = null,
+    nameOf: ((ChatMessage) -> String)? = null,
     onOpenLink: (String) -> Unit = {},
     onQuote: () -> Unit = {},
     onOpenQuote: (ChatQuote) -> Unit = {},
@@ -1586,7 +1600,12 @@ private fun ChatBubble(
     }
     val rawPlainText = remember(message.text) { chatPlainText(message.text).trim() }
     val quote = remember(message.id, message.quoteId, message.quoteSender, message.quoteText, rawPlainText) {
-        resolveChatQuote(message, rawPlainText)
+        resolveChatQuote(
+            message = message,
+            rawPlainText = rawPlainText,
+            lookupMessageById = lookupMessageById,
+            nameOf = nameOf,
+        )
     }
     val plainText = quote?.reply?.trim() ?: rawPlainText
     val effectiveImageUrl = message.imageUrl.ifBlank { resolvedCollectionUrl.orEmpty() }
@@ -1653,19 +1672,30 @@ private fun ChatBubble(
             }
         }
         Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-            if (!mine && !continued && !senderName.isNullOrBlank()) {
+            val showIncomingHeader = !mine && !continued && (!senderName.isNullOrBlank() || timeLabel.isNotBlank() || message.groupNotice.isNotBlank())
+            if (showIncomingHeader) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(start = 2.dp, bottom = 3.dp),
                 ) {
-                    Text(
-                        senderName,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = scheme.onSurfaceSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (!senderName.isNullOrBlank()) {
+                        Text(
+                            senderName,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.onSurfaceSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (timeLabel.isNotBlank()) {
+                        if (!senderName.isNullOrBlank()) Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = timeLabel,
+                            fontSize = 10.sp,
+                            color = scheme.onSurfaceSecondary.copy(alpha = 0.72f),
+                        )
+                    }
                     if (message.groupNotice.isNotBlank()) {
                         Spacer(Modifier.width(6.dp))
                         TagView(
@@ -1679,188 +1709,227 @@ private fun ChatBubble(
                     }
                 }
             }
-            Box {
-                Surface(
-                    shape = shape,
-                    color = bubbleBg,
-                    contentColor = bubbleContentColor,
-                    border = bubbleBorder,
-                    modifier = Modifier
-                        .widthIn(max = 278.dp)
-                        .combinedClickable(
-                            enabled = !message.pending,
-                            onClick = {
-                                when {
-                                    message.failed -> onRetry()
-                                    hasImage -> onOpenImage()
-                                    message.isVideo -> onOpenVideo()
-                                }
-                            },
-                            onLongClick = if (!message.pending) {
-                                {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    menuMounted = true
-                                    menuExpanded = true
-                                }
-                            } else {
-                                null
-                            },
-                        )
-                        .testTag("chat_bubble_${message.id}"),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(
-                            horizontal = if (hasOnlyImage) 4.dp else 12.dp,
-                            vertical = if (hasOnlyImage) 4.dp else 8.dp,
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        if (mentionedStyle) {
-                            TagView(
-                                text = "@提到你",
-                                cornerRadius = 4.dp,
-                                colors = TagViewDefaults.tagViewColors(
-                                    containerColor = Color(0xFFF59E0B).copy(alpha = 0.2f),
-                                    contentColor = if (isDark) Color(0xFFFBBF24) else Color(0xFF9A6700),
-                                ),
-                            )
-                        }
-                        if (hasImage) {
-                            val isSticker = message.mediaType == 15
-                            val ratio = if (message.width > 0 && message.height > 0) {
-                                message.width.toFloat() / message.height
-                            } else if (isSticker) {
-                                1f
-                            } else {
-                                4f / 3f
-                            }
-                            val boxWidth = if (isSticker) 144.dp else 188.dp
-                            val boxHeight = if (isSticker) 144.dp else (boxWidth / ratio).coerceIn(110.dp, 240.dp)
-                            val imageScale = if (isSticker) ContentScale.Fit else ContentScale.Crop
-                            Box(
-                                Modifier
-                                    .size(boxWidth, boxHeight)
-                                    .clip(SquircleShape(14.dp, squircleEnabled = squircle))
-                                    .background(if (isSticker) Color.Transparent else scheme.surfaceContainer),
-                            ) {
-                                if (isGifImage && App.settings.gifAutoPlay) {
-                                    AnimatedGifImage(
-                                        url = weiboGifLargeUrl(effectiveImageUrl.ifBlank { effectiveThumbUrl }),
-                                        contentScale = imageScale,
-                                        alignment = Alignment.Center,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    AsyncImage(
-                                        model = effectiveThumbUrl.ifBlank { effectiveImageUrl },
-                                        contentDescription = if (isSticker) "动画表情" else "图片消息",
-                                        contentScale = imageScale,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            }
-                        } else if (message.isVideo) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = CoboIcons.VideoCamera,
-                                    contentDescription = null,
-                                    tint = bubbleContentColor,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    "视频消息，点击播放",
-                                    fontSize = 14.sp,
-                                    color = bubbleContentColor,
-                                )
-                            }
-                        }
-                        if (showBodyText && richBodyHtml.isNotBlank()) {
-                            WeiboText(
-                                html = richBodyHtml,
-                                color = bubbleContentColor,
-                                linkColor = if (mine && !highlighted) scheme.onPrimary else scheme.primary,
-                                selectable = false,
-                            )
-                        }
-                        if (message.linkCards.isNotEmpty()) {
-                            message.linkCards.forEach { card ->
-                                ChatLinkCardView(
-                                    card = card,
-                                    mine = mine && !highlighted,
-                                    onOpen = { onOpenLink(card.url) },
-                                )
-                            }
-                        }
-                        if (timeLabel.isNotBlank()) {
-                            Text(
-                                text = timeLabel,
-                                fontSize = 10.sp,
-                                color = if (mine && !highlighted) {
-                                    scheme.onPrimary.copy(alpha = 0.72f)
-                                } else {
-                                    scheme.onSurfaceSecondary.copy(alpha = 0.8f)
+            val showExternalTime = timeLabel.isNotBlank() && (mine || continued)
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+            ) {
+                if (mine && showExternalTime) {
+                    Text(
+                        text = timeLabel,
+                        fontSize = 10.sp,
+                        color = scheme.onSurfaceSecondary.copy(alpha = 0.72f),
+                        modifier = Modifier.padding(end = 6.dp, bottom = 2.dp),
+                    )
+                }
+                Box(Modifier.weight(1f, fill = false)) {
+                    Surface(
+                        shape = shape,
+                        color = bubbleBg,
+                        contentColor = bubbleContentColor,
+                        border = bubbleBorder,
+                        modifier = Modifier
+                            .widthIn(max = 278.dp)
+                            .combinedClickable(
+                                enabled = !message.pending,
+                                onClick = {
+                                    when {
+                                        message.failed -> onRetry()
+                                        hasImage -> onOpenImage()
+                                        message.isVideo -> onOpenVideo()
+                                    }
                                 },
-                                modifier = Modifier
-                                    .align(Alignment.End)
-                                    .padding(end = if (hasOnlyImage) 4.dp else 0.dp),
+                                onLongClick = if (!message.pending) {
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        menuMounted = true
+                                        menuExpanded = true
+                                    }
+                                } else {
+                                    null
+                                },
                             )
+                            .testTag("chat_bubble_${message.id}"),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(
+                                horizontal = if (hasOnlyImage) 4.dp else 12.dp,
+                                vertical = if (hasOnlyImage) 4.dp else 8.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (mentionedStyle) {
+                                TagView(
+                                    text = "@提到你",
+                                    cornerRadius = 4.dp,
+                                    colors = TagViewDefaults.tagViewColors(
+                                        containerColor = Color(0xFFF59E0B).copy(alpha = 0.2f),
+                                        contentColor = if (isDark) Color(0xFFFBBF24) else Color(0xFF9A6700),
+                                    ),
+                                )
+                            }
+                            if (hasImage) {
+                                val isSticker = message.mediaType == 15
+                                val ratio = if (message.width > 0 && message.height > 0) {
+                                    message.width.toFloat() / message.height
+                                } else if (isSticker) {
+                                    1f
+                                } else {
+                                    4f / 3f
+                                }
+                                val boxWidth = if (isSticker) 144.dp else 188.dp
+                                val boxHeight = if (isSticker) 144.dp else (boxWidth / ratio).coerceIn(110.dp, 240.dp)
+                                val imageScale = if (isSticker) ContentScale.Fit else ContentScale.Crop
+                                Box(
+                                    Modifier
+                                        .size(boxWidth, boxHeight)
+                                        .clip(SquircleShape(14.dp, squircleEnabled = squircle))
+                                        .background(if (isSticker) Color.Transparent else scheme.surfaceContainer),
+                                ) {
+                                    if (isGifImage && App.settings.gifAutoPlay) {
+                                        AnimatedGifImage(
+                                            url = weiboGifLargeUrl(effectiveImageUrl.ifBlank { effectiveThumbUrl }),
+                                            contentScale = imageScale,
+                                            alignment = Alignment.Center,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        AsyncImage(
+                                            model = effectiveThumbUrl.ifBlank { effectiveImageUrl },
+                                            contentDescription = if (isSticker) "动画表情" else "图片消息",
+                                            contentScale = imageScale,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
+                            } else if (message.isVideo) {
+                                if (message.videoCover.isNotBlank()) {
+                                    Box(
+                                        Modifier
+                                            .size(width = 196.dp, height = 128.dp)
+                                            .clip(SquircleShape(12.dp, squircleEnabled = squircle))
+                                            .background(Color.Black.copy(alpha = 0.25f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AsyncImage(
+                                            model = message.videoCover,
+                                            contentDescription = "视频消息",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.55f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = CoboIcons.VideoCamera,
+                                                contentDescription = "播放视频",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(
+                                            imageVector = CoboIcons.VideoCamera,
+                                            contentDescription = null,
+                                            tint = bubbleContentColor,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            "视频消息，点击播放",
+                                            fontSize = 14.sp,
+                                            color = bubbleContentColor,
+                                        )
+                                    }
+                                }
+                            }
+                            if (showBodyText && richBodyHtml.isNotBlank()) {
+                                WeiboText(
+                                    html = richBodyHtml,
+                                    color = bubbleContentColor,
+                                    linkColor = if (mine && !highlighted) scheme.onPrimary else scheme.primary,
+                                    selectable = false,
+                                )
+                            }
+                            if (message.linkCards.isNotEmpty()) {
+                                message.linkCards.forEach { card ->
+                                    ChatLinkCardView(
+                                        card = card,
+                                        mine = mine && !highlighted,
+                                        onOpen = { onOpenLink(card.url) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (menuMounted) {
+                        OverlayListPopup(
+                            show = menuExpanded,
+                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                            onDismissRequest = { menuExpanded = false },
+                        ) {
+                            val dismiss = LocalDismissState.current
+                            ListPopupColumn {
+                                val entries = buildList {
+                                    if (canCopy) add(Triple("复制", COUIIcons.Copy, 0))
+                                    add(Triple("引用", COUIIcons.Reply, 1))
+                                    if (isGroup && onToggleLike != null) {
+                                        add(Triple(if (likedByMe) "取消点赞" else "点赞", CoboIcons.ThumbUp, 2))
+                                    }
+                                    add(Triple("删除", COUIIcons.Delete, 3))
+                                }
+                                entries.forEachIndexed { index, (label, icon, kind) ->
+                                    DropdownImpl(
+                                        item = DropdownItem(
+                                            text = label,
+                                            alert = kind == 3,
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                        tint = if (kind == 3) scheme.error else scheme.onSurfaceContainer,
+                                                    )
+                                                }
+                                            },
+                                        ),
+                                        optionSize = entries.size,
+                                        isSelected = kind == 2 && likedByMe,
+                                        index = index,
+                                        groupKey = "chat_bubble_menu_${message.id}",
+                                        onSelectedIndexChange = {
+                                            dismiss?.invoke()
+                                            menuExpanded = false
+                                            when (kind) {
+                                                0 -> {
+                                                    copyToClipboard(plainText, "message")
+                                                    App.toast("已复制")
+                                                }
+                                                1 -> onQuote()
+                                                2 -> onToggleLike?.invoke()
+                                                else -> onRequestDelete()
+                                            }
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                if (menuMounted) {
-                    OverlayListPopup(
-                        show = menuExpanded,
-                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
-                        val dismiss = LocalDismissState.current
-                        ListPopupColumn {
-                            val entries = buildList {
-                                if (canCopy) add(Triple("复制", COUIIcons.Copy, 0))
-                                add(Triple("引用", COUIIcons.Reply, 1))
-                                if (isGroup && onToggleLike != null) {
-                                    add(Triple(if (likedByMe) "取消点赞" else "点赞", CoboIcons.ThumbUp, 2))
-                                }
-                                add(Triple("删除", COUIIcons.Delete, 3))
-                            }
-                            entries.forEachIndexed { index, (label, icon, kind) ->
-                                DropdownImpl(
-                                    item = DropdownItem(
-                                        text = label,
-                                        alert = kind == 3,
-                                        icon = { iconModifier ->
-                                            Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = icon,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp),
-                                                    tint = if (kind == 3) scheme.error else scheme.onSurfaceContainer,
-                                                )
-                                            }
-                                        },
-                                    ),
-                                    optionSize = entries.size,
-                                    isSelected = kind == 2 && likedByMe,
-                                    index = index,
-                                    groupKey = "chat_bubble_menu_${message.id}",
-                                    onSelectedIndexChange = {
-                                        dismiss?.invoke()
-                                        menuExpanded = false
-                                        when (kind) {
-                                            0 -> {
-                                                copyToClipboard(plainText, "message")
-                                                App.toast("已复制")
-                                            }
-                                            1 -> onQuote()
-                                            2 -> onToggleLike?.invoke()
-                                            else -> onRequestDelete()
-                                        }
-                                    },
-                                )
-                            }
-                        }
-                    }
+                if (!mine && showExternalTime) {
+                    Text(
+                        text = timeLabel,
+                        fontSize = 10.sp,
+                        color = scheme.onSurfaceSecondary.copy(alpha = 0.72f),
+                        modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+                    )
                 }
             }
             if (quote != null) {

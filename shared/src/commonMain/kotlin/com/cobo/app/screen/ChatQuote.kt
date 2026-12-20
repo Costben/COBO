@@ -14,8 +14,13 @@ internal data class ChatQuote(
     val id: String = "",
 )
 
-// Compatible with both weibo-im ("「@sender：text」") and Cobo legacy ("「sender：text」") quote formats.
-private val ChatQuoteRegex = Regex("""^「@?([^@：\n:]{1,64})[:：]\s?([^\n]*)」\n$ChatQuoteDivider\n([\s\S]*)$""")
+private val QuoteInvisibleCharsRegex = Regex("[\u200B\u200C\u200D\uFEFF]")
+private val QuoteDividerLineRegex = Regex("""^[ \t]*(?:(?:-[ \t]*){3,}|[—–─━_=]{3,})[ \t]*$""")
+private val StrongQuoteDividerLineRegex = Regex("""^[ \t]*(?:(?:-[ \t]+){3,}-?|-{8,}|[—–─━]{4,})[ \t]*$""")
+private val BracketedQuoteWithAuthorRegex = Regex("""^[「『]\s*(?:回复\s*)?@?([^：\n:]{1,64}?)[:：]\s*([\s\S]*?)\s*[」』]$""")
+private val BracketedAuthorThenSnippetRegex = Regex("""^[「『]\s*(?:回复\s*)?@?([^」』\n]{1,64}?)\s*[」』]\s*[:：]\s*([\s\S]+)$""")
+private val BracketedPlainQuoteRegex = Regex("""^[「『]\s*([\s\S]+?)\s*[」』]$""")
+private val UnbracketedAuthorQuoteRegex = Regex("""^(?:回复\s*)?@([^\n：:]{1,40})[:：]\s*([\s\S]+)$""")
 
 internal fun chatQuoteSnippet(message: ChatMessage): String {
     if (message.isImage) return "[图片]"
@@ -30,30 +35,113 @@ internal fun buildChatQuoteText(name: String, snippet: String, reply: String): S
     return "「@$cleanName：$snippet」\n$ChatQuoteDivider\n$reply"
 }
 
+private fun normalizeQuoteSource(plain: String): String = plain
+    .replace("\r\n", "\n")
+    .replace('\r', '\n')
+    .replace('\u00A0', ' ')
+    .replace(QuoteInvisibleCharsRegex, "")
+    .trim()
+
 internal fun parseChatQuote(plain: String): ChatQuote? {
-    val normalized = plain.replace("\r\n", "\n").trim()
-    val m = ChatQuoteRegex.find(normalized) ?: return null
-    val reply = m.groupValues[3]
-    if (reply.isBlank()) return null
-    return ChatQuote(
-        name = m.groupValues[1].trim(),
-        snippet = m.groupValues[2].trim(),
-        reply = reply,
-    )
+    val normalized = normalizeQuoteSource(plain)
+    if (normalized.isEmpty()) return null
+    val lines = normalized.split('\n')
+    val dividerIdx = lines.indexOfFirst { QuoteDividerLineRegex.matches(it) }
+    if (dividerIdx <= 0 || dividerIdx >= lines.lastIndex) return null
+
+    val dividerLine = lines[dividerIdx]
+    val header = lines.subList(0, dividerIdx).joinToString("\n").trim()
+    val reply = lines.subList(dividerIdx + 1, lines.size).joinToString("\n").trim()
+    if (header.isEmpty() || reply.isEmpty()) return null
+
+    BracketedQuoteWithAuthorRegex.matchEntire(header)?.let { m ->
+        val name = m.groupValues[1].trim().removePrefix("@").trim()
+        val snippet = m.groupValues[2].replace('\n', ' ').trim()
+        if (snippet.isNotEmpty() || name.isNotEmpty()) {
+            return ChatQuote(
+                name = name,
+                snippet = snippet.ifBlank { "原消息" },
+                reply = reply,
+            )
+        }
+    }
+
+    BracketedAuthorThenSnippetRegex.matchEntire(header)?.let { m ->
+        return ChatQuote(
+            name = m.groupValues[1].trim().removePrefix("@").trim(),
+            snippet = m.groupValues[2].replace('\n', ' ').trim(),
+            reply = reply,
+        )
+    }
+
+    BracketedPlainQuoteRegex.matchEntire(header)?.let { m ->
+        val inner = m.groupValues[1].replace('\n', ' ').trim()
+        if (inner.isNotEmpty()) {
+            return ChatQuote(
+                name = "",
+                snippet = inner,
+                reply = reply,
+            )
+        }
+    }
+
+    if (StrongQuoteDividerLineRegex.matches(dividerLine)) {
+        UnbracketedAuthorQuoteRegex.matchEntire(header)?.let { m ->
+            return ChatQuote(
+                name = m.groupValues[1].trim(),
+                snippet = m.groupValues[2].replace('\n', ' ').trim(),
+                reply = reply,
+            )
+        }
+        return ChatQuote(
+            name = "",
+            snippet = header.replace('\n', ' ').trim(),
+            reply = reply,
+        )
+    }
+
+    return null
 }
 
-internal fun resolveChatQuote(message: ChatMessage, rawPlainText: String): ChatQuote? {
+internal fun resolveChatQuote(
+    message: ChatMessage,
+    rawPlainText: String,
+    lookupMessageById: ((String) -> ChatMessage?)? = null,
+    nameOf: ((ChatMessage) -> String)? = null,
+): ChatQuote? {
     if (message.isImage || message.isCenteredNotice) return null
     val parsed = parseChatQuote(rawPlainText)
     if (message.quoteId.isNotBlank() || message.quoteText.isNotBlank()) {
+        val original = if (message.quoteId.isNotBlank()) lookupMessageById?.invoke(message.quoteId) else null
+        val resolvedName = message.quoteSender
+            .ifBlank { parsed?.name.orEmpty() }
+            .ifBlank { if (original != null && nameOf != null) nameOf(original) else "" }
+        val rawSnippet = message.quoteText.trim()
+        val resolvedSnippet = when {
+            rawSnippet.isNotBlank() && rawSnippet != "原消息" -> rawSnippet
+            parsed != null && parsed.snippet.isNotBlank() && parsed.snippet != "原消息" -> parsed.snippet
+            original != null -> chatQuoteSnippet(original)
+            rawSnippet.isNotBlank() -> rawSnippet
+            else -> "原消息"
+        }
         return ChatQuote(
-            name = message.quoteSender.ifBlank { parsed?.name.orEmpty() },
-            snippet = message.quoteText.ifBlank { parsed?.snippet ?: "原消息" },
+            name = resolvedName,
+            snippet = resolvedSnippet.ifBlank { "原消息" },
             reply = parsed?.reply ?: rawPlainText,
             id = message.quoteId,
         )
     }
     return parsed
+}
+
+private fun snippetMatches(candidateSnippet: String, targetSnippet: String): Boolean {
+    val c = normalizeQuoteSource(candidateSnippet)
+    val t = normalizeQuoteSource(targetSnippet)
+    if (c.isEmpty() || t.isEmpty()) return false
+    if (c == t) return true
+    val tBase = t.removeSuffix("…").removeSuffix("...").trim()
+    val cBase = c.removeSuffix("…").removeSuffix("...").trim()
+    return tBase.length >= 4 && (c.startsWith(tBase) || cBase.startsWith(tBase))
 }
 
 internal fun chatQuoteTargetIndex(
@@ -70,7 +158,7 @@ internal fun chatQuoteTargetIndex(
     for (i in start until messages.size) {
         val candidate = messages[i]
         if (candidate.isCenteredNotice || candidate.pending) continue
-        if (chatQuoteSnippet(candidate) == quote.snippet &&
+        if (snippetMatches(chatQuoteSnippet(candidate), quote.snippet) &&
             (quote.name.isBlank() || nameOf(candidate) == quote.name)
         ) {
             return i
@@ -79,7 +167,7 @@ internal fun chatQuoteTargetIndex(
     for (i in start until messages.size) {
         val candidate = messages[i]
         if (candidate.isCenteredNotice || candidate.pending) continue
-        if (chatQuoteSnippet(candidate) == quote.snippet) return i
+        if (snippetMatches(chatQuoteSnippet(candidate), quote.snippet)) return i
     }
     return -1
 }

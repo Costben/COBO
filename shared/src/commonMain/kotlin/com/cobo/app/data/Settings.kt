@@ -645,6 +645,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var messagesShowNotifications by mutableStateOf(sp.getBoolean("messages_show_notifications", false))
         private set
 
+    /** 消息聚合页：开启后按赞、评论、通知和展开私信聚合在同一页（类 Share / 微博），默认关。 */
+    var messagesAggregatePage by mutableStateOf(sp.getBoolean("messages_aggregate_page", false))
+        private set
+
+    /** 切换到消息页时自动刷新未读与列表，默认开。 */
+    var autoRefreshOnMessagesSwitch by mutableStateOf(sp.getBoolean("auto_refresh_on_messages_switch", true))
+        private set
+
     /** 前台停留期间定时同步未读消息数（评论 / @ / 赞 / 私信），默认开。 */
     var foregroundUnreadPolling by mutableStateOf(sp.getBoolean("foreground_unread_polling", true))
         private set
@@ -801,6 +809,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 主页顶栏显示登录头像：开启后主页顶栏左上角显示当前登录账号头像，关闭后显示「Cobo」。默认关。 */
     var feedTopBarAvatar by mutableStateOf(sp.getBoolean("feed_top_bar_avatar", false))
+        private set
+
+    /** 主页顶栏显示消息快捷入口，方便从首页直接切到消息页，默认开。 */
+    var feedTopBarMessages by mutableStateOf(sp.getBoolean("feed_top_bar_messages", true))
         private set
 
     /** 首页搜索面板的展开方式：上下扩展、淡入淡出、从搜索按钮展开。默认淡入淡出。 */
@@ -1276,6 +1288,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("messages_show_notifications", value).apply()
     }
 
+    fun applyMessagesAggregatePage(value: Boolean) {
+        messagesAggregatePage = value
+        sp.edit().putBoolean("messages_aggregate_page", value).apply()
+    }
+
+    fun applyAutoRefreshOnMessagesSwitch(value: Boolean) {
+        autoRefreshOnMessagesSwitch = value
+        sp.edit().putBoolean("auto_refresh_on_messages_switch", value).apply()
+    }
+
     fun applyForegroundUnreadPolling(value: Boolean) {
         foregroundUnreadPolling = value
         sp.edit().putBoolean("foreground_unread_polling", value).apply()
@@ -1468,6 +1490,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun applyFeedTopBarAvatar(value: Boolean) {
         feedTopBarAvatar = value
         sp.edit().putBoolean("feed_top_bar_avatar", value).apply()
+    }
+
+    fun applyFeedTopBarMessages(value: Boolean) {
+        feedTopBarMessages = value
+        sp.edit().putBoolean("feed_top_bar_messages", value).apply()
     }
 
     fun applySearchPanelAnimation(value: SearchPanelAnimation) {
@@ -1778,6 +1805,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         minimalTopBar = minimalTopBar,
         feedTopBarStyleKey = feedTopBarStyle.key,
         feedTopBarAvatar = feedTopBarAvatar,
+        feedTopBarMessages = feedTopBarMessages,
         hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
         foldSearchHistory = foldSearchHistory,
         showHotDetail = showHotDetail,
@@ -1799,6 +1827,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         mergeTimeCommentReplies = mergeTimeCommentReplies,
         inAppBrowser = inAppBrowser,
         messagesShowNotifications = messagesShowNotifications,
+        messagesAggregatePage = messagesAggregatePage,
+        autoRefreshOnMessagesSwitch = autoRefreshOnMessagesSwitch,
         foregroundUnreadPolling = foregroundUnreadPolling,
         unreadForegroundIntervalSec = unreadForegroundIntervalSec,
         backgroundNotifications = backgroundNotifications,
@@ -1926,6 +1956,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             backup.minimalTopBar != null -> applyMinimalTopBar(backup.minimalTopBar)
         }
         backup.feedTopBarAvatar?.let(::applyFeedTopBarAvatar)
+        backup.feedTopBarMessages?.let(::applyFeedTopBarMessages)
         backup.hotBoardKeys?.let { keys ->
             val keySet = keys.toSet()
             applyHotBoards(HotBoard.entries.filter { it.filterType in keySet }.toSet())
@@ -1950,6 +1981,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.mergeTimeCommentReplies?.let(::applyMergeTimeCommentReplies)
         backup.inAppBrowser?.let(::applyInAppBrowser)
         backup.messagesShowNotifications?.let(::applyMessagesShowNotifications)
+        backup.messagesAggregatePage?.let(::applyMessagesAggregatePage)
+        backup.autoRefreshOnMessagesSwitch?.let(::applyAutoRefreshOnMessagesSwitch)
         backup.foregroundUnreadPolling?.let(::applyForegroundUnreadPolling)
         backup.unreadForegroundIntervalSec?.let(::applyUnreadForegroundIntervalSec)
         backup.backgroundNotifications?.let(::applyBackgroundNotifications)

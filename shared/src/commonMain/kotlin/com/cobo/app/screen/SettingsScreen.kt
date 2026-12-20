@@ -284,6 +284,8 @@ private class SettingsUiState(context: PlatformContext) {
     var inAppBrowser by mutableStateOf(App.settings.inAppBrowser)
     var clipboardLinkDetect by mutableStateOf(App.settings.clipboardLinkDetect)
     var messagesShowNotifications by mutableStateOf(App.settings.messagesShowNotifications)
+    var messagesAggregatePage by mutableStateOf(App.settings.messagesAggregatePage)
+    var autoRefreshOnMessagesSwitch by mutableStateOf(App.settings.autoRefreshOnMessagesSwitch)
     var foregroundUnreadPolling by mutableStateOf(App.settings.foregroundUnreadPolling)
     var unreadForegroundIntervalSec by mutableIntStateOf(App.settings.unreadForegroundIntervalSec)
     var backgroundNotifications by mutableStateOf(App.settings.backgroundNotifications)
@@ -309,6 +311,7 @@ private class SettingsUiState(context: PlatformContext) {
     var showFeedCenterArrow by mutableStateOf(App.settings.showFeedCenterArrow)
     var feedTopBarStyle by mutableStateOf(App.settings.feedTopBarStyle)
     var feedTopBarAvatar by mutableStateOf(App.settings.feedTopBarAvatar)
+    var feedTopBarMessages by mutableStateOf(App.settings.feedTopBarMessages)
     var feedCardFrame by mutableStateOf(App.settings.feedCardFrame)
     var detailCardFrame by mutableStateOf(App.settings.detailCardFrame)
     var foldLongText by mutableStateOf(App.settings.foldLongText)
@@ -368,6 +371,8 @@ private class SettingsUiState(context: PlatformContext) {
         inAppBrowser = App.settings.inAppBrowser
         clipboardLinkDetect = App.settings.clipboardLinkDetect
         messagesShowNotifications = App.settings.messagesShowNotifications
+        messagesAggregatePage = App.settings.messagesAggregatePage
+        autoRefreshOnMessagesSwitch = App.settings.autoRefreshOnMessagesSwitch
         foregroundUnreadPolling = App.settings.foregroundUnreadPolling
         unreadForegroundIntervalSec = App.settings.unreadForegroundIntervalSec
         backgroundNotifications = App.settings.backgroundNotifications
@@ -393,6 +398,7 @@ private class SettingsUiState(context: PlatformContext) {
         showFeedCenterArrow = App.settings.showFeedCenterArrow
         feedTopBarStyle = App.settings.feedTopBarStyle
         feedTopBarAvatar = App.settings.feedTopBarAvatar
+        feedTopBarMessages = App.settings.feedTopBarMessages
         feedCardFrame = App.settings.feedCardFrame
         detailCardFrame = App.settings.detailCardFrame
         foldLongText = App.settings.foldLongText
@@ -1360,6 +1366,24 @@ private fun displayTopBarSubEntries(
             cardListPosition = pos,
         )
     },
+    SettingsEntry(
+        id = "feed_top_bar_messages",
+        title = "顶栏显示消息入口",
+        summary = "在首页顶栏快速切换到消息页",
+        keywords = "顶栏 消息 快捷 入口 切换 messages",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.feedTopBarMessages,
+            onCheckedChange = {
+                state.feedTopBarMessages = it
+                App.settings.applyFeedTopBarMessages(it)
+            },
+            title = "顶栏显示消息入口",
+            summary = "在首页顶栏快速切换到消息页",
+            modifier = Modifier.testTag("settings_feed_top_bar_messages"),
+            cardListPosition = pos,
+        )
+    },
 )
 
 @Composable
@@ -1371,15 +1395,57 @@ private fun displayTabPresentationSubEntries(
         if (!state.guest) {
             add(
                 SettingsEntry(
+                    id = "messages_aggregate_page",
+                    title = "消息聚合页",
+                    summary = "赞、评论、通知与展开的私信聚合在同一页",
+                    keywords = "消息 聚合 赞 评论 通知 私信 Share 微博 aggregate hub",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.messagesAggregatePage,
+                        onCheckedChange = {
+                            state.messagesAggregatePage = it
+                            App.settings.applyMessagesAggregatePage(it)
+                        },
+                        title = "消息聚合页",
+                        summary = "赞、评论、通知与展开的私信聚合在同一页",
+                        modifier = Modifier.testTag("settings_messages_aggregate_page"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
+                    id = "auto_refresh_on_messages_switch",
+                    title = "切到消息时自动刷新",
+                    summary = "切换到消息页后自动刷新未读与列表",
+                    keywords = "消息 切换 自动刷新 refresh messages",
+                ) { pos ->
+                    SettingsSwitchRow(
+                        checked = state.autoRefreshOnMessagesSwitch,
+                        onCheckedChange = {
+                            state.autoRefreshOnMessagesSwitch = it
+                            App.settings.applyAutoRefreshOnMessagesSwitch(it)
+                        },
+                        title = "切到消息时自动刷新",
+                        summary = "切换到消息页后自动刷新未读与列表",
+                        modifier = Modifier.testTag("settings_auto_refresh_on_messages_switch"),
+                        cardListPosition = pos,
+                    )
+                },
+            )
+            add(
+                SettingsEntry(
                     id = "messages_tab_content",
                     title = "底栏「消息」显示内容",
-                    summary = tabContent.label,
+                    summary = if (state.messagesAggregatePage) "已开启消息聚合页" else tabContent.label,
                     keywords = "消息 通知 私信 底栏 显示 直接 切换 messages notifications",
                 ) { pos ->
                     SettingsDropdownRow(
                         items = MessagesTabContent.entries.map { it.label },
                         selectedIndex = tabContent.ordinal,
                         title = "底栏「消息」显示内容",
+                        summary = if (state.messagesAggregatePage) "关闭消息聚合页后生效" else null,
+                        enabled = !state.messagesAggregatePage,
                         modifier = Modifier.testTag("settings_messages_tab_content"),
                         cardListPosition = pos,
                         onSelectedIndexChange = { index ->

@@ -333,6 +333,14 @@ fun MessagesRouteScreen(
     initialTab: NotificationTab = NotificationTab.AtWeibo,
 ) {
     val guest = App.repo.guest
+    if (!guest && App.settings.messagesAggregatePage) {
+        MessagesAggregateScreen(
+            nav = nav,
+            topInset = 0.dp,
+            embeddedInMainBar = false,
+        )
+        return
+    }
     if (!guest && App.settings.messagesShowNotifications) {
         NotificationsScreen(
             nav = nav,
@@ -953,7 +961,7 @@ internal fun filterConversations(
 }
 
 @Composable
-private fun ConversationFilterChips(
+internal fun ConversationFilterChips(
     totalCount: Int,
     totalUnread: Int,
     selectedFilter: ConversationFilter,
@@ -997,7 +1005,7 @@ private fun ConversationFilterChips(
 }
 
 @Composable
-private fun MessageRow(
+internal fun MessageRow(
     item: MessageItem,
     unreadCount: Int,
     selected: Boolean,

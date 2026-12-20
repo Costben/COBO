@@ -209,6 +209,7 @@ internal fun defaultRefererFor(url: String): String {
     val host = parseUrlHost(url)
     return when {
         host.contains("bilivideo") || host.contains("bilibili") -> "https://www.bilibili.com/"
+        host == "upload.api.weibo.com" || host == "attachment.api.weibo.com" -> "https://api.weibo.com/chat/"
         host.contains("weibo") || host.contains("weibocdn") || host.contains("sina") -> "https://weibo.com/"
         else -> ""
     }
@@ -219,6 +220,7 @@ internal fun isDirectVideoStream(url: String): Boolean {
     if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
     if (VideoUrlExtPattern.containsMatchIn(lower)) return true
     if (lower.contains("f.video.weibocdn.com") || lower.contains("live.video.weibocdn.com")) return true
+    if (lower.contains("upload.api.weibo.com/2/mss/msget")) return true
     return false
 }
 

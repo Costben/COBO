@@ -2929,7 +2929,7 @@ private fun rememberLinkHandler(
                 nav.reset(Route.Main)
                 if (BottomBarItem.Messages in App.settings.bottomBarOrder) {
                     nav.setTab(1)
-                    if (App.settings.messagesShowNotifications) {
+                    if (!App.settings.messagesAggregatePage && App.settings.messagesShowNotifications) {
                         App.requestMessagesNotificationTab(NotificationTab.DirectMessage)
                     }
                 } else {
@@ -2942,7 +2942,10 @@ private fun rememberLinkHandler(
                     it.name.equals(tabName, ignoreCase = true)
                 } ?: NotificationTab.AtWeibo
                 val messagesInBar = BottomBarItem.Messages in App.settings.bottomBarOrder
-                if (App.settings.messagesShowNotifications) {
+                if (App.settings.messagesAggregatePage && targetTab == NotificationTab.DirectMessage) {
+                    nav.reset(Route.Main)
+                    if (messagesInBar) nav.setTab(1) else nav.push(Route.Messages(targetTab))
+                } else if (!App.settings.messagesAggregatePage && App.settings.messagesShowNotifications) {
                     nav.reset(Route.Main)
                     if (messagesInBar) {
                         nav.setTab(1)
