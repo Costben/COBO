@@ -257,7 +257,7 @@ class CoboMcpProtocol(
                 }
                 if (spec.requiresWrite && !allowWrite) {
                     onCall?.invoke(name, false)
-                    return ok(toolOutput("当前 MCP 处于只读模式，请在 Cobo「设置 → 更新与关于 → MCP 服务」中开启「允许 AI 操控与写入」后再调用 $name", failed = true))
+                    return ok(toolOutput("当前 MCP 处于只读模式，请在 Cobo「设置 → 实验室 → MCP 服务」中开启「允许 AI 操控与写入」后再调用 $name", failed = true))
                 }
                 if (!callGate.tryAcquire()) {
                     onCall?.invoke(name, false)
@@ -758,6 +758,16 @@ class CoboMcpProtocol(
 
         val READ_TOOL_COUNT: Int = TOOLS.count { !it.requiresWrite }
         val WRITE_TOOL_COUNT: Int = TOOLS.count { it.requiresWrite }
+
+        data class ToolSummary(
+            val name: String,
+            val description: String,
+            val requiresWrite: Boolean,
+        )
+
+        val TOOL_SUMMARIES: List<ToolSummary> = TOOLS.map {
+            ToolSummary(name = it.name, description = it.description, requiresWrite = it.requiresWrite)
+        }
 
         private fun isValidId(id: JsonElement?): Boolean {
             val prim = id as? JsonPrimitive ?: return false

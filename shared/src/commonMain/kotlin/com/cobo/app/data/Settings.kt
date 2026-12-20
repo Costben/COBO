@@ -155,6 +155,19 @@ enum class PredictiveBackBackdropStyle(val key: String, val label: String) {
     }
 }
 
+enum class ProfileHeaderStyle(val key: String, val label: String, val summary: String) {
+    RightSingleRow("right_single_row", "右侧单行", "统计与按钮单行齐平"),
+    RightStacked("right_stacked", "右侧双层", "上行统计，下行按钮"),
+    CoverAction("cover_action", "按钮上封面", "按钮上封面，纯统计"),
+    Centered("centered", "居中对称", "头像与信息整体居中"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): ProfileHeaderStyle =
+            entries.firstOrNull { it.key == key } ?: RightSingleRow
+    }
+}
+
 /** 看图页默认加载画质。 */
 enum class ImageBrowseQuality(val key: String, val label: String) {
     Default("default", "默认"),
@@ -681,6 +694,24 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 「我」页面是否直接展示自己的全部微博；关闭时改造成个人互动中心与设置一级页面。 */
     var profileShowStatuses by mutableStateOf(sp.getBoolean("profile_show_statuses", false))
+        private set
+
+    var profileHeaderStyle by mutableStateOf(
+        ProfileHeaderStyle.fromKey(sp.getString("profile_header_style", null)),
+    )
+        private set
+
+    var selfProfileHeaderStyle by mutableStateOf(
+        ProfileHeaderStyle.fromKey(
+            sp.getString("self_profile_header_style", null) ?: sp.getString("profile_header_style", null),
+        ),
+    )
+        private set
+
+    var showSelfEditProfileButton by mutableStateOf(sp.getBoolean("show_self_edit_profile_button", true))
+        private set
+
+    var labUnlocked by mutableStateOf(sp.getBoolean("lab_unlocked", false))
         private set
 
     /**
@@ -1322,6 +1353,26 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("profile_show_statuses", value).apply()
     }
 
+    fun applyProfileHeaderStyle(style: ProfileHeaderStyle) {
+        profileHeaderStyle = style
+        sp.edit().putString("profile_header_style", style.key).apply()
+    }
+
+    fun applySelfProfileHeaderStyle(style: ProfileHeaderStyle) {
+        selfProfileHeaderStyle = style
+        sp.edit().putString("self_profile_header_style", style.key).apply()
+    }
+
+    fun applyShowSelfEditProfileButton(value: Boolean) {
+        showSelfEditProfileButton = value
+        sp.edit().putBoolean("show_self_edit_profile_button", value).apply()
+    }
+
+    fun applyLabUnlocked(value: Boolean) {
+        labUnlocked = value
+        sp.edit().putBoolean("lab_unlocked", value).apply()
+    }
+
     fun applyFeedCardFrame(value: Boolean) {
         feedCardFrame = value
         sp.edit().putBoolean("feed_card_frame", value).apply()
@@ -1750,6 +1801,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         quickSwitchAccount = quickSwitchAccount,
         profileTabAvatar = profileTabAvatar,
         profileShowStatuses = profileShowStatuses,
+        profileHeaderStyleKey = profileHeaderStyle.key,
+        selfProfileHeaderStyleKey = selfProfileHeaderStyle.key,
+        showSelfEditProfileButton = showSelfEditProfileButton,
         profileMediaGroupByTime = profileMediaGroupByTime,
         profileMediaWaterfallAggregate = profileMediaWaterfallAggregate,
         imageBrowseQualityKey = imageBrowseQuality.key,
@@ -1897,6 +1951,13 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.quickSwitchAccount?.let(::applyQuickSwitchAccount)
         backup.profileTabAvatar?.let(::applyProfileTabAvatar)
         backup.profileShowStatuses?.let(::applyProfileShowStatuses)
+        backup.profileHeaderStyleKey?.let { key ->
+            ProfileHeaderStyle.entries.firstOrNull { it.key == key }?.let(::applyProfileHeaderStyle)
+        }
+        backup.selfProfileHeaderStyleKey?.let { key ->
+            ProfileHeaderStyle.entries.firstOrNull { it.key == key }?.let(::applySelfProfileHeaderStyle)
+        }
+        backup.showSelfEditProfileButton?.let(::applyShowSelfEditProfileButton)
         backup.profileMediaGroupByTime?.let(::applyProfileMediaGroupByTime)
         backup.profileMediaWaterfallAggregate?.let(::applyProfileMediaWaterfallAggregate)
         backup.imageBrowseQualityKey?.let { key ->

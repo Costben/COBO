@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -95,6 +96,7 @@ fun McpSettingsScreen(nav: NavState) {
     var showPortDialog by remember { mutableStateOf(false) }
     var showRotateDialog by remember { mutableStateOf(false) }
     var showCustomTokenDialog by remember { mutableStateOf(false) }
+    var capabilityDialogWrite by remember { mutableStateOf<Boolean?>(null) }
 
     val locked = service.running || service.busy
 
@@ -125,7 +127,7 @@ fun McpSettingsScreen(nav: NavState) {
             ) {
                 item {
                     Text(
-                        text = "在本地暴露 Streamable HTTP MCP 接口，供 AI 客户端读取微博、执行互动/私信/发博、读取诊断状态并操控界面。",
+                        text = "在本地提供 MCP 接口，供 AI 客户端读取或操控微博。",
                         fontSize = 13.sp,
                         lineHeight = 18.sp,
                         color = COUITheme.colorScheme.onSurfaceSecondary,
@@ -147,7 +149,7 @@ fun McpSettingsScreen(nav: NavState) {
                             summary = service.error ?: if (service.running) {
                                 "运行中 · ${service.url}"
                             } else {
-                                "允许持有 Bearer 密钥的 AI 客户端接入当前登录账号。退出应用后停止。"
+                                "退出应用后停止"
                             },
                             checked = service.running,
                             enabled = !service.busy,
@@ -158,9 +160,9 @@ fun McpSettingsScreen(nav: NavState) {
                         SwitchPreference(
                             title = "允许 AI 操控与写入",
                             summary = if (service.allowWrite) {
-                                "已开启完全接管（只读 ${CoboMcpProtocol.READ_TOOL_COUNT} 项 + 写入/操控 ${CoboMcpProtocol.WRITE_TOOL_COUNT} 项）"
+                                "已开启写入与界面操控"
                             } else {
-                                "当前为只读模式（仅允许 ${CoboMcpProtocol.READ_TOOL_COUNT} 项读取与诊断工具）"
+                                "仅只读与诊断"
                             },
                             checked = service.allowWrite,
                             onCheckedChange = { allow -> service.updateAllowWrite(allow) },
@@ -169,7 +171,7 @@ fun McpSettingsScreen(nav: NavState) {
                         )
                         ArrowPreference(
                             title = "监听端口",
-                            summary = if (locked) "停止服务后可修改" else "默认 18766（避免与酷安 18765 冲突）",
+                            summary = if (locked) "停止服务后可修改" else "默认 18766",
                             statusText = "${service.port}",
                             enabled = !locked,
                             cardListPosition = CardListPosition.Middle,
@@ -178,7 +180,7 @@ fun McpSettingsScreen(nav: NavState) {
                         )
                         SwitchPreference(
                             title = "允许局域网连接",
-                            summary = "仅在可信局域网开启。HTTP 明文传输密钥与内容，切网后请重新复制地址。",
+                            summary = "仅限可信局域网（明文传输）",
                             checked = service.lan,
                             enabled = !locked,
                             onCheckedChange = { allow -> service.configure(allowLan = allow) },
@@ -201,7 +203,7 @@ fun McpSettingsScreen(nav: NavState) {
                         ) {
                             BasicComponent(
                                 title = "复制本机连接配置",
-                                summary = "${service.url} · Streamable HTTP · 含密钥",
+                                summary = service.url,
                                 cardListPosition = CardListPosition.Head,
                                 onClick = { copyConfig() },
                             )
@@ -215,20 +217,20 @@ fun McpSettingsScreen(nav: NavState) {
                             }
                             BasicComponent(
                                 title = "仅复制 Bearer 密钥",
-                                summary = "用于手动配置 Authorization 请求头，请勿分享",
+                                summary = "请勿分享给他人",
                                 cardListPosition = CardListPosition.Middle,
                                 onClick = { copyConfig(tokenOnly = true) },
                             )
                             BasicComponent(
                                 title = "自定义密钥",
-                                summary = "手动指定 ≥32 位 Bearer 密钥，方便多端或远程调试固定配置",
+                                summary = "手动指定 ≥32 位密钥",
                                 cardListPosition = CardListPosition.Middle,
                                 onClick = { showCustomTokenDialog = true },
                                 modifier = Modifier.testTag("settings_mcp_custom_token"),
                             )
                             BasicComponent(
                                 title = "重置密钥",
-                                summary = "立即作废旧密钥并生成新密钥",
+                                summary = "旧密钥立即失效",
                                 cardListPosition = CardListPosition.Tail,
                                 onClick = { showRotateDialog = true },
                             )
@@ -245,15 +247,19 @@ fun McpSettingsScreen(nav: NavState) {
                         colors = wallpaperCardColors(),
                         weight = CardDefaults.GroupWeight,
                     ) {
-                        BasicComponent(
-                            title = "读取与诊断（${CoboMcpProtocol.READ_TOOL_COUNT} 项）",
-                            summary = "账号/点赞链路诊断、关注/推荐/好友圈/分组信息流、热搜、搜索、话题、正文/评论/转发、主页、收藏、通知、私信会话与聊天记录",
+                        ArrowPreference(
+                            title = "读取与诊断",
+                            summary = "${CoboMcpProtocol.READ_TOOL_COUNT} 项只读工具",
                             cardListPosition = CardListPosition.Head,
+                            onClick = { capabilityDialogWrite = false },
+                            modifier = Modifier.testTag("settings_mcp_read_caps"),
                         )
-                        BasicComponent(
-                            title = "互动、私信与界面接管（${CoboMcpProtocol.WRITE_TOOL_COUNT} 项）",
-                            summary = "微博/评论点赞与取消、收藏、关注、评论/回复/转发/发博/删博/删评、发送/删除私信、切换账号、页面跳转与刷新控制",
+                        ArrowPreference(
+                            title = "互动与操控",
+                            summary = "${CoboMcpProtocol.WRITE_TOOL_COUNT} 项写入工具",
                             cardListPosition = CardListPosition.Tail,
+                            onClick = { capabilityDialogWrite = true },
+                            modifier = Modifier.testTag("settings_mcp_write_caps"),
                         )
                     }
                 }
@@ -270,11 +276,7 @@ fun McpSettingsScreen(nav: NavState) {
                     ) {
                         BasicComponent(
                             title = "最近调用",
-                            summary = if (entries.isEmpty()) {
-                                "暂无记录"
-                            } else {
-                                "仅保留本次运行的最近 30 条工具名与状态，不记录正文与密钥"
-                            },
+                            summary = if (entries.isEmpty()) "暂无记录" else "本次运行最近 30 条",
                             cardListPosition = if (entries.isEmpty()) CardListPosition.Full else CardListPosition.Head,
                             endActions = {
                                 if (entries.isNotEmpty()) {
@@ -356,6 +358,7 @@ fun McpSettingsScreen(nav: NavState) {
                             unfocusedBorderColor = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f),
                         ),
                         singleLine = true,
+                        showClearButton = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -417,6 +420,7 @@ fun McpSettingsScreen(nav: NavState) {
                             unfocusedBorderColor = COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f),
                         ),
                         singleLine = true,
+                        showClearButton = true,
                         modifier = Modifier.fillMaxWidth().testTag("settings_mcp_custom_token_input"),
                     )
                     tokenError?.let { msg ->
@@ -450,7 +454,7 @@ fun McpSettingsScreen(nav: NavState) {
     if (showRotateDialog) {
         ConfirmDialog(
             title = "重置密钥？",
-            message = "原 Bearer 密钥将立即失效，已连接的 AI 客户端都需要重新复制配置。",
+            message = "原密钥将立即失效。",
             confirmText = "重置",
             onDismiss = { showRotateDialog = false },
             onConfirm = {
@@ -459,5 +463,70 @@ fun McpSettingsScreen(nav: NavState) {
                 App.toast("已生成新的 MCP 密钥")
             },
         )
+    }
+
+    capabilityDialogWrite?.let { isWrite ->
+        val tools = remember(isWrite) {
+            CoboMcpProtocol.TOOL_SUMMARIES.filter { it.requiresWrite == isWrite }
+        }
+        val title = if (isWrite) "互动与操控（${tools.size} 项）" else "读取与诊断（${tools.size} 项）"
+        var show by remember(isWrite) { mutableStateOf(false) }
+        LaunchedEffect(isWrite) { show = true }
+        val textMargin = DialogDefaults.insideMargin.width
+        val scheme = COUITheme.colorScheme
+        OverlayDialog(
+            show = show,
+            title = title,
+            outsideMargin = DpSize(16.dp, 8.dp),
+            onDismissRequest = { show = false },
+            onDismissFinished = { capabilityDialogWrite = null },
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    contentPadding = PaddingValues(horizontal = textMargin, vertical = 4.dp),
+                ) {
+                    items(tools.size) { index ->
+                        val tool = tools[index]
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = tool.name,
+                                fontSize = 14.sp,
+                                color = scheme.onSurface,
+                            )
+                            Text(
+                                text = tool.description,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                        if (index < tools.lastIndex) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(scheme.dividerLine),
+                            )
+                        }
+                    }
+                }
+                DialogButtonBar(
+                    negative = null,
+                    positive = DialogButtonBarAction(
+                        text = "知道了",
+                        recommended = true,
+                        onClick = { show = false },
+                    ),
+                )
+            }
+        }
     }
 }

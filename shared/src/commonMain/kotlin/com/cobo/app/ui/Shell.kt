@@ -1280,6 +1280,7 @@ fun MainShell(nav: NavState) {
                                     listState = profileListState,
                                     state = profileTabState,
                                     onActiveCover = { profileActiveCover = it },
+                                    onEditProfile = { editProfileOpen = true },
                                 ) else if (guest) LocalHome(
                                     nav = nav,
                                     topInset = topBarHeight,
@@ -1296,6 +1297,7 @@ fun MainShell(nav: NavState) {
                                     listState = profileListState,
                                     state = profileTabState,
                                     onActiveCover = { profileActiveCover = it },
+                                    onEditProfile = { editProfileOpen = true },
                                 )
                             }
                         }

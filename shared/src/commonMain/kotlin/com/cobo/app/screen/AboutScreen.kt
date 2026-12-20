@@ -214,13 +214,13 @@ fun AboutScreen(nav: NavState) {
                         appVersion = versionText,
                         icon = appIcon,
                         onVersionTap = {
-                            if (App.fullBackupUnlocked) {
-                                App.unlockFullBackup()
+                            if (App.labUnlocked) {
+                                App.unlockLab()
                             } else {
                                 versionTaps += 1
                                 if (versionTaps >= 5) {
                                     versionTaps = 0
-                                    App.unlockFullBackup()
+                                    App.unlockLab()
                                 }
                             }
                         },

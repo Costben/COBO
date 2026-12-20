@@ -355,6 +355,25 @@ internal object MeIcons {
         )
     }
 
+    /** 实验室：锥形烧瓶（浅透瓶身 + 实心液体与气泡）。 */
+    val Lab: ImageVector by lazy {
+        val rim = roundedRectPath(8.6f, 2.9f, 6.8f, 1.85f, 0.925f)
+        val flaskBody = "M9.95,4.75 H14.05 V9.1 L19.1,17.85 A2.6,2.6 0 0,1 16.85,21.75 H7.15 " +
+            "A2.6,2.6 0 0,1 4.9,17.85 L9.95,9.1 Z"
+        val liquid = "M8.15,13.6 Q10.1,12.8 12.0,13.6 Q13.9,14.4 15.85,13.6 L18.15,17.6 " +
+            "A1.55,1.55 0 0,1 16.8,19.95 H7.2 A1.55,1.55 0 0,1 5.85,17.6 Z"
+        val bubble1 = circlePath(10.3f, 16.5f, 1.05f)
+        val bubble2 = circlePath(13.65f, 17.75f, 0.8f)
+        dualToneVector(
+            name = "MeLab",
+            layers = listOf(
+                MeLayer(path = flaskBody, alpha = SECONDARY_ALPHA),
+                MeLayer(path = rim),
+                MeLayer(path = liquid + bubble1 + bubble2, evenOdd = true),
+            ),
+        )
+    }
+
     /** 其他设置：六齿对称齿轮 + 柔透内孔。 */
     val OtherSettings: ImageVector by lazy {
         val gearOuter = "M9.226,5.302Q9.586,3.85 10.223,2.413Q12.0,1.9 13.777,2.413Q14.414,3.85 14.774,5.302" +

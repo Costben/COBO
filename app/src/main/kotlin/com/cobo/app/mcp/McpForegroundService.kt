@@ -68,7 +68,7 @@ class McpForegroundService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Cobo · MCP 服务运行中")
-            .setContentText("监听 $scopeLabel，可在「设置 → 更新与关于 → MCP 服务」中关闭")
+            .setContentText("监听 $scopeLabel，可在「设置 → 实验室 → MCP 服务」中关闭")
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
             .setOngoing(true)

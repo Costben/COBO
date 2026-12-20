@@ -329,16 +329,16 @@ object App {
         toastEvents.tryEmit(text)
     }
 
-    var fullBackupUnlocked by mutableStateOf(false)
-        private set
+    val labUnlocked: Boolean
+        get() = settings.labUnlocked
 
-    fun unlockFullBackup() {
-        if (fullBackupUnlocked) {
-            toast("隐藏备份入口已开启")
+    fun unlockLab() {
+        if (settings.labUnlocked) {
+            toast("实验室已开启，可在「我」和「设置」中进入")
             return
         }
-        fullBackupUnlocked = true
-        toast("已解锁隐藏备份入口")
+        settings.applyLabUnlocked(true)
+        toast("已解锁实验室，可在「我」和「设置」中进入")
     }
 
     var pendingLikeConfirm by mutableStateOf<CompletableDeferred<Boolean>?>(null)

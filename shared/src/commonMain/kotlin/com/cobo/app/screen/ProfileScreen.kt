@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -105,6 +106,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -121,11 +124,15 @@ import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
@@ -151,6 +158,7 @@ import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
 import com.cobo.app.data.ProfileDetail
 import com.cobo.app.data.ProfileGroupSelection
+import com.cobo.app.data.ProfileHeaderStyle
 import com.cobo.app.data.ProfileMediaAccessWindow
 import com.cobo.app.data.ProfileRenameRecord
 import com.cobo.app.data.ReadLater
@@ -306,7 +314,6 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
-import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.RegisterScrollToTopHeaderReset
 import androidx.compose.ui.layout.onSizeChanged
@@ -315,11 +322,9 @@ import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
-import io.github.suqi8.coui.kmp.basic.MaterialShadowEdgeDefaults
 import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
 import io.github.suqi8.coui.kmp.basic.couiGlassSurface
 import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
-import io.github.suqi8.coui.kmp.basic.materialShadowEdge
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.scrollToTopOnTap
 import io.github.suqi8.coui.kmp.blur.Backdrop
@@ -422,6 +427,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     // 顶栏的「更多」菜单要用到头像和昵称（二维码弹窗），而资料本身在内容区里加载，
     // 这里只收一份镜像，不参与页面布局。
     var profileUser by remember(uid) { mutableStateOf<User?>(null) }
+    var editProfileOpen by remember(uid) { mutableStateOf(false) }
     val backdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
     val barDensity = rememberBarDensity()
@@ -703,6 +709,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                         state = tabState,
                         onActiveCover = { activeCoverUrl = it },
                         onUser = { profileUser = it },
+                        onEditProfile = { editProfileOpen = true },
                         followBackdrop = followBackdrop,
                     )
                 }
@@ -882,6 +889,14 @@ fun ProfileScreen(nav: NavState, uid: String?) {
             filter = tabState.filter,
             onDismissRequest = { tabState.filterSheetOpen = false },
         )
+
+        if (editProfileOpen) {
+            ProfileEditDialog(
+                user = profileUser,
+                onOpenWeb = { nav.push(Route.Web(WEIBO_PROFILE_EDIT_URL, "编辑资料")) },
+                onDismiss = { editProfileOpen = false },
+            )
+        }
     }
 }
 
@@ -1218,6 +1233,7 @@ private fun UserRemarkDialog(
                 label = "输入本地备注名",
                 backgroundMode = TextFieldMode.Rectangle,
                 singleLine = true,
+                showClearButton = true,
             )
             DialogButtonBar(
                 negative = DialogButtonBarAction(text = "取消", onClick = { show = false }),
@@ -1726,6 +1742,7 @@ fun ProfileContent(
     state: ProfileTabState? = null,
     onActiveCover: (String?) -> Unit = {},
     onUser: (User?) -> Unit = {},
+    onEditProfile: (() -> Unit)? = null,
     followBackdrop: Backdrop? = null,
 ) {
     val scope = rememberCoroutineScope()
@@ -3027,6 +3044,7 @@ fun ProfileContent(
                                 }
                             }
                         } else null,
+                        onEditProfile = if (isSelf) onEditProfile else null,
                         onStatusesClick = {
                             scope.launch { pagerState.animateScrollToPage(0) }
                         },
@@ -3705,6 +3723,7 @@ fun ProfileHubContent(
     listState: LazyListState = rememberLazyListState(),
     state: ProfileTabState = remember { ProfileTabState() },
     onActiveCover: (String?) -> Unit = {},
+    onEditProfile: (() -> Unit)? = null,
 ) {
     BindScrollToTop(listState)
     val scope = rememberCoroutineScope()
@@ -3822,6 +3841,7 @@ fun ProfileHubContent(
                                 }
                             }
                         } else null,
+                        onEditProfile = if (isSelf) onEditProfile else null,
                         onStatusesClick = {
                             if (!targetUid.isNullOrBlank()) nav.push(Route.Profile(targetUid))
                         },
@@ -4003,7 +4023,7 @@ fun ProfileHubContent(
                     colors = wallpaperCardColors(),
                     weight = CardDefaults.GroupWeight,
                 ) {
-                    val groups = SettingsGroup.entries
+                    val groups = SettingsGroup.entries.filter { it != SettingsGroup.Lab || App.labUnlocked }
                     groups.forEachIndexed { index, group ->
                         val pos = when (index) {
                             0 -> CardListPosition.Head
@@ -4082,6 +4102,7 @@ internal fun SettingsGroup.hubIcon(): ImageVector = when (this) {
     SettingsGroup.Media -> MeIcons.MediaSettings
     SettingsGroup.AccountAndContent -> MeIcons.AccountSettings
     SettingsGroup.Other -> MeIcons.OtherSettings
+    SettingsGroup.Lab -> MeIcons.Lab
 }
 
 internal fun SettingsGroup.hubTint(): MeIconTint = when (this) {
@@ -4090,6 +4111,7 @@ internal fun SettingsGroup.hubTint(): MeIconTint = when (this) {
     SettingsGroup.Media -> MeIconTint.Yellow
     SettingsGroup.AccountAndContent -> MeIconTint.Blue
     SettingsGroup.Other -> MeIconTint.Neutral
+    SettingsGroup.Lab -> MeIconTint.Neutral
 }
 
 private val ProfileAvatarRing = 74.dp
@@ -4100,8 +4122,9 @@ private val ProfileCoverExtraHeight = 76.dp
 private val CoverDivider = 0.5.dp
 
 /**
- * 关注按钮：顶栏返回键 / 三点键那颗 [HighlightedIconButton] 的材质拉成胶囊 —— 同样的半透明
- * 径向填充、材质描边和按下回弹缩放，只是形状换成能放下文字的胶囊。
+ * 关注 / 编辑资料胶囊按钮：直接复用 COUI 的 [Button] 次级胶囊样式（`TYPE_CONTENT_CAPSULE_5`），
+ * 深色模式下使用克制的 0.1 边缘高光与 0.01 内阴影，避免手写 `HighlightedIconButtonDefaults.stroke`
+ * 在 `materialShadowEdge` 下出现过强白边与光影。
  */
 @Composable
 internal fun FollowCapsule(
@@ -4110,115 +4133,111 @@ internal fun FollowCapsule(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     backdrop: Backdrop? = null,
+    height: Dp = 36.dp,
+    horizontalPadding: Dp = 14.dp,
+    scrimAlpha: Float = 0f,
 ) {
     val scheme = COUITheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
     val blurEnabled = blurEffectsEnabled()
-    val useGlass = backdrop != null && blurEnabled
+    val useBackdrop = if (blurEnabled) backdrop else null
+    val colors = if (scrimAlpha > 0f) {
+        val fill = if (useBackdrop != null) {
+            if (isDark) Color(0x8A181A20) else Color(0xCCFFFFFF)
+        } else {
+            if (isDark) Color(0xB81E2026) else Color(0xDBFFFFFF)
+        }
+        ButtonDefaults.buttonColors(color = fill)
+    } else {
+        ButtonDefaults.buttonColors()
+    }
+    val showPlus = text == "关注" || text == "本地关注"
+    val widthAnchor = when (text) {
+        "关注", "已关注" -> "已关注"
+        "本地关注", "已本地关注" -> "已本地关注"
+        else -> null
+    }
     val density = LocalDensity.current
-    val glassBlurRadius = remember(density) {
-        with(density) { (25f / 0.45f).toDp().value }
-    }
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val press by animateFloatAsState(
-        targetValue = if (pressed) 1f else 0f,
-        animationSpec = HighlightedIconButtonDefaults.PressSpring,
-        label = "followPress",
-    )
-    val brighten = HighlightedIconButtonDefaults.PressedFillBrighten * press
-    val squircleEnabled = isSquircleEnabled()
-    val capsuleShape = remember(squircleEnabled) {
-        CapsuleOutlineShape(squircleEnabled = squircleEnabled)
-    }
-    val glassModifier = if (useGlass) {
-        Modifier.couiGlassSurface(
-            backdrop = backdrop,
-            shape = capsuleShape,
-            containerColor = Color.Transparent,
-            fallback = Modifier,
-            blurRadius = glassBlurRadius,
-            blendColors = TabRowDefaults.segmentBlurColors(isDark),
-        )
-    } else {
-        Modifier
-    }
-    var isWideCapsule by remember { mutableStateOf(true) }
-    val capsuleCornerWeight = if (squircleEnabled && isWideCapsule) {
-        MaterialShadowEdgeDefaults.CornerWeight
-    } else {
-        MaterialShadowEdgeDefaults.CapsuleCornerWeight
-    }
-    Box(
-        modifier = modifier
-            .height(36.dp)
-            .onSizeChanged { isWideCapsule = it.width > it.height }
-            .graphicsLayer {
-                val scale = if (enabled) 1f - (1f - HighlightedIconButtonDefaults.PressedScale) * press else 1f
-                scaleX = scale
-                scaleY = scale
-                alpha = if (enabled) 1f else 0.55f
-            }
-            .clip(capsuleShape)
-            .then(glassModifier)
-            .drawBehind {
-                if (useGlass) {
-                    if (brighten > 0.001f) {
-                        drawRect(Color.White.copy(alpha = brighten))
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(height),
+        enabled = enabled,
+        cornerRadius = height / 2,
+        minWidth = 0.dp,
+        minHeight = height,
+        colors = colors,
+        insideMargin = PaddingValues(horizontal = horizontalPadding),
+        backdrop = useBackdrop,
+    ) {
+        if (widthAnchor != null) {
+            Layout(
+                content = {
+                    Box(Modifier.layoutId("ref").clearAndSetSemantics {}) {
+                        Text(
+                            widthAnchor,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
-                } else {
-                    drawRect(
-                        Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0f to lerp(HighlightedIconButtonDefaults.fillCenter(isDark), Color.White, brighten)
-                                    .copy(alpha = HighlightedIconButtonDefaults.FillAlpha),
-                                HighlightedIconButtonDefaults.FillEdgeStop to lerp(
-                                    HighlightedIconButtonDefaults.fillEdge(isDark),
-                                    Color.White,
-                                    brighten,
-                                ).copy(alpha = HighlightedIconButtonDefaults.FillAlpha),
-                            ),
-                            center = center,
-                            radius = size.maxDimension / 2f,
-                        ),
-                    )
+                    if (showPlus) {
+                        Icon(
+                            imageVector = COUIIcons.Add,
+                            contentDescription = null,
+                            modifier = Modifier.layoutId("icon"),
+                        )
+                    }
+                    Box(Modifier.layoutId("label")) {
+                        Text(
+                            text,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                },
+            ) { measurables, _ ->
+                val unconstrained = Constraints()
+                val refP = measurables.first { it.layoutId == "ref" }.measure(unconstrained)
+                val labelP = measurables.first { it.layoutId == "label" }.measure(unconstrained)
+                val iconM = measurables.firstOrNull { it.layoutId == "icon" }
+                val targetW = refP.width
+                val iconP = iconM?.let {
+                    val maxIconPx = with(density) { 12.sp.roundToPx() }
+                    val minGapPx = with(density) { 1.sp.roundToPx() }
+                    val availForIcon = (targetW - labelP.width - minGapPx).coerceAtLeast(0)
+                    val iconSizePx = maxIconPx.coerceAtMost(availForIcon).coerceAtLeast(with(density) { 8.sp.roundToPx() })
+                    it.measure(Constraints.fixed(iconSizePx, iconSizePx))
+                }
+                val layoutW = maxOf(targetW, labelP.width + (iconP?.width ?: 0))
+                val layoutH = maxOf(refP.height, labelP.height, iconP?.height ?: 0)
+                layout(layoutW, layoutH) {
+                    if (iconP != null) {
+                        val gapPx = ((layoutW - iconP.width - labelP.width).coerceAtLeast(0)).coerceAtMost(with(density) { 2.sp.roundToPx() })
+                        val groupW = iconP.width + gapPx + labelP.width
+                        val startX = (layoutW - groupW) / 2
+                        iconP.placeRelative(startX, (layoutH - iconP.height) / 2)
+                        labelP.placeRelative(startX + iconP.width + gapPx, (layoutH - labelP.height) / 2)
+                    } else {
+                        labelP.placeRelative((layoutW - labelP.width) / 2, (layoutH - labelP.height) / 2)
+                    }
                 }
             }
-            .materialShadowEdge(
-                stroke = HighlightedIconButtonDefaults.stroke(isDark),
-                cornerWeight = capsuleCornerWeight,
-            )
-            .clickable(
-                enabled = enabled,
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        val showPlus = text == "关注" || text == "本地关注"
-        val contentColor = lerp(scheme.onBackground, Color.White, HighlightedIconButtonDefaults.PressedContentBrighten * press)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            if (showPlus) {
-                Icon(
-                    imageVector = COUIIcons.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = contentColor,
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
-            Text(
-                text,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = contentColor,
-                maxLines = 1,
-            )
         }
     }
 }
@@ -4242,11 +4261,16 @@ private fun ProfileHeader(
     onCover: (List<Pic>, Int) -> Unit = { _, _ -> },
     onAvatar: ((String) -> Unit)? = null,
     onRename: (suspend (String) -> Result<User>)? = null,
+    onEditProfile: (() -> Unit)? = null,
     onStatusesClick: (() -> Unit)? = null,
     onRelations: (RelationKind) -> Unit = {},
 ) {
     val scheme = COUITheme.colorScheme
     val isDark = isDarkTheme()
+    val effectiveEditProfile = if (editableProfile && !App.settings.showSelfEditProfileButton) null else onEditProfile
+    val headerAction = onFollow ?: effectiveEditProfile
+    val headerActionLabel = if (onFollow != null) followLabel else "编辑资料"
+    val headerActionTag = if (onFollow != null) "follow_button" else "edit_profile_button"
     val covers = user?.covers.orEmpty()
     val hasCover = covers.isNotEmpty()
     val onCoverColor = if (hasCover) Color.White else scheme.onSurface
@@ -4265,33 +4289,57 @@ private fun ProfileHeader(
     } else {
         null
     }
+    val headerStyle = if (editableProfile) {
+        App.settings.selfProfileHeaderStyle
+    } else {
+        App.settings.profileHeaderStyle
+    }
+    val isCentered = headerStyle == ProfileHeaderStyle.Centered
+    val isRightStacked = headerStyle == ProfileHeaderStyle.RightStacked
+    val isCoverAction = headerStyle == ProfileHeaderStyle.CoverAction
+    val avatarSize = when (headerStyle) {
+        ProfileHeaderStyle.RightStacked, ProfileHeaderStyle.CoverAction -> 80.dp
+        ProfileHeaderStyle.Centered -> 78.dp
+        else -> ProfileAvatarRing
+    }
+    val avatarOverlap = when (headerStyle) {
+        ProfileHeaderStyle.RightStacked -> 0.dp
+        ProfileHeaderStyle.CoverAction -> 40.dp
+        ProfileHeaderStyle.Centered -> 36.dp
+        else -> ProfileAvatarOverlap
+    }
+    val coverButtonHeight = 32.dp
+    val coverButtonBottomPadding = (avatarOverlap - coverButtonHeight).coerceAtLeast(4.dp)
     val coverAspects = remember(covers) { mutableStateMapOf<Int, Float>() }
-    val avatarBelowCover = ProfileAvatarRing - ProfileAvatarOverlap
     val avatarRingColor = if (wallpaperActive) {
         if (isDark) Color(0xFF1C1E24).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
     } else {
         pageSurfaceColor()
     }
+    val coverBackdrop = rememberLayerBackdrop()
+    val useCoverGlass = headerStyle == ProfileHeaderStyle.CoverAction &&
+        headerAction != null &&
+        blurEffectsEnabled() &&
+        !bleedActive &&
+        hasCover
     Column(Modifier.fillMaxWidth()) {
-        // 封面与跨界头像+关注胶囊包在同一容器内，确保头像上半圆超出封面底边时依然完整响应点击，
-        // 且下拉拉伸封面时头像与按钮随底边严格同步移动。
-        Box(Modifier.fillMaxWidth()) {
-            Column(Modifier.fillMaxWidth()) {
+        // 封面、下方留白底色、跨界头像与右侧统计/操作区放在同一个自定义 Layout 内：
+        // - 下拉拉伸封面时头像与右侧块随底边严格同步移动；
+        // - 头像上半圆超出封面底边依然完整响应点击；
+        // - 右侧双层（V2）比头像下半圆更高时容器自动撑开，不裁切不重叠。
+        Layout(
+            modifier = Modifier.fillMaxWidth(),
+            content = {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .layout { measurable, constraints ->
-                            val baseH = duoAlignedCoverHeight ?: (topInset + ProfileCoverExtraHeight)
-                            val height = baseH.roundToPx() +
-                                (pullState.dragOffset + extraStretchPx()).roundToInt()
-                            val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
-                            layout(placeable.width, placeable.height) { placeable.place(0, 0) }
-                        },
+                        .layoutId("cover")
+                        .fillMaxWidth(),
                 ) {
                     val dividerColor = scheme.dividerLine
                     Box(
                         Modifier
                             .fillMaxSize()
+                            .layerBackdropIf(useCoverGlass, coverBackdrop)
                             .then(
                                 if (bleedActive) {
                                     Modifier
@@ -4356,11 +4404,11 @@ private fun ProfileHeader(
                                     Modifier
                                         .align(Alignment.TopCenter)
                                         .fillMaxWidth()
-                                        .height(topInset + 20.dp)
+                                        .height(topInset + 32.dp)
                                         .background(
                                             Brush.verticalGradient(
-                                                0f to Color.Black.copy(alpha = 0.36f),
-                                                0.6f to Color.Black.copy(alpha = 0.14f),
+                                                0f to Color.Black.copy(alpha = 0.50f),
+                                                0.55f to Color.Black.copy(alpha = 0.24f),
                                                 1f to Color.Transparent,
                                             ),
                                         ),
@@ -4389,6 +4437,20 @@ private fun ProfileHeader(
                             }
                         }
                     }
+                    if (headerStyle == ProfileHeaderStyle.CoverAction && headerAction != null) {
+                        FollowCapsule(
+                            text = headerActionLabel,
+                            onClick = headerAction,
+                            backdrop = if (useCoverGlass) coverBackdrop else null,
+                            height = coverButtonHeight,
+                            horizontalPadding = 13.dp,
+                            scrimAlpha = 0.24f,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 14.dp, bottom = coverButtonBottomPadding)
+                                .testTag(headerActionTag),
+                        )
+                    }
                     val hint = when (pullState.refreshState) {
                         FullPageRefreshState.Pulling -> FullPageRefreshTexts.pulling
                         FullPageRefreshState.ThresholdReached -> FullPageRefreshTexts.thresholdReached
@@ -4408,22 +4470,16 @@ private fun ProfileHeader(
                         )
                     }
                 }
-                Spacer(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(avatarBelowCover)
+                Box(
+                    modifier = Modifier
+                        .layoutId("below_bg")
                         .background(if (bleedActive) pageSurfaceColor() else Color.Transparent),
                 )
-            }
-            Row(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Box(modifier = Modifier.size(ProfileAvatarRing)) {
+                Box(
+                    modifier = Modifier
+                        .layoutId("avatar")
+                        .size(avatarSize),
+                ) {
                     val avatarUrl = user?.avatar.orEmpty()
                     val canOpenAvatar = avatarUrl.isNotBlank() && onAvatar != null
                     Box(
@@ -4435,7 +4491,7 @@ private fun ProfileHeader(
                             .then(
                                 if (canOpenAvatar) {
                                     Modifier
-                                        .imageOrigin(avatarUrl, 34.dp, aspect = 1f, model = avatarUrl)
+                                        .imageOrigin(avatarUrl, avatarSize / 2 - 3.dp, aspect = 1f, model = avatarUrl)
                                         .clickable(role = Role.Image) { onAvatar.invoke(avatarUrl) }
                                         .testTag("profile_avatar")
                                 } else {
@@ -4443,7 +4499,7 @@ private fun ProfileHeader(
                                 },
                             ),
                     ) {
-                        Avatar(user?.avatar, ProfileAvatarRing - 7.dp)
+                        Avatar(user?.avatar, avatarSize - 7.dp)
                     }
                     if (user != null) {
                         VerifiedBadge(
@@ -4454,6 +4510,133 @@ private fun ProfileHeader(
                         )
                     }
                 }
+                if (!isCentered) {
+                    Box(
+                        modifier = Modifier.layoutId("right"),
+                    ) {
+                        when (headerStyle) {
+                            ProfileHeaderStyle.RightSingleRow -> {
+                                RightSingleRowStatsAndAction(
+                                    statuses = user?.statuses ?: 0,
+                                    friends = user?.friends ?: 0,
+                                    followers = user?.followers ?: 0,
+                                    headerAction = headerAction,
+                                    headerActionLabel = headerActionLabel,
+                                    headerActionTag = headerActionTag,
+                                    followBackdrop = followBackdrop,
+                                    onStatusesClick = onStatusesClick,
+                                    onRelations = onRelations,
+                                )
+                            }
+                            ProfileHeaderStyle.RightStacked -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = avatarSize),
+                                    verticalArrangement = if (headerAction != null) {
+                                        StackedSpreadArrangement
+                                    } else {
+                                        Arrangement.Center
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, testTag = "profile_statuses", onClick = onStatusesClick)
+                                        Stat("关注", user?.friends ?: 0, stacked = true, centered = true, testTag = "profile_following") {
+                                            onRelations(RelationKind.Following)
+                                        }
+                                        Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, testTag = "profile_followers") {
+                                            onRelations(RelationKind.Followers)
+                                        }
+                                    }
+                                    if (headerAction != null) {
+                                        FollowCapsule(
+                                            text = headerActionLabel,
+                                            onClick = headerAction,
+                                            backdrop = followBackdrop,
+                                            height = 36.dp,
+                                            horizontalPadding = 12.dp,
+                                            modifier = Modifier.fillMaxWidth().testTag(headerActionTag),
+                                        )
+                                    }
+                                }
+                            }
+                            ProfileHeaderStyle.CoverAction -> {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, testTag = "profile_statuses", onClick = onStatusesClick)
+                                    Stat("关注", user?.friends ?: 0, stacked = true, centered = true, testTag = "profile_following") {
+                                        onRelations(RelationKind.Following)
+                                    }
+                                    Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, testTag = "profile_followers") {
+                                        onRelations(RelationKind.Followers)
+                                    }
+                                }
+                            }
+                            ProfileHeaderStyle.Centered -> Unit
+                        }
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val maxW = constraints.maxWidth
+            val baseH = duoAlignedCoverHeight ?: (topInset + ProfileCoverExtraHeight)
+            val coverH = (baseH.roundToPx() + (pullState.dragOffset + extraStretchPx()).roundToInt())
+                .coerceAtLeast(avatarOverlap.roundToPx())
+            val coverP = measurables.first { it.layoutId == "cover" }
+                .measure(Constraints.fixed(maxW, coverH))
+            val avatarSizePx = avatarSize.roundToPx()
+            val avatarOverlapPx = avatarOverlap.roundToPx()
+            val avatarP = measurables.first { it.layoutId == "avatar" }
+                .measure(Constraints.fixed(avatarSizePx, avatarSizePx))
+            val avatarBelowPx = (avatarSizePx - avatarOverlapPx).coerceAtLeast(0)
+            val sidePadPx = 16.dp.roundToPx()
+            val gapPx = 12.dp.roundToPx()
+            val rightTopPadPx = if (isRightStacked) 8.dp.roundToPx() else if (isCoverAction) 0.dp.roundToPx() else 8.dp.roundToPx()
+            val rightBottomPadPx = if (isRightStacked) 4.dp.roundToPx() else if (isCoverAction) 0.dp.roundToPx() else 2.dp.roundToPx()
+            val rightMeasurable = measurables.firstOrNull { it.layoutId == "right" }
+            val rightP = rightMeasurable?.measure(
+                Constraints(
+                    minWidth = 0,
+                    maxWidth = (maxW - sidePadPx * 2 - avatarSizePx - gapPx).coerceAtLeast(0),
+                    minHeight = 0,
+                    maxHeight = Constraints.Infinity,
+                ),
+            )
+            val belowH = when {
+                rightP == null -> avatarBelowPx
+                isRightStacked -> rightTopPadPx + maxOf(avatarSizePx, rightP.height) + rightBottomPadPx
+                else -> maxOf(avatarBelowPx, rightP.height + rightTopPadPx + rightBottomPadPx)
+            }
+            val belowBgP = measurables.first { it.layoutId == "below_bg" }
+                .measure(Constraints.fixed(maxW, belowH))
+            val totalH = coverH + belowH
+            layout(maxW, totalH) {
+                coverP.placeRelative(0, 0)
+                belowBgP.placeRelative(0, coverH)
+                val avatarX = if (isCentered) (maxW - avatarSizePx) / 2 else sidePadPx
+                val avatarY = if (isRightStacked) {
+                    coverH + rightTopPadPx + ((belowH - rightTopPadPx - rightBottomPadPx - avatarSizePx).coerceAtLeast(0) / 2)
+                } else {
+                    coverH - avatarOverlapPx
+                }
+                avatarP.placeRelative(avatarX, avatarY)
+                if (rightP != null) {
+                    val rightX = sidePadPx + avatarSizePx + gapPx
+                    val availH = belowH - rightTopPadPx - rightBottomPadPx
+                    val rightY = when {
+                        isRightStacked -> coverH + rightTopPadPx + ((availH - rightP.height).coerceAtLeast(0) / 2)
+                        isCoverAction -> coverH + ((belowH - rightP.height).coerceAtLeast(0) / 2)
+                        else -> coverH + ((belowH - rightP.height).coerceAtLeast(0) / 2)
+                    }
+                    rightP.placeRelative(rightX, rightY)
+                }
             }
         }
         Column(
@@ -4461,6 +4644,7 @@ private fun ProfileHeader(
                 .fillMaxWidth()
                 .background(if (bleedActive) pageSurfaceColor() else Color.Transparent)
                 .padding(horizontal = 18.dp),
+            horizontalAlignment = if (isCentered) Alignment.CenterHorizontally else Alignment.Start,
         ) {
             Spacer(Modifier.height(10.dp))
             val renameScope = rememberCoroutineScope()
@@ -4669,8 +4853,8 @@ private fun ProfileHeader(
                         mapOf(
                             "profile_gender" to InlineTextContent(
                                 Placeholder(
-                                    width = 23.sp,
-                                    height = 18.sp,
+                                    width = 20.sp,
+                                    height = 15.sp,
                                     placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
                                 ),
                             ) {
@@ -4678,7 +4862,7 @@ private fun ProfileHeader(
                                     modifier = Modifier.fillMaxSize().padding(start = 5.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    GenderBadge(gender = gender, size = 18.dp)
+                                    GenderBadge(gender = gender, size = 15.dp)
                                 }
                             },
                         )
@@ -4686,7 +4870,10 @@ private fun ProfileHeader(
                 }
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(
+                        6.dp,
+                        if (isCentered) Alignment.CenterHorizontally else Alignment.Start,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -4697,6 +4884,7 @@ private fun ProfileHeader(
                         fontSize = 21.sp,
                         lineHeight = 26.sp,
                         fontWeight = FontWeight.Bold,
+                        textAlign = if (isCentered) TextAlign.Center else TextAlign.Start,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = if (canInlineRename) {
@@ -4760,6 +4948,7 @@ private fun ProfileHeader(
                 ProfileVerificationRow(
                     kind = user.verifiedKind,
                     reason = user.verifiedReason,
+                    centered = isCentered,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -4770,6 +4959,8 @@ private fun ProfileHeader(
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     color = scheme.onSurfaceSecondary,
+                    textAlign = if (isCentered) TextAlign.Center else TextAlign.Unspecified,
+                    modifier = if (isCentered) Modifier.fillMaxWidth() else Modifier,
                 )
             }
             if (fanGroups.isNotEmpty()) {
@@ -4777,42 +4968,38 @@ private fun ProfileHeader(
                 ProfileFanGroupsRow(
                     groups = fanGroups,
                     backdrop = followBackdrop,
+                    centered = isCentered,
                     onGroupClick = onFanGroupClick,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            // 方案 C：统计栏同行操作——左侧三项竖排统计，右侧等高毛玻璃关注胶囊，长昵称与简介吃满整行。
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
+            if (isCentered) {
+                Spacer(Modifier.height(12.dp))
                 Row(
-                    modifier = Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Stat("微博", user?.statuses ?: 0, stacked = true, testTag = "profile_statuses", onClick = onStatusesClick)
-                    Stat("关注", user?.friends ?: 0, stacked = true, testTag = "profile_following") {
+                    Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, testTag = "profile_statuses", onClick = onStatusesClick)
+                    Stat("关注", user?.friends ?: 0, stacked = true, centered = true, testTag = "profile_following") {
                         onRelations(RelationKind.Following)
                     }
-                    Stat("粉丝", user?.followers ?: 0, stacked = true, testTag = "profile_followers") {
+                    Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, testTag = "profile_followers") {
                         onRelations(RelationKind.Followers)
                     }
                 }
-                if (onFollow != null) {
-                    Spacer(Modifier.width(12.dp))
+                if (headerAction != null) {
+                    Spacer(Modifier.height(10.dp))
                     FollowCapsule(
-                        text = followLabel,
-                        onClick = onFollow,
+                        text = headerActionLabel,
+                        onClick = headerAction,
                         backdrop = followBackdrop,
-                        modifier = Modifier.testTag("follow_button"),
+                        horizontalPadding = 28.dp,
+                        modifier = Modifier.testTag(headerActionTag),
                     )
                 }
             }
+            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -4823,6 +5010,7 @@ private fun ProfileFanGroupsRow(
     backdrop: Backdrop?,
     onGroupClick: (FanGroup) -> Unit,
     modifier: Modifier = Modifier,
+    centered: Boolean = false,
 ) {
     val scheme = COUITheme.colorScheme
     val isDark = isDarkTheme()
@@ -4835,7 +5023,7 @@ private fun ProfileFanGroupsRow(
         modifier = modifier
             .horizontalScroll(rememberScrollState())
             .testTag("profile_fan_groups"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, if (centered) Alignment.CenterHorizontally else Alignment.Start),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         groups.forEach { group ->
@@ -5014,6 +5202,7 @@ private fun FanGroupJoinDialog(
                             unfocusedBorderColor = scheme.onSurfaceSecondary.copy(alpha = 0.45f),
                         ),
                         singleLine = true,
+                        showClearButton = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -5083,6 +5272,7 @@ private fun ProfileVerificationRow(
     kind: VerifiedKind,
     reason: String,
     modifier: Modifier = Modifier,
+    centered: Boolean = false,
 ) {
     val scheme = COUITheme.colorScheme
     val displayReason = remember(reason) { reason.trim().ifBlank { "已认证" } }
@@ -5105,7 +5295,10 @@ private fun ProfileVerificationRow(
             .padding(vertical = 1.dp)
             .testTag("profile_verified_reason"),
         verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(
+            6.dp,
+            if (centered) Alignment.CenterHorizontally else Alignment.Start,
+        ),
     ) {
         VerifiedMiniIcon(
             kind = kind,
@@ -5127,7 +5320,8 @@ private fun ProfileVerificationRow(
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = textColor,
-                modifier = Modifier.weight(1f),
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+                modifier = if (centered) Modifier.weight(1f, fill = false) else Modifier.weight(1f),
             )
         } else {
             Text(
@@ -5135,6 +5329,7 @@ private fun ProfileVerificationRow(
                 fontSize = 13.sp,
                 lineHeight = 18.sp,
                 color = textColor,
+                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 onTextLayout = { result ->
@@ -5142,7 +5337,7 @@ private fun ProfileVerificationRow(
                         collapsedOverflow = result.hasVisualOverflow
                     }
                 },
-                modifier = Modifier.weight(1f),
+                modifier = if (centered) Modifier.weight(1f, fill = false) else Modifier.weight(1f),
             )
             if (collapsedOverflow) {
                 Text(
@@ -5161,11 +5356,173 @@ private fun ProfileVerificationRow(
     }
 }
 
+private val StackedSpreadArrangement = object : Arrangement.Vertical {
+    override val spacing: Dp = 4.dp
+
+    override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
+        if (sizes.isEmpty()) return
+        if (sizes.size == 1) {
+            outPositions[0] = (totalSize - sizes[0]) / 2
+            return
+        }
+        val used = sizes.sum()
+        val gap = ((totalSize - used) / (sizes.size - 1)).coerceAtLeast(spacing.roundToPx())
+        var y = 0
+        sizes.forEachIndexed { index, size ->
+            outPositions[index] = y
+            y += size + gap
+        }
+    }
+}
+
+@Composable
+private fun RightSingleRowStatsAndAction(
+    statuses: Int,
+    friends: Int,
+    followers: Int,
+    headerAction: (() -> Unit)?,
+    headerActionLabel: String,
+    headerActionTag: String,
+    followBackdrop: Backdrop?,
+    onStatusesClick: (() -> Unit)?,
+    onRelations: (RelationKind) -> Unit,
+) {
+    Layout(
+        modifier = Modifier.fillMaxWidth(),
+        content = {
+            Box(Modifier.layoutId("stat")) {
+                Stat(
+                    label = "微博",
+                    value = statuses,
+                    stacked = true,
+                    centered = headerAction == null,
+                    testTag = "profile_statuses",
+                    onClick = onStatusesClick,
+                )
+            }
+            Box(Modifier.layoutId("stat")) {
+                Stat(
+                    label = "关注",
+                    value = friends,
+                    stacked = true,
+                    centered = headerAction == null,
+                    testTag = "profile_following",
+                ) {
+                    onRelations(RelationKind.Following)
+                }
+            }
+            Box(Modifier.layoutId("stat")) {
+                Stat(
+                    label = "粉丝",
+                    value = followers,
+                    stacked = true,
+                    centered = headerAction == null,
+                    testTag = "profile_followers",
+                ) {
+                    onRelations(RelationKind.Followers)
+                }
+            }
+            if (headerAction != null) {
+                Box(Modifier.layoutId("button")) {
+                    FollowCapsule(
+                        text = headerActionLabel,
+                        onClick = headerAction,
+                        backdrop = followBackdrop,
+                        height = 32.dp,
+                        horizontalPadding = 12.dp,
+                        modifier = Modifier.testTag(headerActionTag),
+                    )
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val unconstrained = Constraints(
+            minWidth = 0,
+            maxWidth = Constraints.Infinity,
+            minHeight = 0,
+            maxHeight = constraints.maxHeight,
+        )
+        val statPs = measurables.filter { it.layoutId == "stat" }.map { it.measure(unconstrained) }
+        val btnP = measurables.firstOrNull { it.layoutId == "button" }?.measure(unconstrained)
+        val count = statPs.size
+        val itemsW = statPs.sumOf { it.width }
+        val maxStatH = statPs.maxOfOrNull { it.height } ?: 0
+        val baseGapPx = 14.dp.roundToPx()
+        val minGapPx = 4.dp.roundToPx()
+        val baseBtnGapPx = 8.dp.roundToPx()
+        val minBtnGapPx = 4.dp.roundToPx()
+        val totalH = maxOf(maxStatH, btnP?.height ?: 0)
+        val layoutW = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            itemsW + baseGapPx * (count - 1).coerceAtLeast(0) + (btnP?.let { baseBtnGapPx + it.width } ?: 0)
+        }
+        val gapSlots = (count - 1).coerceAtLeast(1)
+        val btnW = btnP?.width ?: 0
+        val (gapPx, btnGapPx, scale, evenly) = when {
+            btnP == null -> {
+                val minNeed = itemsW + minGapPx * (count - 1).coerceAtLeast(0)
+                if (minNeed <= layoutW) {
+                    val space = ((layoutW - itemsW) / (count + 1)).coerceAtLeast(0)
+                    Quad(space, 0, 1f, true)
+                } else {
+                    val s = (layoutW.toFloat() / minNeed.coerceAtLeast(1)).coerceIn(0.55f, 1f)
+                    Quad(minGapPx, 0, s, false)
+                }
+            }
+            itemsW + baseGapPx * (count - 1) + baseBtnGapPx + btnW <= layoutW -> {
+                Quad(baseGapPx, baseBtnGapPx, 1f, false)
+            }
+            itemsW + minGapPx * (count - 1) + minBtnGapPx + btnW <= layoutW -> {
+                val free = (layoutW - btnW - minBtnGapPx - itemsW).coerceAtLeast(0)
+                Quad((free / gapSlots).coerceIn(minGapPx, baseGapPx), minBtnGapPx, 1f, false)
+            }
+            else -> {
+                val avail = (layoutW - btnW - minBtnGapPx).coerceAtLeast(0)
+                val minNeed = (itemsW + minGapPx * (count - 1)).coerceAtLeast(1)
+                val s = (avail.toFloat() / minNeed).coerceIn(0.55f, 1f)
+                Quad(minGapPx, minBtnGapPx, s, false)
+            }
+        }
+        layout(layoutW, totalH) {
+            var x = if (evenly) gapPx.toFloat() else 0f
+            statPs.forEach { p ->
+                val y = (totalH - p.height) / 2
+                if (scale >= 0.999f) {
+                    p.placeRelative(x.roundToInt(), y)
+                    x += p.width + gapPx
+                } else {
+                    p.placeRelativeWithLayer(x.roundToInt(), y) {
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    x += (p.width + gapPx) * scale
+                }
+            }
+            if (btnP != null) {
+                btnP.placeRelative(
+                    x = (layoutW - btnP.width).coerceAtLeast(0),
+                    y = (totalH - btnP.height) / 2,
+                )
+            }
+        }
+    }
+}
+
+private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
 @Composable
 private fun Stat(
     label: String,
     value: Int,
     stacked: Boolean = false,
+    centered: Boolean = false,
+    valueFontSize: TextUnit = if (stacked) 15.sp else 16.sp,
+    valueLineHeight: TextUnit = 18.sp,
+    labelFontSize: TextUnit = if (stacked) 11.sp else 12.sp,
+    labelLineHeight: TextUnit = 14.sp,
+    horizontalPadding: Dp = if (stacked) 2.dp else 0.dp,
     testTag: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
@@ -5177,25 +5534,55 @@ private fun Stat(
     val baseMod = Modifier
         .clip(RoundedCornerShape(8.dp))
         .then(clickMod)
-        .padding(vertical = 2.dp, horizontal = if (stacked) 2.dp else 0.dp)
+        .padding(vertical = 2.dp, horizontal = horizontalPadding)
         .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     if (stacked) {
         Column(
             modifier = baseMod,
-            horizontalAlignment = Alignment.Start,
+            horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
-            Text(fmtCount(value), fontSize = 15.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
-            Text(label, fontSize = 11.sp, lineHeight = 14.sp, color = COUITheme.colorScheme.onSurfaceSecondary)
+            Text(
+                text = fmtCount(value),
+                fontSize = valueFontSize,
+                lineHeight = valueLineHeight,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
+            Text(
+                text = label,
+                fontSize = labelFontSize,
+                lineHeight = labelLineHeight,
+                color = COUITheme.colorScheme.onSurfaceSecondary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
         }
     } else {
         Row(
             modifier = baseMod,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(fmtCount(value), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text = fmtCount(value),
+                fontSize = valueFontSize,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
             Spacer(Modifier.width(4.dp))
-            Text(label, fontSize = 12.sp, color = COUITheme.colorScheme.onSurfaceSecondary)
+            Text(
+                text = label,
+                fontSize = labelFontSize,
+                color = COUITheme.colorScheme.onSurfaceSecondary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
         }
     }
 }

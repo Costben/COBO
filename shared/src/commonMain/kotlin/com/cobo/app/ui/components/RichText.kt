@@ -42,6 +42,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -794,6 +795,7 @@ fun FoldableIntroText(
     lineHeight: TextUnit = 20.sp,
     color: Color = COUITheme.colorScheme.onSurface,
     linkColor: Color = COUITheme.colorScheme.primary,
+    textAlign: TextAlign = TextAlign.Unspecified,
 ) {
     val clean = remember(text) { text.trim() }
     if (clean.isEmpty()) return
@@ -844,6 +846,7 @@ fun FoldableIntroText(
         color = color,
         fontSize = fontSize,
         lineHeight = lineHeight,
+        textAlign = textAlign,
     )
 }
 

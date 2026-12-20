@@ -95,6 +95,7 @@ import com.cobo.app.data.MaxLandscapeFeedColumns
 import com.cobo.app.data.MinLandscapeFeedColumns
 import com.cobo.app.data.OverNineImageDisplayMode
 import com.cobo.app.data.PredictiveBackBackdropStyle
+import com.cobo.app.data.ProfileHeaderStyle
 import com.cobo.app.data.ImageTopBarButton
 import com.cobo.app.data.AnimationSpeed
 import com.cobo.app.data.FullBackupBundle
@@ -236,7 +237,8 @@ enum class SettingsGroup(val title: String, val summary: String) {
     Feed("微博浏览", "主页分栏、卡片正文、阅读互动、屏蔽与热搜"),
     Media("图片与视频", "媒体顶栏、图片画质与裁剪、实况图与视频播放"),
     AccountAndContent("账号与通知", "账号管理、消息提醒、本地同步与备份缓存"),
-    Other("更新与关于", "应用更新、MCP 服务、更新频道、关于与退出"),
+    Other("更新与关于", "应用更新、更新频道、关于与退出"),
+    Lab("实验室", "全量备份与 MCP 服务"),
 }
 
 /**
@@ -244,6 +246,7 @@ enum class SettingsGroup(val title: String, val summary: String) {
  */
 enum class SettingsSubPage(val title: String, val group: SettingsGroup) {
     AppearanceLayout("宽屏模式", SettingsGroup.Display),
+    ProfileHeaderStyle("个人主页头部样式", SettingsGroup.Display),
     BarsAndNavigation("顶栏与底栏", SettingsGroup.Display),
     GesturesAndMotion("手势与动效", SettingsGroup.Display),
     MediaPlayback("图片与视频", SettingsGroup.Media),
@@ -293,6 +296,8 @@ private class SettingsUiState(context: PlatformContext) {
     var quickSwitchAccount by mutableStateOf(App.settings.quickSwitchAccount)
     var profileTabAvatar by mutableStateOf(App.settings.profileTabAvatar)
     var profileShowStatuses by mutableStateOf(App.settings.profileShowStatuses)
+    var profileHeaderStyle by mutableStateOf(App.settings.profileHeaderStyle)
+    var selfProfileHeaderStyle by mutableStateOf(App.settings.selfProfileHeaderStyle)
     var reverseBrowse by mutableStateOf(App.settings.reverseBrowse)
     var foldSearchHistory by mutableStateOf(App.settings.foldSearchHistory)
     var showHotDetail by mutableStateOf(App.settings.showHotDetail)
@@ -374,6 +379,8 @@ private class SettingsUiState(context: PlatformContext) {
         quickSwitchAccount = App.settings.quickSwitchAccount
         profileTabAvatar = App.settings.profileTabAvatar
         profileShowStatuses = App.settings.profileShowStatuses
+        profileHeaderStyle = App.settings.profileHeaderStyle
+        selfProfileHeaderStyle = App.settings.selfProfileHeaderStyle
         reverseBrowse = App.settings.reverseBrowse
         foldSearchHistory = App.settings.foldSearchHistory
         showHotDetail = App.settings.showHotDetail
@@ -501,6 +508,10 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
             scope = scope,
             context = context,
         )
+        SettingsGroup.Lab -> labOverviewSections(
+            nav = nav,
+            state = state,
+        )
     }
 
     val searchGroups = when (group) {
@@ -554,6 +565,17 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
                 group = group,
             ),
         )
+        SettingsGroup.Lab -> listOf(
+            SettingsGroupSection(
+                key = "lab_all",
+                title = group.title,
+                entries = labAllSearchableEntries(
+                    nav = nav,
+                    state = state,
+                ),
+                group = group,
+            ),
+        )
     }
 
     SettingsScaffold(
@@ -564,7 +586,7 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
         searchGroups = searchGroups,
         showGroupHeaders = true,
         footerContent = {
-            if (group == SettingsGroup.AccountAndContent && state.message.isNotBlank()) {
+            if ((group == SettingsGroup.AccountAndContent || group == SettingsGroup.Lab) && state.message.isNotBlank()) {
                 item(key = "settings-message") {
                     Text(
                         state.message,
@@ -583,10 +605,15 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
  */
 @Composable
 fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
+    if (page == SettingsSubPage.ProfileHeaderStyle) {
+        ProfileHeaderStyleScreen(nav = nav)
+        return
+    }
     val scope = rememberCoroutineScope()
     val state = rememberSettingsUiState()
 
     val groups = when (page) {
+        SettingsSubPage.ProfileHeaderStyle -> emptyList()
         SettingsSubPage.AppearanceLayout -> listOf(
             SettingsGroupSection(
                 key = "sub_${page.name}",
@@ -701,6 +728,15 @@ private fun buildAllSettingsGroups(
             context = context,
         ),
     )
+    if (App.labUnlocked) {
+        addGroupSections(
+            SettingsGroup.Lab,
+            labOverviewSections(
+                nav = nav,
+                state = state,
+            ),
+        )
+    }
 }
 
 @Composable
@@ -710,48 +746,71 @@ private fun buildAllSearchableSettingsGroups(
     scope: CoroutineScope,
     context: PlatformContext,
     includeLibraryShortcuts: Boolean,
-): List<SettingsGroupSection> = listOf(
-    SettingsGroupSection(
-        key = "display",
-        title = SettingsGroup.Display.title,
-        entries = displayAllSearchableEntries(nav = nav, state = state),
-        group = SettingsGroup.Display,
-    ),
-    SettingsGroupSection(
-        key = "feed",
-        title = SettingsGroup.Feed.title,
-        entries = feedAllSearchableEntries(nav = nav, state = state),
-        group = SettingsGroup.Feed,
-    ),
-    SettingsGroupSection(
-        key = "media",
-        title = SettingsGroup.Media.title,
-        entries = mediaAllSearchableEntries(nav = nav, state = state),
-        group = SettingsGroup.Media,
-    ),
-    SettingsGroupSection(
-        key = "account",
-        title = SettingsGroup.AccountAndContent.title,
-        entries = accountAllSearchableEntries(
-            nav = nav,
-            state = state,
-            scope = scope,
-            includeLibraryShortcuts = includeLibraryShortcuts,
+): List<SettingsGroupSection> = buildList {
+    add(
+        SettingsGroupSection(
+            key = "display",
+            title = SettingsGroup.Display.title,
+            entries = displayAllSearchableEntries(nav = nav, state = state),
+            group = SettingsGroup.Display,
         ),
-        group = SettingsGroup.AccountAndContent,
-    ),
-    SettingsGroupSection(
-        key = "other",
-        title = SettingsGroup.Other.title,
-        entries = otherAllSearchableEntries(
-            nav = nav,
-            state = state,
-            scope = scope,
-            context = context,
+    )
+    add(
+        SettingsGroupSection(
+            key = "feed",
+            title = SettingsGroup.Feed.title,
+            entries = feedAllSearchableEntries(nav = nav, state = state),
+            group = SettingsGroup.Feed,
         ),
-        group = SettingsGroup.Other,
-    ),
-)
+    )
+    add(
+        SettingsGroupSection(
+            key = "media",
+            title = SettingsGroup.Media.title,
+            entries = mediaAllSearchableEntries(nav = nav, state = state),
+            group = SettingsGroup.Media,
+        ),
+    )
+    add(
+        SettingsGroupSection(
+            key = "account",
+            title = SettingsGroup.AccountAndContent.title,
+            entries = accountAllSearchableEntries(
+                nav = nav,
+                state = state,
+                scope = scope,
+                includeLibraryShortcuts = includeLibraryShortcuts,
+            ),
+            group = SettingsGroup.AccountAndContent,
+        ),
+    )
+    add(
+        SettingsGroupSection(
+            key = "other",
+            title = SettingsGroup.Other.title,
+            entries = otherAllSearchableEntries(
+                nav = nav,
+                state = state,
+                scope = scope,
+                context = context,
+            ),
+            group = SettingsGroup.Other,
+        ),
+    )
+    if (App.labUnlocked) {
+        add(
+            SettingsGroupSection(
+                key = "lab",
+                title = SettingsGroup.Lab.title,
+                entries = labAllSearchableEntries(
+                    nav = nav,
+                    state = state,
+                ),
+                group = SettingsGroup.Lab,
+            ),
+        )
+    }
+}
 
 @Composable
 private fun SettingsScaffold(
@@ -1100,6 +1159,29 @@ private fun displayCoreEntries(
                     state.meIconStyle = picked
                     App.settings.applyMeIconStyle(picked)
                 },
+            )
+        },
+        SettingsEntry(
+            id = "profile_header_style",
+            title = "个人主页头部样式",
+            summary = if (App.settings.selfProfileHeaderStyle == App.settings.profileHeaderStyle) {
+                App.settings.profileHeaderStyle.label
+            } else {
+                "我的 ${App.settings.selfProfileHeaderStyle.label} · 博主 ${App.settings.profileHeaderStyle.label}"
+            },
+            keywords = "个人主页 头部 样式 布局 头像 统计 关注 居中 预览 profile header",
+        ) { pos ->
+            val headerStyleSummary = if (App.settings.selfProfileHeaderStyle == App.settings.profileHeaderStyle) {
+                App.settings.profileHeaderStyle.label
+            } else {
+                "我的 ${App.settings.selfProfileHeaderStyle.label} · 博主 ${App.settings.profileHeaderStyle.label}"
+            }
+            SettingsArrowRow(
+                title = "个人主页头部样式",
+                summary = headerStyleSummary,
+                modifier = Modifier.testTag("settings_profile_header_style"),
+                cardListPosition = pos,
+                onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.ProfileHeaderStyle)) },
             )
         },
         SettingsEntry(
@@ -3127,7 +3209,7 @@ private fun localBackupAndCacheEntries(
             )
         },
     )
-    return if (App.fullBackupUnlocked) baseEntries + hiddenFullBackupEntries(state) else baseEntries
+    return baseEntries
 }
 
 @Composable
@@ -3497,12 +3579,6 @@ private fun otherOverviewSections(
         group = SettingsGroup.Other,
     ),
     SettingsGroupSection(
-        key = "other_mcp",
-        title = "AI 与调试",
-        entries = mcpSettingsEntries(nav = nav),
-        group = SettingsGroup.Other,
-    ),
-    SettingsGroupSection(
         key = "other_community_about",
         title = "社区与关于",
         entries = communityAndAboutEntries(nav = nav, state = state, context = context),
@@ -3559,9 +3635,35 @@ private fun otherAllSearchableEntries(
     context: PlatformContext,
 ): List<SettingsEntry> =
     updateSettingsEntries(nav = nav, state = state, scope = scope) +
-        mcpSettingsEntries(nav = nav) +
         communityAndAboutEntries(nav = nav, state = state, context = context) +
         logoutSettingsEntries(nav = nav, state = state)
+
+@Composable
+private fun labOverviewSections(
+    nav: NavState,
+    state: SettingsUiState,
+): List<SettingsGroupSection> = listOf(
+    SettingsGroupSection(
+        key = "lab_full_backup",
+        title = "全量备份",
+        entries = hiddenFullBackupEntries(state = state),
+        group = SettingsGroup.Lab,
+    ),
+    SettingsGroupSection(
+        key = "lab_mcp",
+        title = "AI 与调试",
+        entries = mcpSettingsEntries(nav = nav),
+        group = SettingsGroup.Lab,
+    ),
+)
+
+@Composable
+private fun labAllSearchableEntries(
+    nav: NavState,
+    state: SettingsUiState,
+): List<SettingsEntry> =
+    hiddenFullBackupEntries(state = state) +
+        mcpSettingsEntries(nav = nav)
 
 @Composable
 private fun hiddenFullBackupEntries(state: SettingsUiState): List<SettingsEntry> = listOf(
@@ -4045,6 +4147,7 @@ private fun AccentColorPickerDialog(
                         .testTag("accent_hex_input"),
                     label = "十六进制色号 (#RRGGBB)",
                     backgroundMode = TextFieldMode.Line,
+                    showClearButton = true,
                     insideMargin = DpSize(0.dp, 8.dp),
                     colors = TextFieldDefaults.textFieldColors(
                         borderColor = previewColor,

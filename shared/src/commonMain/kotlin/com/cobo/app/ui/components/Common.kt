@@ -406,10 +406,8 @@ fun Avatar(
 
 private val VerifiedGoldBg = Color(0xFFFFA000)
 private val VerifiedBlueBg = Color(0xFF2B90FF)
-private val GenderMaleStart = Color(0xFF43A4FF)
-private val GenderMaleEnd = Color(0xFF1E7AE8)
-private val GenderFemaleStart = Color(0xFFFF74A7)
-private val GenderFemaleEnd = Color(0xFFE6427D)
+private val GenderMaleTint = Color(0xFF207EF0)
+private val GenderFemaleTint = Color(0xFFE6427D)
 
 /** 微博蓝V / 金V 圆形认证角标：外圈留一圈浅色描边与头像隔开，内绘白色居中 V 字。 */
 @Composable
@@ -477,23 +475,19 @@ fun VerifiedMiniIcon(
     }
 }
 
-/** 性别圆形微徽章（男蓝/女粉圆底 + 白色矢量符号），保证浅深色与壁纸背景下的清晰度。 */
+/** 性别圆形微徽章：与 [VerifiedMiniIcon] 同一套纯色淡底 + 同色矢量符号，不用渐变与白底符号。 */
 @Composable
 fun GenderBadge(
     gender: String,
     modifier: Modifier = Modifier,
-    size: Dp = 18.dp,
+    size: Dp = 15.dp,
 ) {
     val isMale = when (gender) {
         "m" -> true
         "f" -> false
         else -> return
     }
-    val colors = if (isMale) {
-        listOf(GenderMaleStart, GenderMaleEnd)
-    } else {
-        listOf(GenderFemaleStart, GenderFemaleEnd)
-    }
+    val tint = if (isMale) GenderMaleTint else GenderFemaleTint
     val label = if (isMale) "男" else "女"
     Canvas(
         modifier = modifier
@@ -504,51 +498,48 @@ fun GenderBadge(
         val w = this.size.width
         val h = this.size.height
         val radius = this.size.minDimension / 2f
-        drawCircle(
-            brush = Brush.linearGradient(
-                colors = colors,
-                start = Offset.Zero,
-                end = Offset(w, h),
-            ),
-            radius = radius,
-        )
-        val strokeWidth = (this.size.minDimension * 0.112f).coerceAtLeast(1.35.dp.toPx())
+        drawCircle(color = tint.copy(alpha = 0.15f), radius = radius)
+        val strokeWidth = (this.size.minDimension * 0.105f).coerceAtLeast(1.1.dp.toPx())
         val stroke = Stroke(width = strokeWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        // 符号整体缩到圆内约 62%，留出足够的底色边距。
+        val k = 0.78f
+        fun px(v: Float) = w * (0.5f + (v - 0.5f) * k)
+        fun py(v: Float) = h * (0.5f + (v - 0.5f) * k)
         if (isMale) {
-            val cx = w * 0.42f
-            val cy = h * 0.58f
-            val r = w * 0.205f
-            drawCircle(color = Color.White, radius = r, center = Offset(cx, cy), style = stroke)
+            val cx = px(0.42f)
+            val cy = py(0.58f)
+            val r = w * 0.205f * k
+            drawCircle(color = tint, radius = r, center = Offset(cx, cy), style = stroke)
             val diag = r * 0.7071f
             drawLine(
-                color = Color.White,
+                color = tint,
                 start = Offset(cx + diag, cy - diag),
-                end = Offset(w * 0.78f, h * 0.22f),
+                end = Offset(px(0.78f), py(0.22f)),
                 strokeWidth = strokeWidth,
                 cap = StrokeCap.Round,
             )
             val arrow = Path().apply {
-                moveTo(w * 0.58f, h * 0.22f)
-                lineTo(w * 0.78f, h * 0.22f)
-                lineTo(w * 0.78f, h * 0.42f)
+                moveTo(px(0.58f), py(0.22f))
+                lineTo(px(0.78f), py(0.22f))
+                lineTo(px(0.78f), py(0.42f))
             }
-            drawPath(path = arrow, color = Color.White, style = stroke)
+            drawPath(path = arrow, color = tint, style = stroke)
         } else {
-            val cx = w * 0.50f
-            val cy = h * 0.40f
-            val r = w * 0.205f
-            drawCircle(color = Color.White, radius = r, center = Offset(cx, cy), style = stroke)
+            val cx = px(0.50f)
+            val cy = py(0.40f)
+            val r = w * 0.205f * k
+            drawCircle(color = tint, radius = r, center = Offset(cx, cy), style = stroke)
             drawLine(
-                color = Color.White,
+                color = tint,
                 start = Offset(cx, cy + r),
-                end = Offset(cx, h * 0.83f),
+                end = Offset(cx, py(0.83f)),
                 strokeWidth = strokeWidth,
                 cap = StrokeCap.Round,
             )
             drawLine(
-                color = Color.White,
-                start = Offset(w * 0.35f, h * 0.71f),
-                end = Offset(w * 0.65f, h * 0.71f),
+                color = tint,
+                start = Offset(px(0.35f), py(0.71f)),
+                end = Offset(px(0.65f), py(0.71f)),
                 strokeWidth = strokeWidth,
                 cap = StrokeCap.Round,
             )
@@ -905,8 +896,12 @@ fun ClickableRow(
 fun fmtCount(value: Int): String {
     if (value <= 0) return "0"
     if (value < 10000) return value.toString()
+    if (value >= 100_000_000) {
+        val yi = value / 100_000_000.0
+        return if (yi >= 100) "${yi.toInt()}亿" else "${formatDecimal(yi, 1)}亿"
+    }
     val wan = value / 10000.0
-    return if (wan >= 100) "${wan.toInt()}万" else "${formatDecimal(wan.toDouble(), 1)}万"
+    return if (wan >= 100) "${wan.toInt()}万" else "${formatDecimal(wan, 1)}万"
 }
 
 val FullPageRefreshTexts = FullPagePullToRefreshTexts(
