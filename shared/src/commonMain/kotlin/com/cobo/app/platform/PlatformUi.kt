@@ -284,7 +284,7 @@ internal fun resolveVideoChromeInsets(
     } else {
         0f
     }
-    var topBarTop = if (isLandscape) maxOf(statusBarTopDp, 14f, concentricLandscapeMinV) else max(statusBarTopDp, 12f) + 6f
+    var topBarTop = if (isLandscape) maxOf(statusBarTopDp, 14f, concentricLandscapeMinV) else max(statusBarTopDp, 12f) + 8f
     val bottomBarBottom = maxOf(navBarBottomDp, if (isLandscape) max(16f, concentricLandscapeMinV) else 14f)
 
     val tlClear = cornerHorizontalClearanceDp(cornerRadii.topLeft, topBarTop)

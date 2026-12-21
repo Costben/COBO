@@ -334,7 +334,7 @@ internal fun calculateHorizontalScrubTargetMs(
     return (startMs + deltaMs.toLong()).coerceIn(0L, durationMs)
 }
 
-private val MediaControlHeight = 36.dp
+private val MediaControlHeight = 40.dp
 private val ChromeScrim = Brush.verticalGradient(
     0f to Color.Black.copy(alpha = 0.55f),
     0.62f to Color.Black.copy(alpha = 0.32f),
@@ -875,7 +875,7 @@ fun ImageViewerScreen(
                     .padding(
                         start = 12.dp + outerLeftClearDp.dp,
                         end = 12.dp + outerRightClearDp.dp,
-                        top = 10.dp,
+                        top = 8.dp,
                         bottom = ScrimTail,
                     )
                     .then(if (!chromeVisible) Modifier.clearAndSetSemantics {} else Modifier),
@@ -891,7 +891,7 @@ fun ImageViewerScreen(
                             }
                         },
                     ) {
-                        Icon(COUIIcons.Close, "关闭", Modifier.size(18.dp))
+                        Icon(COUIIcons.Close, "关闭", Modifier.size(20.dp))
                     }
                 }
 
@@ -1066,7 +1066,7 @@ fun ImageViewerScreen(
                                             Icon(
                                                 COUIIcons.Download,
                                                 if (currentPic?.isLive == true) "保存实况图" else "保存原图",
-                                                Modifier.size(18.dp),
+                                                Modifier.size(20.dp),
                                             )
                                         }
                                     }
@@ -1089,7 +1089,7 @@ fun ImageViewerScreen(
                                                 }
                                             },
                                         ) {
-                                            Icon(COUIIcons.Share, "分享", Modifier.size(18.dp))
+                                            Icon(COUIIcons.Share, "分享", Modifier.size(20.dp))
                                         }
                                     }
                                 }
@@ -1142,7 +1142,7 @@ fun ImageViewerScreen(
                         Icon(
                             imageVector = if (!liveMuted) CoboIcons.VolumeOn else CoboIcons.VolumeOff,
                             contentDescription = if (!liveMuted) "实况静音" else "开启实况声音",
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -3626,7 +3626,7 @@ fun VideoScreen(
                         },
                         size = VideoTopBarButtonHeight,
                     ) {
-                        Icon(icon, desc, Modifier.size(18.dp))
+                        Icon(icon, desc, Modifier.size(20.dp))
                     }
                 }
 
@@ -3812,7 +3812,7 @@ fun VideoScreen(
                                     onClick = { nav.pop() },
                                     size = VideoTopBarButtonHeight,
                                 ) {
-                                    Icon(COUIIcons.Close, "关闭", Modifier.size(18.dp))
+                                    Icon(COUIIcons.Close, "关闭", Modifier.size(20.dp))
                                 }
                                 if (liveMode) {
                                     val liveSquircleEnabled = isSquircleEnabled()
@@ -3877,7 +3877,7 @@ fun VideoScreen(
                                                 },
                                                 size = VideoTopBarButtonHeight,
                                             ) {
-                                                Icon(COUIIcons.More, "更多", Modifier.size(18.dp))
+                                                Icon(COUIIcons.More, "更多", Modifier.size(20.dp))
                                             }
                                             OverlayListPopup(
                                                 show = moreMenu,
