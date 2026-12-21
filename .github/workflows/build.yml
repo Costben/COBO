@@ -153,11 +153,8 @@ jobs:
 
   ios:
     name: iOS IPA
-    # Temporarily disabled: GitHub Actions runner has not updated to 27.3 yet
-    # and cannot build the iPhone Duo target. Restore the condition below once available:
-    # if: ${{ github.event_name != 'workflow_dispatch' || inputs.backfill_tags == '' }}
-    if: ${{ false }}
-    runs-on: macos-26
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.backfill_tags == '' }}
+    runs-on: xcode-27
     timeout-minutes: 60
     permissions:
       contents: write
@@ -184,6 +181,18 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
+
+      - name: Select Xcode 27.3
+        run: |
+          if [ -d /Applications/Xcode_27.3.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          elif [ -d /Applications/Xcode_27.3_Release_Candidate.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.3_Release_Candidate.app/Contents/Developer
+          else
+            echo "::error::Xcode 27.3 not found in /Applications"
+            ls -la /Applications | grep -i xcode || true
+            exit 1
+          fi
 
       - name: Show Xcode environment
         run: |
