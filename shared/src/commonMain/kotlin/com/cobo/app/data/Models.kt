@@ -3769,6 +3769,24 @@ private fun classifyChatMessage(o: JSONObject, text: String, effectiveType: Int)
     return ClassifiedChatKind.Chat
 }
 
+data class ChatQuoteSource(
+    val id: String = "",
+    val sender: String = "",
+    val text: String = "",
+    val createdAt: String = "",
+    val mediaType: Int = 0,
+    val imageUrl: String = "",
+    val thumbUrl: String = "",
+    val videoUrl: String = "",
+    val videoFid: String = "",
+    val videoCover: String = "",
+    val collectionPid: String = "",
+    val linkCards: List<ChatLinkCard> = emptyList(),
+) {
+    val isImage: Boolean get() = (mediaType == 1 || mediaType == 15) && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())
+    val isVideo: Boolean get() = videoUrl.isNotBlank() || videoFid.isNotBlank()
+}
+
 data class ChatMessage(
     val id: String,
     val text: String,
@@ -3786,6 +3804,7 @@ data class ChatMessage(
     val quoteId: String = "",
     val quoteSender: String = "",
     val quoteText: String = "",
+    val quoteSource: ChatQuoteSource? = null,
     val reactions: List<ChatReaction> = emptyList(),
     val isRecalled: Boolean = false,
     val isJoinNotice: Boolean = false,
@@ -3803,12 +3822,93 @@ data class ChatMessage(
     val isCenteredNotice: Boolean get() = isNotice || isRecalled
 
     companion object {
-        private val ChatVideoExtRegex = Regex("""\.(?:mp4|m3u8|flv|mov|webm)(?:\?|$)""", RegexOption.IGNORE_CASE)
+        private val ChatVideoExtRegex = Regex("""\.(?:mp4|m3u8|flv|mov|m4v|webm)(?:\?|$)""", RegexOption.IGNORE_CASE)
 
         private fun parseOptionalJsonObject(raw: Any?): JSONObject? = when (raw) {
             is JSONObject -> raw
             is String -> raw.trim().takeIf { it.startsWith("{") }?.let { runCatching { JSONObject(it) }.getOrNull() }
             else -> null
+        }
+
+        private fun firstAttachmentFid(o: JSONObject): String {
+            val fidsArr = o.optJSONArray("fids")
+            if (fidsArr != null && fidsArr.length() > 0) {
+                val id = fidsArr.opt(0)?.toString()?.trim().orEmpty()
+                if (id.isNotBlank() && id != "0" && id != "null") return id
+            }
+            val attIdsArr = o.optJSONArray("att_ids")
+            if (attIdsArr != null && attIdsArr.length() > 0) {
+                val id = attIdsArr.opt(0)?.toString()?.trim().orEmpty()
+                if (id.isNotBlank() && id != "0" && id != "null") return id
+            }
+            return ""
+        }
+
+        private fun buildQuoteSource(sourceObj: JSONObject): ChatQuoteSource {
+            val srcUser = sourceObj.optJSONObject("from_user") ?: sourceObj.optJSONObject("sender")
+            val sourceId = sequenceOf(
+                sourceObj.opt("idstr"),
+                sourceObj.opt("id"),
+                sourceObj.opt("mid"),
+            ).map(::normalizeWebImRefId).firstOrNull { it.isNotBlank() }.orEmpty()
+            val sender = sourceObj.str("sender_screen_name")
+                .ifBlank { srcUser?.str("screen_name").orEmpty() }
+                .ifBlank { srcUser?.str("name").orEmpty() }
+            val rawText = sourceObj.str("text").ifBlank { sourceObj.str("content") }
+            val rawMediaType = sourceObj.int("media_type")
+            val (videoUrl, videoFid, videoCover) = extractChatVideoInfo(sourceObj, rawMediaType)
+            val hasVideo = videoUrl.isNotBlank() || videoFid.isNotBlank()
+            val (picLarge, picThumb, _) = extractChatPictureInfos(sourceObj.optJSONArray("pic_infos"))
+            val (collectionPid, linkCards) = extractChatUrlObjects(sourceObj.optJSONArray("url_objects"), rawText, skipVideoCards = hasVideo)
+            val attachment = sourceObj.optJSONObject("attachment")
+            val origImg = attachment?.optJSONObject("original_image")?.str("url").orEmpty()
+            val attachArr = sourceObj.optJSONArray("attachinfo")
+            val firstAttach = attachArr?.optJSONObject(0)
+            val s3Url = firstAttach?.str("s3_url").orEmpty()
+            val attFid = firstAttach?.str("fid").orEmpty().ifBlank {
+                if (rawMediaType == 1 && !hasVideo) firstAttachmentFid(sourceObj) else ""
+            }
+            val imageUrl = when {
+                picLarge.isNotBlank() && rawMediaType != 5 && rawMediaType != 10 -> picLarge
+                origImg.isNotBlank() && !hasVideo -> origImg
+                s3Url.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) && !hasVideo -> s3Url
+                attFid.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) && !hasVideo ->
+                    "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$attFid"
+                else -> ""
+            }
+            val rawThumb = attachment?.optJSONObject("thumbnail")?.str("url").orEmpty()
+                .ifBlank { firstAttach?.str("thumbnail_720").orEmpty() }
+                .ifBlank { firstAttach?.str("thumbnail_240").orEmpty() }
+                .ifBlank { firstAttach?.str("thumbnail").orEmpty() }
+            val thumbUrl = when {
+                picThumb.isNotBlank() && rawMediaType != 5 && rawMediaType != 10 -> picThumb
+                rawThumb.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) && !hasVideo -> rawThumb
+                attFid.isNotBlank() && (rawMediaType == 0 || rawMediaType == 1) && !hasVideo ->
+                    "https://upload.api.weibo.com/2/mss/msget_thumbnail?source=209678993&fid=$attFid&high=720&width=720"
+                else -> imageUrl
+            }
+            val mediaType = when {
+                hasVideo && (rawMediaType == 0 || rawMediaType == 5) -> 10
+                rawMediaType == 0 && (imageUrl.isNotBlank() || thumbUrl.isNotBlank()) -> 1
+                else -> rawMediaType
+            }
+            val createdAt = sourceObj.str("created_at").ifBlank {
+                sourceObj.optLong("time", 0L).takeIf { it > 0L }?.let { (it * 1000L).toString() }.orEmpty()
+            }
+            return ChatQuoteSource(
+                id = sourceId,
+                sender = sender,
+                text = rawText,
+                createdAt = createdAt,
+                mediaType = mediaType,
+                imageUrl = imageUrl,
+                thumbUrl = thumbUrl,
+                videoUrl = videoUrl,
+                videoFid = videoFid,
+                videoCover = videoCover,
+                collectionPid = collectionPid,
+                linkCards = linkCards,
+            )
         }
 
         private fun normalizeVideoStreamUrl(raw: String): String {
@@ -3827,47 +3927,63 @@ data class ChatMessage(
         private fun firstHttpUrl(vararg raw: String): String =
             raw.asSequence().map(::normalizeVideoStreamUrl).firstOrNull { it.isNotBlank() }.orEmpty()
 
-        private fun extractQuoteFields(o: JSONObject): Triple<String, String, String> {
+        private fun quoteSourceSnippet(source: ChatQuoteSource, sourceId: String): String {
+            val plain = chatPlainText(source.text).trim()
+            return when {
+                source.isImage || source.collectionPid.isNotBlank() || source.mediaType == 1 || source.mediaType == 15 -> "[图片]"
+                source.isVideo || source.mediaType == 4 || source.mediaType == 10 -> "[视频]"
+                source.linkCards.isNotEmpty() && (plain.isBlank() || plain == source.linkCards[0].sourceText) -> {
+                    val card = source.linkCards[0]
+                    card.title.ifBlank { card.summary }.ifBlank { "[链接]" }
+                }
+                plain.isNotBlank() -> plain
+                sourceId.isNotBlank() -> "原消息"
+                else -> ""
+            }
+        }
+
+        private fun extractQuoteFields(o: JSONObject): Triple<Triple<String, String, String>, ChatQuoteSource?, Boolean> {
             val groupInfo = parseOptionalJsonObject(o.opt("group_chat_xinfo"))
             val annotations = parseOptionalJsonObject(o.opt("annotations"))
             val extensions = parseOptionalJsonObject(o.opt("extensions"))
-            val sourceObj = o.optJSONObject("source_msg")
-                ?: o.optJSONObject("reply_msg")
-                ?: o.optJSONObject("quote_msg")
-                ?: o.optJSONObject("source_message")
-                ?: o.optJSONObject("reply_message")
+            val sourceObj = sequenceOf(
+                o.opt("source_msg"),
+                o.opt("reply_msg"),
+                o.opt("quote_msg"),
+                o.opt("source_message"),
+                o.opt("reply_message"),
+                extensions?.opt("source_msg"),
+                annotations?.opt("source_msg"),
+                groupInfo?.opt("source_msg"),
+            ).mapNotNull(::parseOptionalJsonObject).firstOrNull()
             val sourceId = sequenceOf(
                 groupInfo?.opt("source_mid"),
+                groupInfo?.opt("reply_mid"),
                 o.opt("source_mid"),
                 o.opt("source_msg_id"),
+                o.opt("reply_mid"),
+                o.opt("reply_msg_id"),
+                o.opt("quote_mid"),
+                o.opt("quote_msg_id"),
                 sourceObj?.opt("idstr"),
                 sourceObj?.opt("id"),
                 sourceObj?.opt("mid"),
                 annotations?.opt("source_msg_id"),
                 annotations?.opt("source_mid"),
+                annotations?.opt("reply_msg_id"),
                 extensions?.opt("source_msg_id"),
                 extensions?.opt("source_mid"),
+                extensions?.opt("reply_msg_id"),
             ).map(::normalizeWebImRefId).firstOrNull { it.isNotBlank() }.orEmpty()
             var sourceSender = ""
             var sourceText = ""
+            var quoteSource: ChatQuoteSource? = null
             if (sourceObj != null) {
-                val srcUser = sourceObj.optJSONObject("from_user") ?: sourceObj.optJSONObject("sender")
-                sourceSender = sourceObj.str("sender_screen_name")
-                    .ifBlank { srcUser?.str("screen_name").orEmpty() }
-                    .ifBlank { srcUser?.str("name").orEmpty() }
-                sourceText = sourceObj.str("content")
-                    .ifBlank { sourceObj.str("text") }
-                    .let(::chatPlainText)
-                    .ifBlank {
-                        when {
-                            sourceObj.int("media_type") == 1 -> "[图片]"
-                            sourceObj.int("media_type") == 4 -> "[视频]"
-                            sourceId.isNotBlank() -> "原消息"
-                            else -> ""
-                        }
-                    }
+                quoteSource = buildQuoteSource(sourceObj)
+                sourceSender = quoteSource.sender
+                sourceText = quoteSourceSnippet(quoteSource, sourceId)
             }
-            return Triple(sourceId, sourceSender, sourceText)
+            return Triple(Triple(sourceId, sourceSender, sourceText), quoteSource, true)
         }
 
         private fun extractChatVideoInfo(o: JSONObject, rawMediaType: Int): Triple<String, String, String> {
@@ -3943,15 +4059,20 @@ data class ChatMessage(
 
             val attachArr = o.optJSONArray("attachinfo")
             val firstAttach = attachArr?.optJSONObject(0)
+            val bodyHint = o.str("text").ifBlank { o.str("content") }.trim()
             if (firstAttach != null && videoUrl.isBlank()) {
                 val attachType = firstAttach.str("type").lowercase()
                 val mimeType = firstAttach.str("mime_type").lowercase()
+                val attachName = firstAttach.str("name").ifBlank { firstAttach.str("filename") }
                 val s3Url = normalizeVideoStreamUrl(firstAttach.str("s3_url"))
                 val attachFid = firstAttach.str("fid").trim()
                 val looksLikeVideo = rawMediaType == 4 ||
+                    rawMediaType == 10 ||
                     attachType.contains("video") ||
                     mimeType.startsWith("video/") ||
-                    ChatVideoExtRegex.containsMatchIn(s3Url)
+                    ChatVideoExtRegex.containsMatchIn(s3Url) ||
+                    ChatVideoExtRegex.containsMatchIn(attachName) ||
+                    (rawMediaType == 5 && ChatVideoExtRegex.containsMatchIn(bodyHint))
                 if (looksLikeVideo) {
                     videoUrl = when {
                         s3Url.isNotBlank() -> s3Url
@@ -3968,11 +4089,26 @@ data class ChatMessage(
                 }
             }
 
-            if (videoUrl.isBlank() && rawMediaType == 4) {
-                val fidsArr = o.optJSONArray("fids")
-                val fid = fidsArr?.takeIf { it.length() > 0 }?.opt(0)?.toString()?.trim().orEmpty()
+            val isTypedVideo = rawMediaType == 4 ||
+                rawMediaType == 10 ||
+                (rawMediaType == 5 && ChatVideoExtRegex.containsMatchIn(bodyHint))
+            if (videoUrl.isBlank() && isTypedVideo) {
+                val fid = firstAttachmentFid(o)
                 if (fid.isNotBlank()) {
                     videoUrl = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$fid"
+                }
+            }
+
+            if (videoCover.isBlank()) {
+                val annotations = parseOptionalJsonObject(o.opt("annotations"))
+                val extensions = parseOptionalJsonObject(o.opt("extensions"))
+                val posterFid = sequenceOf(
+                    annotations?.opt("video_pic_fid"),
+                    extensions?.opt("video_pic_fid"),
+                    o.opt("video_pic_fid"),
+                ).map(::normalizeWebImRefId).firstOrNull { it.isNotBlank() }.orEmpty()
+                if (posterFid.isNotBlank()) {
+                    videoCover = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$posterFid"
                 }
             }
 
@@ -4012,11 +4148,13 @@ data class ChatMessage(
             val text = o.str("text").ifBlank { o.str("content") }
             val effectiveType = o.int("type", o.int("group_chat_message_type", -1))
             val kind = classifyChatMessage(o, chatPlainText(text), effectiveType)
-            val (quoteId, quoteSender, quoteText) = if (kind == ClassifiedChatKind.Recalled) {
-                Triple("", "", "")
+            val (quoteTriple, quoteSource) = if (kind == ClassifiedChatKind.Recalled) {
+                Triple("", "", "") to null
             } else {
-                extractQuoteFields(o)
+                val extracted = extractQuoteFields(o)
+                extracted.first to extracted.second
             }
+            val (quoteId, quoteSender, quoteText) = quoteTriple
             val reactions = parseChatReactions(o.optJSONObject("attitude_info")?.optJSONArray("attitudes"))
             val isMentioned = parseOptionalJsonObject(o.opt("group_chat_xinfo"))?.int("at") == 1
             val rawMediaType = o.int("media_type")
@@ -4028,7 +4166,7 @@ data class ChatMessage(
             val resolvedThumb = attachment?.optJSONObject("thumbnail")?.str("url").orEmpty().ifBlank { picThumb }.ifBlank { resolvedImage }
             val resolvedMediaType = rawMediaType.let {
                 when {
-                    it == 0 && hasVideo -> 4
+                    (it == 0 || it == 5) && hasVideo -> 10
                     it == 0 && resolvedImage.isNotBlank() -> 1
                     else -> it
                 }
@@ -4048,6 +4186,7 @@ data class ChatMessage(
                 quoteId = quoteId,
                 quoteSender = quoteSender,
                 quoteText = quoteText,
+                quoteSource = quoteSource,
                 reactions = reactions,
                 isRecalled = kind == ClassifiedChatKind.Recalled,
                 isJoinNotice = kind == ClassifiedChatKind.JoinNotice,
@@ -4078,14 +4217,12 @@ data class ChatMessage(
                 .ifBlank { recipient?.str("id").orEmpty() }
             val attachArr = o.optJSONArray("attachinfo")
             val firstAttach = attachArr?.optJSONObject(0)
-            val fidsArr = o.optJSONArray("fids")
             val rawMediaType = o.int("media_type")
+            val rawText = o.str("text").ifBlank { o.str("content") }
+            val (videoUrl, videoFid, videoCover) = extractChatVideoInfo(o, rawMediaType)
+            val hasVideo = videoUrl.isNotBlank() || videoFid.isNotBlank()
             val fid = firstAttach?.str("fid").orEmpty().ifBlank {
-                if (rawMediaType == 1 && fidsArr != null && fidsArr.length() > 0) {
-                    fidsArr.opt(0)?.toString().orEmpty()
-                } else {
-                    ""
-                }
+                if (rawMediaType == 1 && !hasVideo) firstAttachmentFid(o) else ""
             }
             val s3Url = firstAttach?.str("s3_url").orEmpty()
             val rawThumb = firstAttach?.str("thumbnail_720").orEmpty()
@@ -4095,9 +4232,6 @@ data class ChatMessage(
                 .ifBlank { firstAttach?.str("thumbnail_240").orEmpty() }
                 .ifBlank { firstAttach?.str("thumbnail").orEmpty() }
             val (picLarge, picThumb, _) = extractChatPictureInfos(o.optJSONArray("pic_infos"))
-            val rawText = o.str("text").ifBlank { o.str("content") }
-            val (videoUrl, videoFid, videoCover) = extractChatVideoInfo(o, rawMediaType)
-            val hasVideo = videoUrl.isNotBlank() || videoFid.isNotBlank()
             val (collectionPid, linkCards) = extractChatUrlObjects(o.optJSONArray("url_objects"), rawText, skipVideoCards = hasVideo)
             val imageUrl = when {
                 picLarge.isNotBlank() && rawMediaType != 5 && rawMediaType != 10 -> picLarge
@@ -4115,18 +4249,20 @@ data class ChatMessage(
             }
             val mediaType = rawMediaType.let {
                 when {
-                    it == 0 && hasVideo -> 4
+                    (it == 0 || it == 5) && hasVideo -> 10
                     it == 0 && (imageUrl.isNotBlank() || thumbUrl.isNotBlank()) -> 1
                     else -> it
                 }
             }
             val effectiveType = o.int("type", o.int("group_chat_message_type", -1))
             val kind = classifyChatMessage(o, chatPlainText(rawText), effectiveType)
-            val (quoteId, quoteSender, quoteText) = if (kind == ClassifiedChatKind.Recalled) {
-                Triple("", "", "")
+            val (quoteTriple, quoteSource) = if (kind == ClassifiedChatKind.Recalled) {
+                Triple("", "", "") to null
             } else {
-                extractQuoteFields(o)
+                val extracted = extractQuoteFields(o)
+                extracted.first to extracted.second
             }
+            val (quoteId, quoteSender, quoteText) = quoteTriple
             val reactions = parseChatReactions(o.optJSONObject("attitude_info")?.optJSONArray("attitudes"))
             val isMentioned = parseOptionalJsonObject(o.opt("group_chat_xinfo"))?.int("at") == 1
             val createdAt = o.str("created_at").ifBlank {
@@ -4145,6 +4281,7 @@ data class ChatMessage(
                 quoteId = quoteId,
                 quoteSender = quoteSender,
                 quoteText = quoteText,
+                quoteSource = quoteSource,
                 reactions = reactions,
                 isRecalled = kind == ClassifiedChatKind.Recalled,
                 isJoinNotice = kind == ClassifiedChatKind.JoinNotice,

@@ -35,12 +35,15 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
+import com.cobo.app.data.ChatLinkCard
 import com.cobo.app.data.GroupDetailInfo
 import com.cobo.app.data.User
 import com.cobo.app.data.VerifiedKind
+import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.urlEncode
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.LoadingState
+import com.cobo.app.ui.components.WeiboText
 import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.RadioButton
@@ -735,6 +738,128 @@ internal fun GroupSettingsDialog(
                 },
             ),
         )
+        }
+    }
+}
+
+internal data class ChatQuotePreviewData(
+    val sender: String,
+    val timeLabel: String = "",
+    val html: String,
+    val plainText: String,
+    val linkCards: List<ChatLinkCard> = emptyList(),
+    val quote: ChatQuote,
+    val fromIndex: Int,
+)
+
+@Composable
+internal fun ChatQuotePreviewDialog(
+    data: ChatQuotePreviewData,
+    onLocate: () -> Unit,
+    onOpenLink: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val squircle = isSquircleEnabled()
+    var show by remember { mutableStateOf(false) }
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { show = true }
+    OverlayDialog(
+        show = show,
+        title = data.sender.ifBlank { "引用消息预览" },
+        outsideMargin = DpSize(16.dp, 8.dp),
+        onDismissRequest = { show = false },
+        onDismissFinished = {
+            if (!settled) {
+                settled = true
+                onDismiss()
+            }
+        },
+    ) {
+        val textMargin = DialogDefaults.insideMargin.width
+        Column(Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = textMargin)
+                    .padding(bottom = 12.dp)
+                    .testTag("chat_quote_preview_dialog"),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (data.timeLabel.isNotBlank()) {
+                    Text(
+                        text = data.timeLabel,
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceSecondary,
+                    )
+                }
+                if (data.html.isNotBlank()) {
+                    WeiboText(
+                        html = data.html,
+                        color = scheme.onSurface,
+                        linkColor = scheme.primary,
+                        selectable = true,
+                    )
+                }
+                if (data.linkCards.isNotEmpty()) {
+                    data.linkCards.forEach { card ->
+                        Surface(
+                            onClick = {
+                                show = false
+                                onOpenLink(card.url)
+                            },
+                            shape = SquircleShape(10.dp, squircleEnabled = squircle),
+                            color = scheme.surfaceContainerHigh,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = card.title.ifBlank { card.url },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = scheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (card.summary.isNotBlank()) {
+                                    Text(
+                                        text = card.summary,
+                                        fontSize = 12.sp,
+                                        color = scheme.onSurfaceSecondary,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            DialogButtonBar(
+                negative = DialogButtonBarAction(
+                    text = if (data.plainText.isNotBlank()) "复制" else "关闭",
+                    onClick = {
+                        if (data.plainText.isNotBlank()) {
+                            copyToClipboard(data.plainText, "quote_preview")
+                            App.toast("已复制")
+                        }
+                        show = false
+                    },
+                ),
+                positive = DialogButtonBarAction(
+                    text = "定位原消息",
+                    recommended = true,
+                    onClick = {
+                        show = false
+                        onLocate()
+                    },
+                ),
+            )
         }
     }
 }

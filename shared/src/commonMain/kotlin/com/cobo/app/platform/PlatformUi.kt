@@ -113,6 +113,7 @@ expect suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: Byt
 @Composable
 expect fun rememberPhotoPicker(
     maxSelection: Int = 1,
+    includeVideo: Boolean = false,
     onPicked: (List<PickedMedia>) -> Unit,
 ): () -> Unit
 

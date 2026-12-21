@@ -194,6 +194,7 @@ class ImageOrigins {
     // 同一张图可能在列表页、详情页、评论浮层同时挂载，按栈保留所有活跃槽位；
     // 顶层页面退场注销自己的槽位后，下层页面原有缩略图位置会自动恢复生效。
     private val slots = HashMap<String, MutableList<ThumbSlot>>()
+    private val fallbackSlots = HashMap<String, ThumbSlot>()
     private val cacheKeys = HashMap<String, MemoryCache.Key>()
     private val highResCacheKeys = HashMap<String, MemoryCache.Key>()
     private var viewingOwner: Any? = null
@@ -213,14 +214,33 @@ class ImageOrigins {
 
     fun endViewing(owner: Any) {
         if (viewingOwner === owner) {
+            viewing?.let { fallbackSlots.remove(it) }
             viewingOwner = null
             viewing = null
         }
     }
 
     private fun activeSlotOf(url: String): ThumbSlot? {
-        val list = slots[url] ?: return null
-        return list.lastOrNull { it.coordinates?.isAttached == true } ?: list.lastOrNull()
+        val list = slots[url]
+        return list?.lastOrNull { it.coordinates?.isAttached == true }
+            ?: fallbackSlots[url]?.takeIf { it.coordinates?.isAttached == true }
+            ?: list?.lastOrNull()
+    }
+
+    internal fun putFallback(
+        url: String,
+        coordinates: LayoutCoordinates?,
+        cornerRadius: Dp,
+        aspect: Float? = null,
+        model: String? = null,
+    ) {
+        if (url.isBlank() || coordinates == null || !coordinates.isAttached) return
+        fallbackSlots[url] = ThumbSlot().apply {
+            this.coordinates = coordinates
+            this.cornerRadius = cornerRadius
+            this.aspect = aspect
+            this.model = model
+        }
     }
 
     internal fun put(url: String, slot: ThumbSlot) {
@@ -267,8 +287,7 @@ class ImageOrigins {
 
     /** Read live, so a closing viewer shrinks into where the thumbnail is now. */
     internal fun boundsOf(url: String, host: LayoutCoordinates, density: Float): ThumbBounds? {
-        val list = slots[url] ?: return null
-        val slot = list.lastOrNull { it.coordinates?.isAttached == true } ?: return null
+        val slot = activeSlotOf(url) ?: return null
         val coordinates = slot.coordinates?.takeIf { it.isAttached } ?: return null
         if (!host.isAttached) return null
         val rect = host.localBoundingBoxOf(coordinates, clipBounds = false)
@@ -281,8 +300,7 @@ class ImageOrigins {
 
     /** 根坐标下的未裁切缩略图矩形，用于超高卡片避让顶/底栏时精准定位当前图片。 */
     internal fun rootBoundsOf(url: String): Rect? {
-        val list = slots[url] ?: return null
-        val slot = list.lastOrNull { it.coordinates?.isAttached == true } ?: return null
+        val slot = activeSlotOf(url) ?: return null
         val coordinates = slot.coordinates?.takeIf { it.isAttached } ?: return null
         if (coordinates.size.width <= 0 || coordinates.size.height <= 0) return null
         return Rect(

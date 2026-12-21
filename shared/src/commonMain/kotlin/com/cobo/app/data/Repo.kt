@@ -98,6 +98,7 @@ private const val LOGIN_REQUIRED = "纯本地模式不能这样操作，登录�
 /** 登录渠道。数字与 Share 账号表里的 `loginType` 对齐：1 网页、4 客户端。 */
 const val LOGIN_TYPE_WEB = 1
 const val LOGIN_TYPE_CLIENT = 4
+private const val MAX_CHAT_VIDEO_BYTES = 100L * 1024L * 1024L
 private const val WEBIM_SOURCE = "209678993"
 
 /** 「本地关注」每轮并发拉几个人的主页时间线：并发再高容易被微博限流。 */
@@ -5936,22 +5937,139 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     /**
      * 发图片私信。
      *
-     * H5 是两步：先 `api/chat/upload`（multipart `file` + `tuid`）拿 `fids`，
-     * 再把 `fids` 交给 `api/chat/send`（`media_type=1`，`content` 留空）。
-     * 群聊的发送接口是 `api/groupchat/send`，参数换成 `gid`。
+     * 优先走 WebIM（`api.weibo.com/webim/groupchat/send_message.json` 或 `2/direct_messages/new.json`，
+     * 参数 `fids` + `media_type=1`）；不可用时回落 H5 `api/chat/send` / `api/groupchat/send`。
      */
-    suspend fun sendChatImage(uid: String, fids: String, gid: String = ""): ChatMessage? =
-        if (gid.isNotBlank()) {
+    suspend fun sendChatImage(uid: String, fids: String, gid: String = ""): ChatMessage? {
+        val cleanFid = fids.trim()
+        val fallbackImageUrl = if (cleanFid.isNotBlank()) {
+            "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$cleanFid"
+        } else {
+            ""
+        }
+        val fallbackThumbUrl = if (cleanFid.isNotBlank()) {
+            "https://upload.api.weibo.com/2/mss/msget_thumbnail?source=209678993&fid=$cleanFid&high=720&width=720"
+        } else {
+            ""
+        }
+        fun ensureImageFields(msg: ChatMessage?): ChatMessage? = msg?.let {
+            it.copy(
+                mediaType = if (it.mediaType == 0) 1 else it.mediaType,
+                imageUrl = it.imageUrl.ifBlank { fallbackImageUrl },
+                thumbUrl = it.thumbUrl.ifBlank { fallbackThumbUrl.ifBlank { fallbackImageUrl } },
+            )
+        }
+        if (canTryWebIm()) {
+            try {
+                val isGroup = gid.isNotBlank()
+                val form = LinkedHashMap<String, String>()
+                form["source"] = WEBIM_SOURCE
+                form["is_encoded"] = "0"
+                form["fids"] = cleanFid
+                form["media_type"] = "1"
+                if (isGroup) {
+                    form["id"] = gid
+                    form["content"] = "分享图片"
+                    form["return_detail"] = "1"
+                    form["annotations"] = JSONObject().apply {
+                        put("webchat", 1)
+                        put("clientid", "")
+                    }.toString()
+                } else {
+                    form["uid"] = uid
+                    form["text"] = "分享图片"
+                    form["decodetime"] = "1"
+                    form["extensions"] = JSONObject().apply {
+                        put("clientid", "")
+                    }.toString()
+                }
+                val endpoint = if (isGroup) {
+                    "https://api.weibo.com/webim/groupchat/send_message.json"
+                } else {
+                    "https://api.weibo.com/webim/2/direct_messages/new.json"
+                }
+                val root = webImRequest { Api.postWebIm(endpoint, form, it) }
+                return ensureImageFields(ChatMessage.fromClient(root))
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (isClientLogin() && !isClientChannel()) throw t
+            }
+        }
+        val legacy = if (gid.isNotBlank()) {
             sendChatForm(
                 "https://m.weibo.cn/api/groupchat/send",
-                mapOf("gid" to gid, "content" to "", "media_type" to "1", "fids" to fids),
+                mapOf("gid" to gid, "content" to "", "media_type" to "1", "fids" to cleanFid),
             )
         } else {
             sendChatForm(
                 "https://m.weibo.cn/api/chat/send",
-                mapOf("uid" to uid, "content" to "", "media_type" to "1", "fids" to fids),
+                mapOf("uid" to uid, "content" to "", "media_type" to "1", "fids" to cleanFid),
             )
         }
+        return ensureImageFields(legacy)
+    }
+
+    /**
+     * 发视频私信/群聊：优先按 WebIM 协议发送 `media_type=10`（`分享视频`）；
+     * 若上游以业务错误拒绝，自动回落为通用附件 `media_type=5` 携带原文件名。
+     */
+    suspend fun sendChatVideo(
+        uid: String,
+        fid: String,
+        fileName: String,
+        gid: String = "",
+    ): ChatMessage? {
+        val cleanFid = fid.trim()
+        if (cleanFid.isBlank()) throw ApiException("视频上传未返回标识")
+        val cleanName = fileName.trim().ifBlank { "video.mp4" }
+        val isGroup = gid.isNotBlank()
+        val fallbackVideoUrl = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$cleanFid"
+        fun ensureVideoFields(msg: ChatMessage?): ChatMessage? = msg?.let {
+            it.copy(
+                mediaType = if (it.mediaType == 0) 10 else it.mediaType,
+                videoUrl = it.videoUrl.ifBlank { fallbackVideoUrl },
+            )
+        }
+        val endpoint = if (isGroup) {
+            "https://api.weibo.com/webim/groupchat/send_message.json"
+        } else {
+            "https://api.weibo.com/webim/2/direct_messages/new.json"
+        }
+        suspend fun sendWithType(mediaType: Int, text: String): ChatMessage? {
+            val form = LinkedHashMap<String, String>()
+            form["source"] = WEBIM_SOURCE
+            form["is_encoded"] = "0"
+            form["fids"] = cleanFid
+            form["media_type"] = mediaType.toString()
+            if (isGroup) {
+                form["id"] = gid
+                form["content"] = text
+                form["return_detail"] = "1"
+                form["annotations"] = JSONObject().apply {
+                    put("webchat", 1)
+                    put("clientid", "")
+                }.toString()
+            } else {
+                form["uid"] = uid
+                form["text"] = text
+                form["decodetime"] = "1"
+                form["extensions"] = JSONObject().apply {
+                    put("clientid", "")
+                }.toString()
+            }
+            val root = webImRequest { Api.postWebIm(endpoint, form, it) }
+            return ensureVideoFields(ChatMessage.fromClient(root))
+        }
+        return try {
+            sendWithType(mediaType = 10, text = "分享视频")
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            if (isAuthRejection(t)) throw t
+            sendWithType(mediaType = 5, text = cleanName)
+        }
+    }
 
     private suspend fun sendChatForm(url: String, form: Map<String, String>): ChatMessage? {
         val root = postJson(url, form)
@@ -5962,17 +6080,42 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 root.str("errno"),
             )
         }
-        return ChatMessage.from(
-            root.optJSONObject("data")?.optJSONArray("msgs")?.optJSONObject(0),
-        )
+        val data = root.optJSONObject("data")
+        val msgObj = data?.optJSONArray("msgs")?.optJSONObject(0) ?: data
+        return ChatMessage.from(msgObj)
     }
 
-    /** 上传私信图片，返回 `fids`。群聊传 [gid]，上传字段换成 `tochatid`。 */
+    /** 上传私信图片，返回 `fids`。优先走 WebIM `uploadx.json`，失败回落 H5 `api/chat/upload`。 */
     suspend fun uploadChatImage(uid: String, uri: PlatformUri, gid: String = ""): String {
-        val cookie = loginCookie()
         val bytes = PickedMediaRegistry.readBytes(uri) ?: throw ApiException("无法读取图片")
         val mime = PickedMediaRegistry.mimeType(uri) ?: "image/jpeg"
-        val name = "chat." + (mime.substringAfterLast('/', "jpg"))
+        val pickedName = PickedMediaRegistry.fileName(uri).trim()
+        val name = pickedName.takeIf { it.isNotBlank() && '.' in it }
+            ?: ("chat." + mime.substringAfterLast('/', "jpg"))
+        if (canTryWebIm()) {
+            try {
+                val isGroup = gid.isNotBlank()
+                val targetId = if (isGroup) gid else uid
+                val uploadUrl = "https://api.weibo.com/webim/uploadx.json?source=$WEBIM_SOURCE&${if (isGroup) "gid" else "uid"}=$targetId"
+                val root = webImRequest { cookie ->
+                    Api.uploadWebIm(
+                        url = uploadUrl,
+                        cookie = cookie,
+                        fileField = "blob",
+                        fileName = name,
+                        fileBytes = bytes,
+                        fileMime = mime,
+                    )
+                }
+                val fid = extractUploadedChatFid(root)
+                if (fid.isNotBlank()) return fid
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                if (isClientLogin() && !isClientChannel()) throw t
+            }
+        }
+        val cookie = loginCookie()
         var st = st()
         var root = uploadChat(uid, gid, bytes, name, mime, cookie, st)
         if (root.optInt("ok", 0) != 1 && isCsrfBody(root)) {
@@ -5982,6 +6125,78 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val fids = root.optJSONObject("data")?.str("fids").orEmpty()
         if (fids.isBlank()) throw ApiException(root.str("msg", "图片上传失败"), root.str("errno"))
         return fids
+    }
+
+    /** 上传私信/群聊视频（WebIM `fileplatform/init.json` + `uploadx.json?is_chunk=1` 分片上传）。 */
+    suspend fun uploadChatVideo(uid: String, uri: PlatformUri, gid: String = ""): String {
+        if (!canTryWebIm()) throw ApiException("当前登录态暂不支持发送视频，请重新登录后再试")
+        val bytes = PickedMediaRegistry.readBytes(uri) ?: throw ApiException("无法读取视频")
+        if (bytes.isEmpty()) throw ApiException("视频文件为空")
+        if (bytes.size.toLong() > MAX_CHAT_VIDEO_BYTES) throw ApiException("视频超过 100 MB 限制")
+        val mime = PickedMediaRegistry.mimeType(uri)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+        val rawName = PickedMediaRegistry.fileName(uri).trim().ifBlank { "video.mp4" }
+        val fileName = if (rawName.contains('.')) rawName else "$rawName.mp4"
+        val isGroup = gid.isNotBlank()
+        val targetId = if (isGroup) gid else uid
+        val checksum = com.cobo.app.platform.md5Hex(bytes)
+        val extProps = JSONObject().apply {
+            put("uploadType", if (isGroup) 3 else 1)
+            put("recipientId", targetId)
+        }.toString()
+        val initForm = linkedMapOf(
+            "source" to WEBIM_SOURCE,
+            "type" to "dm_attachment_default",
+            "extprops" to extProps,
+            "name" to fileName,
+            "length" to bytes.size.toString(),
+            "md5" to checksum,
+            "check" to checksum,
+        )
+        val init = webImRequest { Api.postWebIm("https://api.weibo.com/webim/fileplatform/init.json", initForm, it) }
+        val fileToken = init.str("fileToken").trim()
+        val chunkKb = init.optLong("length", 0L)
+        val chunkSize = (chunkKb * 1024L).toInt()
+        if (fileToken.isBlank() || chunkSize <= 0) {
+            throw ApiException(init.str("error").ifBlank { "初始化视频上传失败" })
+        }
+        val totalChunks = (bytes.size + chunkSize - 1) / chunkSize
+        var lastRoot = init
+        val chunkUrl = "https://api.weibo.com/webim/uploadx.json?source=$WEBIM_SOURCE&is_chunk=1"
+        for (chunk in 0 until totalChunks) {
+            val offset = chunk * chunkSize
+            val end = minOf(offset + chunkSize, bytes.size)
+            val slice = bytes.copyOfRange(offset, end)
+            val fields = linkedMapOf(
+                "source" to WEBIM_SOURCE,
+                "name" to fileName,
+                "chunk" to chunk.toString(),
+                "chunks" to totalChunks.toString(),
+                "filetoken" to fileToken,
+                "startloc" to offset.toString(),
+                "selectId" to targetId,
+            )
+            lastRoot = webImRequest { cookie ->
+                Api.uploadWebIm(
+                    url = chunkUrl,
+                    cookie = cookie,
+                    fields = fields,
+                    fileField = "file",
+                    fileName = fileName,
+                    fileBytes = slice,
+                    fileMime = mime,
+                )
+            }
+        }
+        val fid = extractUploadedChatFid(lastRoot)
+        if (fid.isBlank()) throw ApiException(lastRoot.str("error").ifBlank { "视频上传未返回标识" })
+        return fid
+    }
+
+    private fun extractUploadedChatFid(root: JSONObject): String {
+        val raw = root.opt("fid")
+        if (raw == null || raw == JSONObject.NULL) return ""
+        val value = raw.toString().trim()
+        return value.takeIf { it.isNotBlank() && it != "0" } ?: ""
     }
 
     private suspend fun uploadChat(

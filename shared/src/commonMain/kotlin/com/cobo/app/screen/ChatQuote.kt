@@ -1,6 +1,7 @@
 package com.cobo.app.screen
 
 import com.cobo.app.data.ChatMessage
+import com.cobo.app.data.ChatQuoteSource
 import com.cobo.app.data.chatPlainText
 import com.cobo.app.platform.KeyValueStore
 
@@ -12,6 +13,7 @@ internal data class ChatQuote(
     val snippet: String,
     val reply: String,
     val id: String = "",
+    val source: ChatQuoteSource? = null,
 )
 
 private val QuoteInvisibleCharsRegex = Regex("[\u200B\u200C\u200D\uFEFF]")
@@ -21,12 +23,35 @@ private val BracketedQuoteWithAuthorRegex = Regex("""^[「『]\s*(?:回复\s*)?@
 private val BracketedAuthorThenSnippetRegex = Regex("""^[「『]\s*(?:回复\s*)?@?([^」』\n]{1,64}?)\s*[」』]\s*[:：]\s*([\s\S]+)$""")
 private val BracketedPlainQuoteRegex = Regex("""^[「『]\s*([\s\S]+?)\s*[」』]$""")
 private val UnbracketedAuthorQuoteRegex = Regex("""^(?:回复\s*)?@([^\n：:]{1,40})[:：]\s*([\s\S]+)$""")
+private val QuoteHttpUrlRegex = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+private val ImageQuoteLabels = setOf("图片", "分享图片", "图片消息", "动画表情")
+private val VideoQuoteLabels = setOf("视频", "分享视频", "视频消息")
+private val LinkQuoteLabels = setOf("链接", "微博", "分享微博", "网页链接", "分享了一条微博")
+
+private fun normalizeQuoteToken(raw: String): String = normalizeQuoteSource(raw)
+    .trim('[', ']', '「', '」', '『', '』', '【', '】', ' ')
+    .trim()
+
+private fun containsHttpUrl(text: String): Boolean = QuoteHttpUrlRegex.containsMatchIn(text)
 
 internal fun chatQuoteSnippet(message: ChatMessage): String {
-    if (message.isImage) return "[图片]"
+    if (message.isImage || message.collectionPid.isNotBlank()) return "[图片]"
     if (message.isVideo) return "[视频]"
     val plain = parseChatQuote(chatPlainText(message.text))?.reply ?: chatPlainText(message.text)
-    val flat = plain.replace('\n', ' ').replace("」", "\"").trim()
+    val trimmedPlain = plain.trim()
+    if (message.linkCards.isNotEmpty() &&
+        (trimmedPlain.isEmpty() ||
+            trimmedPlain == message.linkCards[0].sourceText ||
+            QuoteHttpUrlRegex.matches(trimmedPlain))
+    ) {
+        val card = message.linkCards[0]
+        val cardLabel = card.title.ifBlank { card.summary }.ifBlank {
+            if (card.url.contains("weibo.", ignoreCase = true)) "[微博]" else "[链接]"
+        }
+        val flatCard = cardLabel.replace('\n', ' ').replace("」", "\"").trim()
+        return if (flatCard.length > ChatQuoteSnippetMax) flatCard.take(ChatQuoteSnippetMax) + "…" else flatCard
+    }
+    val flat = trimmedPlain.replace('\n', ' ').replace("」", "\"").trim()
     return if (flat.length > ChatQuoteSnippetMax) flat.take(ChatQuoteSnippetMax) + "…" else flat
 }
 
@@ -111,9 +136,10 @@ internal fun resolveChatQuote(
 ): ChatQuote? {
     if (message.isImage || message.isCenteredNotice) return null
     val parsed = parseChatQuote(rawPlainText)
-    if (message.quoteId.isNotBlank() || message.quoteText.isNotBlank()) {
+    if (message.quoteId.isNotBlank() || message.quoteText.isNotBlank() || message.quoteSource != null) {
         val original = if (message.quoteId.isNotBlank()) lookupMessageById?.invoke(message.quoteId) else null
         val resolvedName = message.quoteSender
+            .ifBlank { message.quoteSource?.sender.orEmpty() }
             .ifBlank { parsed?.name.orEmpty() }
             .ifBlank { if (original != null && nameOf != null) nameOf(original) else "" }
         val rawSnippet = message.quoteText.trim()
@@ -129,6 +155,7 @@ internal fun resolveChatQuote(
             snippet = resolvedSnippet.ifBlank { "原消息" },
             reply = parsed?.reply ?: rawPlainText,
             id = message.quoteId,
+            source = message.quoteSource,
         )
     }
     return parsed
@@ -141,7 +168,39 @@ private fun snippetMatches(candidateSnippet: String, targetSnippet: String): Boo
     if (c == t) return true
     val tBase = t.removeSuffix("…").removeSuffix("...").trim()
     val cBase = c.removeSuffix("…").removeSuffix("...").trim()
-    return tBase.length >= 4 && (c.startsWith(tBase) || cBase.startsWith(tBase))
+    if (tBase.length >= 2 && (c.startsWith(tBase) || cBase.startsWith(tBase))) return true
+    val targetUrl = QuoteHttpUrlRegex.find(t)?.value?.trimEnd(')', '.', ',', ';', '。')
+    if (!targetUrl.isNullOrBlank() && c.contains(targetUrl, ignoreCase = true)) return true
+    return false
+}
+
+private fun candidateMatchesQuote(candidate: ChatMessage, quote: ChatQuote): Boolean {
+    val rawSnippet = quote.snippet
+    val token = normalizeQuoteToken(rawSnippet)
+    if (token in ImageQuoteLabels) {
+        return candidate.isImage || candidate.collectionPid.isNotBlank()
+    }
+    if (token in VideoQuoteLabels) {
+        return candidate.isVideo
+    }
+    if (token in LinkQuoteLabels) {
+        return candidate.linkCards.isNotEmpty() || containsHttpUrl(chatPlainText(candidate.text))
+    }
+    if (snippetMatches(chatQuoteSnippet(candidate), rawSnippet)) return true
+    val candidatePlain = chatPlainText(candidate.text)
+    if (snippetMatches(candidatePlain, rawSnippet)) return true
+    for (card in candidate.linkCards) {
+        if (snippetMatches(card.title, rawSnippet) ||
+            snippetMatches(card.summary, rawSnippet) ||
+            snippetMatches(card.url, rawSnippet) ||
+            snippetMatches(card.sourceText, rawSnippet) ||
+            (card.title.isNotBlank() && card.summary.isNotBlank() &&
+                snippetMatches("${card.title}：${card.summary}", rawSnippet))
+        ) {
+            return true
+        }
+    }
+    return false
 }
 
 internal fun chatQuoteTargetIndex(
@@ -158,7 +217,7 @@ internal fun chatQuoteTargetIndex(
     for (i in start until messages.size) {
         val candidate = messages[i]
         if (candidate.isCenteredNotice || candidate.pending) continue
-        if (snippetMatches(chatQuoteSnippet(candidate), quote.snippet) &&
+        if (candidateMatchesQuote(candidate, quote) &&
             (quote.name.isBlank() || nameOf(candidate) == quote.name)
         ) {
             return i
@@ -167,7 +226,7 @@ internal fun chatQuoteTargetIndex(
     for (i in start until messages.size) {
         val candidate = messages[i]
         if (candidate.isCenteredNotice || candidate.pending) continue
-        if (snippetMatches(chatQuoteSnippet(candidate), quote.snippet)) return i
+        if (candidateMatchesQuote(candidate, quote)) return i
     }
     return -1
 }
@@ -197,3 +256,10 @@ internal fun chatNewMessageCount(messages: List<ChatMessage>, lastReadId: String
     }
     return unreadHint.coerceIn(0, messages.size)
 }
+
+internal const val ChatScrollToBottomThreshold = 6
+
+internal fun shouldShowChatScrollToBottom(
+    firstVisibleItemIndex: Int,
+    messageCount: Int,
+): Boolean = messageCount > 0 && firstVisibleItemIndex >= ChatScrollToBottomThreshold

@@ -2,37 +2,47 @@
 
 package com.cobo.app.screen
 
+import com.cobo.app.platform.PickedMedia
 import com.cobo.app.platform.PickedMediaRegistry
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.PlatformUri
 import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.platform.decodeImageDimensions
 import com.cobo.app.platform.epochDayOfYear
 import com.cobo.app.platform.epochYear
 import com.cobo.app.platform.formatEpochMillis
 import com.cobo.app.platform.logWarn
 import com.cobo.app.platform.parseWeiboDateMillis
 import com.cobo.app.platform.rememberPhotoPicker
+import androidx.compose.runtime.withFrameNanos
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +51,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -71,16 +82,21 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -102,12 +118,20 @@ import com.cobo.app.data.User
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.ExpandOrigin
+import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalLinkHandler
 import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.expandOrigin
+import com.cobo.app.ui.imageOrigin
+import com.cobo.app.ui.isWeiboShortLink
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.rememberExpandOrigin
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.unwrapWeiboLink
+import com.cobo.app.ui.weiboStatusId
 import com.cobo.app.ui.components.AnimatedGifImage
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
@@ -125,6 +149,9 @@ import com.cobo.app.ui.components.weiboGifLargeUrl
 import com.cobo.app.ui.components.inputCapsuleGlass
 import com.cobo.app.ui.components.navBottomPadding
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.LocalVerticalRailActive
@@ -134,17 +161,23 @@ import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
+import io.github.suqi8.coui.kmp.basic.BottomFloatingNavigationBarDefaults
+import io.github.suqi8.coui.kmp.basic.BottomFloatingToolbarDefaults
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.Chip
 import io.github.suqi8.coui.kmp.basic.ChipDefaults
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
+import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
 import io.github.suqi8.coui.kmp.basic.ListPopupColumn
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
+import io.github.suqi8.coui.kmp.basic.MetaBallParticle
+import io.github.suqi8.coui.kmp.basic.MetaBallSurface
+import io.github.suqi8.coui.kmp.basic.SpotLightDefaults
 import io.github.suqi8.coui.kmp.basic.Surface
 import io.github.suqi8.coui.kmp.basic.TagView
 import io.github.suqi8.coui.kmp.basic.TagViewDefaults
@@ -152,6 +185,8 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
+import io.github.suqi8.coui.kmp.basic.couiTouchMotion
+import io.github.suqi8.coui.kmp.basic.rememberCOUITouchMotionState
 import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
@@ -162,6 +197,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Reply
 import io.github.suqi8.coui.kmp.icon.extended.Copy
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Info
+import io.github.suqi8.coui.kmp.icon.extended.Location
 import io.github.suqi8.coui.kmp.icon.extended.Notes
 import io.github.suqi8.coui.kmp.icon.extended.Photos
 import io.github.suqi8.coui.kmp.icon.extended.Search
@@ -230,6 +266,8 @@ fun ChatScreen(
     var emojiOpen by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<ChatMessage?>(null) }
     var quoting by remember { mutableStateOf<ChatMessage?>(null) }
+    var focusComposerRequestId by remember { mutableIntStateOf(0) }
+    var quotePreview by remember { mutableStateOf<ChatQuotePreviewData?>(null) }
     var newMessageCount by remember { mutableIntStateOf(0) }
     var unreadDividerCount by remember { mutableIntStateOf(0) }
     var newMessagePillDismissed by remember { mutableStateOf(false) }
@@ -248,6 +286,7 @@ fun ChatScreen(
     var groupDetailError by remember(gid) { mutableStateOf<String?>(null) }
     val resolvedCollectionUrls = remember(uid, gid) { mutableStateMapOf<String, String>() }
     val linkHandler = LocalLinkHandler.current
+    val imageOrigins = LocalImageOrigins.current
     var likingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val initialLastRead = remember(uid, gid) { ChatReadMarks.lastRead(uid, gid) }
     var effectiveLastRead by remember(uid, gid) { mutableStateOf(initialLastRead) }
@@ -274,6 +313,15 @@ fun ChatScreen(
     // 点回输入框就收起表情面板，光标和面板不同时抢焦点。
     LaunchedEffect(composerFocused) {
         if (composerFocused) emojiOpen = false
+    }
+    LaunchedEffect(focusComposerRequestId) {
+        if (focusComposerRequestId == 0) return@LaunchedEffect
+        // 等 OverlayListPopup 关闭并将窗口焦点归还给聊天页后再申请焦点与拉起键盘，
+        // 解决第二次点击引用时焦点被弹层吞掉导致键盘不再弹起的问题。
+        withFrameNanos { }
+        delay(80L)
+        runCatching { composerFocus.requestFocus() }
+        keyboard?.show()
     }
     PlatformBackHandler(enabled = emojiOpen || searchOpen) {
         if (emojiOpen) emojiOpen = false else searchOpen = false
@@ -479,28 +527,229 @@ fun ChatScreen(
         }
     }
 
-    fun locateQuote(quote: ChatQuote, fromIndex: Int) {
+    suspend fun resolveQuotedTarget(
+        replyMessage: ChatMessage,
+        quote: ChatQuote,
+        fromIndex: Int,
+        loadOlderPages: Boolean,
+    ): Pair<Int, ChatMessage?> {
+        var effectiveQuote = quote
+        var detailMsg: ChatMessage? = null
+        if (effectiveQuote.id.isBlank() && isGroup) {
+            detailMsg = runCatching { App.repo.fetchGroupMessageDetail(gid, replyMessage.id) }.getOrNull()
+            val exactId = detailMsg?.quoteId.orEmpty()
+            if (exactId.isNotBlank()) {
+                effectiveQuote = effectiveQuote.copy(
+                    id = exactId,
+                    name = effectiveQuote.name.ifBlank { detailMsg?.quoteSender.orEmpty() },
+                    snippet = effectiveQuote.snippet.ifBlank { detailMsg?.quoteText.orEmpty() },
+                    source = effectiveQuote.source ?: detailMsg?.quoteSource,
+                )
+            }
+        }
+        var target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, fromIndex)
+        if (target < 0 && loadOlderPages) {
+            val targetIdNum = effectiveQuote.id.toLongOrNull()
+            var pages = 0
+            while (target < 0 && !end && pages < 15) {
+                val oldestIdNum = messages.lastOrNull()?.id?.toLongOrNull()
+                if (targetIdNum != null && oldestIdNum != null && oldestIdNum < targetIdNum) break
+                val before = messages.size
+                load(reset = false, force = false)
+                pages++
+                target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, before.coerceAtMost(fromIndex))
+            }
+        }
+        if (target >= 0) return target to messages[target]
+        if (isGroup && effectiveQuote.id.isNotBlank()) {
+            val fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
+            if (fetched != null) return -1 to fetched
+        }
+        return -1 to detailMsg?.takeIf { it.id == effectiveQuote.id }
+    }
+
+    fun openQuotePreviewDialog(
+        quote: ChatQuote,
+        fromIndex: Int,
+        sender: String,
+        timeLabel: String = "",
+        rawHtml: String,
+        plain: String,
+        linkCards: List<ChatLinkCard> = emptyList(),
+    ) {
+        quotePreview = ChatQuotePreviewData(
+            sender = sender,
+            timeLabel = timeLabel,
+            html = if (rawHtml.isNotBlank()) buildChatRichHtml(rawHtml, users) else "",
+            plainText = plain,
+            linkCards = linkCards,
+            quote = quote,
+            fromIndex = fromIndex,
+        )
+    }
+
+    fun locateQuote(replyMessage: ChatMessage, quote: ChatQuote, fromIndex: Int) {
         if (locating) return
         locating = true
         scope.launch {
             try {
-                var target = chatQuoteTargetIndex(quote, messages, ::nameOf, fromIndex)
-                var pages = 0
-                while (target < 0 && !end && pages < 10) {
-                    val before = messages.size
-                    load(reset = false, force = false)
-                    pages++
-                    target = chatQuoteTargetIndex(quote, messages, ::nameOf, before.coerceAtMost(fromIndex))
-                }
+                val (target, fetched) = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = true)
                 if (target >= 0) {
                     revealMessage(target, alignTop = false)
-                } else if (isGroup && quote.id.isNotBlank()) {
-                    val detail = App.repo.fetchGroupMessageDetail(gid, quote.id)
-                    val detailText = detail?.let { chatPlainText(it.text) }.orEmpty().ifBlank { quote.snippet }
-                    App.toast("原消息：$detailText")
                 } else {
-                    App.toast("未找到被引用的消息")
+                    val src = quote.source
+                    val fallbackPlain = when {
+                        fetched != null -> chatPlainText(fetched.text).ifBlank { chatQuoteSnippet(fetched) }
+                        src != null -> chatPlainText(src.text).ifBlank { quote.snippet }
+                        else -> quote.snippet
+                    }
+                    if (fetched != null || src != null) {
+                        val fallbackHtml = fetched?.text.orEmpty().ifBlank { src?.text.orEmpty() }
+                            .ifBlank { toChatHtml(fallbackPlain) }
+                        val fallbackCards = fetched?.linkCards?.ifEmpty { src?.linkCards.orEmpty() }
+                            ?: src?.linkCards.orEmpty()
+                        openQuotePreviewDialog(
+                            quote = quote,
+                            fromIndex = fromIndex,
+                            sender = quote.name.ifBlank { src?.sender.orEmpty() },
+                            timeLabel = chatBubbleClock(fetched?.createdAt ?: src?.createdAt),
+                            rawHtml = fallbackHtml,
+                            plain = fallbackPlain,
+                            linkCards = fallbackCards,
+                        )
+                        App.toast("原消息较早，已打开预览")
+                    } else {
+                        App.toast("未找到被引用的消息")
+                    }
                 }
+            } finally {
+                locating = false
+            }
+        }
+    }
+
+    fun openChatLink(url: String, origin: ExpandOrigin?) {
+        val unwrapped = unwrapWeiboLink(url)
+        val statusId = weiboStatusId(unwrapped)
+        when {
+            statusId != null && origin != null -> {
+                nav.push(Route.Detail(statusId, "", App.repo.guest), origin)
+            }
+            origin != null && isWeiboShortLink(unwrapped) -> {
+                scope.launch {
+                    val resolved = runCatching { unwrapWeiboLink(App.repo.resolveShortUrl(unwrapped)) }.getOrNull()
+                    val resolvedStatusId = resolved?.let(::weiboStatusId)
+                    if (resolvedStatusId != null) {
+                        nav.push(Route.Detail(resolvedStatusId, "", App.repo.guest), origin)
+                    } else {
+                        linkHandler(url)
+                    }
+                }
+            }
+            else -> linkHandler(url)
+        }
+    }
+
+    fun previewQuote(
+        replyMessage: ChatMessage,
+        quote: ChatQuote,
+        fromIndex: Int,
+        quoteCoords: LayoutCoordinates? = null,
+        quoteOrigin: ExpandOrigin? = null,
+    ) {
+        if (locating) return
+        locating = true
+        scope.launch {
+            try {
+                val (target, fetched) = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = false)
+                val resolvedMsg = if (target >= 0) messages[target] else fetched
+                val src = quote.source
+
+                val collectionPid = resolvedMsg?.collectionPid.orEmpty().ifBlank { src?.collectionPid.orEmpty() }
+                val cachedCollectionUrl = collectionPid.takeIf { it.isNotBlank() }?.let {
+                    resolvedCollectionUrls[it] ?: runCatching { App.repo.resolveWebImPicUrl(it) }.getOrNull()?.also { url ->
+                        resolvedCollectionUrls[it] = url
+                    }
+                }.orEmpty()
+                val imgUrl = resolvedMsg?.imageUrl.orEmpty()
+                    .ifBlank { cachedCollectionUrl }
+                    .ifBlank { resolvedMsg?.thumbUrl.orEmpty() }
+                    .ifBlank { src?.imageUrl.orEmpty() }
+                    .ifBlank { src?.thumbUrl.orEmpty() }
+                val isImg = resolvedMsg?.isImage == true || src?.isImage == true || cachedCollectionUrl.isNotBlank()
+                if (isImg && imgUrl.isNotBlank()) {
+                    val resolvedAspect = resolvedMsg?.takeIf { it.width > 0 && it.height > 0 }
+                        ?.let { it.width.toFloat() / it.height.toFloat() }
+                    imageOrigins.putFallback(
+                        url = imgUrl,
+                        coordinates = quoteCoords,
+                        cornerRadius = 8.dp,
+                        aspect = resolvedAspect,
+                        model = imgUrl,
+                    )
+                    nav.push(
+                        Route.Images(
+                            pics = listOf(
+                                Pic(
+                                    thumb = resolvedMsg?.thumbUrl.orEmpty().ifBlank { src?.thumbUrl.orEmpty() }.ifBlank { imgUrl },
+                                    large = imgUrl,
+                                    width = resolvedMsg?.width ?: 0,
+                                    height = resolvedMsg?.height ?: 0,
+                                ),
+                            ),
+                            index = 0,
+                        ),
+                    )
+                    return@launch
+                }
+
+                val isVid = resolvedMsg?.isVideo == true || src?.isVideo == true
+                if (isVid) {
+                    val vFid = resolvedMsg?.videoFid.orEmpty().ifBlank { src?.videoFid.orEmpty() }
+                    val vUrl = resolvedMsg?.videoUrl.orEmpty().ifBlank { src?.videoUrl.orEmpty() }.ifBlank {
+                        if (vFid.isNotBlank()) "https://video.weibo.com/show?fid=$vFid" else ""
+                    }
+                    val vCover = resolvedMsg?.videoCover.orEmpty().ifBlank { src?.videoCover.orEmpty() }
+                    if (vUrl.isNotBlank()) {
+                        nav.push(
+                            Route.Video(
+                                url = vUrl,
+                                title = quote.name.ifBlank { peerName },
+                                fid = vFid,
+                                cover = vCover,
+                            ),
+                        )
+                        return@launch
+                    }
+                }
+
+                val cards = resolvedMsg?.linkCards?.ifEmpty { src?.linkCards.orEmpty() } ?: src?.linkCards.orEmpty()
+                val rawBody = resolvedMsg?.text.orEmpty().ifBlank { src?.text.orEmpty() }
+                val plainBody = chatPlainText(rawBody).trim().ifBlank { quote.snippet }
+                val trimmedPlain = plainBody.trim()
+                if (cards.isNotEmpty() &&
+                    (trimmedPlain.isBlank() ||
+                        trimmedPlain == cards[0].sourceText ||
+                        SingleUrlOnlyRegex.matches(trimmedPlain) ||
+                        trimmedPlain == cards[0].title ||
+                        trimmedPlain == quote.snippet)
+                ) {
+                    openChatLink(cards[0].url, quoteOrigin)
+                    return@launch
+                }
+                if (SingleUrlOnlyRegex.matches(trimmedPlain)) {
+                    openChatLink(trimmedPlain, quoteOrigin)
+                    return@launch
+                }
+                openQuotePreviewDialog(
+                    quote = quote,
+                    fromIndex = fromIndex,
+                    sender = if (resolvedMsg != null) nameOf(resolvedMsg) else quote.name.ifBlank { src?.sender.orEmpty() },
+                    timeLabel = chatBubbleClock(resolvedMsg?.createdAt ?: src?.createdAt),
+                    rawHtml = rawBody.ifBlank { toChatHtml(trimmedPlain) },
+                    plain = trimmedPlain,
+                    linkCards = cards,
+                )
             } finally {
                 locating = false
             }
@@ -523,6 +772,15 @@ fun ChatScreen(
     }
 
     LaunchedEffect(searchQuery) { searchMatchCursor = 0 }
+
+    val showScrollToBottom by remember {
+        derivedStateOf {
+            shouldShowChatScrollToBottom(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                messageCount = messages.size,
+            )
+        }
+    }
 
     // 停在聊天页时增量取新消息；滚动在最底部才自动跟到底。
     LaunchedEffect(uid, gid) {
@@ -605,12 +863,13 @@ fun ChatScreen(
     }
 
     /**
-     * 发图：先插一条本地预览气泡（Coil 直接吃 content://），
-     * 上传拿到 fids 再调发送接口，成功就把预览换成服务端那条。
+     * 发图：先插一条本地预览气泡（Coil 通过 String Mapper 直接读取 cobo-picked://），
+     * 上传拿到 fids 再调发送接口，成功就把预览换成含真实地址与保底尺寸的服务端气泡。
      */
-    fun sendImage(uri: PlatformUri) {
+    fun sendImage(uri: PlatformUri, picked: PickedMedia? = PickedMediaRegistry.get(uri)) {
         if (sending) return
         sending = true
+        val dims = picked?.bytes?.let(::decodeImageDimensions)
         val tempId = "local-${currentTimeMillis()}"
         messages.add(
             0,
@@ -623,6 +882,8 @@ fun ChatScreen(
                 mediaType = 1,
                 imageUrl = uri.toString(),
                 thumbUrl = uri.toString(),
+                width = dims?.first ?: 0,
+                height = dims?.second ?: 0,
                 pending = true,
             ),
         )
@@ -633,7 +894,28 @@ fun ChatScreen(
                 val real = App.repo.sendChatImage(uid, fids, gid)
                 val index = messages.indexOfFirst { it.id == tempId }
                 if (index >= 0) {
-                    messages[index] = real ?: messages[index].copy(pending = false)
+                    val current = messages[index]
+                    messages[index] = if (real != null) {
+                        real.copy(
+                            mediaType = if (real.mediaType == 0) 1 else real.mediaType,
+                            imageUrl = real.imageUrl.ifBlank { current.imageUrl },
+                            thumbUrl = real.thumbUrl.ifBlank { real.imageUrl.ifBlank { current.thumbUrl } },
+                            width = if (real.width > 0) real.width else current.width,
+                            height = if (real.height > 0) real.height else current.height,
+                        )
+                    } else {
+                        current.copy(pending = false)
+                    }
+                }
+                if (real == null) {
+                    runCatching {
+                        val latest = App.repo.chat(uid = uid, gid = gid, count = 5, force = true)
+                        val match = latest.messages.firstOrNull { it.senderId == me && it.isImage }
+                        if (match != null) {
+                            val idx = messages.indexOfFirst { it.id == tempId }
+                            if (idx >= 0) messages[idx] = match
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 logWarn("chat", "图片发送失败", t)
@@ -646,7 +928,63 @@ fun ChatScreen(
         }
     }
 
-    val pickImage = rememberPhotoPicker(maxSelection = 1) { list -> list.firstOrNull()?.let { sendImage(PickedMediaRegistry.register(it)) } }
+    /** 发视频：走 WebIM 分片上传拿到 fid 再发送，成功即就地挂载可播放视频气泡。 */
+    fun sendVideo(uri: PlatformUri, picked: PickedMedia? = PickedMediaRegistry.get(uri)) {
+        if (sending) return
+        sending = true
+        val fileName = picked?.fileName?.ifBlank { "video.mp4" } ?: "video.mp4"
+        val tempId = "local-${currentTimeMillis()}"
+        messages.add(
+            0,
+            ChatMessage(
+                id = tempId,
+                text = "分享视频",
+                senderId = me,
+                recipientId = if (isGroup) gid else uid,
+                createdAt = formatEpochMillis(currentTimeMillis(), "yyyy-MM-dd HH:mm:ss"),
+                mediaType = 10,
+                videoUrl = uri.toString(),
+                pending = true,
+            ),
+        )
+        scope.launch {
+            listState.animateScrollToItem(0)
+            try {
+                val fid = App.repo.uploadChatVideo(uid, uri, gid)
+                val real = App.repo.sendChatVideo(uid, fid, fileName, gid)
+                val index = messages.indexOfFirst { it.id == tempId }
+                if (index >= 0) {
+                    messages[index] = real ?: messages[index].copy(
+                        pending = false,
+                        videoUrl = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$fid",
+                    )
+                }
+                if (real == null) {
+                    runCatching {
+                        val latest = App.repo.chat(uid = uid, gid = gid, count = 5, force = true)
+                        val match = latest.messages.firstOrNull { it.senderId == me && it.isVideo }
+                        if (match != null) {
+                            val idx = messages.indexOfFirst { it.id == tempId }
+                            if (idx >= 0) messages[idx] = match
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                logWarn("chat", "视频发送失败", t)
+                val index = messages.indexOfFirst { it.id == tempId }
+                if (index >= 0) messages[index] = messages[index].copy(pending = false, failed = true)
+                App.toast(t.message ?: "视频发送失败")
+            } finally {
+                sending = false
+            }
+        }
+    }
+
+    val pickImage = rememberPhotoPicker(maxSelection = 1, includeVideo = true) { list ->
+        val picked = list.firstOrNull() ?: return@rememberPhotoPicker
+        val uri = PickedMediaRegistry.register(picked)
+        if (picked.isVideo) sendVideo(uri, picked) else sendImage(uri, picked)
+    }
 
     val blur = blurEffectsEnabled()
     val imeBottom = WindowInsets.ime.getBottom(density)
@@ -744,12 +1082,16 @@ fun ChatScreen(
                                         lookupMessageById = { targetId -> messages.firstOrNull { it.id == targetId } },
                                         nameOf = ::nameOf,
                                         onOpenLink = linkHandler,
+                                        onOpenLinkCard = { url, origin -> openChatLink(url, origin) },
                                         onQuote = {
                                             quoting = item
                                             emojiOpen = false
-                                            runCatching { composerFocus.requestFocus() }
+                                            focusComposerRequestId++
                                         },
-                                        onOpenQuote = { quote -> locateQuote(quote, index + 1) },
+                                        onLocateQuote = { quote -> locateQuote(item, quote, index + 1) },
+                                        onPreviewQuote = { quote, coords, origin ->
+                                            previewQuote(item, quote, index + 1, coords, origin)
+                                        },
                                         onToggleLike = if (isGroup && !item.isCenteredNotice && !item.pending) {
                                             { toggleGroupLike(item) }
                                         } else {
@@ -814,13 +1156,21 @@ fun ChatScreen(
                                             null
                                         },
                                         onRetry = {
-                                            if (item.isImage) {
-                                                val local = item.imageUrl
-                                                messages.remove(item)
-                                                if (local.isNotBlank()) sendImage(PlatformUri.parse(local))
-                                            } else {
-                                                draft = TextFieldValue(chatPlainText(item.text))
-                                                messages.remove(item)
+                                            when {
+                                                item.isVideo -> {
+                                                    val local = item.videoUrl
+                                                    messages.remove(item)
+                                                    if (local.isNotBlank()) sendVideo(PlatformUri.parse(local))
+                                                }
+                                                item.isImage -> {
+                                                    val local = item.imageUrl
+                                                    messages.remove(item)
+                                                    if (local.isNotBlank()) sendImage(PlatformUri.parse(local))
+                                                }
+                                                else -> {
+                                                    draft = TextFieldValue(chatPlainText(item.text))
+                                                    messages.remove(item)
+                                                }
                                             }
                                         },
                                         onRequestDelete = {
@@ -907,31 +1257,70 @@ fun ChatScreen(
                 LaunchedEffect(topVisibleIndex, newMessageCount) {
                     if (newMessageCount > 0 && topVisibleIndex >= newMessageCount - 1) newMessagePillDismissed = true
                 }
-                if (newMessageCount > 0 && !newMessagePillDismissed && messages.isNotEmpty() &&
+                val showJumpNewMessages = newMessageCount > 0 && !newMessagePillDismissed && messages.isNotEmpty() &&
                     topVisibleIndex in 0 until newMessageCount - 1
+                var lastJumpNewCount by remember(uid, gid) { mutableIntStateOf(0) }
+                var lastJumpNewMore by remember(uid, gid) { mutableStateOf(false) }
+                if (showJumpNewMessages) {
+                    lastJumpNewCount = newMessageCount
+                    lastJumpNewMore = newMessageCount >= messages.size && !end
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showJumpNewMessages,
+                    enter = fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it },
+                    exit = fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { it },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = topBarHeight + searchBarExtraTop + 12.dp),
                 ) {
-                    val more = newMessageCount >= messages.size && !end
-                    Surface(
+                    ChatDockedGlassPill(
                         onClick = { jumpToFirstNewMessage() },
-                        shape = RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp),
-                        color = scheme.surfaceContainerHigh,
-                        contentColor = scheme.primary,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = topBarHeight + searchBarExtraTop + 12.dp)
-                            .testTag("chat_jump_new_messages"),
+                        backdrop = if (blur) backdrop else null,
+                        pillTag = "chat_jump_new_messages",
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        Icon(
+                            imageVector = CoboIcons.ArrowUp,
+                            contentDescription = null,
+                            tint = scheme.primary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = "${lastJumpNewCount.coerceAtMost(999)}${if (lastJumpNewMore) "+" else ""} 条新消息",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                }
+
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showScrollToBottom,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = listBottomPadding),
+                ) {
+                    CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
+                        HighlightedIconButton(
+                            onClick = {
+                                scope.launch {
+                                    if (listState.firstVisibleItemIndex > 12) {
+                                        listState.scrollToItem(12)
+                                    }
+                                    listState.animateScrollToItem(0)
+                                }
+                            },
+                            modifier = Modifier.testTag("chat_scroll_to_bottom"),
                         ) {
-                            Text("↑", fontSize = 13.sp, color = scheme.primary, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "${newMessageCount.coerceAtMost(999)}${if (more) "+" else ""} 条新消息",
-                                fontSize = 13.sp,
-                                color = scheme.primary,
+                            Icon(
+                                imageVector = CoboIcons.ArrowDown,
+                                contentDescription = "回到底部",
+                                tint = scheme.onSurface,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
@@ -1227,6 +1616,25 @@ fun ChatScreen(
             )
         }
 
+        quotePreview?.let { previewData ->
+            ChatQuotePreviewDialog(
+                data = previewData,
+                onLocate = {
+                    val replyMsg = messages.getOrNull((previewData.fromIndex - 1).coerceAtLeast(0))
+                        ?: ChatMessage(
+                            id = "",
+                            text = "",
+                            senderId = "",
+                            recipientId = if (isGroup) gid else uid,
+                            createdAt = "",
+                        )
+                    locateQuote(replyMsg, previewData.quote, previewData.fromIndex)
+                },
+                onOpenLink = linkHandler,
+                onDismiss = { quotePreview = null },
+            )
+        }
+
         pendingDelete?.let { target ->
             val isLocalOnly = target.failed || target.id.startsWith("local-")
             ConfirmDialog(
@@ -1373,7 +1781,7 @@ private fun ChatBottomBar(
                 ) {
                     Icon(
                         imageVector = COUIIcons.Photos,
-                        contentDescription = "图片",
+                        contentDescription = "图片或视频",
                         modifier = Modifier.size(20.dp),
                         tint = scheme.onSurface,
                     )
@@ -1563,8 +1971,10 @@ private fun ChatBubble(
     lookupMessageById: ((String) -> ChatMessage?)? = null,
     nameOf: ((ChatMessage) -> String)? = null,
     onOpenLink: (String) -> Unit = {},
+    onOpenLinkCard: (String, ExpandOrigin) -> Unit = { url, _ -> onOpenLink(url) },
     onQuote: () -> Unit = {},
-    onOpenQuote: (ChatQuote) -> Unit = {},
+    onLocateQuote: (ChatQuote) -> Unit = {},
+    onPreviewQuote: (ChatQuote, LayoutCoordinates?, ExpandOrigin?) -> Unit = { _, _, _ -> },
     onToggleLike: (() -> Unit)? = null,
     onOpenImage: () -> Unit = {},
     onOpenVideo: () -> Unit = {},
@@ -1787,6 +2197,7 @@ private fun ChatBubble(
                                 )
                             }
                             if (hasImage) {
+                                val origins = LocalImageOrigins.current
                                 val isSticker = message.mediaType == 15
                                 val ratio = if (message.width > 0 && message.height > 0) {
                                     message.width.toFloat() / message.height
@@ -1798,24 +2209,56 @@ private fun ChatBubble(
                                 val boxWidth = if (isSticker) 144.dp else 188.dp
                                 val boxHeight = if (isSticker) 144.dp else (boxWidth / ratio).coerceIn(110.dp, 240.dp)
                                 val imageScale = if (isSticker) ContentScale.Fit else ContentScale.Crop
+                                val displayUrl = effectiveImageUrl.ifBlank { effectiveThumbUrl }
+                                val declaredAspect = if (message.width > 0 && message.height > 0) {
+                                    message.width.toFloat() / message.height.toFloat()
+                                } else {
+                                    null
+                                }
+                                var measuredAspect by remember(displayUrl) { mutableStateOf<Float?>(null) }
+                                val originAspect = declaredAspect ?: measuredAspect
                                 Box(
                                     Modifier
                                         .size(boxWidth, boxHeight)
+                                        .then(
+                                            if (displayUrl.isNotBlank()) {
+                                                Modifier.imageOrigin(
+                                                    url = displayUrl,
+                                                    cornerRadius = 14.dp,
+                                                    aspect = originAspect,
+                                                    model = displayUrl,
+                                                )
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
                                         .clip(SquircleShape(14.dp, squircleEnabled = squircle))
                                         .background(if (isSticker) Color.Transparent else scheme.surfaceContainer),
                                 ) {
                                     if (isGifImage && App.settings.gifAutoPlay) {
                                         AnimatedGifImage(
-                                            url = weiboGifLargeUrl(effectiveImageUrl.ifBlank { effectiveThumbUrl }),
+                                            url = weiboGifLargeUrl(displayUrl),
                                             contentScale = imageScale,
                                             alignment = Alignment.Center,
+                                            onIntrinsicSize = { w, h ->
+                                                if (declaredAspect == null && w > 0f && h > 0f) measuredAspect = w / h
+                                            },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     } else {
                                         AsyncImage(
-                                            model = effectiveImageUrl.ifBlank { effectiveThumbUrl },
+                                            model = displayUrl,
                                             contentDescription = if (isSticker) "动画表情" else "图片消息",
                                             contentScale = imageScale,
+                                            onSuccess = { state ->
+                                                if (displayUrl.isNotBlank()) {
+                                                    origins.putCacheKey(displayUrl, state.result.memoryCacheKey)
+                                                }
+                                                if (declaredAspect == null) {
+                                                    val s = state.painter.intrinsicSize
+                                                    if (s.width > 0f && s.height > 0f) measuredAspect = s.width / s.height
+                                                }
+                                            },
                                             modifier = Modifier.fillMaxSize(),
                                         )
                                     }
@@ -1876,11 +2319,12 @@ private fun ChatBubble(
                                 )
                             }
                             if (message.linkCards.isNotEmpty()) {
-                                message.linkCards.forEach { card ->
+                                message.linkCards.forEachIndexed { cardIndex, card ->
                                     ChatLinkCardView(
                                         card = card,
                                         mine = mine && !highlighted,
-                                        onOpen = { onOpenLink(card.url) },
+                                        originKey = "chat_link:${message.id}:$cardIndex",
+                                        onOpen = { cardOrigin -> onOpenLinkCard(card.url, cardOrigin) },
                                     )
                                 }
                             }
@@ -1951,37 +2395,101 @@ private fun ChatBubble(
                 }
             }
             if (quote != null) {
-                Surface(
-                    onClick = { onOpenQuote(quote) },
-                    shape = SquircleShape(8.dp, squircleEnabled = squircle),
-                    color = if (isDark) scheme.surfaceContainer else scheme.surfaceContainerHigh.copy(alpha = scheme.surfaceContainerHigh.alpha * 0.78f),
-                    modifier = Modifier
-                        .padding(top = 4.dp)
-                        .widthIn(max = 264.dp)
-                        .testTag("chat_quote_${message.id}"),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                var quoteMenuMounted by remember(message.id) { mutableStateOf(false) }
+                var quoteMenuExpanded by remember(message.id) { mutableStateOf(false) }
+                var quoteCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
+                val quoteShape = remember(squircle) { SquircleShape(8.dp, squircleEnabled = squircle) }
+                val quoteExpandOrigin = rememberExpandOrigin(
+                    cornerRadius = 8.dp,
+                    squircle = squircle,
+                ).apply { originKey = "chat_quote:${message.id}" }
+                Box(modifier = Modifier.padding(top = 4.dp)) {
+                    Surface(
+                        shape = quoteShape,
+                        color = if (isDark) scheme.surfaceContainer else scheme.surfaceContainerHigh.copy(alpha = scheme.surfaceContainerHigh.alpha * 0.78f),
+                        modifier = Modifier
+                            .widthIn(max = 264.dp)
+                            .onPlaced { quoteCoords = it }
+                            .expandOrigin(quoteExpandOrigin)
+                            .testTag("chat_quote_${message.id}"),
                     ) {
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .width(2.dp)
-                                .height(16.dp)
-                                .clip(CircleShape)
-                                .background(scheme.primary.copy(alpha = 0.65f)),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            buildString {
-                                if (quote.name.isNotBlank()) append("${quote.name}：")
-                                append(quote.snippet)
-                            },
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                                .combinedClickable(
+                                    onClick = { onLocateQuote(quote) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        quoteMenuMounted = true
+                                        quoteMenuExpanded = true
+                                    },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .height(16.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.primary.copy(alpha = 0.65f)),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                buildString {
+                                    if (quote.name.isNotBlank()) append("${quote.name}：")
+                                    append(quote.snippet)
+                                },
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (quoteMenuMounted) {
+                        OverlayListPopup(
+                            show = quoteMenuExpanded,
+                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                            onDismissRequest = { quoteMenuExpanded = false },
+                        ) {
+                            val dismiss = LocalDismissState.current
+                            val quoteEntries = listOf(
+                                Triple("预览", COUIIcons.Search, 0),
+                                Triple("定位", COUIIcons.Location, 1),
+                            )
+                            ListPopupColumn {
+                                quoteEntries.forEachIndexed { index, (label, icon, kind) ->
+                                    DropdownImpl(
+                                        item = DropdownItem(
+                                            text = label,
+                                            icon = { iconModifier ->
+                                                Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = icon,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp),
+                                                        tint = scheme.onSurfaceContainer,
+                                                    )
+                                                }
+                                            },
+                                        ),
+                                        optionSize = quoteEntries.size,
+                                        isSelected = false,
+                                        index = index,
+                                        groupKey = "chat_quote_menu_${message.id}",
+                                        onSelectedIndexChange = {
+                                            dismiss?.invoke()
+                                            quoteMenuExpanded = false
+                                            if (kind == 0) {
+                                                onPreviewQuote(quote, quoteCoords, quoteExpandOrigin)
+                                            } else {
+                                                onLocateQuote(quote)
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2039,18 +2547,23 @@ private fun ChatBubble(
 private fun ChatLinkCardView(
     card: ChatLinkCard,
     mine: Boolean,
-    onOpen: () -> Unit,
+    originKey: String,
+    onOpen: (ExpandOrigin) -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
     val squircle = isSquircleEnabled()
+    val origin = rememberExpandOrigin(
+        cornerRadius = 10.dp,
+        squircle = squircle,
+    ).apply { this.originKey = originKey }
     val container = if (mine) scheme.onPrimary.copy(alpha = 0.14f) else scheme.surfaceContainer
     val titleColor = if (mine) scheme.onPrimary else scheme.onSurface
     val summaryColor = if (mine) scheme.onPrimary.copy(alpha = 0.8f) else scheme.onSurfaceSecondary
     Surface(
-        onClick = onOpen,
+        onClick = { onOpen(origin) },
         shape = SquircleShape(10.dp, squircleEnabled = squircle),
         color = container,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().expandOrigin(origin),
     ) {
         Row(
             modifier = Modifier.padding(8.dp),
@@ -2087,6 +2600,146 @@ private fun ChatLinkCardView(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatDockedGlassPill(
+    onClick: () -> Unit,
+    backdrop: Backdrop?,
+    pillTag: String,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    val density = LocalDensity.current
+    val squircleEnabled = isSquircleEnabled()
+    val blurActive = blurEffectsEnabled()
+    val pillHeight = 36.dp
+    val wallBleed = 30.dp
+    val capsuleShape = remember(squircleEnabled) {
+        CapsuleOutlineShape(squircleEnabled = squircleEnabled)
+    }
+    val touchMotion = rememberCOUITouchMotionState()
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val pressProgress by animateFloatAsState(
+        targetValue = if (pressed) 1f else 0f,
+        animationSpec = HighlightedIconButtonDefaults.PressSpring,
+        label = "chatDockedGlassPillPress",
+    )
+    val scale = 1f - (1f - HighlightedIconButtonDefaults.PressedScale) * pressProgress
+    val brighten = HighlightedIconButtonDefaults.PressedFillBrighten * pressProgress
+    val fillColor = lerp(
+        HighlightedIconButtonDefaults.fillCenter(isDark),
+        Color.White,
+        brighten,
+    ).copy(
+        alpha = if (blurActive && backdrop != null) {
+            HighlightedIconButtonDefaults.FillAlpha
+        } else {
+            0.94f
+        },
+    )
+    var capsuleWidthPx by remember { mutableIntStateOf(0) }
+    val capsuleWidth = with(density) { capsuleWidthPx.toDp() }
+
+    Box(
+        modifier = modifier.drawWithContent {
+            val bleedPx = 48.dp.toPx()
+            clipRect(
+                left = -bleedPx,
+                top = -bleedPx,
+                right = size.width,
+                bottom = size.height + bleedPx,
+            ) {
+                this@drawWithContent.drawContent()
+            }
+        },
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = wallBleed)
+                .height(pillHeight)
+                .onSizeChanged { capsuleWidthPx = it.width }
+                .couiTouchMotion(
+                    motionState = touchMotion,
+                    pressScaleEnabled = false,
+                    shape = capsuleShape,
+                    lightParams = SpotLightDefaults.circleParams1(isDark),
+                    lightEnabled = blurActive,
+                    extraTransform = {
+                        transformOrigin = TransformOrigin(1f, 0.5f)
+                        scaleX += scale - 1f
+                        scaleY += scale - 1f
+                    },
+                )
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .testTag(pillTag),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!isDark && capsuleWidthPx > 0) {
+                Box(
+                    modifier = Modifier
+                        .size(capsuleWidth, pillHeight)
+                        .dropShadow(
+                            shape = capsuleShape,
+                            shadow = BottomFloatingToolbarDefaults.Shadow,
+                        ),
+                )
+            }
+            MetaBallSurface(
+                particles = if (capsuleWidthPx > 0) {
+                    listOf(
+                        MetaBallParticle(
+                            centerX = capsuleWidth / 2,
+                            centerY = pillHeight / 2,
+                            width = capsuleWidth,
+                            height = pillHeight,
+                            cornerRadius = pillHeight / 2,
+                        ),
+                    )
+                } else {
+                    emptyList()
+                },
+                modifier = Modifier.matchParentSize(),
+                color = fillColor,
+                backdrop = if (blurActive) backdrop else null,
+                blurColors = if (blurActive && backdrop != null) {
+                    BottomFloatingNavigationBarDefaults.blurColors(isDark)
+                } else {
+                    null
+                },
+                blurRadius = BottomFloatingNavigationBarDefaults.blurRadius(),
+                rimColor = Color.White.copy(
+                    alpha = HighlightedIconButtonDefaults.stroke(isDark).edgeAlpha *
+                        (1f - pressProgress).coerceIn(0f, 1f),
+                ),
+                rimBottomScale = 1f,
+                bottomGlowColor = if (isDark) {
+                    HighlightedIconButtonDefaults.DarkHaloColor.copy(
+                        alpha = HighlightedIconButtonDefaults.DarkHaloColor.alpha *
+                            (1f - pressProgress).coerceIn(0f, 1f),
+                    )
+                } else {
+                    null
+                },
+                continuousCurve = squircleEnabled,
+            )
+            Row(
+                modifier = Modifier
+                    .height(pillHeight)
+                    .padding(start = 14.dp, end = 12.dp + wallBleed),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content,
+            )
         }
     }
 }

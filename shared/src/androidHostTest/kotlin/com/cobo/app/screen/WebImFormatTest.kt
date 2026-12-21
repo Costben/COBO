@@ -486,4 +486,119 @@ class WebImFormatTest {
             msg.thumbUrl,
         )
     }
+
+    @Test
+    fun parsesWebImMediaType10VideoAttIdsAndSourceMsgQuote() {
+        val videoMsg = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "910")
+                .put("media_type", 10)
+                .put("text", "分享视频")
+                .put("fids", JSONArray().put("555666777"))
+                .put("annotations", JSONObject().put("video_pic_fid", "888999000")),
+        )!!
+        assertTrue(videoMsg.isVideo)
+        assertEquals("https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=555666777", videoMsg.videoUrl)
+        assertEquals("https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=888999000", videoMsg.videoCover)
+
+        val fileVideoMsg = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "911")
+                .put("media_type", 5)
+                .put("text", "clip.mp4")
+                .put("att_ids", JSONArray().put("111222333")),
+        )!!
+        assertTrue(fileVideoMsg.isVideo)
+        assertEquals("https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=111222333", fileVideoMsg.videoUrl)
+
+        val dmAttIdImage = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "912")
+                .put("media_type", 1)
+                .put("text", "分享图片")
+                .put("att_ids", JSONArray().put("444555666")),
+        )!!
+        assertTrue(dmAttIdImage.isImage)
+        assertEquals("https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=444555666", dmAttIdImage.imageUrl)
+
+        val replyWithSource = ChatMessage.fromClient(
+            JSONObject()
+                .put("mid", "920")
+                .put("text", "好看")
+                .put(
+                    "source_msg",
+                    JSONObject()
+                        .put("idstr", "910")
+                        .put("sender_screen_name", "阿夏")
+                        .put("media_type", 10)
+                        .put("text", "分享视频")
+                        .put("fids", JSONArray().put("555666777")),
+                ),
+        )!!
+        assertEquals("910", replyWithSource.quoteId)
+        assertEquals("阿夏", replyWithSource.quoteSender)
+        assertEquals("[视频]", replyWithSource.quoteText)
+        assertNotNull(replyWithSource.quoteSource)
+        assertTrue(replyWithSource.quoteSource!!.isVideo)
+    }
+
+    @Test
+    fun locatesQuotedImageVideoAndLinkCardMessages() {
+        val imageMsg = ChatMessage(
+            id = "m_img",
+            text = "分享图片",
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+            mediaType = 1,
+            imageUrl = "https://wx1.sinaimg.cn/large/abc.jpg",
+        )
+        val videoMsg = ChatMessage(
+            id = "m_vid",
+            text = "分享视频",
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+            mediaType = 10,
+            videoUrl = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=555",
+        )
+        val linkMsg = ChatMessage(
+            id = "m_link",
+            text = "http://t.cn/A6test",
+            senderId = "u3",
+            recipientId = "g1",
+            createdAt = "",
+            linkCards = listOf(
+                com.cobo.app.data.ChatLinkCard(
+                    url = "https://weibo.com/123/abc",
+                    title = "博主A",
+                    summary = "今天的晚霞真好看",
+                    sourceText = "http://t.cn/A6test",
+                ),
+            ),
+        )
+        val messages = listOf(
+            ChatMessage(id = "m_reply", text = "赞", senderId = "u1", recipientId = "g1", createdAt = ""),
+            imageMsg,
+            videoMsg,
+            linkMsg,
+        )
+        val nameOf: (ChatMessage) -> String = { if (it.senderId == "u2") "阿夏" else "小林" }
+
+        assertEquals(1, chatQuoteTargetIndex(ChatQuote("阿夏", "图片", "赞"), messages, nameOf, fromIndex = 1))
+        assertEquals(1, chatQuoteTargetIndex(ChatQuote("阿夏", "[图片]", "赞"), messages, nameOf, fromIndex = 1))
+        assertEquals(2, chatQuoteTargetIndex(ChatQuote("阿夏", "视频", "赞"), messages, nameOf, fromIndex = 1))
+        assertEquals(2, chatQuoteTargetIndex(ChatQuote("阿夏", "[视频]", "赞"), messages, nameOf, fromIndex = 1))
+        assertEquals(3, chatQuoteTargetIndex(ChatQuote("小林", "微博", "赞"), messages, nameOf, fromIndex = 1))
+        assertEquals(3, chatQuoteTargetIndex(ChatQuote("小林", "博主A", "赞"), messages, nameOf, fromIndex = 1))
+        assertEquals(3, chatQuoteTargetIndex(ChatQuote("小林", "http://t.cn/A6test", "赞"), messages, nameOf, fromIndex = 1))
+    }
+
+    @Test
+    fun controlsChatScrollToBottomVisibility() {
+        assertFalse(shouldShowChatScrollToBottom(firstVisibleItemIndex = 10, messageCount = 0))
+        assertFalse(shouldShowChatScrollToBottom(firstVisibleItemIndex = 0, messageCount = 40))
+        assertFalse(shouldShowChatScrollToBottom(firstVisibleItemIndex = 5, messageCount = 40))
+        assertTrue(shouldShowChatScrollToBottom(firstVisibleItemIndex = 6, messageCount = 40))
+    }
 }

@@ -452,6 +452,7 @@ actual suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: Byt
 @Composable
 actual fun rememberPhotoPicker(
     maxSelection: Int,
+    includeVideo: Boolean,
     onPicked: (List<PickedMedia>) -> Unit,
 ): () -> Unit {
     val context = LocalContext.current
@@ -476,9 +477,14 @@ actual fun rememberPhotoPicker(
         ActivityResultContracts.PickMultipleVisualMedia(maxSelection.coerceAtLeast(2)),
     ) { uris -> readPickedList(uris) }
 
-    return remember(maxSelection, singleLauncher, multiLauncher) {
+    return remember(maxSelection, includeVideo, singleLauncher, multiLauncher) {
         {
-            val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            val mediaType = if (includeVideo) {
+                ActivityResultContracts.PickVisualMedia.ImageAndVideo
+            } else {
+                ActivityResultContracts.PickVisualMedia.ImageOnly
+            }
+            val request = PickVisualMediaRequest(mediaType)
             if (maxSelection <= 1) {
                 singleLauncher.launch(request)
             } else {
@@ -488,21 +494,50 @@ actual fun rememberPhotoPicker(
     }
 }
 
+private const val MAX_PICKED_VIDEO_BYTES = 100L * 1024L * 1024L
+
 private fun readPickedMediaFromUri(context: Context, uri: Uri): PickedMedia? = runCatching {
     val resolver = context.contentResolver
+    val mime = resolver.getType(uri).orEmpty().ifBlank { "image/jpeg" }
+    val isVideo = mime.startsWith("video/")
+    var reportedSize = -1L
+    val displayName = resolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+        null,
+        null,
+        null,
+    )?.use { c ->
+        if (c.moveToFirst()) {
+            reportedSize = if (!c.isNull(1)) c.getLong(1) else -1L
+            c.getString(0)
+        } else {
+            null
+        }
+    }.orEmpty().ifBlank {
+        val ext = if (isVideo) "mp4" else "jpg"
+        "upload_${randomUuid().take(8)}.$ext"
+    }
+    if (isVideo && reportedSize > MAX_PICKED_VIDEO_BYTES) return null
     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
     if (bytes.isEmpty()) return null
-    val mime = resolver.getType(uri).orEmpty().ifBlank { "image/jpeg" }
-    val displayName = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-        if (c.moveToFirst()) c.getString(0) else null
-    }.orEmpty().ifBlank { "upload_${randomUuid().take(8)}.jpg" }
+    if (isVideo) {
+        if (bytes.size.toLong() > MAX_PICKED_VIDEO_BYTES) return null
+        return@runCatching PickedMedia(
+            id = randomUuid(),
+            fileName = displayName,
+            mime = mime,
+            bytes = bytes,
+            isVideo = true,
+        )
+    }
     val motion = MotionPhotoParser.extract(bytes)
     PickedMedia(
         id = randomUuid(),
         fileName = displayName,
         mime = mime,
         bytes = motion?.stillBytes ?: bytes,
-        isVideo = mime.startsWith("video/"),
+        isVideo = false,
         liveVideoBytes = motion?.videoBytes,
         liveVideoMime = motion?.videoMime ?: "video/mp4",
         liveVideoFileName = if (motion != null) displayName.substringBeforeLast('.') + ".mp4" else null,

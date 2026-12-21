@@ -85,6 +85,7 @@ import platform.Foundation.NSURL
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.create
 import platform.Foundation.dataUsingEncoding
+import platform.Foundation.dataWithContentsOfFile
 import platform.MediaPlayer.MPVolumeView
 import platform.Photos.PHAccessLevelAddOnly
 import platform.Photos.PHAssetChangeRequest
@@ -571,9 +572,53 @@ private fun loadStillImageFromProvider(
 private fun phLivePhotoReadingClass(): NSItemProviderReadingProtocol =
     interpretObjCPointer<NSItemProviderReadingProtocol>(PHLivePhoto.objcPtr())
 
+private val MAX_PICKED_VIDEO_BYTES: ULong = 100uL * 1024uL * 1024uL
+
+private fun loadVideoFromProvider(
+    idx: Int,
+    provider: platform.Foundation.NSItemProvider,
+    suggestedName: String?,
+    onDone: (PickedMedia?) -> Unit,
+) {
+    provider.loadFileRepresentationForTypeIdentifier("public.movie") { url, _ ->
+        val path = url?.path
+        val item = if (!path.isNullOrBlank()) {
+            val data = NSData.dataWithContentsOfFile(path)
+            if (data != null && data.length > 0uL && data.length <= MAX_PICKED_VIDEO_BYTES) {
+                val rawExt = path.substringAfterLast('.', "").lowercase()
+                val ext = when (rawExt) {
+                    "mov", "m4v", "webm", "mp4" -> rawExt
+                    else -> "mp4"
+                }
+                val mime = when (ext) {
+                    "mov" -> "video/quicktime"
+                    "m4v" -> "video/x-m4v"
+                    "webm" -> "video/webm"
+                    else -> "video/mp4"
+                }
+                val fileName = suggestedName?.let { if ('.' in it) it else "$it.$ext" }
+                    ?: "video_${randomUuid().take(8)}.$ext"
+                PickedMedia(
+                    id = "${randomUuid()}-$idx",
+                    fileName = fileName,
+                    mime = mime,
+                    bytes = data.toByteArray(),
+                    isVideo = true,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        onDone(item)
+    }
+}
+
 private fun loadPickedMediaFromProvider(
     idx: Int,
     provider: platform.Foundation.NSItemProvider,
+    includeVideo: Boolean,
     onDone: (PickedMedia?) -> Unit,
 ) {
     val suggestedName = provider.suggestedName?.trim()?.takeIf { it.isNotEmpty() }
@@ -581,7 +626,11 @@ private fun loadPickedMediaFromProvider(
     val livePhotoClass = phLivePhotoReadingClass()
     val canLoadLivePhoto = runCatching { provider.canLoadObjectOfClass(livePhotoClass) }.getOrDefault(false)
     if (!canLoadLivePhoto) {
-        loadStillImageFromProvider(idx, provider, suggestedName, typeIds, onDone)
+        if (includeVideo && provider.hasItemConformingToTypeIdentifier("public.movie")) {
+            loadVideoFromProvider(idx, provider, suggestedName, onDone)
+        } else {
+            loadStillImageFromProvider(idx, provider, suggestedName, typeIds, onDone)
+        }
         return
     }
     provider.loadObjectOfClass(livePhotoClass) { obj, _ ->
@@ -630,9 +679,11 @@ private fun loadPickedMediaFromProvider(
 @Composable
 actual fun rememberPhotoPicker(
     maxSelection: Int,
+    includeVideo: Boolean,
     onPicked: (List<PickedMedia>) -> Unit,
 ): () -> Unit {
     val currentOnPicked = rememberUpdatedState(onPicked)
+    val currentIncludeVideo = rememberUpdatedState(includeVideo)
     val delegate = remember {
         object : NSObject(), PHPickerViewControllerDelegateProtocol {
             override fun picker(picker: PHPickerViewController, didFinishPicking: List<*>) {
@@ -642,7 +693,7 @@ actual fun rememberPhotoPicker(
                 val collected = arrayOfNulls<PickedMedia>(results.size)
                 var remaining = results.size
                 results.forEachIndexed { idx, res ->
-                    loadPickedMediaFromProvider(idx, res.itemProvider) { item ->
+                    loadPickedMediaFromProvider(idx, res.itemProvider, currentIncludeVideo.value) { item ->
                         dispatch_async(dispatch_get_main_queue()) {
                             if (item != null) collected[idx] = item
                             remaining--
@@ -660,7 +711,13 @@ actual fun rememberPhotoPicker(
         dispatch_async(dispatch_get_main_queue()) {
             val config = PHPickerConfiguration().apply {
                 selectionLimit = maxSelection.toLong()
-                filter = PHPickerFilter.imagesFilter()
+                filter = if (currentIncludeVideo.value) {
+                    PHPickerFilter.anyFilterMatchingSubfilters(
+                        listOf(PHPickerFilter.imagesFilter(), PHPickerFilter.videosFilter()),
+                    )
+                } else {
+                    PHPickerFilter.imagesFilter()
+                }
             }
             val picker = PHPickerViewController(configuration = config)
             picker.delegate = delegate

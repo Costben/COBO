@@ -563,6 +563,36 @@ object Api {
             parseWebImResponse(PlatformHttp.postForm(url, form, headers), url)
         }
 
+    suspend fun uploadWebIm(
+        url: String,
+        cookie: String?,
+        fields: Map<String, String> = emptyMap(),
+        fileField: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        fileMime: String,
+    ): JSONObject = withContext(ioDispatcher) {
+        val headers = buildMap {
+            put("User-Agent", DESKTOP_UA)
+            put("Accept", "application/json, text/plain, */*")
+            put("Referer", "https://api.weibo.com/chat/")
+            put("Origin", "https://api.weibo.com")
+            if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+        }
+        parseWebImResponse(
+            PlatformHttp.postMultipart(
+                url = url,
+                fields = fields,
+                fileField = fileField,
+                fileName = fileName,
+                fileBytes = fileBytes,
+                fileMime = fileMime,
+                headers = headers,
+            ),
+            url,
+        )
+    }
+
     suspend fun uploadDesktopPic(
         bytes: ByteArray,
         uid: String,

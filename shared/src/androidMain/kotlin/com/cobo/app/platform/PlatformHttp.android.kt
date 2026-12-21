@@ -253,6 +253,12 @@ actual object PlatformHttp {
                             }
                         },
                     )
+                    add(
+                        object : Mapper<String, ByteArray> {
+                            override fun map(data: String, options: Options): ByteArray? =
+                                if (data.startsWith("cobo-picked://")) PickedMediaRegistry.get(data)?.bytes else null
+                        },
+                    )
                     add(OkHttpNetworkFetcherFactory(callFactory = { imageClient }))
                     if (android.os.Build.VERSION.SDK_INT >= 28) {
                         add(AnimatedImageDecoder.Factory())

@@ -269,6 +269,12 @@ actual object PlatformHttp {
                                 PickedMediaRegistry.readBytes(data)
                         },
                     )
+                    add(
+                        object : Mapper<String, ByteArray> {
+                            override fun map(data: String, options: Options): ByteArray? =
+                                if (data.startsWith("cobo-picked://")) PickedMediaRegistry.get(data)?.bytes else null
+                        },
+                    )
                     add(KtorNetworkFetcherFactory(imageHttpClient))
                 }
                 .build()
