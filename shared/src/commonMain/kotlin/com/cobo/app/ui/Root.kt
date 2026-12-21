@@ -1581,6 +1581,8 @@ private fun RouteLayer(
             exiting = { entry.exiting || entry.previewing },
             offset = { entry.offset.value },
             onHasReturnTarget = { entry.hasReturnTarget = it },
+            onRegisterPreferredBounds = { provider -> entry.preferredBoundsProvider = provider },
+            onAlignOrigin = { nav.alignOriginNow(entry) },
         )
     }
 

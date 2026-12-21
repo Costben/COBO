@@ -617,6 +617,21 @@ fun ImageViewerScreen(
     val start = index.coerceIn(0, (urls.size - 1).coerceAtLeast(0))
     val pagerState = rememberPagerState(initialPage = start) { urls.size }
     val current = urls.getOrNull(pagerState.currentPage).orEmpty()
+    val currentUrlState by rememberUpdatedState(current)
+    DisposableEffect(transition, origins) {
+        transition?.onRegisterPreferredBounds?.invoke {
+            val active = currentUrlState
+            if (active.isNotEmpty()) origins.rootBoundsOf(active) else null
+        }
+        onDispose {
+            transition?.onRegisterPreferredBounds?.invoke(null)
+        }
+    }
+    LaunchedEffect(current, enterSettled, transition) {
+        if (enterSettled && current.isNotEmpty()) {
+            transition?.onAlignOrigin?.invoke()
+        }
+    }
     val currentPic = effectivePics.getOrNull(pagerState.currentPage)
     val viewerOwner = remember { Any() }
 

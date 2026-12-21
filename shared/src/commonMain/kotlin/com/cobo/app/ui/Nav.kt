@@ -94,6 +94,8 @@ class RouteTransition(
     val exiting: () -> Boolean,
     val offset: () -> Offset = { Offset.Zero },
     val onHasReturnTarget: (Boolean) -> Unit = {},
+    val onRegisterPreferredBounds: (((() -> Rect?)?) -> Unit) = {},
+    val onAlignOrigin: () -> Unit = {},
 )
 
 val LocalRouteTransition = staticCompositionLocalOf<RouteTransition?> { null }
@@ -432,6 +434,9 @@ class NavEntry(
     /** Active push/pop/swap transition job so a newer navigation cleanly cancels any previous one. */
     internal var transitionJob: Job? = null
 
+    /** Optional unclipped root rect provider for the active image inside an oversized card. */
+    internal var preferredBoundsProvider: (() -> Rect?)? = null
+
     val expand: Boolean get() = route is Route.Detail && origin?.bounds != null
 
     /**
@@ -738,10 +743,12 @@ class NavState private constructor(
         )
         stack.add(entry)
         PerfDiag.logNav("push", this, "inPane=$opensInPane fromMain=$fromMainPane")
-        entry.origin?.let {
-            it.recording = true
-            it.preRecorded = false
-            it.refreshKey++
+        if (entry.expand) {
+            entry.origin?.let {
+                it.recording = true
+                it.preRecorded = false
+                it.refreshKey++
+            }
         }
         if (scope == null) return
         entry.transitionJob = scope.launch {
@@ -798,15 +805,17 @@ class NavState private constructor(
             // Yield one frame so aligning the hidden list does not collide with unfreezing and
             // inserting newly arrived comments on the exact landing frame.
             withFrameNanos { }
-            alignCardBelowBar(entry.origin)
+            alignCardBelowBar(entry.origin, entry.preferredBoundsProvider)
             // Re-record the snapshot while the opening page still covers the list: the texture is
             // then ready before the user goes back, instead of stalling the pop for tens of
             // milliseconds right as the shrink animation should start.
-            entry.origin?.let { origin ->
-                delay(120)
-                if (!entry.exiting && !entry.previewing && !entry.animating) {
-                    origin.refreshKey++
-                    origin.preRecorded = true
+            if (entry.expand) {
+                entry.origin?.let { origin ->
+                    delay(120)
+                    if (!entry.exiting && !entry.previewing && !entry.animating) {
+                        origin.refreshKey++
+                        origin.preRecorded = true
+                    }
                 }
             }
         }
@@ -814,17 +823,33 @@ class NavState private constructor(
 
     /** 边缘侧滑起手时提前刷新原卡片快照并把卡片对齐到顶/底栏安全区。 */
     fun preparePredictivePop(entry: NavEntry) {
-        if (!prepareExpandPredictivePop(entry)) return
+        if (!prepareExpandPredictivePop(entry)) {
+            if (entry.growsFromImage && entry.origin != null) {
+                core.host?.launch(start = CoroutineStart.UNDISPATCHED) {
+                    alignCardBelowBar(entry.origin, entry.preferredBoundsProvider)
+                }
+            }
+            return
+        }
         val scope = core.host
         if (scope == null) {
             entry.belowFrozen = true
             return
         }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            alignCardBelowBar(entry.origin)
+            alignCardBelowBar(entry.origin, entry.preferredBoundsProvider)
             if (entry.previewing && !entry.exiting) {
                 entry.belowFrozen = true
             }
+        }
+    }
+
+    /** 看图页切图或落定后静默滚动底层列表，让当前图片所在卡片避让顶栏与底栏。 */
+    fun alignOriginNow(entry: NavEntry) {
+        val origin = entry.origin ?: return
+        val scope = core.host ?: return
+        scope.launch {
+            alignCardBelowBar(origin, entry.preferredBoundsProvider)
         }
     }
 
@@ -866,9 +891,11 @@ class NavState private constructor(
         entry.exiting = true
         entry.previewing = false
         entry.belowFreezeReleasedByTouch = false
-        entry.origin?.let {
-            it.recording = true
-            if (!it.preRecorded) it.refreshKey++
+        if (entry.expand) {
+            entry.origin?.let {
+                it.recording = true
+                if (!it.preRecorded) it.refreshKey++
+            }
         }
         PerfDiag.logNav("pop_start", this, "entry=#${entry.id} inPane=$inPane")
         val popRequestedAt = currentTimeMillis()
@@ -881,7 +908,7 @@ class NavState private constructor(
         entry.transitionJob = scope.launch {
             // A row that ended up under the bar while the page was open still has to be clear of it
             // before the frame starts shrinking, or the card would come back drawn over the bar.
-            alignCardBelowBar(entry.origin)
+            alignCardBelowBar(entry.origin, entry.preferredBoundsProvider)
             val expand = entry.expand
             val baseMillis = App.settings.animationSpeed.scaleDuration(
                 when {
@@ -1056,7 +1083,42 @@ fun ExpandOrigin.attachToGridRow(
  * Scrolling the list can bring the top bar's collapsing title row back, which moves the line the
  * top bar ends at, so the move is measured again until the bars and card agree.
  */
-internal suspend fun alignCardBelowBar(origin: ExpandOrigin?) {
+internal fun computeBarAvoidanceScrollDelta(
+    cardTop: Float,
+    cardBottom: Float,
+    topLine: Float,
+    bottomLine: Float,
+    preferredTop: Float? = null,
+    preferredBottom: Float? = null,
+): Float {
+    val cardTooTall = topLine > 0f && bottomLine > 0f && (cardBottom - cardTop) > (bottomLine - topLine)
+    if (cardTooTall && preferredTop != null && preferredBottom != null) {
+        return when {
+            preferredTop < topLine - 0.5f -> -(topLine - preferredTop)
+            preferredBottom > bottomLine + 0.5f -> {
+                val need = preferredBottom - bottomLine
+                val maxLift = (preferredTop - topLine).coerceAtLeast(0f)
+                minOf(need, maxLift)
+            }
+            else -> 0f
+        }
+    }
+    return when {
+        topLine > 0f && cardTop < topLine - 0.5f -> -(topLine - cardTop)
+        bottomLine > 0f && cardBottom > bottomLine + 0.5f -> {
+            val need = cardBottom - bottomLine
+            // Never push the card's top edge back under the top bar when lifting it clear of the bottom bar.
+            val maxLift = if (topLine > 0f) (cardTop - topLine).coerceAtLeast(0f) else need
+            minOf(need, maxLift)
+        }
+        else -> 0f
+    }
+}
+
+internal suspend fun alignCardBelowBar(
+    origin: ExpandOrigin?,
+    preferredBoundsProvider: (() -> Rect?)? = null,
+) {
     if (origin == null) return
     val listState = origin.listState
     val gridState = origin.staggeredGridState
@@ -1082,16 +1144,15 @@ internal suspend fun alignCardBelowBar(origin: ExpandOrigin?) {
         } ?: false
         if (!onScreen) return
         val rect = origin.bounds ?: return
-        val scrollDelta = when {
-            topLine > 0f && rect.top < topLine - 0.5f -> -(topLine - rect.top)
-            bottomLine > 0f && rect.bottom > bottomLine + 0.5f -> {
-                val need = rect.bottom - bottomLine
-                // Never push the card's top edge back under the top bar when lifting it clear of the bottom bar.
-                val maxLift = if (topLine > 0f) (rect.top - topLine).coerceAtLeast(0f) else need
-                minOf(need, maxLift)
-            }
-            else -> 0f
-        }
+        val preferred = preferredBoundsProvider?.invoke()
+        val scrollDelta = computeBarAvoidanceScrollDelta(
+            cardTop = rect.top,
+            cardBottom = rect.bottom,
+            topLine = topLine,
+            bottomLine = bottomLine,
+            preferredTop = preferred?.top,
+            preferredBottom = preferred?.bottom,
+        )
         if (kotlin.math.abs(scrollDelta) <= 0.5f) return
         val scrolled = when {
             listState != null -> listState.scrollBy(scrollDelta)

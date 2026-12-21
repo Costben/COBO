@@ -2036,7 +2036,7 @@ private fun TimelineEntryItem(
                 onUser = { nav.push(Route.Profile(it.id)) },
                 onImage = { pics, i ->
                     recordInteractionSeen()
-                    nav.push(Route.Images(pics, i))
+                    nav.push(Route.Images(pics, i), origin)
                 },
                 onVideo = {
                     recordInteractionSeen()

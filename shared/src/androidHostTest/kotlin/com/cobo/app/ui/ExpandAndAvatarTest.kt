@@ -95,4 +95,54 @@ class ExpandAndAvatarTest {
         assertTrue(AnimationSpeed.Fast.scaleDuration(ExpandEnterMillis) < AnimationSpeed.Standard.scaleDuration(ExpandEnterMillis))
         assertTrue(AnimationSpeed.Standard.scaleDuration(ExpandEnterMillis) < AnimationSpeed.Slow.scaleDuration(ExpandEnterMillis))
     }
+
+    @Test
+    fun computeBarAvoidanceScrollDeltaHandlesCardsAndOversizedImages() {
+        // Card already clear of both bars
+        assertEquals(0f, computeBarAvoidanceScrollDelta(200f, 600f, 150f, 920f), 0.001f)
+        // Card tucked under top bar -> scroll up (negative delta) to move card down
+        assertEquals(-70f, computeBarAvoidanceScrollDelta(80f, 430f, 150f, 920f), 0.001f)
+        // Card tucked under bottom bar -> scroll down (positive delta) to lift card up
+        assertEquals(130f, computeBarAvoidanceScrollDelta(700f, 1050f, 150f, 920f), 0.001f)
+        // Oversized card with active image under bottom bar -> lifts active image clear
+        assertEquals(
+            130f,
+            computeBarAvoidanceScrollDelta(
+                cardTop = 100f,
+                cardBottom = 1200f,
+                topLine = 150f,
+                bottomLine = 920f,
+                preferredTop = 850f,
+                preferredBottom = 1050f,
+            ),
+            0.001f,
+        )
+        // Oversized card with active image under top bar -> brings active image down clear
+        assertEquals(
+            -60f,
+            computeBarAvoidanceScrollDelta(
+                cardTop = -200f,
+                cardBottom = 1100f,
+                topLine = 150f,
+                bottomLine = 920f,
+                preferredTop = 90f,
+                preferredBottom = 290f,
+            ),
+            0.001f,
+        )
+        // Oversized card whose active image is already visible -> no unnecessary jump
+        assertEquals(
+            0f,
+            computeBarAvoidanceScrollDelta(
+                cardTop = 80f,
+                cardBottom = 1300f,
+                topLine = 150f,
+                bottomLine = 920f,
+                preferredTop = 300f,
+                preferredBottom = 600f,
+            ),
+            0.001f,
+        )
+    }
+
 }

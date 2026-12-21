@@ -3445,7 +3445,7 @@ private fun ProfileContentPagerPage(
                         modifier = Modifier.padding(horizontal = 12.dp).expandOrigin(origin),
                         onOpen = { nav.push(Route.Detail(status.id, status.mid), origin) },
                         onUser = { nav.push(Route.Profile(it.id)) },
-                        onImage = { pics, i -> nav.push(Route.Images(pics, i)) },
+                        onImage = { pics, i -> nav.push(Route.Images(pics, i), origin) },
                         onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                         onLike = {
                             scope.launch {

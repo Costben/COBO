@@ -139,6 +139,18 @@ class ImageOrigins {
             .coerceAtMost(minOf(rect.width, rect.height) / 2f)
         return ThumbBounds(rect, radius, slot.aspect, slot.model)
     }
+
+    /** 根坐标下的未裁切缩略图矩形，用于超高卡片避让顶/底栏时精准定位当前图片。 */
+    internal fun rootBoundsOf(url: String): Rect? {
+        val list = slots[url] ?: return null
+        val slot = list.lastOrNull { it.coordinates?.isAttached == true } ?: return null
+        val coordinates = slot.coordinates?.takeIf { it.isAttached } ?: return null
+        if (coordinates.size.width <= 0 || coordinates.size.height <= 0) return null
+        return Rect(
+            coordinates.localToRoot(Offset.Zero),
+            Size(coordinates.size.width.toFloat(), coordinates.size.height.toFloat()),
+        )
+    }
 }
 
 val LocalImageOrigins = staticCompositionLocalOf { ImageOrigins() }
