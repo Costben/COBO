@@ -153,7 +153,10 @@ jobs:
 
   ios:
     name: iOS IPA
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.backfill_tags == '' }}
+    # Temporarily disabled: GitHub Actions runner has not updated to 27.3 yet
+    # and cannot build the iPhone Duo target. Restore the condition below once available:
+    # if: ${{ github.event_name != 'workflow_dispatch' || inputs.backfill_tags == '' }}
+    if: ${{ false }}
     runs-on: macos-26
     timeout-minutes: 60
     permissions:
