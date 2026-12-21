@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -30,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,6 +90,8 @@ import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.SmallTitle
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
+import io.github.suqi8.coui.kmp.basic.TabRowDefaults
+import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
@@ -96,29 +102,30 @@ import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlinx.coroutines.launch
 import coil3.compose.AsyncImage
 
-/** 个人主页头部样式切换页：分别配置「常规博主」与「我的主页」头部样式，并支持开关「我的主页」编辑资料按钮。 */
+/** 个人主页头部样式切换页：使用 COUI `TabRowWithContour` 配合 `HorizontalPager` 左右滑动切换「常规博主」与「我的主页」头部样式。 */
 @Composable
 fun ProfileHeaderStyleScreen(nav: NavState) {
     val blurEffects = blurEffectsEnabled()
     val pageColor = pageContainerColor()
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
-    val listState = rememberLazyListState()
-    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
-    BindScrollToTop(listState)
+    val tabRowHeight = TabRowDefaults.TabRowWithContourHeight
+    val tabsTopGap = 6.dp
+    val tabsBottomGap = 8.dp
+    val scope = rememberCoroutineScope()
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val normalListState = rememberLazyListState()
+    val selfListState = rememberLazyListState()
+    val activeListState = if (pagerState.currentPage == 1) selfListState else normalListState
+    val topBarOverscroll = rememberTopBarOverscrollTracker(activeListState)
+    BindScrollToTop(activeListState)
 
     val haptic = LocalHapticFeedback.current
-    var previewSelf by remember { mutableStateOf(false) }
-    val selectedStyle = if (previewSelf) {
-        App.settings.selfProfileHeaderStyle
-    } else {
-        App.settings.profileHeaderStyle
-    }
     val showSelfEditButton = App.settings.showSelfEditProfileButton
     val coverCarouselEnabled = App.settings.profileCoverCarousel
-    val showAction = !previewSelf || showSelfEditButton
     var selfProfile by remember { mutableStateOf<User?>(null) }
     var bloggerProfile by remember { mutableStateOf<User?>(null) }
     val selfUid = App.repo.session?.uid.orEmpty()
@@ -166,44 +173,69 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                 .topBarOverscroll(topBarOverscroll),
         ) {
             WallpaperBackdropLayer()
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    top = glassBarContentTop(topBarHeight, 10.dp),
-                    end = 12.dp,
-                    bottom = 28.dp + navBottomPadding(),
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                item {
-                    PreviewSceneToggle(
-                        isSelf = previewSelf,
-                        onSelect = { previewSelf = it },
-                    )
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val isSelfPage = page == 1
+                val pageListState: LazyListState = if (isSelfPage) selfListState else normalListState
+                val pageSelectedStyle = if (isSelfPage) {
+                    App.settings.selfProfileHeaderStyle
+                } else {
+                    App.settings.profileHeaderStyle
                 }
-
-                item {
-                    SmallTitle("当前效果预览")
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
-                        insideMargin = PaddingValues(12.dp),
-                        colors = wallpaperCardColors(),
-                        weight = CardDefaults.GroupWeight,
-                    ) {
-                        ProfileHeaderMockup(
-                            style = selectedStyle,
-                            profile = if (previewSelf) selfInfo else bloggerInfo,
-                            showAction = showAction,
-                            compact = false,
+                val pageProfile = if (isSelfPage) selfInfo else bloggerInfo
+                val pageShowAction = !isSelfPage || showSelfEditButton
+                LazyColumn(
+                    state = pageListState,
+                    modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        top = glassBarContentTop(topBarHeight + tabsTopGap + tabRowHeight + tabsBottomGap, 8.dp),
+                        end = 12.dp,
+                        bottom = 28.dp + navBottomPadding(),
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item {
+                        SmallTitle("当前效果预览")
+                        Card(
                             modifier = Modifier.fillMaxWidth(),
-                        )
+                            cornerRadius = CardDefaults.GroupCornerRadius,
+                            insideMargin = PaddingValues(12.dp),
+                            colors = wallpaperCardColors(),
+                            weight = CardDefaults.GroupWeight,
+                        ) {
+                            ProfileHeaderMockup(
+                                style = pageSelectedStyle,
+                                profile = pageProfile,
+                                showAction = pageShowAction,
+                                compact = false,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
-                }
 
-                if (previewSelf) {
+                    if (isSelfPage) {
+                        item {
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = CardDefaults.GroupCornerRadius,
+                                insideMargin = PaddingValues(0.dp),
+                                colors = wallpaperCardColors(),
+                                weight = CardDefaults.GroupWeight,
+                            ) {
+                                SwitchPreference(
+                                    title = "显示「编辑资料」按钮",
+                                    summary = "关闭后仍可在右上角菜单中编辑资料",
+                                    checked = showSelfEditButton,
+                                    onCheckedChange = { App.settings.applyShowSelfEditProfileButton(it) },
+                                    modifier = Modifier.testTag("toggle_self_edit_profile_button"),
+                                )
+                            }
+                        }
+                    }
+
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -213,68 +245,50 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                             weight = CardDefaults.GroupWeight,
                         ) {
                             SwitchPreference(
-                                title = "显示「编辑资料」按钮",
-                                summary = "关闭后仍可在右上角菜单中编辑资料",
-                                checked = showSelfEditButton,
-                                onCheckedChange = { App.settings.applyShowSelfEditProfileButton(it) },
-                                modifier = Modifier.testTag("toggle_self_edit_profile_button"),
+                                title = "多封面自动轮播",
+                                summary = "个人主页及博主主页有多张封面时自动切换，关闭后仅手动滑动",
+                                checked = coverCarouselEnabled,
+                                onCheckedChange = { App.settings.applyProfileCoverCarousel(it) },
+                                modifier = Modifier.testTag("toggle_profile_cover_carousel"),
                             )
                         }
                     }
-                }
 
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
-                        insideMargin = PaddingValues(0.dp),
-                        colors = wallpaperCardColors(),
-                        weight = CardDefaults.GroupWeight,
-                    ) {
-                        SwitchPreference(
-                            title = "多封面自动轮播",
-                            summary = "个人主页及博主主页有多张封面时自动切换，关闭后仅手动滑动",
-                            checked = coverCarouselEnabled,
-                            onCheckedChange = { App.settings.applyProfileCoverCarousel(it) },
-                            modifier = Modifier.testTag("toggle_profile_cover_carousel"),
-                        )
-                    }
-                }
-
-                item {
-                    SmallTitle("选择样式")
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ProfileHeaderStyle.entries.chunked(2).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(IntrinsicSize.Max),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                rowItems.forEach { style ->
-                                    ProfileHeaderStyleOptionCard(
-                                        style = style,
-                                        selected = style == selectedStyle,
-                                        profile = if (previewSelf) selfInfo else bloggerInfo,
-                                        showAction = showAction,
-                                        onClick = {
-                                            if (style != selectedStyle) {
-                                                haptic.performToggleFeedback(true)
-                                                if (previewSelf) {
-                                                    App.settings.applySelfProfileHeaderStyle(style)
-                                                } else {
-                                                    App.settings.applyProfileHeaderStyle(style)
+                    item {
+                        SmallTitle("选择样式")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ProfileHeaderStyle.entries.chunked(2).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Max),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    rowItems.forEach { style ->
+                                        ProfileHeaderStyleOptionCard(
+                                            style = style,
+                                            selected = style == pageSelectedStyle,
+                                            profile = pageProfile,
+                                            showAction = pageShowAction,
+                                            onClick = {
+                                                if (style != pageSelectedStyle) {
+                                                    haptic.performToggleFeedback(true)
+                                                    if (isSelfPage) {
+                                                        App.settings.applySelfProfileHeaderStyle(style)
+                                                    } else {
+                                                        App.settings.applyProfileHeaderStyle(style)
+                                                    }
                                                 }
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .testTag("profile_header_style_${style.key}"),
-                                    )
-                                }
-                                if (rowItems.size == 1) {
-                                    Spacer(Modifier.weight(1f))
+                                            },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .testTag("profile_header_style_${style.key}"),
+                                        )
+                                    }
+                                    if (rowItems.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }
@@ -296,67 +310,31 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                 AppBarSurface(
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                     containerColor = pageColor,
-                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
+                    scrollFraction = rememberListScrollFraction(activeListState, topBarOverscroll),
                 ) {
-                    SmallTopAppBar(
-                        title = "个人主页头部样式",
-                        color = Color.Transparent,
-                        showDivider = false,
-                        gradientGlass = false,
-                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
-                    )
+                    Column(Modifier.fillMaxWidth()) {
+                        SmallTopAppBar(
+                            title = "个人主页头部样式",
+                            color = Color.Transparent,
+                            showDivider = false,
+                            gradientGlass = false,
+                            navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
+                        )
+                        TabRowWithContour(
+                            tabs = listOf("常规博主", "我的主页"),
+                            selectedTabIndex = pagerState.currentPage,
+                            onTabSelected = { index ->
+                                if (index != pagerState.currentPage) {
+                                    scope.launch { pagerState.animateScrollToPage(index) }
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 12.dp, top = tabsTopGap, end = 12.dp, bottom = tabsBottomGap)
+                                .testTag("preview_scene_tabs"),
+                        )
+                    }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreviewSceneToggle(
-    isSelf: Boolean,
-    onSelect: (Boolean) -> Unit,
-) {
-    val scheme = COUITheme.colorScheme
-    val isDark = isDarkTheme()
-    val trackColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
-    val thumbColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.White
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(CircleShape)
-            .background(trackColor)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        listOf(false to "常规博主", true to "我的主页").forEach { (selfTab, label) ->
-            val active = isSelf == selfTab
-            val bg by animateColorAsState(
-                targetValue = if (active) thumbColor else Color.Transparent,
-                animationSpec = tween(180),
-                label = "sceneToggleBg",
-            )
-            val fg by animateColorAsState(
-                targetValue = if (active) scheme.onSurface else scheme.onSurfaceSecondary,
-                animationSpec = tween(180),
-                label = "sceneToggleFg",
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(CircleShape)
-                    .background(bg)
-                    .clickable(role = Role.Tab) { onSelect(selfTab) }
-                    .testTag(if (selfTab) "preview_scene_self" else "preview_scene_normal"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    fontSize = 13.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = fg,
-                    maxLines = 1,
-                )
             }
         }
     }
