@@ -223,6 +223,7 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.layout.DialogDefaults
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
+import io.github.suqi8.coui.kmp.preference.SliderPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
@@ -231,6 +232,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val MaxBackupImportBytes = 20L * 1024L * 1024L
@@ -1088,7 +1090,7 @@ private fun displayCoreEntries(
     state: SettingsUiState,
 ): List<SettingsEntry> {
     val accentSummary = accentColorSummary(state.accentColor)
-    val fontSummary = "${(state.fontScale * 100).toInt()}%"
+    val fontSummary = "${(state.fontScale * 100f).roundToInt()}%"
     val wallpaperHasFile = remember(App.settings.feedWallpaperVersion) { FeedWallpaperStore.hasSavedFile() }
     val wallpaperSummary = when {
         !wallpaperHasFile -> "未设置"
@@ -1161,12 +1163,36 @@ private fun displayCoreEntries(
             summary = fontSummary,
             keywords = "字体 大小 缩放 font size scale",
         ) { pos ->
-            SettingsArrowRow(
+            val haptic = LocalHapticFeedback.current
+            var draftFontScale by remember { mutableFloatStateOf(state.fontScale.coerceIn(0.7f, 1.5f)) }
+            LaunchedEffect(state.fontScale) {
+                draftFontScale = state.fontScale.coerceIn(0.7f, 1.5f)
+            }
+            SliderPreference(
+                value = draftFontScale,
+                onValueChange = { raw ->
+                    val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0.7f, 1.5f)
+                    if (abs(snapped - draftFontScale) > 0.001f) {
+                        draftFontScale = snapped
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                },
+                onValueChangeFinished = {
+                    val committed = ((draftFontScale * 20f).roundToInt() / 20f).coerceIn(0.7f, 1.5f)
+                    draftFontScale = committed
+                    if (abs(committed - state.fontScale) > 0.001f) {
+                        state.fontScale = committed
+                        App.settings.applyFontScale(committed)
+                    }
+                },
                 title = "字号",
+                valueText = "${(draftFontScale * 100f).roundToInt()}%",
+                valueRange = 0.7f..1.5f,
+                steps = 15,
+                showKeyPoints = true,
+                keyPoints = listOf(1.0f),
                 modifier = Modifier.testTag("settings_font"),
-                summary = fontSummary,
                 cardListPosition = pos,
-                onClick = { state.fontScale = App.settings.cycleFontScale() },
             )
         },
         SettingsEntry(
