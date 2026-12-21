@@ -208,8 +208,12 @@ import com.cobo.app.ui.reportTopBarBottom
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalBottomBarBounds
+import com.cobo.app.ui.LocalCoverTopBarOverlay
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.attachToRow
+import com.cobo.app.ui.recordCoverOverlayPart
+import com.cobo.app.ui.recordCoverTopBar
+import com.cobo.app.ui.rememberCoverTopBarOverlay
 import com.cobo.app.ui.rememberExpandOrigin
 import com.cobo.app.ui.imageOrigin
 import com.cobo.app.ui.Route
@@ -445,6 +449,8 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     val listState = rememberLazyListState()
     val tabState = remember(uid) { ProfileTabState() }
     val topBarBounds = remember { TopBarBounds() }
+    val coverTopBarOverlay = rememberCoverTopBarOverlay()
+    val profileOrigins = LocalImageOrigins.current
     var activeCoverUrl by remember(uid) { mutableStateOf<String?>(null) }
     val scrollAlpha = remember(tabState, listState, barDensity) {
         {
@@ -459,7 +465,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     val coverContrast = rememberCoverContrast(
         coverUrl = activeCoverUrl,
         topBarHeight = topBarHeight,
-        active = !scrolledPastCover && isTopRoute,
+        active = !scrolledPastCover,
         manageStatusBar = isTopRoute,
     )
     val titleColor = if (coverContrast.useWhiteContent) Color.White else COUITheme.colorScheme.onSurface
@@ -594,7 +600,15 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                             )
                         }
                         .background(
-                            Brush.linearGradient(listOf(bleedScheme.primaryContainer, bleedScheme.surfaceContainer)),
+                            if (bleedHasCover) {
+                                if (isDarkTheme()) {
+                                    Brush.linearGradient(listOf(Color(0xFF2B2C30), Color(0xFF1F2024)))
+                                } else {
+                                    Brush.linearGradient(listOf(Color(0xFFE7E9EC), Color(0xFFD9DCE2)))
+                                }
+                            } else {
+                                Brush.linearGradient(listOf(bleedScheme.primaryContainer, bleedScheme.surfaceContainer))
+                            },
                         ),
                 ) {
                     if (bleedHasCover) {
@@ -673,7 +687,10 @@ fun ProfileScreen(nav: NavState, uid: String?) {
             }
         }
         // 内容铺到顶栏底下，滚动后顶栏的渐变玻璃才渐入；未滑动时完全透明不模糊封面。
-        CompositionLocalProvider(LocalTopBarBounds provides topBarBounds) {
+        CompositionLocalProvider(
+            LocalTopBarBounds provides topBarBounds,
+            LocalCoverTopBarOverlay provides coverTopBarOverlay,
+        ) {
             Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop)) {
                 if (useBleedCover && !feedWallpaperActive) {
                     // 仅在封面底边以下铺设不透明底色：既保持上方封面穿透至右侧垂直栏（方案 A），
@@ -768,6 +785,10 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .recordCoverTopBar(coverTopBarOverlay) {
+                            val viewing = profileOrigins.viewing
+                            viewing != null && viewing in coverTopBarOverlay.coverUrls
+                        }
                         .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
                         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
@@ -4359,11 +4380,26 @@ private fun ProfileHeader(
         pageSurfaceColor()
     }
     val coverBackdrop = rememberLayerBackdrop()
+    val coverOrigins = LocalImageOrigins.current
+    val coverOverlay = LocalCoverTopBarOverlay.current
+    SideEffect {
+        coverOverlay?.coverUrls = covers.toSet()
+        coverOverlay?.actionActive = headerStyle == ProfileHeaderStyle.CoverAction && headerAction != null && hasCover
+    }
     val useCoverGlass = headerStyle == ProfileHeaderStyle.CoverAction &&
         headerAction != null &&
         blurEffectsEnabled() &&
         !bleedActive &&
         hasCover
+    val coverPlaceholderBrush = if (hasCover) {
+        if (isDark) {
+            Brush.linearGradient(listOf(Color(0xFF2B2C30), Color(0xFF1F2024)))
+        } else {
+            Brush.linearGradient(listOf(Color(0xFFE7E9EC), Color(0xFFD9DCE2)))
+        }
+    } else {
+        Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
+    }
     Column(Modifier.fillMaxWidth()) {
         // 封面、下方留白底色、跨界头像与右侧统计/操作区放在同一个自定义 Layout 内：
         // - 下拉拉伸封面时头像与右侧块随底边严格同步移动；
@@ -4397,14 +4433,11 @@ private fun ProfileHeader(
                                                 strokeWidth = stroke,
                                             )
                                         }
-                                        .background(
-                                            Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
-                                        )
+                                        .background(coverPlaceholderBrush)
                                 },
                             ),
                     ) {
                         if (hasCover) {
-                            val origins = LocalImageOrigins.current
                             HorizontalPager(
                                 state = pagerState,
                                 modifier = Modifier.fillMaxSize().testTag("profile_cover"),
@@ -4414,8 +4447,15 @@ private fun ProfileHeader(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
+                                            .imageOrigin(
+                                                covers[page],
+                                                0.dp,
+                                                aspect = coverAspects[page],
+                                                model = covers[page],
+                                                topBarOverlay = coverOverlay,
+                                            )
                                             .clickable {
+                                                coverOverlay?.requestCapture()
                                                 onCover(covers.map { Pic(thumb = it, large = it) }, page)
                                             },
                                     )
@@ -4425,7 +4465,7 @@ private fun ProfileHeader(
                                         contentDescription = "封面",
                                         contentScale = ContentScale.Crop,
                                         onSuccess = { state ->
-                                            origins.putCacheKey(covers[page], state.result.memoryCacheKey)
+                                            coverOrigins.putCacheKey(covers[page], state.result.memoryCacheKey)
                                             val size = state.painter.intrinsicSize
                                             if (size.width > 0f && size.height > 0f) {
                                                 coverAspects[page] = size.width / size.height
@@ -4433,8 +4473,15 @@ private fun ProfileHeader(
                                         },
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .imageOrigin(covers[page], 0.dp, aspect = coverAspects[page], model = covers[page])
+                                            .imageOrigin(
+                                                covers[page],
+                                                0.dp,
+                                                aspect = coverAspects[page],
+                                                model = covers[page],
+                                                topBarOverlay = coverOverlay,
+                                            )
                                             .clickable {
+                                                coverOverlay?.requestCapture()
                                                 onCover(covers.map { Pic(thumb = it, large = it) }, page)
                                             },
                                     )
@@ -4490,6 +4537,20 @@ private fun ProfileHeader(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 14.dp, bottom = coverButtonBottomPadding)
+                                .then(
+                                    if (coverOverlay != null && hasCover) {
+                                        Modifier.recordCoverOverlayPart(
+                                            part = coverOverlay.action,
+                                            overlay = coverOverlay,
+                                            active = {
+                                                val viewing = coverOrigins.viewing
+                                                viewing != null && viewing in coverOverlay.coverUrls
+                                            },
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .testTag(headerActionTag),
                         )
                     }
@@ -4520,7 +4581,21 @@ private fun ProfileHeader(
                 Box(
                     modifier = Modifier
                         .layoutId("avatar")
-                        .size(avatarSize),
+                        .size(avatarSize)
+                        .then(
+                            if (coverOverlay != null && hasCover) {
+                                Modifier.recordCoverOverlayPart(
+                                    part = coverOverlay.avatar,
+                                    overlay = coverOverlay,
+                                    active = {
+                                        val viewing = coverOrigins.viewing
+                                        viewing != null && viewing in coverOverlay.coverUrls
+                                    },
+                                )
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
                     val avatarUrl = user?.avatar.orEmpty()
                     val canOpenAvatar = avatarUrl.isNotBlank() && onAvatar != null

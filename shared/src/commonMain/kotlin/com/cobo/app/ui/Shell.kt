@@ -713,6 +713,7 @@ fun MainShell(nav: NavState) {
     var embeddedNotifListState by remember { mutableStateOf<LazyListState?>(null) }
     var embeddedNotifTab by remember { mutableStateOf(NotificationTab.AtWeibo) }
     val profileTabState = remember { ProfileTabState() }
+    val meCoverTopBarOverlay = rememberCoverTopBarOverlay()
     var editProfileOpen by remember { mutableStateOf(false) }
     val profileListState = rememberLazyListState()
     var profileActiveCover by remember { mutableStateOf<String?>(null) }
@@ -741,7 +742,7 @@ fun MainShell(nav: NavState) {
     val profileCoverContrast = rememberCoverContrast(
         coverUrl = if (guest) null else profileActiveCover,
         topBarHeight = topBarHeight,
-        active = tab == 2 && !guest && !profileScrolledPast && isTopRoute,
+        active = tab == 2 && !guest && !profileScrolledPast,
         manageStatusBar = isTopRoute,
     )
     val meTitleColor = if (profileCoverContrast.useWhiteContent) Color.White else COUITheme.colorScheme.onSurface
@@ -1353,36 +1354,38 @@ fun MainShell(nav: NavState) {
                                 } else {
                                     MessagesScreen(nav, topBarHeight, state = messagesState)
                                 }
-                                else -> if (!App.settings.profileShowStatuses) ProfileHubContent(
-                                    nav = nav,
-                                    guest = guest,
-                                    modifier = Modifier.fillMaxSize(),
-                                    topInset = topBarHeight,
-                                    extraBottom = FloatingBarContentGap,
-                                    listState = profileListState,
-                                    state = profileTabState,
-                                    onActiveCover = { profileActiveCover = it },
-                                    onEditProfile = { editProfileOpen = true },
-                                    carouselActive = tab == 2 && isTopRoute,
-                                ) else if (guest) LocalHome(
+                                else -> if (guest) LocalHome(
                                     nav = nav,
                                     topInset = topBarHeight,
                                     extraBottom = FloatingBarContentGap,
                                     listState = profileListState,
-                                ) else ProfileContent(
-                                    nav = nav,
-                                    uid = null,
-                                    modifier = Modifier.fillMaxSize(),
-                                    topInset = topBarHeight,
-                                    tabDockedTopPx = meTabDockedTopPx,
-                                    tabDockedBottomPx = meTabDockedBottomPx,
-                                    extraBottom = FloatingBarContentGap,
-                                    listState = profileListState,
-                                    state = profileTabState,
-                                    onActiveCover = { profileActiveCover = it },
-                                    onEditProfile = { editProfileOpen = true },
-                                    carouselActive = tab == 2 && isTopRoute,
-                                )
+                                ) else CompositionLocalProvider(LocalCoverTopBarOverlay provides meCoverTopBarOverlay) {
+                                    if (!App.settings.profileShowStatuses) ProfileHubContent(
+                                        nav = nav,
+                                        guest = false,
+                                        modifier = Modifier.fillMaxSize(),
+                                        topInset = topBarHeight,
+                                        extraBottom = FloatingBarContentGap,
+                                        listState = profileListState,
+                                        state = profileTabState,
+                                        onActiveCover = { profileActiveCover = it },
+                                        onEditProfile = { editProfileOpen = true },
+                                        carouselActive = tab == 2 && isTopRoute,
+                                    ) else ProfileContent(
+                                        nav = nav,
+                                        uid = null,
+                                        modifier = Modifier.fillMaxSize(),
+                                        topInset = topBarHeight,
+                                        tabDockedTopPx = meTabDockedTopPx,
+                                        tabDockedBottomPx = meTabDockedBottomPx,
+                                        extraBottom = FloatingBarContentGap,
+                                        listState = profileListState,
+                                        state = profileTabState,
+                                        onActiveCover = { profileActiveCover = it },
+                                        onEditProfile = { editProfileOpen = true },
+                                        carouselActive = tab == 2 && isTopRoute,
+                                    )
+                                }
                             }
                         }
                     }
@@ -2211,7 +2214,8 @@ fun MainShell(nav: NavState) {
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
-                MainTitleRow(
+                CompositionLocalProvider(LocalCoverTopBarOverlay provides if (!guest) meCoverTopBarOverlay else null) {
+                    MainTitleRow(
                     tab = tab,
                     messagesAsNotifications = messagesAsNotifications,
                     messagesState = messagesState,
@@ -2299,6 +2303,7 @@ fun MainShell(nav: NavState) {
                     expandedInlineHeader = if (useExpandedInlineFeedBar) expandedInlineHeader else null,
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 )
+                }
                 // 筛选行左侧四宫格圆钮的菜单：菜单渲染在根 Scaffold，锚点按筛选行的行高与
                 // 间距落在那颗圆钮上，栏的几何一改这里跟着走，不用两边各写一份坐标。
                 if (feedSearchExpanded && searchShowingResults) {
@@ -2961,6 +2966,8 @@ private fun MainTitleRow(
             } else {
                 var meMenuExpanded by remember { mutableStateOf(false) }
                 val menuScheme = COUITheme.colorScheme
+                val meCoverTopBarOverlay = LocalCoverTopBarOverlay.current
+                val meOrigins = LocalImageOrigins.current
                 val meHeaderPadding = when {
                     expandedInlineHeader != null -> Modifier
                         .padding(
@@ -2975,6 +2982,16 @@ private fun MainTitleRow(
                 Column(
                     Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (meCoverTopBarOverlay != null) {
+                                Modifier.recordCoverTopBar(meCoverTopBarOverlay) {
+                                    val viewing = meOrigins.viewing
+                                    viewing != null && viewing in meCoverTopBarOverlay.coverUrls
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
                         .then(meHeaderPadding),
                 ) {
                     Box(

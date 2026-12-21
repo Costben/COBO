@@ -86,6 +86,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -103,6 +104,8 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as colorLerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -829,6 +832,79 @@ fun ImageViewerScreen(
                     },
                 )
             }
+        }
+
+        // 首帧组合时 frame.host 尚未经 onPlaced 赋值，hasContent 也需等下层主页本帧绘制阶段录制完成后才置为 true；
+        // 因此组合期直接通过 origins 解析覆盖层并无条件挂载，把 hasContent 判断下沉到绘制期，消除首帧闪烁消失。
+        val coverTopBarOverlay = if (frame.dismiss.exiting) {
+            frame.dismiss.exitThumb?.topBarOverlay
+        } else {
+            frame.thumbs[current]?.topBarOverlay ?: origins.topBarOverlayOf(current)
+        }
+        if (coverTopBarOverlay != null && !coverTopBarOverlay.layer.isReleased) {
+            val overlayDensity = LocalDensity.current
+            val extraScrimPx = with(overlayDensity) { 32.dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val d = frame.dismiss
+                        val bgAlpha = when {
+                            d.exiting -> d.exitBgAlpha.value
+                            d.active -> d.currentBgAlpha()
+                            else -> progress()
+                        }
+                        alpha = (1f - bgAlpha).coerceIn(0f, 1f)
+                    }
+                    .drawWithContent {
+                        val hasTopBar = coverTopBarOverlay.hasContent &&
+                            coverTopBarOverlay.topBar.hasContent &&
+                            !coverTopBarOverlay.topBar.layer.isReleased
+                        val hasAvatar = coverTopBarOverlay.avatar.hasContent &&
+                            !coverTopBarOverlay.avatar.layer.isReleased
+                        val hasAction = coverTopBarOverlay.actionActive &&
+                            coverTopBarOverlay.action.hasContent &&
+                            !coverTopBarOverlay.action.layer.isReleased
+                        if (hasTopBar) {
+                            val topLayer = coverTopBarOverlay.topBar.layer
+                            val barH = topLayer.size.height.toFloat()
+                            if (barH > 0f) {
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        0f to Color.Black.copy(alpha = 0.50f),
+                                        0.55f to Color.Black.copy(alpha = 0.24f),
+                                        1f to Color.Transparent,
+                                        startY = 0f,
+                                        endY = barH + extraScrimPx,
+                                    ),
+                                    size = ComposeSize(size.width, barH + extraScrimPx),
+                                )
+                            }
+                            translate(
+                                left = coverTopBarOverlay.topBar.rootOffset.x,
+                                top = coverTopBarOverlay.topBar.rootOffset.y,
+                            ) {
+                                drawLayer(topLayer)
+                            }
+                        }
+                        if (hasAction) {
+                            translate(
+                                left = coverTopBarOverlay.action.rootOffset.x,
+                                top = coverTopBarOverlay.action.rootOffset.y,
+                            ) {
+                                drawLayer(coverTopBarOverlay.action.layer)
+                            }
+                        }
+                        if (hasAvatar) {
+                            translate(
+                                left = coverTopBarOverlay.avatar.rootOffset.x,
+                                top = coverTopBarOverlay.avatar.rootOffset.y,
+                            ) {
+                                drawLayer(coverTopBarOverlay.avatar.layer)
+                            }
+                        }
+                    },
+            )
         }
 
         val chromeAlphaState = animateFloatAsState(

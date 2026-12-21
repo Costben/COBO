@@ -145,4 +145,48 @@ class ExpandAndAvatarTest {
         )
     }
 
+    @Test
+    fun coverOriginWaitsForFirstFrameCaptureThenFreezesOverlaySnapshot() {
+        // Non-cover thumbnails hide immediately while viewing.
+        assertTrue(
+            shouldHideOriginImage(
+                isViewing = true,
+                hasCoverOverlay = false,
+                captureRequested = false,
+                topBarCapturedForCurrentTick = false,
+            ),
+        )
+        // Not viewing -> never hide.
+        assertFalse(
+            shouldHideOriginImage(
+                isViewing = false,
+                hasCoverOverlay = true,
+                captureRequested = true,
+                topBarCapturedForCurrentTick = true,
+            ),
+        )
+        // Cover stays visible on frame 1 until topBar snapshot captures the real cover backdrop.
+        assertFalse(
+            shouldHideOriginImage(
+                isViewing = true,
+                hasCoverOverlay = true,
+                captureRequested = true,
+                topBarCapturedForCurrentTick = false,
+            ),
+        )
+        // Once captured for the current open tick, hide cover to prevent drag ghosting.
+        assertTrue(
+            shouldHideOriginImage(
+                isViewing = true,
+                hasCoverOverlay = true,
+                captureRequested = true,
+                topBarCapturedForCurrentTick = true,
+            ),
+        )
+        // Overlay records on tick advance (or fallback when active without content), then freezes.
+        assertTrue(shouldRecordCoverOverlayPart(captureTick = 1, lastCapturedTick = 0, active = true, hasContent = false))
+        assertTrue(shouldRecordCoverOverlayPart(captureTick = 2, lastCapturedTick = 1, active = false, hasContent = true))
+        assertFalse(shouldRecordCoverOverlayPart(captureTick = 1, lastCapturedTick = 1, active = true, hasContent = true))
+        assertTrue(shouldRecordCoverOverlayPart(captureTick = 0, lastCapturedTick = 0, active = true, hasContent = false))
+    }
 }
