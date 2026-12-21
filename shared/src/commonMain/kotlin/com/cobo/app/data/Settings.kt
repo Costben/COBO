@@ -753,8 +753,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var showSelfEditProfileButton by mutableStateOf(sp.getBoolean("show_self_edit_profile_button", true))
         private set
 
-    /** 个人主页及博主主页有多张封面时自动轮播切换；关闭后仅支持手动滑动。默认开。 */
-    var profileCoverCarousel by mutableStateOf(sp.getBoolean("profile_cover_carousel", true))
+    /** 个人主页及博主主页有多张封面时自动轮播切换；关闭后仅支持手动滑动。默认关。 */
+    var profileCoverCarousel by mutableStateOf(sp.getBoolean("profile_cover_carousel", false))
         private set
 
     var labUnlocked by mutableStateOf(sp.getBoolean("lab_unlocked", false))
