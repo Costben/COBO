@@ -76,6 +76,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -339,6 +340,12 @@ internal fun shouldRefreshOnCenterSwitch(
     loaded: Boolean,
     hasError: Boolean,
 ): Boolean = if (autoRefresh) true else !hasItems && (hasError || loaded)
+
+internal fun shouldAutoRefreshOnLaunch(
+    enabled: Boolean,
+    alreadyTriggered: Boolean,
+    resumedFromSnapshot: Boolean,
+): Boolean = enabled && !alreadyTriggered && resumedFromSnapshot
 
 internal fun resolveFeedTabSpecs(
     leftTab: FeedTabSelection,
@@ -655,6 +662,52 @@ fun MainShell(nav: NavState) {
             launch { if (App.isUnreadReady()) App.unread.refresh(force = true) }
             delay(120L)
             App.requestMessagesTop()
+        }
+    }
+    var launchFeedAutoRefreshed by remember { mutableStateOf(false) }
+    val startedOnMessages = remember { tab == 1 }
+    var launchMessagesAutoRefreshed by remember { mutableStateOf(false) }
+    val currentFeedStores by rememberUpdatedState(feedStores)
+    val currentMessageTabIndices by rememberUpdatedState(messageTabIndices)
+    LaunchedEffect(Unit) {
+        if (startedOnMessages && !guest && !launchMessagesAutoRefreshed && App.settings.autoRefreshOnLaunch) {
+            launchMessagesAutoRefreshed = true
+            launch { if (App.isUnreadReady()) App.unread.refresh(force = true) }
+            delay(120L)
+            App.requestMessagesTop()
+        }
+    }
+    LaunchedEffect(tab, guest) {
+        if (tab != 0 || launchFeedAutoRefreshed) return@LaunchedEffect
+        if (!App.settings.autoRefreshOnLaunch) {
+            launchFeedAutoRefreshed = true
+            return@LaunchedEffect
+        }
+        val page = feedPager.currentPage.coerceIn(0, (currentFeedStores.size - 1).coerceAtLeast(0))
+        if (page in currentMessageTabIndices) {
+            launchFeedAutoRefreshed = true
+            if (!guest) {
+                scope.launch { if (App.isUnreadReady()) App.unread.refresh(force = true) }
+                scope.launch {
+                    delay(120L)
+                    App.requestMessagesTop()
+                }
+            }
+            return@LaunchedEffect
+        }
+        val targetStore = currentFeedStores.getOrNull(page) ?: run {
+            launchFeedAutoRefreshed = true
+            return@LaunchedEffect
+        }
+        targetStore.loadInitial()
+        val shouldRefresh = shouldAutoRefreshOnLaunch(
+            enabled = App.settings.autoRefreshOnLaunch,
+            alreadyTriggered = launchFeedAutoRefreshed,
+            resumedFromSnapshot = targetStore.resumed,
+        )
+        launchFeedAutoRefreshed = true
+        if (shouldRefresh) {
+            scope.launch { targetStore.refresh() }
         }
     }
     var embeddedNotifListState by remember { mutableStateOf<LazyListState?>(null) }

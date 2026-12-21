@@ -8,6 +8,7 @@ import com.cobo.app.data.hotTimelineRefreshType
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.ui.components.ImmediatePullRefreshGate
+import com.cobo.app.ui.shouldAutoRefreshOnLaunch
 import com.cobo.app.ui.shouldRefreshOnCenterSwitch
 import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import kotlinx.coroutines.CompletableDeferred
@@ -75,6 +76,14 @@ class FeedStoreRefreshTest {
         first.join()
         assertFalse(store.refreshing)
         assertTrue("同一时间只该有一次取数", calls == 1)
+    }
+
+    @Test
+    fun shouldAutoRefreshOnLaunchRespectsSettingTriggerAndSnapshot() {
+        assertTrue(shouldAutoRefreshOnLaunch(enabled = true, alreadyTriggered = false, resumedFromSnapshot = true))
+        assertFalse(shouldAutoRefreshOnLaunch(enabled = false, alreadyTriggered = false, resumedFromSnapshot = true))
+        assertFalse(shouldAutoRefreshOnLaunch(enabled = true, alreadyTriggered = true, resumedFromSnapshot = true))
+        assertFalse(shouldAutoRefreshOnLaunch(enabled = true, alreadyTriggered = false, resumedFromSnapshot = false))
     }
 
     @Test

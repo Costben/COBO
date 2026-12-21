@@ -314,6 +314,7 @@ private class SettingsUiState(context: PlatformContext) {
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
+    var autoRefreshOnLaunch by mutableStateOf(App.settings.autoRefreshOnLaunch)
     var autoRefreshOnGroupSwitch by mutableStateOf(App.settings.autoRefreshOnGroupSwitch)
     var showFeedCenterArrow by mutableStateOf(App.settings.showFeedCenterArrow)
     var feedTopBarStyle by mutableStateOf(App.settings.feedTopBarStyle)
@@ -401,6 +402,7 @@ private class SettingsUiState(context: PlatformContext) {
         filterSeenRecommend = App.settings.filterSeenRecommend
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
+        autoRefreshOnLaunch = App.settings.autoRefreshOnLaunch
         autoRefreshOnGroupSwitch = App.settings.autoRefreshOnGroupSwitch
         showFeedCenterArrow = App.settings.showFeedCenterArrow
         feedTopBarStyle = App.settings.feedTopBarStyle
@@ -2597,6 +2599,24 @@ private fun feedSearchHotSubEntries(
 private fun feedReadingInteractionEntries(
     state: SettingsUiState,
 ): List<SettingsEntry> = listOf(
+    SettingsEntry(
+        id = "auto_refresh_on_launch",
+        title = "启动时自动刷新",
+        summary = "重启应用恢复快照后自动刷新当前内容",
+        keywords = "启动 重启 自动刷新 刷新 冷启动 首页 信息流 launch startup refresh",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.autoRefreshOnLaunch,
+            onCheckedChange = {
+                state.autoRefreshOnLaunch = it
+                App.settings.applyAutoRefreshOnLaunch(it)
+            },
+            title = "启动时自动刷新",
+            summary = "重启应用恢复快照后自动刷新当前内容",
+            modifier = Modifier.testTag("settings_auto_refresh_on_launch"),
+            cardListPosition = pos,
+        )
+    },
     SettingsEntry(
         id = "reverse_browse",
         title = "倒序浏览",

@@ -828,6 +828,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var collapseFollowGroups by mutableStateOf(sp.getBoolean("collapse_follow_groups", true))
         private set
 
+    /** 启动时自动刷新：重启应用恢复快照后自动刷新当前首页（或起始消息页）内容。默认关。 */
+    var autoRefreshOnLaunch by mutableStateOf(sp.getBoolean("auto_refresh_on_launch", false))
+        private set
+
     /** 切换分组自动刷新：开启后从首页中间栏菜单切换分组或分类时自动刷新最新内容；关闭时仅在当前没有内容时加载。默认关。 */
     var autoRefreshOnGroupSwitch by mutableStateOf(sp.getBoolean("auto_refresh_on_group_switch", false))
         private set
@@ -1526,6 +1530,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("collapse_follow_groups", value).apply()
     }
 
+    fun applyAutoRefreshOnLaunch(value: Boolean) {
+        autoRefreshOnLaunch = value
+        sp.edit().putBoolean("auto_refresh_on_launch", value).apply()
+    }
+
     fun applyAutoRefreshOnGroupSwitch(value: Boolean) {
         autoRefreshOnGroupSwitch = value
         sp.edit().putBoolean("auto_refresh_on_group_switch", value).apply()
@@ -1856,6 +1865,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedRightTabKey = feedRightTab.takeIf { !it.isGroup }?.item?.key,
         centerMenuItemKeys = centerMenuItems.map { it.key },
         collapseFollowGroups = collapseFollowGroups,
+        autoRefreshOnLaunch = autoRefreshOnLaunch,
         autoRefreshOnGroupSwitch = autoRefreshOnGroupSwitch,
         showFeedCenterArrow = showFeedCenterArrow,
         minimalTopBar = minimalTopBar,
@@ -2004,6 +2014,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             if (items.isNotEmpty()) applyCenterMenuItems(items)
         }
         backup.collapseFollowGroups?.let(::applyCollapseFollowGroups)
+        backup.autoRefreshOnLaunch?.let(::applyAutoRefreshOnLaunch)
         backup.autoRefreshOnGroupSwitch?.let(::applyAutoRefreshOnGroupSwitch)
         backup.showFeedCenterArrow?.let(::applyShowFeedCenterArrow)
         when {
