@@ -21,6 +21,15 @@
       ],
       "versions": [
         {
+          "version": "1.4.3",
+          "buildVersion": "10177",
+          "date": "2026-12-21T03:20:03Z",
+          "localizedDescription": "- 支持个人主页多张封面自动轮播并提供开关 (de3dd47)\n- 支持启动时自动刷新信息流并提供开关 (5857b5d)\n- 统一消息聚合页通知图标为双色面性风格 (4dfb236)\n- 统一看图页与视频播放器顶部控件高度及竖屏位置 (48d1968)\n- 修复主页信息流看图时原卡片不避让顶栏与底栏的问题 (6ad172f)\n- 修复查看个人主页封面时的层级遮挡、占位底色突兀、标题变色与顶栏按钮闪烁问题 (e5dc61c)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.3-pre/Cobo-1.4.3-pre-unsigned.ipa",
+          "size": 25447721,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.4.2",
           "buildVersion": "10176",
           "date": "2026-12-21T01:06:43Z",
@@ -291,12 +300,12 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.4.2",
-      "buildVersion": "10176",
-      "versionDate": "2026-12-21T01:06:43Z",
-      "versionDescription": "- 新增消息聚合页及设置开关，按赞、评论、通知与展开私信顺序集中展示，并精简聚合页冗余标题与筛选条 (ec97349, 0cdf91a, 2d3f370)\n- 支持在「主页分栏」的左侧栏或右侧栏中选择「消息」，切入后保留首页顶栏并固定显示聚合消息，切到消息时自动刷新默认关闭并移除顶栏独立消息按钮 (9dd9a17, f5dcdfa)\n- 新增微博卡片长按与右上角三点菜单自定义功能及设置页入口，支持按需隐藏或重置各项操作，并新增「分享微博链接」与「分享到微博私信」 (ec97349, 9dd9a17)\n- 支持显示微博主贴、评论、楼中楼与转发列表的 IP 属地，并移除嵌套转发块底部的属地显示 (ec97349, 9dd9a17)\n- 修复消息页视频解析与引用消息退化问题，调整发送时间至头像右侧并补齐单聊对方昵称，点击聊天气泡头像可直接进入对方主页 (ec97349, 0cdf91a, 9dd9a17)\n- 修复深色模式聊天引用条底色发白及群聊静态图片缩略图模糊问题 (9dd9a17)",
-      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.2-pre/Cobo-1.4.2-pre-unsigned.ipa",
-      "size": 25407724
+      "version": "1.4.3",
+      "buildVersion": "10177",
+      "versionDate": "2026-12-21T03:20:03Z",
+      "versionDescription": "- 支持个人主页多张封面自动轮播并提供开关 (de3dd47)\n- 支持启动时自动刷新信息流并提供开关 (5857b5d)\n- 统一消息聚合页通知图标为双色面性风格 (4dfb236)\n- 统一看图页与视频播放器顶部控件高度及竖屏位置 (48d1968)\n- 修复主页信息流看图时原卡片不避让顶栏与底栏的问题 (6ad172f)\n- 修复查看个人主页封面时的层级遮挡、占位底色突兀、标题变色与顶栏按钮闪烁问题 (e5dc61c)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.3-pre/Cobo-1.4.3-pre-unsigned.ipa",
+      "size": 25447721
     }
   ],
   "news": []
