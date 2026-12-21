@@ -17,18 +17,19 @@ import com.cobo.app.data.compactThrowableSummary
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.animateDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.rememberSplineBasedDecay
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
@@ -105,6 +106,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
@@ -2652,7 +2655,10 @@ fun ProfileContent(
     val headerCollapseConnection = remember(tabState, tabBandTopPx, effectiveDockedTopPx, maxTopBouncePx) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput) headerAutoRetractJob?.cancel()
+                if (source == NestedScrollSource.UserInput) {
+                    headerAutoRetractJob?.cancel()
+                    headerFlingJob?.cancel()
+                }
                 if (tabState.topBouncePx > 0.5f && available.y < 0f) {
                     topBounceJob?.cancel()
                     val bounceConsume = minOf(-available.y, tabState.topBouncePx)
@@ -2686,7 +2692,10 @@ fun ProfileContent(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                if (source == NestedScrollSource.UserInput) headerAutoRetractJob?.cancel()
+                if (source == NestedScrollSource.UserInput) {
+                    headerAutoRetractJob?.cancel()
+                    headerFlingJob?.cancel()
+                }
                 if (available.y <= 0f) return Offset.Zero
                 val (nextCollapse, nextTail, consumedY) = ProfileHeaderCollapseMath.expandTwoStage(
                     currentCollapsePx = tabState.headerCollapsePx,
@@ -2779,7 +2788,9 @@ fun ProfileContent(
 
     val headerNestedDispatcher = remember { NestedScrollDispatcher() }
     val currentActiveScrollTarget by rememberUpdatedState(activeScrollTarget)
-    val headerDecay = rememberSplineBasedDecay<Float>()
+    // 使用平台默认的惯性曲线：iOS 走 CupertinoFlingBehavior（UIScrollView 衰减），Android 走样条衰减，
+    // 避免在 iOS 上从头部区域快速上滑后顶栏收起瞬间退化成偏短偏慢的 Android 衰减。
+    val headerFlingBehavior = ScrollableDefaults.flingBehavior()
     val headerDraggableState = rememberDraggableState { delta ->
         headerAutoRetractJob?.cancel()
         headerFlingJob?.cancel()
@@ -2788,7 +2799,7 @@ fun ProfileContent(
             source = NestedScrollSource.UserInput,
         )
         val afterPre = delta - preConsumed.y
-        val listConsumed = if (abs(afterPre) > 0.5f) {
+        val listConsumed = if (abs(afterPre) > 0.001f) {
             -currentActiveScrollTarget.scrollable.dispatchRawDelta(-afterPre)
         } else {
             0f
@@ -2961,6 +2972,13 @@ fun ProfileContent(
                         }
                     }
                     .nestedScroll(NoOpNestedScrollConnection, headerNestedDispatcher)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            headerAutoRetractJob?.cancel()
+                            headerFlingJob?.cancel()
+                        }
+                    }
                     .draggable(
                         orientation = Orientation.Vertical,
                         state = headerDraggableState,
@@ -2972,44 +2990,47 @@ fun ProfileContent(
                                 var remVel = available - preVel
                                 var consumedVel = preVel
                                 if (abs(remVel.y) > 50f && pullState.refreshState == FullPageRefreshState.Idle) {
-                                    var prev = 0f
-                                    var lastVel = remVel.y
-                                    AnimationState(initialValue = 0f, initialVelocity = remVel.y).animateDecay(headerDecay) {
-                                        val step = value - prev
-                                        prev = value
-                                        lastVel = this.velocity
-                                        if (abs(step) > 0.01f) {
-                                            val pre = headerNestedDispatcher.dispatchPreScroll(
-                                                available = Offset(0f, step),
-                                                source = NestedScrollSource.SideEffect,
-                                            )
-                                            val afterPre = step - pre.y
-                                            val listConsumed = if (abs(afterPre) > 0.5f) {
-                                                -currentActiveScrollTarget.scrollable.dispatchRawDelta(-afterPre)
-                                            } else {
-                                                0f
-                                            }
-                                            if (listConsumed > 0f) {
-                                                val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
-                                                val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
-                                                val curScroll = currentActiveScrollTarget.topBarScrollPx()
-                                                if (tabState.headerCollapsePx >= dock - 1f && curScroll < tabState.headerTailOffsetPx) {
-                                                    tabState.headerTailOffsetPx = curScroll.coerceIn(0f, tailMax)
+                                    val target = currentActiveScrollTarget
+                                    var lastLeftoverVelocity = 0f
+                                    target.scrollable.scroll {
+                                        val wrapperScope = object : ScrollScope {
+                                            override fun scrollBy(pixels: Float): Float {
+                                                if (abs(pixels) < 0.001f) return 0f
+                                                val dragDelta = -pixels
+                                                val pre = headerNestedDispatcher.dispatchPreScroll(
+                                                    available = Offset(0f, dragDelta),
+                                                    source = NestedScrollSource.SideEffect,
+                                                )
+                                                val afterPre = dragDelta - pre.y
+                                                val listConsumedPx = if (abs(afterPre) > 0.001f) {
+                                                    this@scroll.scrollBy(-afterPre)
+                                                } else {
+                                                    0f
                                                 }
-                                            }
-                                            val stepConsumed = pre.y + listConsumed
-                                            val post = headerNestedDispatcher.dispatchPostScroll(
-                                                consumed = Offset(0f, stepConsumed),
-                                                available = Offset(0f, step - stepConsumed),
-                                                source = NestedScrollSource.SideEffect,
-                                            )
-                                            if (abs(stepConsumed + post.y) < 0.1f) {
-                                                cancelAnimation()
+                                                val listConsumedDrag = -listConsumedPx
+                                                if (listConsumedDrag > 0f) {
+                                                    val dock = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+                                                    val tailMax = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
+                                                    val curScroll = target.topBarScrollPx()
+                                                    if (tabState.headerCollapsePx >= dock - 1f && curScroll < tabState.headerTailOffsetPx) {
+                                                        tabState.headerTailOffsetPx = curScroll.coerceIn(0f, tailMax)
+                                                    }
+                                                }
+                                                val stepConsumedDrag = pre.y + listConsumedDrag
+                                                val post = headerNestedDispatcher.dispatchPostScroll(
+                                                    consumed = Offset(0f, stepConsumedDrag),
+                                                    available = Offset(0f, dragDelta - stepConsumedDrag),
+                                                    source = NestedScrollSource.SideEffect,
+                                                )
+                                                return -(stepConsumedDrag + post.y)
                                             }
                                         }
+                                        lastLeftoverVelocity = with(headerFlingBehavior) {
+                                            wrapperScope.performFling(-remVel.y)
+                                        }
                                     }
-                                    consumedVel = Velocity(0f, velocity - lastVel)
-                                    remVel = Velocity(0f, lastVel)
+                                    remVel = Velocity(0f, -lastLeftoverVelocity)
+                                    consumedVel = Velocity(0f, velocity - remVel.y)
                                 }
                                 headerNestedDispatcher.dispatchPostFling(consumedVel, remVel)
                             }
