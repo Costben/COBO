@@ -117,6 +117,7 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
         App.settings.profileHeaderStyle
     }
     val showSelfEditButton = App.settings.showSelfEditProfileButton
+    val coverCarouselEnabled = App.settings.profileCoverCarousel
     val showAction = !previewSelf || showSelfEditButton
     var selfProfile by remember { mutableStateOf<User?>(null) }
     var bloggerProfile by remember { mutableStateOf<User?>(null) }
@@ -219,6 +220,24 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                                 modifier = Modifier.testTag("toggle_self_edit_profile_button"),
                             )
                         }
+                    }
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
+                        insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
+                        weight = CardDefaults.GroupWeight,
+                    ) {
+                        SwitchPreference(
+                            title = "多封面自动轮播",
+                            summary = "个人主页及博主主页有多张封面时自动切换，关闭后仅手动滑动",
+                            checked = coverCarouselEnabled,
+                            onCheckedChange = { App.settings.applyProfileCoverCarousel(it) },
+                            modifier = Modifier.testTag("toggle_profile_cover_carousel"),
+                        )
                     }
                 }
 

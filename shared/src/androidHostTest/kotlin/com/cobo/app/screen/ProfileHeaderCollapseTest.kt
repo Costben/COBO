@@ -181,4 +181,15 @@ class ProfileHeaderCollapseTest {
         )
         assertEquals(300f to 150f, tailOnly)
     }
+
+    @Test
+    fun nextCarouselCoverIndexWrapsAndHandlesSmallCounts() {
+        assertEquals(0, nextCarouselCoverIndex(0, 0))
+        assertEquals(0, nextCarouselCoverIndex(0, 1))
+        assertEquals(1, nextCarouselCoverIndex(0, 3))
+        assertEquals(2, nextCarouselCoverIndex(1, 3))
+        assertEquals(0, nextCarouselCoverIndex(2, 3))
+        assertEquals(1, nextCarouselCoverIndex(-1, 3))
+        assertEquals(0, nextCarouselCoverIndex(9, 3))
+    }
 }

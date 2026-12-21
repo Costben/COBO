@@ -93,6 +93,7 @@ data class SettingsBackup(
     val profileHeaderStyleKey: String? = null,
     val selfProfileHeaderStyleKey: String? = null,
     val showSelfEditProfileButton: Boolean? = null,
+    val profileCoverCarousel: Boolean? = null,
     val profileMediaGroupByTime: Boolean? = null,
     val profileMediaWaterfallAggregate: Boolean? = null,
     val imageBrowseQualityKey: String? = null,
@@ -549,6 +550,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.profileHeaderStyleKey?.let { put("profileHeaderStyleKey", it) }
     s.selfProfileHeaderStyleKey?.let { put("selfProfileHeaderStyleKey", it) }
     s.showSelfEditProfileButton?.let { put("showSelfEditProfileButton", it) }
+    s.profileCoverCarousel?.let { put("profileCoverCarousel", it) }
     s.profileMediaGroupByTime?.let { put("profileMediaGroupByTime", it) }
     s.profileMediaWaterfallAggregate?.let { put("profileMediaWaterfallAggregate", it) }
     s.imageBrowseQualityKey?.let { put("imageBrowseQualityKey", it) }
@@ -684,6 +686,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         profileHeaderStyleKey = optStrOrNull("profileHeaderStyleKey"),
         selfProfileHeaderStyleKey = optStrOrNull("selfProfileHeaderStyleKey"),
         showSelfEditProfileButton = optBoolOrNull("showSelfEditProfileButton"),
+        profileCoverCarousel = optBoolOrNull("profileCoverCarousel"),
         profileMediaGroupByTime = optBoolOrNull("profileMediaGroupByTime"),
         profileMediaWaterfallAggregate = optBoolOrNull("profileMediaWaterfallAggregate"),
         imageBrowseQualityKey = optStrOrNull("imageBrowseQualityKey"),

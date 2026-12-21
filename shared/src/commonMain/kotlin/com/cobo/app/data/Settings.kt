@@ -753,6 +753,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var showSelfEditProfileButton by mutableStateOf(sp.getBoolean("show_self_edit_profile_button", true))
         private set
 
+    /** 个人主页及博主主页有多张封面时自动轮播切换；关闭后仅支持手动滑动。默认开。 */
+    var profileCoverCarousel by mutableStateOf(sp.getBoolean("profile_cover_carousel", true))
+        private set
+
     var labUnlocked by mutableStateOf(sp.getBoolean("lab_unlocked", false))
         private set
 
@@ -1430,6 +1434,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("show_self_edit_profile_button", value).apply()
     }
 
+    fun applyProfileCoverCarousel(value: Boolean) {
+        profileCoverCarousel = value
+        sp.edit().putBoolean("profile_cover_carousel", value).apply()
+    }
+
     fun applyLabUnlocked(value: Boolean) {
         labUnlocked = value
         sp.edit().putBoolean("lab_unlocked", value).apply()
@@ -1891,6 +1900,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         profileHeaderStyleKey = profileHeaderStyle.key,
         selfProfileHeaderStyleKey = selfProfileHeaderStyle.key,
         showSelfEditProfileButton = showSelfEditProfileButton,
+        profileCoverCarousel = profileCoverCarousel,
         profileMediaGroupByTime = profileMediaGroupByTime,
         profileMediaWaterfallAggregate = profileMediaWaterfallAggregate,
         imageBrowseQualityKey = imageBrowseQuality.key,
@@ -2053,6 +2063,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             ProfileHeaderStyle.entries.firstOrNull { it.key == key }?.let(::applySelfProfileHeaderStyle)
         }
         backup.showSelfEditProfileButton?.let(::applyShowSelfEditProfileButton)
+        backup.profileCoverCarousel?.let(::applyProfileCoverCarousel)
         backup.profileMediaGroupByTime?.let(::applyProfileMediaGroupByTime)
         backup.profileMediaWaterfallAggregate?.let(::applyProfileMediaWaterfallAggregate)
         backup.imageBrowseQualityKey?.let { key ->

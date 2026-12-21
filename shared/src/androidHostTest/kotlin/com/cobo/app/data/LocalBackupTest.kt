@@ -82,6 +82,7 @@ class LocalBackupTest {
             quickSwitchAccount = false,
             profileTabAvatar = false,
             profileShowStatuses = true,
+            profileCoverCarousel = false,
             profileMediaGroupByTime = true,
             imageBrowseQualityKey = ImageBrowseQuality.Original.key,
             noImageMode = true,

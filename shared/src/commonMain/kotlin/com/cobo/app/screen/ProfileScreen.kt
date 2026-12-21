@@ -283,6 +283,7 @@ import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
@@ -598,15 +599,23 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                 ) {
                     if (bleedHasCover) {
                         val bleedOrigins = LocalImageOrigins.current
-                        AsyncImage(
-                            model = bleedCoverUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            onSuccess = { state ->
-                                bleedOrigins.putCacheKey(bleedCoverUrl, state.result.memoryCacheKey)
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                        Crossfade(
+                            targetState = bleedCoverUrl,
+                            animationSpec = tween(ProfileCoverCarouselAnimMillis),
+                            label = "bleedCover",
+                        ) { url ->
+                            if (!url.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = url,
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    onSuccess = { state ->
+                                        bleedOrigins.putCacheKey(url, state.result.memoryCacheKey)
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
                         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.14f)))
                         // 右上角轻度保护渐暗，保证右侧垂直系统栏的时间与信号环在封面高光处依旧清晰。
                         Box(
@@ -711,6 +720,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                         onUser = { profileUser = it },
                         onEditProfile = { editProfileOpen = true },
                         followBackdrop = followBackdrop,
+                        carouselActive = isTopRoute,
                     )
                 }
             }
@@ -1744,8 +1754,10 @@ fun ProfileContent(
     onUser: (User?) -> Unit = {},
     onEditProfile: (() -> Unit)? = null,
     followBackdrop: Backdrop? = null,
+    carouselActive: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
+    val effectiveCarouselActive = carouselActive && rememberIsTopRoute(nav)
     val tabState = state ?: remember(uid) { ProfileTabState() }
     val tabs = remember { ProfileContentTab.entries }
     val pagerState = rememberPagerState(initialPage = tabState.selectedTabIndex.coerceIn(0, tabs.lastIndex)) { tabs.size }
@@ -3025,6 +3037,7 @@ fun ProfileContent(
                         },
                         onActiveCover = onActiveCover,
                         onCover = { pics, i -> nav.push(Route.Images(pics, i)) },
+                        carouselActive = effectiveCarouselActive,
                         onAvatar = { avatarUrl ->
                             nav.push(
                                 Route.Images(
@@ -3724,9 +3737,11 @@ fun ProfileHubContent(
     state: ProfileTabState = remember { ProfileTabState() },
     onActiveCover: (String?) -> Unit = {},
     onEditProfile: (() -> Unit)? = null,
+    carouselActive: Boolean = true,
 ) {
     BindScrollToTop(listState)
     val scope = rememberCoroutineScope()
+    val effectiveCarouselActive = carouselActive && rememberIsTopRoute(nav)
     val pullState = rememberFullPagePullToRefreshState()
     val scheme = COUITheme.colorScheme
 
@@ -3822,6 +3837,7 @@ fun ProfileHubContent(
                         },
                         onActiveCover = onActiveCover,
                         onCover = { pics, i -> nav.push(Route.Images(pics, i)) },
+                        carouselActive = effectiveCarouselActive,
                         onAvatar = { avatarUrl ->
                             nav.push(
                                 Route.Images(
@@ -4242,6 +4258,15 @@ internal fun FollowCapsule(
     }
 }
 
+internal const val ProfileCoverCarouselIntervalMs = 4_500L
+internal const val ProfileCoverCarouselAnimMillis = 550
+
+internal fun nextCarouselCoverIndex(current: Int, count: Int): Int {
+    if (count <= 1) return 0
+    val safeCurrent = current.coerceIn(0, count - 1)
+    return (safeCurrent + 1) % count
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileHeader(
@@ -4259,6 +4284,7 @@ private fun ProfileHeader(
     onFanGroupClick: (FanGroup) -> Unit = {},
     onActiveCover: (String?) -> Unit = {},
     onCover: (List<Pic>, Int) -> Unit = { _, _ -> },
+    carouselActive: Boolean = true,
     onAvatar: ((String) -> Unit)? = null,
     onRename: (suspend (String) -> Result<User>)? = null,
     onEditProfile: (() -> Unit)? = null,
@@ -4275,8 +4301,24 @@ private fun ProfileHeader(
     val hasCover = covers.isNotEmpty()
     val onCoverColor = if (hasCover) Color.White else scheme.onSurface
     val pagerState = rememberPagerState { covers.size }
+    val coverCarouselEnabled = App.settings.profileCoverCarousel
     LaunchedEffect(covers, pagerState.currentPage) {
         onActiveCover(covers.getOrNull(pagerState.currentPage))
+    }
+    LaunchedEffect(covers, coverCarouselEnabled, carouselActive, pagerState.settledPage) {
+        if (!coverCarouselEnabled || !carouselActive || covers.size <= 1) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(ProfileCoverCarouselIntervalMs)
+            if (!pagerState.isScrollInProgress && pullState.dragOffset <= 0f) {
+                val nextPage = nextCarouselCoverIndex(pagerState.currentPage, covers.size)
+                if (nextPage != pagerState.currentPage) {
+                    pagerState.animateScrollToPage(
+                        nextPage,
+                        animationSpec = tween(durationMillis = ProfileCoverCarouselAnimMillis),
+                    )
+                }
+            }
+        }
     }
     // 封面在列表里只露中间一条，真实宽高比要等图片解码完才知道。记下来交给看图页，
     // 点开时才能从这一条长出来，而不是从整张图的居中位置凭空出现。

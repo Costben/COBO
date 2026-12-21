@@ -1,5 +1,6 @@
 package com.cobo.app.data
 
+import com.cobo.app.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -30,5 +31,51 @@ class CoverUrlsTest {
     @Test
     fun blank_isEmpty() {
         assertEquals(emptyList<String>(), coverUrls(""))
+    }
+
+    @Test
+    fun extractUserCovers_mergesPhoneAndCoverImagesAndDeduplicates() {
+        val obj = JSONObject(
+            """
+            {
+              "cover_image_phone": "https://wx1.sinaimg.cn/crop.0.0.640.640.640/a.jpg;https://wx2.sinaimg.cn/crop.0.0.640.640.640/b.jpg",
+              "cover_images": [
+                "https://wx2.sinaimg.cn/large/b.jpg",
+                {"url": "https://wx3.sinaimg.cn/crop.0.0.640.640.640/c.jpg"},
+                {"pic_url": "https://wx4.sinaimg.cn/large/d.jpg"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                "https://wx1.sinaimg.cn/large/a.jpg",
+                "https://wx2.sinaimg.cn/large/b.jpg",
+                "https://wx3.sinaimg.cn/large/c.jpg",
+                "https://wx4.sinaimg.cn/large/d.jpg",
+            ),
+            extractUserCovers(obj),
+        )
+    }
+
+    @Test
+    fun extractUserCovers_supportsCoverImagePhoneArray() {
+        val obj = JSONObject(
+            """
+            {
+              "cover_image_phone": [
+                "https://wx1.sinaimg.cn/crop.0.0.640.640.640/first.jpg",
+                {"cover_image_phone": "https://wx2.sinaimg.cn/crop.0.0.640.640.640/second.jpg"}
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                "https://wx1.sinaimg.cn/large/first.jpg",
+                "https://wx2.sinaimg.cn/large/second.jpg",
+            ),
+            extractUserCovers(obj),
+        )
     }
 }

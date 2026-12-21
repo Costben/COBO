@@ -306,6 +306,7 @@ private class SettingsUiState(context: PlatformContext) {
     var profileShowStatuses by mutableStateOf(App.settings.profileShowStatuses)
     var profileHeaderStyle by mutableStateOf(App.settings.profileHeaderStyle)
     var selfProfileHeaderStyle by mutableStateOf(App.settings.selfProfileHeaderStyle)
+    var profileCoverCarousel by mutableStateOf(App.settings.profileCoverCarousel)
     var reverseBrowse by mutableStateOf(App.settings.reverseBrowse)
     var foldSearchHistory by mutableStateOf(App.settings.foldSearchHistory)
     var showHotDetail by mutableStateOf(App.settings.showHotDetail)
@@ -392,6 +393,7 @@ private class SettingsUiState(context: PlatformContext) {
         profileShowStatuses = App.settings.profileShowStatuses
         profileHeaderStyle = App.settings.profileHeaderStyle
         selfProfileHeaderStyle = App.settings.selfProfileHeaderStyle
+        profileCoverCarousel = App.settings.profileCoverCarousel
         reverseBrowse = App.settings.reverseBrowse
         foldSearchHistory = App.settings.foldSearchHistory
         showHotDetail = App.settings.showHotDetail
@@ -2157,6 +2159,24 @@ private fun displayAllSearchableEntries(
     state: SettingsUiState,
 ): List<SettingsEntry> =
     displayCoreEntries(nav, state) +
+        SettingsEntry(
+            id = "profile_cover_carousel",
+            title = "多封面自动轮播",
+            summary = "个人主页及博主主页有多张封面时自动切换",
+            keywords = "封面 多封面 轮播 自动轮播 个人主页 博主主页 背景 cover carousel",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.profileCoverCarousel,
+                onCheckedChange = {
+                    state.profileCoverCarousel = it
+                    App.settings.applyProfileCoverCarousel(it)
+                },
+                title = "多封面自动轮播",
+                summary = "个人主页及博主主页有多张封面时自动切换",
+                modifier = Modifier.testTag("settings_profile_cover_carousel"),
+                cardListPosition = pos,
+            )
+        } +
         displayAppearanceSubEntries(state) +
         displayTopBarSubEntries(state) +
         displayBarsSubEntries(nav, state) +

@@ -301,7 +301,7 @@ data class User(
                 followers = o.count("followers_count", o.count("followers_count_str")),
                 friends = o.int("follow_count", o.int("friends_count", o.count("friends_count_str"))),
                 statuses = o.count("statuses_count"),
-                covers = coverUrls(o.str("cover_image_phone")),
+                covers = extractUserCovers(o),
                 specialFollow = o.optBoolean("special_follow", false),
                 mbtype = mbtype,
                 mbrank = mbrank,
@@ -333,6 +333,36 @@ internal fun coverUrls(raw: String): List<String> =
         .filter { it.startsWith("http") }
         .map { url -> CoverCrop.replace(url) { "${it.groupValues[1]}/large/${it.groupValues[2]}" } }
         .distinct()
+
+/**
+ * 兼容个人主页接口的多封面字段：优先解析 `cover_image_phone`（`;` 拼接字符串或数组），
+ * 同时补充 `cover_images` 中的封面（字符串或含 `url` / `pic_url` / `cover_image_phone` / `image` 的对象）。
+ */
+internal fun extractUserCovers(o: JSONObject): List<String> {
+    val collected = ArrayList<String>()
+    fun appendRaw(value: Any?) {
+        when (value) {
+            is String -> collected.addAll(coverUrls(value))
+            is JSONArray -> {
+                for (i in 0 until value.length()) {
+                    val item = value.opt(i)
+                    when (item) {
+                        is String -> collected.addAll(coverUrls(item))
+                        is JSONObject -> {
+                            listOf("cover_image_phone", "url", "pic_url", "image", "large_url").forEach { key ->
+                                val raw = item.optString(key)
+                                if (raw.isNotBlank()) collected.addAll(coverUrls(raw))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    appendRaw(o.opt("cover_image_phone"))
+    appendRaw(o.opt("cover_images"))
+    return collected.distinct()
+}
 
 data class Pic(
     val thumb: String,
