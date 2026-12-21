@@ -2740,6 +2740,8 @@ fun VideoScreen(
             val currentLiveMode by rememberUpdatedState(liveMode)
             val centerSwipeEnabled = App.settings.videoCenterSwipeActions
             val currentCenterSwipeEnabled by rememberUpdatedState(centerSwipeEnabled)
+            val currentDisableDoubleTapSeek by rememberUpdatedState(App.settings.videoDisableDoubleTapSeek)
+            val hideSeekButtons = App.settings.videoHideSeekButtons
             val currentGestureHapticEnabled by rememberUpdatedState(App.settings.videoGestureHaptic)
             val effectivePlaybackSpeed = if (liveMode) {
                 1f
@@ -2883,10 +2885,11 @@ fun VideoScreen(
                     resumedFloatingPending = false
                     return@LaunchedEffect
                 }
-                val headers = buildMap {
-                    put("User-Agent", Api.WEB_UA)
-                    if (currentStream.referer.isNotBlank()) put("Referer", currentStream.referer)
-                }
+                val headers = videoRequestHeaders(
+                    url = currentStream.url,
+                    referer = currentStream.referer,
+                    cookie = if (App.isRepoReady()) runCatching { App.repo.desktopCookieOrNull() ?: App.repo.cookie() }.getOrNull() else null,
+                )
                 player.setMedia(
                     url = currentStream.url,
                     headers = headers,
@@ -3570,11 +3573,16 @@ fun VideoScreen(
                                         return@detectTapGestures
                                     }
                                     if (currentLiveMode) return@detectTapGestures
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    when {
-                                        pos.x < w / 3f -> seekBy(-SeekStepMs)
-                                        pos.x > w * 2f / 3f -> seekBy(SeekStepMs)
-                                        else -> togglePlayPause()
+                                    when (
+                                        resolveVideoDoubleTapAction(
+                                            tapX = pos.x,
+                                            width = size.width.toFloat(),
+                                            disableDoubleTapSeek = currentDisableDoubleTapSeek,
+                                        )
+                                    ) {
+                                        VideoDoubleTapAction.SeekBackward -> seekBy(-SeekStepMs)
+                                        VideoDoubleTapAction.SeekForward -> seekBy(SeekStepMs)
+                                        VideoDoubleTapAction.TogglePlayPause -> togglePlayPause()
                                     }
                                 },
                                 onLongPress = { /* 长按 3× 倍速与锁定由下方 awaitEachGesture 接管 */ },
@@ -3656,10 +3664,11 @@ fun VideoScreen(
                             TextButton(
                                 text = "重试",
                                 onClick = {
-                                    val headers = buildMap {
-                                        put("User-Agent", Api.WEB_UA)
-                                        if (currentStream.referer.isNotBlank()) put("Referer", currentStream.referer)
-                                    }
+                                    val headers = videoRequestHeaders(
+                                        url = currentStream.url,
+                                        referer = currentStream.referer,
+                                        cookie = if (App.isRepoReady()) runCatching { App.repo.desktopCookieOrNull() ?: App.repo.cookie() }.getOrNull() else null,
+                                    )
                                     player.setMedia(
                                         url = currentStream.url,
                                         headers = headers,
@@ -4047,20 +4056,22 @@ fun VideoScreen(
                                         horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        HighlightedIconButton(
-                                            onClick = {
-                                                controlsInteractionTick++
-                                                seekBy(-SeekStepMs)
-                                            },
-                                            size = VideoTopBarButtonHeight,
-                                            modifier = Modifier.semantics { contentDescription = "快退 5 秒" },
-                                        ) {
-                                            Text(
-                                                text = "-5s",
-                                                color = LocalContentColor.current,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
+                                        if (!hideSeekButtons) {
+                                            HighlightedIconButton(
+                                                onClick = {
+                                                    controlsInteractionTick++
+                                                    seekBy(-SeekStepMs)
+                                                },
+                                                size = VideoTopBarButtonHeight,
+                                                modifier = Modifier.semantics { contentDescription = "快退 5 秒" },
+                                            ) {
+                                                Text(
+                                                    text = "-5s",
+                                                    color = LocalContentColor.current,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
                                         }
                                         HighlightedIconButton(
                                             onClick = {
@@ -4075,20 +4086,22 @@ fun VideoScreen(
                                                 modifier = Modifier.size(20.dp),
                                             )
                                         }
-                                        HighlightedIconButton(
-                                            onClick = {
-                                                controlsInteractionTick++
-                                                seekBy(SeekStepMs)
-                                            },
-                                            size = VideoTopBarButtonHeight,
-                                            modifier = Modifier.semantics { contentDescription = "快进 5 秒" },
-                                        ) {
-                                            Text(
-                                                text = "+5s",
-                                                color = LocalContentColor.current,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
+                                        if (!hideSeekButtons) {
+                                            HighlightedIconButton(
+                                                onClick = {
+                                                    controlsInteractionTick++
+                                                    seekBy(SeekStepMs)
+                                                },
+                                                size = VideoTopBarButtonHeight,
+                                                modifier = Modifier.semantics { contentDescription = "快进 5 秒" },
+                                            ) {
+                                                Text(
+                                                    text = "+5s",
+                                                    color = LocalContentColor.current,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -4161,35 +4174,37 @@ fun VideoScreen(
                                                     modifier = Modifier.size(18.dp),
                                                 )
                                             }
-                                            HighlightedIconButton(
-                                                onClick = {
-                                                    controlsInteractionTick++
-                                                    seekBy(-SeekStepMs)
-                                                },
-                                                size = VideoLandscapeSeekButtonSize,
-                                                modifier = Modifier.semantics { contentDescription = "快退 5 秒" },
-                                            ) {
-                                                Text(
-                                                    text = "-5s",
-                                                    color = LocalContentColor.current,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
-                                            }
-                                            HighlightedIconButton(
-                                                onClick = {
-                                                    controlsInteractionTick++
-                                                    seekBy(SeekStepMs)
-                                                },
-                                                size = VideoLandscapeSeekButtonSize,
-                                                modifier = Modifier.semantics { contentDescription = "快进 5 秒" },
-                                            ) {
-                                                Text(
-                                                    text = "+5s",
-                                                    color = LocalContentColor.current,
-                                                    fontSize = 11.sp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                )
+                                            if (!hideSeekButtons) {
+                                                HighlightedIconButton(
+                                                    onClick = {
+                                                        controlsInteractionTick++
+                                                        seekBy(-SeekStepMs)
+                                                    },
+                                                    size = VideoLandscapeSeekButtonSize,
+                                                    modifier = Modifier.semantics { contentDescription = "快退 5 秒" },
+                                                ) {
+                                                    Text(
+                                                        text = "-5s",
+                                                        color = LocalContentColor.current,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
+                                                HighlightedIconButton(
+                                                    onClick = {
+                                                        controlsInteractionTick++
+                                                        seekBy(SeekStepMs)
+                                                    },
+                                                    size = VideoLandscapeSeekButtonSize,
+                                                    modifier = Modifier.semantics { contentDescription = "快进 5 秒" },
+                                                ) {
+                                                    Text(
+                                                        text = "+5s",
+                                                        color = LocalContentColor.current,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                }
                                             }
                                             Spacer(Modifier.width(2.dp))
                                             VideoTimeLabel(posMs = displayPos, durMs = durMs)

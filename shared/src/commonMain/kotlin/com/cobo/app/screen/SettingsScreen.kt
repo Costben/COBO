@@ -1987,6 +1987,36 @@ private fun mediaVideoEntries(
         )
     },
     SettingsEntry(
+        id = "video_disable_double_tap_seek",
+        title = "关闭双击快进快退",
+        summary = "双击视频任意区域仅暂停或播放",
+        keywords = "视频 双击 快进 快退 暂停 播放 5秒 误触 关闭 禁用 手势 video double tap seek pause",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.videoDisableDoubleTapSeek,
+            onCheckedChange = { App.settings.applyVideoDisableDoubleTapSeek(it) },
+            title = "关闭双击快进快退",
+            summary = "双击视频任意区域仅暂停或播放",
+            modifier = Modifier.testTag("settings_video_disable_double_tap_seek"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "video_hide_seek_buttons",
+        title = "隐藏快进/快退按钮",
+        summary = "隐藏播放器底栏的 -5s 与 +5s 按钮",
+        keywords = "视频 隐藏 快进 快退 -5s +5s 按钮 误触 暂停 播放 控制栏 video seek buttons",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.videoHideSeekButtons,
+            onCheckedChange = { App.settings.applyVideoHideSeekButtons(it) },
+            title = "隐藏快进/快退按钮",
+            summary = "隐藏播放器底栏的 -5s 与 +5s 按钮",
+            modifier = Modifier.testTag("settings_video_hide_seek_buttons"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
         id = "video_gesture_haptic",
         title = "亮度与音量滑动震动",
         summary = "滑动调节亮度或音量时震动反馈",

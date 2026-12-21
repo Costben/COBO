@@ -111,6 +111,8 @@ data class SettingsBackup(
     val videoAutoCloseOnComplete: Boolean? = null,
     val videoCompleteActionKey: String? = null,
     val videoCenterSwipeActions: Boolean? = null,
+    val videoDisableDoubleTapSeek: Boolean? = null,
+    val videoHideSeekButtons: Boolean? = null,
     val videoRotateControlsOnLandscape: Boolean? = null,
     val videoGestureHaptic: Boolean? = null,
     val localMode: Boolean? = null,
@@ -571,6 +573,8 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.videoAutoCloseOnComplete?.let { put("videoAutoCloseOnComplete", it) }
     s.videoCompleteActionKey?.let { put("videoCompleteActionKey", it) }
     s.videoCenterSwipeActions?.let { put("videoCenterSwipeActions", it) }
+    s.videoDisableDoubleTapSeek?.let { put("videoDisableDoubleTapSeek", it) }
+    s.videoHideSeekButtons?.let { put("videoHideSeekButtons", it) }
     s.videoRotateControlsOnLandscape?.let { put("videoRotateControlsOnLandscape", it) }
     s.videoGestureHaptic?.let { put("videoGestureHaptic", it) }
     s.localMode?.let { put("localMode", it) }
@@ -710,6 +714,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         videoAutoCloseOnComplete = optBoolOrNull("videoAutoCloseOnComplete"),
         videoCompleteActionKey = optStrOrNull("videoCompleteActionKey"),
         videoCenterSwipeActions = optBoolOrNull("videoCenterSwipeActions"),
+        videoDisableDoubleTapSeek = optBoolOrNull("videoDisableDoubleTapSeek"),
+        videoHideSeekButtons = optBoolOrNull("videoHideSeekButtons"),
         videoRotateControlsOnLandscape = optBoolOrNull("videoRotateControlsOnLandscape"),
         videoGestureHaptic = optBoolOrNull("videoGestureHaptic"),
         localMode = optBoolOrNull("localMode"),

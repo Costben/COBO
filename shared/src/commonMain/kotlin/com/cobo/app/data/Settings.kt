@@ -989,6 +989,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var videoCenterSwipeActions by mutableStateOf(sp.getBoolean("video_center_swipe_actions", true))
         private set
 
+    /** 关闭视频播放页双击左右区域快进/快退手势，开启后双击任意区域均切换播放/暂停。默认关（C27）。 */
+    var videoDisableDoubleTapSeek by mutableStateOf(sp.getBoolean("video_disable_double_tap_seek", false))
+        private set
+
+    /** 隐藏视频播放页控制栏里的 -5s / +5s 按钮，减少误触。默认关（C27）。 */
+    var videoHideSeekButtons by mutableStateOf(sp.getBoolean("video_hide_seek_buttons", false))
+        private set
+
     /** 横屏切换时带着控件一起旋转：开启后旋转切换横屏时控件随画面一同旋转并保留显示；关闭则在切入横屏时收起控件，切回竖屏后再显示。默认关。 */
     var videoRotateControlsOnLandscape by mutableStateOf(sp.getBoolean("video_rotate_controls_on_landscape", false))
         private set
@@ -1755,6 +1763,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("video_center_swipe_actions", value).apply()
     }
 
+    fun applyVideoDisableDoubleTapSeek(value: Boolean) {
+        videoDisableDoubleTapSeek = value
+        sp.edit().putBoolean("video_disable_double_tap_seek", value).apply()
+    }
+
+    fun applyVideoHideSeekButtons(value: Boolean) {
+        videoHideSeekButtons = value
+        sp.edit().putBoolean("video_hide_seek_buttons", value).apply()
+    }
+
     fun applyVideoRotateControlsOnLandscape(value: Boolean) {
         videoRotateControlsOnLandscape = value
         sp.edit().putBoolean("video_rotate_controls_on_landscape", value).apply()
@@ -1967,6 +1985,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         videoAutoCloseOnComplete = videoAutoCloseOnComplete,
         videoCompleteActionKey = videoCompleteAction.key,
         videoCenterSwipeActions = videoCenterSwipeActions,
+        videoDisableDoubleTapSeek = videoDisableDoubleTapSeek,
+        videoHideSeekButtons = videoHideSeekButtons,
         videoRotateControlsOnLandscape = videoRotateControlsOnLandscape,
         videoGestureHaptic = videoGestureHaptic,
         localMode = localMode,
@@ -2155,6 +2175,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             }
         }
         backup.videoCenterSwipeActions?.let(::applyVideoCenterSwipeActions)
+        backup.videoDisableDoubleTapSeek?.let(::applyVideoDisableDoubleTapSeek)
+        backup.videoHideSeekButtons?.let(::applyVideoHideSeekButtons)
         backup.videoRotateControlsOnLandscape?.let(::applyVideoRotateControlsOnLandscape)
         backup.videoGestureHaptic?.let(::applyVideoGestureHaptic)
         backup.localMode?.let(::applyLocalMode)

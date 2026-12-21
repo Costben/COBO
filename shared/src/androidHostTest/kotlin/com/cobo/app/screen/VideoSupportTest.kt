@@ -597,4 +597,50 @@ class VideoSupportTest {
             pickPreferredVideoQuality(unsorted, VideoDefaultQuality.Standard, isWifi = true)?.label,
         )
     }
+
+    @Test
+    fun resolvesVideoDoubleTapActionRespectingDisableSetting() {
+        assertEquals(
+            VideoDoubleTapAction.SeekBackward,
+            resolveVideoDoubleTapAction(tapX = 100f, width = 900f, disableDoubleTapSeek = false),
+        )
+        assertEquals(
+            VideoDoubleTapAction.TogglePlayPause,
+            resolveVideoDoubleTapAction(tapX = 450f, width = 900f, disableDoubleTapSeek = false),
+        )
+        assertEquals(
+            VideoDoubleTapAction.SeekForward,
+            resolveVideoDoubleTapAction(tapX = 800f, width = 900f, disableDoubleTapSeek = false),
+        )
+
+        assertEquals(
+            VideoDoubleTapAction.TogglePlayPause,
+            resolveVideoDoubleTapAction(tapX = 100f, width = 900f, disableDoubleTapSeek = true),
+        )
+        assertEquals(
+            VideoDoubleTapAction.TogglePlayPause,
+            resolveVideoDoubleTapAction(tapX = 450f, width = 900f, disableDoubleTapSeek = true),
+        )
+        assertEquals(
+            VideoDoubleTapAction.TogglePlayPause,
+            resolveVideoDoubleTapAction(tapX = 800f, width = 900f, disableDoubleTapSeek = true),
+        )
+    }
+
+    @Test
+    fun videoRequestHeadersAttachesCookieOnlyForChatMediaHosts() {
+        val msget = videoRequestHeaders(
+            url = "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=123",
+            cookie = "SUB=abc",
+        )
+        assertEquals("https://api.weibo.com/chat/", msget["Referer"])
+        assertEquals("SUB=abc", msget["Cookie"])
+
+        val publicCdn = videoRequestHeaders(
+            url = "https://f.video.weibocdn.com/o0/test.mp4",
+            cookie = "SUB=abc",
+        )
+        assertEquals("https://weibo.com/", publicCdn["Referer"])
+        assertNull(publicCdn["Cookie"])
+    }
 }

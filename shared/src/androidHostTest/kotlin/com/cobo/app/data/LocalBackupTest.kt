@@ -95,6 +95,8 @@ class LocalBackupTest {
             videoAutoCloseOnComplete = false,
             videoCompleteActionKey = VideoCompleteAction.Loop.key,
             videoCenterSwipeActions = false,
+            videoDisableDoubleTapSeek = true,
+            videoHideSeekButtons = true,
             videoRotateControlsOnLandscape = true,
             videoGestureHaptic = false,
             localMode = true,

@@ -21,6 +21,26 @@ import com.cobo.app.ui.resolveWeiboLink
 import com.cobo.app.ui.unwrapWeiboLink
 import kotlinx.coroutines.withContext
 
+internal enum class VideoDoubleTapAction {
+    SeekBackward,
+    SeekForward,
+    TogglePlayPause,
+}
+
+internal fun resolveVideoDoubleTapAction(
+    tapX: Float,
+    width: Float,
+    disableDoubleTapSeek: Boolean,
+): VideoDoubleTapAction {
+    if (disableDoubleTapSeek) return VideoDoubleTapAction.TogglePlayPause
+    val w = width.coerceAtLeast(1f)
+    return when {
+        tapX < w / 3f -> VideoDoubleTapAction.SeekBackward
+        tapX > w * 2f / 3f -> VideoDoubleTapAction.SeekForward
+        else -> VideoDoubleTapAction.TogglePlayPause
+    }
+}
+
 /** 单个可切换的清晰度：`label` 是展示名（原画 / 1080P / 720P / 高清 / 标清）。 */
 data class VideoQualityOption(
     val label: String,
@@ -212,6 +232,30 @@ internal fun defaultRefererFor(url: String): String {
         host == "upload.api.weibo.com" || host == "attachment.api.weibo.com" -> "https://api.weibo.com/chat/"
         host.contains("weibo") || host.contains("weibocdn") || host.contains("sina") -> "https://weibo.com/"
         else -> ""
+    }
+}
+
+internal fun videoRequestHeaders(
+    url: String,
+    referer: String = "",
+    cookie: String? = null,
+): Map<String, String> = buildMap {
+    put("User-Agent", Api.WEB_UA)
+    val effectiveReferer = referer.ifBlank { defaultRefererFor(url) }
+    if (effectiveReferer.isNotBlank()) put("Referer", effectiveReferer)
+    val host = parseUrlHost(url).lowercase()
+    if ((host == "upload.api.weibo.com" || host == "attachment.api.weibo.com") && !cookie.isNullOrBlank()) {
+        put("Cookie", cookie)
+    }
+}
+
+private fun videoCookieFor(url: String): String? {
+    val host = parseUrlHost(url).lowercase()
+    if (host != "upload.api.weibo.com" && host != "attachment.api.weibo.com") return null
+    return if (App.isRepoReady()) {
+        runCatching { App.repo.desktopCookieOrNull() ?: App.repo.cookie() }.getOrNull()
+    } else {
+        null
     }
 }
 
@@ -539,11 +583,11 @@ private suspend fun probeStreamMedia(stream: ResolvedVideo.DirectStream): Resolv
     if (!stream.url.startsWith("http://", true) && !stream.url.startsWith("https://", true)) {
         return stream
     }
-    val referer = stream.referer.ifBlank { defaultRefererFor(stream.url) }
-    val headers = buildMap {
-        put("User-Agent", Api.WEB_UA)
-        if (referer.isNotBlank()) put("Referer", referer)
-    }
+    val headers = videoRequestHeaders(
+        url = stream.url,
+        referer = stream.referer,
+        cookie = videoCookieFor(stream.url),
+    )
     val resp = runCatching {
         PlatformHttp.getPrefix(stream.url, headers, maxBytes = 4096)
     }.getOrNull() ?: return stream
@@ -1142,11 +1186,11 @@ suspend fun downloadVideoToGallery(
     onProgress: (Float?) -> Unit = {},
 ): Result<Unit> = withContext(ioDispatcher) {
     runCatching {
-        val effectiveReferer = referer.ifBlank { defaultRefererFor(videoUrl) }
-        val headers = buildMap {
-            put("User-Agent", Api.WEB_UA)
-            if (effectiveReferer.isNotBlank()) put("Referer", effectiveReferer)
-        }
+        val headers = videoRequestHeaders(
+            url = videoUrl,
+            referer = referer,
+            cookie = videoCookieFor(videoUrl),
+        )
         if (isM3u8Stream(videoUrl)) {
             onProgress(0.05f)
             var targetUrl = videoUrl
