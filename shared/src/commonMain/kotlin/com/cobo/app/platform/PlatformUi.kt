@@ -392,6 +392,22 @@ data class ExpandedInlineHeaderSpec(
     val totalHeight: Dp get() = topPadding + rowHeight
 }
 
+/**
+ * 将全窗内联顶栏的左右遮挡留白裁剪到指定水平分栏（如双栏左栏与右栏各自避让物理状态环）。
+ */
+internal fun ExpandedInlineHeaderSpec.scopedToHorizontalPane(
+    windowWidthDp: Float,
+    paneStartDp: Float,
+    paneEndDp: Float,
+): ExpandedInlineHeaderSpec {
+    val scopedLeft = (leftClearance.value - paneStartDp).coerceAtLeast(0f)
+    val scopedRight = (rightClearance.value - (windowWidthDp - paneEndDp)).coerceAtLeast(0f)
+    return copy(
+        leftClearance = scopedLeft.dp,
+        rightClearance = scopedRight.dp,
+    )
+}
+
 /** 解析来自 iOS 桥接的 `"l,t,r,b,a;..."` 保留区域列表。 */
 internal fun parseReservedRects(encoded: String): List<ReservedRectDp> {
     if (encoded.isBlank()) return emptyList()

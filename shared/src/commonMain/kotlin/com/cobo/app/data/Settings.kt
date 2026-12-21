@@ -650,7 +650,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
      * 或单击直接回顶并刷新。兼容旧版 `feed_tab_tap_to_top_and_return` 布尔键。
      */
     var feedTabTapAction by mutableStateOf(
-        sp.getString("feed_tab_action", null)?.let(FeedTabTapAction::fromKey)
+        sp.getString("feed_tab_tap_action", null)?.let(FeedTabTapAction::fromKey)
             ?: if (sp.getBoolean("feed_tab_tap_to_top_and_return", false)) {
                 FeedTabTapAction.SingleTapTopReturn
             } else {
@@ -685,6 +685,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.getInt("landscape_feed_columns", DefaultLandscapeFeedColumns)
             .coerceIn(MinLandscapeFeedColumns, MaxLandscapeFeedColumns),
     )
+        private set
+
+    /** 宽屏双栏模式下底部导航栏始终全窗居中（聊天与正文页自动退回左栏避让）。默认关（C27）。 */
+    var wideBottomBarAlwaysCentered by mutableStateOf(sp.getBoolean("wide_bottom_bar_always_centered", false))
+        private set
+
+    /** 瀑布流模式下「消息」与「我」页也使用单栏全宽显示（关闭时保持双栏）。默认关（C27）。 */
+    var waterfallSinglePaneOtherTabs by mutableStateOf(sp.getBoolean("waterfall_single_pane_other_tabs", false))
         private set
 
     /** 点赞前确认：点爱心之后先弹窗问一句，避免手滑。默认关，和以前一样点一下就赞；取消赞不拦。 */
@@ -1320,7 +1328,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun applyFeedTabTapAction(value: FeedTabTapAction) {
         feedTabTapAction = value
         sp.edit()
-            .putString("feed_tab_action", value.key)
+            .putString("feed_tab_tap_action", value.key)
             .putBoolean("feed_tab_tap_to_top_and_return", value == FeedTabTapAction.SingleTapTopReturn)
             .apply()
     }
@@ -1348,6 +1356,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         val resolved = columns.coerceIn(MinLandscapeFeedColumns, MaxLandscapeFeedColumns)
         landscapeFeedColumns = resolved
         sp.edit().putInt("landscape_feed_columns", resolved).apply()
+    }
+
+    fun applyWideBottomBarAlwaysCentered(value: Boolean) {
+        wideBottomBarAlwaysCentered = value
+        sp.edit().putBoolean("wide_bottom_bar_always_centered", value).apply()
+    }
+
+    fun applyWaterfallSinglePaneOtherTabs(value: Boolean) {
+        waterfallSinglePaneOtherTabs = value
+        sp.edit().putBoolean("waterfall_single_pane_other_tabs", value).apply()
     }
 
     fun applyConfirmLike(value: Boolean) {
@@ -1903,6 +1921,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         foldableMode = foldableMode,
         landscapeLayoutModeKey = landscapeLayoutMode.key,
         landscapeFeedColumns = landscapeFeedColumns,
+        wideBottomBarAlwaysCentered = wideBottomBarAlwaysCentered,
+        waterfallSinglePaneOtherTabs = waterfallSinglePaneOtherTabs,
         animationSpeedKey = animationSpeed.key,
         searchPanelAnimationKey = searchPanelAnimation.key,
         predictiveBack = predictiveBack,
@@ -2016,6 +2036,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             LandscapeLayoutMode.entries.firstOrNull { it.key == key }?.let(::applyLandscapeLayoutMode)
         }
         backup.landscapeFeedColumns?.let(::applyLandscapeFeedColumns)
+        backup.wideBottomBarAlwaysCentered?.let(::applyWideBottomBarAlwaysCentered)
+        backup.waterfallSinglePaneOtherTabs?.let(::applyWaterfallSinglePaneOtherTabs)
         backup.animationSpeedKey?.let { key ->
             AnimationSpeed.entries.firstOrNull { it.key == key }?.let(::applyAnimationSpeed)
         }

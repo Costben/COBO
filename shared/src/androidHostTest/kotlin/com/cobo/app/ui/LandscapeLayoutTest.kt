@@ -21,6 +21,7 @@ import com.cobo.app.platform.resolveEffectiveVerticalBarEdge
 import com.cobo.app.platform.resolveExpandedInlineHeader
 import com.cobo.app.platform.resolveVerticalRailCenterOffsetX
 import com.cobo.app.platform.resolveVerticalRailTopOffset
+import com.cobo.app.platform.scopedToHorizontalPane
 import com.cobo.app.screen.SettingsGroup
 import com.cobo.app.screen.SettingsSubPage
 import org.junit.Assert.assertEquals
@@ -90,9 +91,41 @@ class LandscapeLayoutTest {
         assertFalse(resolveDualPane(isWide = true, mode = LandscapeLayoutMode.Waterfall, mainTab = WeiboMainTabIndex))
         assertTrue(resolveDualPane(isWide = true, mode = LandscapeLayoutMode.DualPane, mainTab = WeiboMainTabIndex))
 
-        // 「消息」「我」页无论选哪种模式都保持双栏。
+        // 「消息」「我」页默认保持双栏；开启「瀑布流模式消息与我单栏显示」后仅瀑布流模式切回单栏。
         assertTrue(resolveDualPane(isWide = true, mode = LandscapeLayoutMode.Waterfall, mainTab = 1))
         assertTrue(resolveDualPane(isWide = true, mode = LandscapeLayoutMode.Waterfall, mainTab = 2))
+        assertFalse(
+            resolveDualPane(
+                isWide = true,
+                mode = LandscapeLayoutMode.Waterfall,
+                mainTab = 1,
+                waterfallSinglePaneOtherTabs = true,
+            ),
+        )
+        assertFalse(
+            resolveDualPane(
+                isWide = true,
+                mode = LandscapeLayoutMode.Waterfall,
+                mainTab = 2,
+                waterfallSinglePaneOtherTabs = true,
+            ),
+        )
+        assertTrue(
+            resolveDualPane(
+                isWide = true,
+                mode = LandscapeLayoutMode.DualPane,
+                mainTab = 1,
+                waterfallSinglePaneOtherTabs = true,
+            ),
+        )
+        assertTrue(
+            resolveDualPane(
+                isWide = true,
+                mode = LandscapeLayoutMode.DualPane,
+                mainTab = 2,
+                waterfallSinglePaneOtherTabs = true,
+            ),
+        )
 
         // 竖屏窄屏永远是单栏。
         assertFalse(resolveDualPane(isWide = false, mode = LandscapeLayoutMode.DualPane, mainTab = 1))
@@ -652,6 +685,97 @@ class LandscapeLayoutTest {
                 ),
             ).value,
             0.02f,
+        )
+    }
+
+    // C1: 双栏展开态仅将角落状态环留白应用到与遮挡重叠的分栏，避免左栏按钮被误挤到标题旁。
+    @Test
+    fun expandedInlineHeaderScopesClearanceToHorizontalPane() {
+        val rightRing = resolveExpandedInlineHeader(
+            isLandscape = false,
+            windowWidthDp = 669f,
+            geometry = DuoWindowGeometry(
+                safeArea = SafeAreaInsetsDp(top = 82.dp, bottom = 34.dp),
+                occlusions = listOf(ReservedRectDp(549.dp, 27.dp, 642.dp, 65.dp, active = true)),
+            ),
+        )!!
+        val leftPane = rightRing.scopedToHorizontalPane(windowWidthDp = 669f, paneStartDp = 0f, paneEndDp = 280f)
+        assertEquals(0.dp, leftPane.leftClearance)
+        assertEquals(0.dp, leftPane.rightClearance)
+        val rightPane = rightRing.scopedToHorizontalPane(windowWidthDp = 669f, paneStartDp = 280f, paneEndDp = 669f)
+        assertEquals(0.dp, rightPane.leftClearance)
+        assertEquals(132.dp, rightPane.rightClearance)
+
+        val leftRing = resolveExpandedInlineHeader(
+            isLandscape = false,
+            windowWidthDp = 669f,
+            geometry = DuoWindowGeometry(
+                safeArea = SafeAreaInsetsDp(top = 82.dp, bottom = 34.dp),
+                occlusions = listOf(ReservedRectDp(27.dp, 27.dp, 120.dp, 65.dp, active = true)),
+            ),
+        )!!
+        val mirroredLeft = leftRing.scopedToHorizontalPane(windowWidthDp = 669f, paneStartDp = 0f, paneEndDp = 280f)
+        assertEquals(132.dp, mirroredLeft.leftClearance)
+        assertEquals(0.dp, mirroredLeft.rightClearance)
+        val mirroredRight = leftRing.scopedToHorizontalPane(windowWidthDp = 669f, paneStartDp = 280f, paneEndDp = 669f)
+        assertEquals(0.dp, mirroredRight.leftClearance)
+        assertEquals(0.dp, mirroredRight.rightClearance)
+    }
+
+    // C1: 双栏模式下底栏默认全窗居中，仅右侧展示自带底部操作栏或输入框的页面时退回左侧栏居中。
+    @Test
+    fun dualPaneBottomBarCentersWindowUnlessDetailHasOwnBottomBar() {
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = null),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.SettingsDetail(SettingsGroup.Display)),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.Favorites),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.Notifications()),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.Profile("1001")),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.Chat(uid = "1", name = "A")),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.Detail("1", "1")),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.Web("https://example.com", "Web")),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(dualPaneLayout = true, topRightPaneRoute = Route.Vote("1")),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = null,
+                alwaysCentered = false,
+            ),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = Route.SettingsDetail(SettingsGroup.Display),
+                alwaysCentered = false,
+            ),
         )
     }
 }

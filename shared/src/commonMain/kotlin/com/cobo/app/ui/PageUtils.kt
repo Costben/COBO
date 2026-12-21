@@ -11,6 +11,10 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
@@ -181,7 +185,12 @@ internal fun resolveDualPane(
     isWide: Boolean,
     mode: LandscapeLayoutMode,
     mainTab: Int,
-): Boolean = isWide && (mainTab != WeiboMainTabIndex || mode == LandscapeLayoutMode.DualPane)
+    waterfallSinglePaneOtherTabs: Boolean = false,
+): Boolean = isWide && when {
+    mode == LandscapeLayoutMode.DualPane -> true
+    mainTab == WeiboMainTabIndex -> false
+    else -> !waterfallSinglePaneOtherTabs
+}
 
 /** 详情页是否应拆分为左正文、右评论/转发区的横屏分栏。 */
 internal fun shouldSplitDetailScreen(
@@ -189,3 +198,38 @@ internal fun shouldSplitDetailScreen(
     inDetailPane: Boolean,
     mode: LandscapeLayoutMode,
 ): Boolean = isLandscape && !inDetailPane && mode == LandscapeLayoutMode.Waterfall
+
+/** 双栏模式下主壳底部导航栏的水平放置位置。 */
+internal enum class DualPaneBottomBarPlacement {
+    WindowCenter,
+    LeftPaneCenter,
+}
+
+/** 右侧分栏中的页面是否自带底部工具栏或输入框，决定主壳底栏是否退回左侧栏居中。 */
+internal fun Route.hasOwnBottomBarInDetailPane(): Boolean =
+    this is Route.Chat || this is Route.Detail || this is Route.Web || this is Route.Vote
+
+internal fun resolveDualPaneBottomBarPlacement(
+    dualPaneLayout: Boolean,
+    topRightPaneRoute: Route?,
+    alwaysCentered: Boolean = true,
+): DualPaneBottomBarPlacement {
+    if (!dualPaneLayout) return DualPaneBottomBarPlacement.WindowCenter
+    if (!alwaysCentered) return DualPaneBottomBarPlacement.LeftPaneCenter
+    return if (topRightPaneRoute?.hasOwnBottomBarInDetailPane() == true) {
+        DualPaneBottomBarPlacement.LeftPaneCenter
+    } else {
+        DualPaneBottomBarPlacement.WindowCenter
+    }
+}
+
+/** 双栏无垂直栏模式下将左侧主壳悬浮底栏提升到全窗层渲染的宿主。 */
+@Stable
+class DualPaneBottomBarHost {
+    var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+}
+
+val LocalDualPaneBottomBarHost = staticCompositionLocalOf<DualPaneBottomBarHost?> { null }
+
+/** 双栏底栏全窗居中时为右侧无自有底栏的列表页补充的底部滚动留白。 */
+val LocalDualPaneBottomBarClearance = staticCompositionLocalOf { 0.dp }

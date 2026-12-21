@@ -54,7 +54,9 @@ import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.formatWeiboTime
 import com.cobo.app.data.mergeNotificationItems
 import com.cobo.app.data.mergeNotificationStatuses
+import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.FeedTitleRowHeight
+import com.cobo.app.ui.LocalExpandedInlineHeader
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
@@ -87,9 +89,11 @@ import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.pinnedRowsHeight
 import com.cobo.app.ui.rememberExpandOrigin
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.ChipTabData
+import io.github.suqi8.coui.kmp.basic.ChipTabGroup
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -449,13 +453,17 @@ fun NotificationsScreen(
         }
     }
 
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
     val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight
-    val topBarHeight = pinnedHeight(
-        TwoRowTopAppBarDefaults.barHeight(
-            firstRowHeight = firstRowHeight,
-            secondRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
-        ),
+    val twoRowHeight = TwoRowTopAppBarDefaults.barHeight(
+        firstRowHeight = firstRowHeight,
+        secondRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
     )
+    val topBarHeight = if (expandedInlineHeader != null) {
+        pinnedRowsHeight(listOf(expandedInlineHeader.topPadding, twoRowHeight))
+    } else {
+        pinnedHeight(twoRowHeight)
+    }
     val listBottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
 
     Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("notifications_page")) {
@@ -646,30 +654,16 @@ fun NotificationsScreen(
         ) {
             PinnedBarDensity {
                 val barDensity = LocalDensity.current
-                // 使用对齐 ColorOS 17 便签的双行玻璃顶栏：第二行胶囊采样顶栏材质层，
-                // 未选中保留磨砂模糊且滚过黑图不发黑，选中保持半透奶白/深灰玻璃感。
-                CoboSearchFilterTopAppBar(
-                    filters = chipTabs,
-                    selectedFilter = selectedIdx,
-                    onFilterSelected = { idx ->
-                        scope.launch { pagerState.animateScrollToPage(idx) }
-                    },
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
-                    firstRowHeight = firstRowHeight,
-                    filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
-                    rowGap = TwoRowTopAppBarDefaults.SecondRowGap,
-                    filterContentPadding = PaddingValues(horizontal = horizontalPadding),
-                    containerColor = pageContainerColor(),
-                    scrollFraction = {
-                        twoRowPagerScrollAlpha(
-                            pagerState = pagerState,
-                            pageCount = tabs.size,
-                            density = barDensity,
-                        ) { idx ->
-                            listStateFor(tabs[idx]).topBarScrollPx()
-                        }
-                    },
-                ) {
+                val notifScrollFraction: () -> Float = {
+                    twoRowPagerScrollAlpha(
+                        pagerState = pagerState,
+                        pageCount = tabs.size,
+                        density = barDensity,
+                    ) { idx ->
+                        listStateFor(tabs[idx]).topBarScrollPx()
+                    }
+                }
+                val topTitleRow: @Composable () -> Unit = {
                     val onRefreshCurrent: () -> Unit = {
                         if (currentTab == NotificationTab.DirectMessage) {
                             scope.launch { dmState.load(true, force = true, showRefresh = true) }
@@ -688,8 +682,8 @@ fun NotificationsScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 softWrap = false,
                                 modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(start = 16.dp, bottom = 6.dp),
+                                    .align(Alignment.CenterStart)
+                                    .padding(start = 16.dp),
                             )
                             Box(
                                 modifier = Modifier
@@ -735,6 +729,72 @@ fun NotificationsScreen(
                                 Icon(COUIIcons.Refresh, "刷新", Modifier.size(22.dp))
                             }
                         }
+                    }
+                }
+                if (expandedInlineHeader != null) {
+                    AppBarSurface(
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                        containerColor = pageContainerColor(),
+                        scrollFraction = notifScrollFraction,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    top = expandedInlineHeader.topPadding,
+                                    start = expandedInlineHeader.leftClearance,
+                                    end = expandedInlineHeader.rightClearance,
+                                ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(firstRowHeight),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                topTitleRow()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        top = TwoRowTopAppBarDefaults.SecondRowGap,
+                                        bottom = TwoRowTopAppBarDefaults.SecondRowBottom,
+                                    )
+                                    .height(TwoRowTopAppBarDefaults.SecondRowHeight),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ChipTabGroup(
+                                    tabs = chipTabs,
+                                    selectedIndex = selectedIdx,
+                                    onSelectedChange = { idx ->
+                                        scope.launch { pagerState.animateScrollToPage(idx) }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(horizontal = horizontalPadding),
+                                    backdrop = if (blur) backdrop else null,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // 使用对齐 ColorOS 17 便签的双行玻璃顶栏：第二行胶囊采样顶栏材质层，
+                    // 未选中保留磨砂模糊且滚过黑图不发黑，选中保持半透奶白/深灰玻璃感。
+                    CoboSearchFilterTopAppBar(
+                        filters = chipTabs,
+                        selectedFilter = selectedIdx,
+                        onFilterSelected = { idx ->
+                            scope.launch { pagerState.animateScrollToPage(idx) }
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                        firstRowHeight = firstRowHeight,
+                        filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
+                        rowGap = TwoRowTopAppBarDefaults.SecondRowGap,
+                        filterContentPadding = PaddingValues(horizontal = horizontalPadding),
+                        containerColor = pageContainerColor(),
+                        scrollFraction = notifScrollFraction,
+                    ) {
+                        topTitleRow()
                     }
                 }
             }

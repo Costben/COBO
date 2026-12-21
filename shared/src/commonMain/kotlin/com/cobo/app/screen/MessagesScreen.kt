@@ -85,6 +85,7 @@ import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
 import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.LocalExpandedInlineHeader
 import com.cobo.app.ui.LocalVerticalRailActive
 import com.cobo.app.ui.PublishVerticalRailTopButtons
 import com.cobo.app.ui.VerticalRailButton
@@ -92,6 +93,7 @@ import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.pinnedRowsHeight
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
 import io.github.suqi8.coui.kmp.basic.Badge
@@ -101,6 +103,7 @@ import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.Chip
 import io.github.suqi8.coui.kmp.basic.ChipTabData
+import io.github.suqi8.coui.kmp.basic.ChipTabGroup
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
@@ -372,13 +375,17 @@ private fun MessagesTwoRowScaffold(
     val surfaceColor = pageSurfaceColor()
     val backdrop = rememberLayerBackdrop()
     val horizontalPadding = searchHorizontalPadding()
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
     val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight
-    val topBarHeight = pinnedHeight(
-        TwoRowTopAppBarDefaults.barHeight(
-            firstRowHeight = firstRowHeight,
-            secondRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
-        ),
+    val twoRowHeight = TwoRowTopAppBarDefaults.barHeight(
+        firstRowHeight = firstRowHeight,
+        secondRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
     )
+    val topBarHeight = if (expandedInlineHeader != null) {
+        pinnedRowsHeight(listOf(expandedInlineHeader.topPadding, twoRowHeight))
+    } else {
+        pinnedHeight(twoRowHeight)
+    }
     val listTopPadding = glassBarContentTop(topBarHeight, 8.dp)
     val bottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
     val pagerState = rememberPagerState(pageCount = { ConversationFilter.entries.size })
@@ -469,126 +476,182 @@ private fun MessagesTwoRowScaffold(
                         },
                     )
                 }
-                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                    CoboSearchFilterTopAppBar(
-                        filters = if (guest) null else chipTabs,
-                        selectedFilter = selectedIdx,
-                        onFilterSelected = { idx ->
-                            scope.launch { pagerState.animateScrollToPage(idx) }
+                val messagesScrollFraction: () -> Float = {
+                    if (guest) {
+                        0f
+                    } else {
+                        twoRowPagerScrollAlpha(
+                            pagerState = pagerState,
+                            pageCount = ConversationFilter.entries.size,
+                            density = barDensity,
+                        ) { idx ->
+                            pageListStates[idx].topBarScrollPx()
+                        }
+                    }
+                }
+                val topSearchBar: @Composable () -> Unit = {
+                    TopAppBarSearchBar(
+                        query = state.searchQuery,
+                        onQueryChange = { state.searchQuery = it },
+                        expanded = !guest && state.searchExpanded,
+                        onExpandedChange = { state.searchExpanded = it },
+                        onSearch = {},
+                        onCancel = {
+                            state.searchQuery = ""
+                            state.searchExpanded = false
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        firstRowHeight = firstRowHeight,
-                        filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
-                        rowGap = TwoRowTopAppBarDefaults.SecondRowGap,
-                        filterContentPadding = PaddingValues(horizontal = horizontalPadding),
-                        containerColor = pageColor,
-                        scrollFraction = {
-                            if (guest) {
-                                0f
+                        placeholder = "搜索联系人、群聊或一条消息",
+                        cancelText = "取消",
+                        showSearchButton = !guest,
+                        searchButtonContentDescription = "搜索会话",
+                        backdrop = if (blur) backdrop else null,
+                        gradientColor = Color.Transparent,
+                        modifier = Modifier.fillMaxWidth().testTag("messages_search_bar"),
+                        titleContent = {
+                            if (embeddedInMainBar) {
+                                Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                                    Text(
+                                        text = "消息",
+                                        color = COUITheme.colorScheme.onSurface,
+                                        fontSize = 24.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
                             } else {
-                                twoRowPagerScrollAlpha(
-                                    pagerState = pagerState,
-                                    pageCount = ConversationFilter.entries.size,
-                                    density = barDensity,
-                                ) { idx ->
-                                    pageListStates[idx].topBarScrollPx()
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!railActive) {
+                                        BackIconButton { nav.pop() }
+                                        Spacer(Modifier.width(10.dp))
+                                    }
+                                    Text(
+                                        text = "消息",
+                                        color = COUITheme.colorScheme.onSurface,
+                                        fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
+                                        fontWeight = FontWeight(550),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        softWrap = false,
+                                    )
                                 }
                             }
                         },
+                        extraActions = if (!guest && (embeddedInMainBar || !railActive)) {
+                            {
+                                HighlightedIconButton(
+                                    onClick = { nav.push(Route.Notifications()) },
+                                    redDot = if (notifCount > 0) 0 else null,
+                                    modifier = Modifier.couiTopAppBarActionItem().testTag("top_notice"),
+                                ) {
+                                    Icon(
+                                        imageVector = CoboIcons.Bell,
+                                        contentDescription = "通知",
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        trailingIcon = {
+                            if (state.searchQuery.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .combinedClickable(onClick = { state.searchQuery = "" }),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = COUIIcons.Close,
+                                        contentDescription = "清空搜索",
+                                        modifier = Modifier.size(16.dp),
+                                        tint = COUITheme.colorScheme.onSurfaceSecondary,
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
+                if (expandedInlineHeader != null) {
+                    // COUI SearchFilterTopAppBar 内部按未消费 statusBars 计算底板高度，
+                    // 展开态内联顶栏场景改走 AppBarSurface + ChipTabGroup 以精确对齐顶部状态环。
+                    AppBarSurface(
+                        modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                        containerColor = pageColor,
+                        scrollFraction = messagesScrollFraction,
                     ) {
-                        Spacer(Modifier.fillMaxWidth().height(firstRowHeight))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    top = expandedInlineHeader.topPadding,
+                                    start = expandedInlineHeader.leftClearance,
+                                    end = expandedInlineHeader.rightClearance,
+                                ),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(firstRowHeight),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                topSearchBar()
+                            }
+                            if (!guest) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(
+                                            top = TwoRowTopAppBarDefaults.SecondRowGap,
+                                            bottom = TwoRowTopAppBarDefaults.SecondRowBottom,
+                                        )
+                                        .height(TwoRowTopAppBarDefaults.SecondRowHeight),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ChipTabGroup(
+                                        tabs = chipTabs,
+                                        selectedIndex = selectedIdx,
+                                        onSelectedChange = { idx ->
+                                            scope.launch { pagerState.animateScrollToPage(idx) }
+                                        },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentPadding = PaddingValues(horizontal = horizontalPadding),
+                                        backdrop = if (blur) backdrop else null,
+                                    )
+                                }
+                            }
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .height(firstRowHeight),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        TopAppBarSearchBar(
-                            query = state.searchQuery,
-                            onQueryChange = { state.searchQuery = it },
-                            expanded = !guest && state.searchExpanded,
-                            onExpandedChange = { state.searchExpanded = it },
-                            onSearch = {},
-                            onCancel = {
-                                state.searchQuery = ""
-                                state.searchExpanded = false
+                } else {
+                    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
+                        CoboSearchFilterTopAppBar(
+                            filters = if (guest) null else chipTabs,
+                            selectedFilter = selectedIdx,
+                            onFilterSelected = { idx ->
+                                scope.launch { pagerState.animateScrollToPage(idx) }
                             },
-                            placeholder = "搜索联系人、群聊或一条消息",
-                            cancelText = "取消",
-                            showSearchButton = !guest,
-                            searchButtonContentDescription = "搜索会话",
-                            backdrop = if (blur) backdrop else null,
-                            gradientColor = Color.Transparent,
-                            modifier = Modifier.fillMaxWidth().testTag("messages_search_bar"),
-                            titleContent = {
-                                if (embeddedInMainBar) {
-                                    Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
-                                        Text(
-                                            text = "消息",
-                                            color = COUITheme.colorScheme.onSurface,
-                                            fontSize = 24.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                } else {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (!railActive) {
-                                            BackIconButton { nav.pop() }
-                                            Spacer(Modifier.width(10.dp))
-                                        }
-                                        Text(
-                                            text = "消息",
-                                            color = COUITheme.colorScheme.onSurface,
-                                            fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
-                                            fontWeight = FontWeight(550),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            },
-                            extraActions = if (!guest && (embeddedInMainBar || !railActive)) {
-                                {
-                                    HighlightedIconButton(
-                                        onClick = { nav.push(Route.Notifications()) },
-                                        redDot = if (notifCount > 0) 0 else null,
-                                        modifier = Modifier.couiTopAppBarActionItem().testTag("top_notice"),
-                                    ) {
-                                        Icon(
-                                            imageVector = CoboIcons.Bell,
-                                            contentDescription = "通知",
-                                            modifier = Modifier.size(22.dp),
-                                        )
-                                    }
-                                }
-                            } else {
-                                null
-                            },
-                            trailingIcon = {
-                                if (state.searchQuery.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(28.dp)
-                                            .clip(CircleShape)
-                                            .combinedClickable(onClick = { state.searchQuery = "" }),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = COUIIcons.Close,
-                                            contentDescription = "清空搜索",
-                                            modifier = Modifier.size(16.dp),
-                                            tint = COUITheme.colorScheme.onSurfaceSecondary,
-                                        )
-                                    }
-                                }
-                            },
-                        )
+                            modifier = Modifier.fillMaxWidth(),
+                            firstRowHeight = firstRowHeight,
+                            filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
+                            rowGap = TwoRowTopAppBarDefaults.SecondRowGap,
+                            filterContentPadding = PaddingValues(horizontal = horizontalPadding),
+                            containerColor = pageColor,
+                            scrollFraction = messagesScrollFraction,
+                        ) {
+                            Spacer(Modifier.fillMaxWidth().height(firstRowHeight))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .height(firstRowHeight),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            topSearchBar()
+                        }
                     }
                 }
             }

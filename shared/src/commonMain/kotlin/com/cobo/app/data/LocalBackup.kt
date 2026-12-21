@@ -29,6 +29,8 @@ data class SettingsBackup(
     val foldableMode: Boolean? = null,
     val landscapeLayoutModeKey: String? = null,
     val landscapeFeedColumns: Int? = null,
+    val wideBottomBarAlwaysCentered: Boolean? = null,
+    val waterfallSinglePaneOtherTabs: Boolean? = null,
     val animationSpeedKey: String? = null,
     val searchPanelAnimationKey: String? = null,
     val predictiveBack: Boolean? = null,
@@ -481,6 +483,8 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.foldableMode?.let { put("foldableMode", it) }
     s.landscapeLayoutModeKey?.let { put("landscapeLayoutModeKey", it) }
     s.landscapeFeedColumns?.let { put("landscapeFeedColumns", it) }
+    s.wideBottomBarAlwaysCentered?.let { put("wideBottomBarAlwaysCentered", it) }
+    s.waterfallSinglePaneOtherTabs?.let { put("waterfallSinglePaneOtherTabs", it) }
     s.animationSpeedKey?.let { put("animationSpeedKey", it) }
     s.searchPanelAnimationKey?.let { put("searchPanelAnimationKey", it) }
     s.predictiveBack?.let { put("predictiveBack", it) }
@@ -632,6 +636,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         foldableMode = optBoolOrNull("foldableMode"),
         landscapeLayoutModeKey = optStrOrNull("landscapeLayoutModeKey"),
         landscapeFeedColumns = optIntOrNull("landscapeFeedColumns"),
+        wideBottomBarAlwaysCentered = optBoolOrNull("wideBottomBarAlwaysCentered"),
+        waterfallSinglePaneOtherTabs = optBoolOrNull("waterfallSinglePaneOtherTabs"),
         animationSpeedKey = optStrOrNull("animationSpeedKey"),
         searchPanelAnimationKey = optStrOrNull("searchPanelAnimationKey"),
         predictiveBack = optBoolOrNull("predictiveBack"),

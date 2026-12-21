@@ -1549,6 +1549,219 @@ fun MainShell(nav: NavState) {
                 }
             }
         }
+        val dualPaneBottomBarHost = LocalDualPaneBottomBarHost.current
+        val bottomBarHeightPxState = remember { mutableIntStateOf(0) }
+        val restingBottomBarTopState = remember { mutableFloatStateOf(0f) }
+        val restingBottomBarHeightState = remember { mutableFloatStateOf(0f) }
+        val bottomBarExtraClearancePx = with(LocalDensity.current) { 24.dp.toPx() }
+        val bottomBarActive = !feedPanelCovering && !bottomBarHidden
+        val unreadState = if (!guest && App.isUnreadReady()) App.unread.state else UnreadState()
+        val messagesUnread = unreadState.messagesBadgeTotal
+        val notificationsUnread = unreadState.notificationTotal
+        val openMessages = {
+            if (messagesAggregate) {
+                nav.setTab(1)
+            } else {
+                val unreadTab = if (!guest && App.isUnreadReady()) {
+                    unreadState.firstUnreadTab()
+                } else {
+                    null
+                }
+                when {
+                    unreadTab == null -> nav.setTab(1)
+                    messagesAsNotifications -> {
+                        nav.setTab(1)
+                        App.requestMessagesNotificationTab(unreadTab)
+                    }
+                    unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
+                    else -> nav.push(Route.Notifications(unreadTab))
+                }
+            }
+        }
+        val floatingBottomBarSlot: @Composable () -> Unit = {
+            PinnedBarDensity {
+                var bottomBarHeightPx by bottomBarHeightPxState
+                var restingBottomBarTop by restingBottomBarTopState
+                var restingBottomBarHeight by restingBottomBarHeightState
+                // 外层容器不随 graphicsLayer 平移，始终向页面汇报静止态底栏坐标，
+                // 避免恢复动画刚起步时将屏幕外的临时位置写进 bottomBarBounds。
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .drawWithContent { if (!hideMainBehindSearch) drawContent() }
+                        .onGloballyPositioned { coords ->
+                            val barTop = coords.positionInRoot().y
+                            val barHeight = coords.size.height.toFloat()
+                            if (barHeight > 0f && (restingBottomBarTop != barTop || restingBottomBarHeight != barHeight)) {
+                                restingBottomBarTop = barTop
+                                restingBottomBarHeight = barHeight
+                            }
+                        },
+                ) {
+                    FloatingBottomBar(
+                        tab = tab,
+                        guest = guest,
+                        messagesAsNotifications = messagesAsNotifications,
+                        itemOrder = bottomBarOrder,
+                        alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
+                        profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
+                        messagesUnread = messagesUnread,
+                        notificationsUnread = notificationsUnread,
+                        unreadState = unreadState,
+                        currentNotificationTab = if (messagesAsNotifications) embeddedNotifTab else null,
+                        onSelectNotificationTab = { targetTab ->
+                            if (bottomBarActive) {
+                                if (messagesAsNotifications) {
+                                    App.requestMessagesNotificationTab(targetTab)
+                                } else {
+                                    nav.push(Route.Notifications(targetTab))
+                                }
+                            }
+                        },
+                        onTab = { target ->
+                            if (bottomBarActive) {
+                                if (target == 1) openMessages() else nav.setTab(target)
+                            }
+                        },
+                        feedTabTapAction = feedTabTapAction,
+                        bottomLeftAction = bottomLeftAction,
+                        onBottomLeftClick = { triggerBottomLeftAction(bottomLeftAction) },
+                        onBottomLeftActionTrigger = { action ->
+                            triggerBottomLeftAction(action)
+                        },
+                        onBottomLeftPinSelect = { selected ->
+                            App.settings.applyBottomLeftAction(selected)
+                        },
+                        onOpenSettings = {
+                            if (bottomBarActive) nav.push(Route.Settings)
+                        },
+                        onOpenBottomBarSettings = {
+                            if (bottomBarActive) nav.push(Route.BottomBarOrderSettings)
+                        },
+                        onOpenSettingsSearch = {
+                            if (bottomBarActive) nav.push(Route.SettingsSearch)
+                        },
+                        menuEnabled = bottomBarActive,
+                        onMenuExpandedChange = { bottomBarMenuOpen = it },
+                        onFeedAction = { action ->
+                            if (bottomBarActive) {
+                                mainBarScroll.show()
+                                App.requestFeedTop(action)
+                            }
+                        },
+                        onPublish = {
+                            if (bottomBarActive) {
+                                if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
+                                    nav.push(Route.Publish())
+                                    AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
+                                }
+                            }
+                        },
+                        onItemAction = { item ->
+                            if (bottomBarActive) {
+                                when (item) {
+                                    BottomBarItem.Messages -> openMessages()
+                                    BottomBarItem.Feed -> nav.setTab(0)
+                                    BottomBarItem.Profile -> nav.setTab(2)
+                                    BottomBarItem.Publish -> {
+                                        if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
+                                            nav.push(Route.Publish())
+                                            AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
+                                        }
+                                    }
+                                    BottomBarItem.Search -> {
+                                        if (tab != 0) nav.setTab(0)
+                                        openFeedSearch()
+                                    }
+                                    BottomBarItem.Notifications -> {
+                                        if (guest) App.toast("纯本地模式没有消息通知，登录后可用")
+                                        else nav.push(Route.Notifications())
+                                    }
+                                    BottomBarItem.HotSearch -> nav.push(
+                                        Route.Container(
+                                            "106003type=25&t=3&disable_hot=1&filter_type=realtimehot",
+                                            "热搜榜",
+                                        ),
+                                    )
+                                    BottomBarItem.Topic -> nav.push(Route.Topic())
+                                    BottomBarItem.Nearby -> {
+                                        if (guest) App.toast("纯本地模式不能查看附近微博，登录后可用")
+                                        else nav.push(Route.Nearby)
+                                    }
+                                    BottomBarItem.Favorites -> nav.push(Route.Favorites)
+                                    BottomBarItem.ReadLater -> nav.push(Route.ReadLater)
+                                    BottomBarItem.History -> nav.push(Route.History)
+                                    BottomBarItem.MyLikes -> {
+                                        if (guest) App.toast("纯本地模式不能查看赞过的微博，登录后可用")
+                                        else nav.push(Route.MyLikes)
+                                    }
+                                    BottomBarItem.Drafts -> nav.push(Route.Drafts)
+                                    BottomBarItem.MyStatuses -> {
+                                        if (guest) App.toast("纯本地模式没有个人主页，登录后可用")
+                                        else nav.push(Route.Profile(null))
+                                    }
+                                    BottomBarItem.Accounts -> nav.push(Route.Accounts)
+                                    BottomBarItem.Settings -> nav.push(Route.Settings)
+                                    BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
+                                    BottomBarItem.BottomBarOrderSettings -> nav.push(Route.BottomBarOrderSettings)
+                                    BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
+                                    BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
+                                    BottomBarItem.About -> nav.push(Route.About)
+                                    BottomBarItem.Changelog -> nav.push(Route.Changelog)
+                                    BottomBarItem.Refresh -> triggerBottomLeftAction(BottomLeftAction.Refresh)
+                                }
+                            }
+                        },
+                        profileAvatarUrl = if (profileTabAvatar && !guest) profileAvatarUrl else null,
+                        profileOverflowMenu = if (quickSwitchAccount && bottomBarActive) {
+                            {
+                                ProfileQuickSwitchMenu(
+                                    guest = guest,
+                                    onSwitchAccount = { account ->
+                                        App.repo.switchAccount(account)
+                                        nav.reset(Route.Main)
+                                    },
+                                    onAddAccount = { nav.push(Route.SmsLogin(addAccount = true)) },
+                                    onManageAccounts = { nav.push(Route.Accounts) },
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onSizeChanged { bottomBarHeightPx = it.height }
+                            .graphicsLayer {
+                                val hp = mainBarHideProgress.value.coerceIn(0f, 1f)
+                                val travel = if (bottomBarHeightPx > 0) bottomBarHeightPx.toFloat() else bottomBarExtraClearancePx * 5f
+                                translationY = hp * (travel + bottomBarExtraClearancePx)
+                                alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
+                            }
+                            .drawWithContent {
+                                // 滑出透明时跳过底栏 MetaBallSurface 模糊绘制，保留图层常驻（C1, C2）。
+                                if (mainBarHideProgress.value < 0.8f) drawContent()
+                            }
+                            .then(if (!bottomBarActive) Modifier.clearAndSetSemantics {} else Modifier),
+                    )
+                }
+            }
+        }
+        SideEffect {
+            if (dualPaneBottomBarHost != null) {
+                dualPaneBottomBarHost.content = if (!verticalRailActive && !feedPanelCovering) {
+                    floatingBottomBarSlot
+                } else {
+                    null
+                }
+            }
+        }
+        DisposableEffect(dualPaneBottomBarHost) {
+            onDispose {
+                if (dualPaneBottomBarHost != null) {
+                    dualPaneBottomBarHost.content = null
+                }
+            }
+        }
         CompositionLocalProvider(
             LocalBackdrop provides if (blur) backdrop else null,
             // 窗口级材质在弹层开合引起外层 backdrop 录制切换时会丢帧导致底栏闪烁，
@@ -1556,22 +1769,14 @@ fun MainShell(nav: NavState) {
             LocalPlatformBottomBarMaterialEnabled provides false,
         ) {
             PinnedBarDensity {
-                var bottomBarHeightPx by remember { mutableIntStateOf(0) }
-                var restingBottomBarTop by remember { mutableFloatStateOf(0f) }
-                var restingBottomBarHeight by remember { mutableFloatStateOf(0f) }
-                val bottomBarExtraClearancePx = with(LocalDensity.current) { 24.dp.toPx() }
-                val bottomBarActive = !feedPanelCovering && !bottomBarHidden
-                LaunchedEffect(bottomBarActive, restingBottomBarTop, restingBottomBarHeight) {
-                    if (bottomBarActive && restingBottomBarHeight > 0f) {
-                        bottomBarBounds.report(restingBottomBarTop, restingBottomBarHeight)
+                LaunchedEffect(bottomBarActive, restingBottomBarTopState.floatValue, restingBottomBarHeightState.floatValue) {
+                    if (bottomBarActive && restingBottomBarHeightState.floatValue > 0f) {
+                        bottomBarBounds.report(restingBottomBarTopState.floatValue, restingBottomBarHeightState.floatValue)
                     } else {
                         bottomBarBounds.clear()
                     }
                 }
                 if (verticalRailActive && railController != null && mainIsTopRoute) {
-                    val unreadState = if (!guest && App.isUnreadReady()) App.unread.state else UnreadState()
-                    val messagesUnread = unreadState.messagesBadgeTotal
-                    val notificationsUnread = unreadState.notificationTotal
                     val railOwnerKey = "main_shell"
                     val railOwnerToken = remember { Any() }
                     val railAccessorySpec = remember(
@@ -1986,192 +2191,14 @@ fun MainShell(nav: NavState) {
                             collapseOnSelection = true,
                         )
                     }
-                } else if (!verticalRailActive) {
-                // 外层容器不随 graphicsLayer 平移，始终向页面汇报静止态底栏坐标，
-                // 避免恢复动画刚起步时将屏幕外的临时位置写进 bottomBarBounds。
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .drawWithContent { if (!hideMainBehindSearch) drawContent() }
-                        .onGloballyPositioned { coords ->
-                            val barTop = coords.positionInRoot().y
-                            val barHeight = coords.size.height.toFloat()
-                            if (barHeight > 0f && (restingBottomBarTop != barTop || restingBottomBarHeight != barHeight)) {
-                                restingBottomBarTop = barTop
-                                restingBottomBarHeight = barHeight
-                            }
-                        },
-                ) {
-                    val unreadState = if (!guest && App.isUnreadReady()) App.unread.state else UnreadState()
-                    val messagesUnread = unreadState.messagesBadgeTotal
-                    val notificationsUnread = unreadState.notificationTotal
-                    val openMessages = {
-                        if (messagesAggregate) {
-                            nav.setTab(1)
-                        } else {
-                            val unreadTab = if (!guest && App.isUnreadReady()) {
-                                unreadState.firstUnreadTab()
-                            } else {
-                                null
-                            }
-                            when {
-                                unreadTab == null -> nav.setTab(1)
-                                messagesAsNotifications -> {
-                                    nav.setTab(1)
-                                    App.requestMessagesNotificationTab(unreadTab)
-                                }
-                                unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
-                                else -> nav.push(Route.Notifications(unreadTab))
-                            }
-                        }
+                } else if (!verticalRailActive && dualPaneBottomBarHost == null) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth(),
+                    ) {
+                        floatingBottomBarSlot()
                     }
-                    FloatingBottomBar(
-                        tab = tab,
-                        guest = guest,
-                        messagesAsNotifications = messagesAsNotifications,
-                        itemOrder = bottomBarOrder,
-                        alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
-                        profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
-                        messagesUnread = messagesUnread,
-                        notificationsUnread = notificationsUnread,
-                        unreadState = unreadState,
-                        currentNotificationTab = if (messagesAsNotifications) embeddedNotifTab else null,
-                        onSelectNotificationTab = { targetTab ->
-                            if (bottomBarActive) {
-                                if (messagesAsNotifications) {
-                                    App.requestMessagesNotificationTab(targetTab)
-                                } else {
-                                    nav.push(Route.Notifications(targetTab))
-                                }
-                            }
-                        },
-                        onTab = { target ->
-                            if (bottomBarActive) {
-                                if (target == 1) openMessages() else nav.setTab(target)
-                            }
-                        },
-                        feedTabTapAction = feedTabTapAction,
-                        bottomLeftAction = bottomLeftAction,
-                        onBottomLeftClick = { triggerBottomLeftAction(bottomLeftAction) },
-                        onBottomLeftActionTrigger = { action ->
-                            triggerBottomLeftAction(action)
-                        },
-                        onBottomLeftPinSelect = { selected ->
-                            App.settings.applyBottomLeftAction(selected)
-                        },
-                        onOpenSettings = {
-                            if (bottomBarActive) nav.push(Route.Settings)
-                        },
-                        onOpenBottomBarSettings = {
-                            if (bottomBarActive) nav.push(Route.BottomBarOrderSettings)
-                        },
-                        onOpenSettingsSearch = {
-                            if (bottomBarActive) nav.push(Route.SettingsSearch)
-                        },
-                        menuEnabled = bottomBarActive,
-                        onMenuExpandedChange = { bottomBarMenuOpen = it },
-                        onFeedAction = { action ->
-                            if (bottomBarActive) {
-                                mainBarScroll.show()
-                                App.requestFeedTop(action)
-                            }
-                        },
-                        onPublish = {
-                            if (bottomBarActive) {
-                                if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
-                                    nav.push(Route.Publish())
-                                    AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
-                                }
-                            }
-                        },
-                        onItemAction = { item ->
-                            if (bottomBarActive) {
-                                when (item) {
-                                    BottomBarItem.Messages -> openMessages()
-                                    BottomBarItem.Feed -> nav.setTab(0)
-                                    BottomBarItem.Profile -> nav.setTab(2)
-                                    BottomBarItem.Publish -> {
-                                        if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
-                                            nav.push(Route.Publish())
-                                            AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
-                                        }
-                                    }
-                                    BottomBarItem.Search -> {
-                                        if (tab != 0) nav.setTab(0)
-                                        openFeedSearch()
-                                    }
-                                    BottomBarItem.Notifications -> {
-                                        if (guest) App.toast("纯本地模式没有消息通知，登录后可用")
-                                        else nav.push(Route.Notifications())
-                                    }
-                                    BottomBarItem.HotSearch -> nav.push(
-                                        Route.Container(
-                                            "106003type=25&t=3&disable_hot=1&filter_type=realtimehot",
-                                            "热搜榜",
-                                        ),
-                                    )
-                                    BottomBarItem.Topic -> nav.push(Route.Topic())
-                                    BottomBarItem.Nearby -> {
-                                        if (guest) App.toast("纯本地模式不能查看附近微博，登录后可用")
-                                        else nav.push(Route.Nearby)
-                                    }
-                                    BottomBarItem.Favorites -> nav.push(Route.Favorites)
-                                    BottomBarItem.ReadLater -> nav.push(Route.ReadLater)
-                                    BottomBarItem.History -> nav.push(Route.History)
-                                    BottomBarItem.MyLikes -> {
-                                        if (guest) App.toast("纯本地模式不能查看赞过的微博，登录后可用")
-                                        else nav.push(Route.MyLikes)
-                                    }
-                                    BottomBarItem.Drafts -> nav.push(Route.Drafts)
-                                    BottomBarItem.MyStatuses -> {
-                                        if (guest) App.toast("纯本地模式没有个人主页，登录后可用")
-                                        else nav.push(Route.Profile(null))
-                                    }
-                                    BottomBarItem.Accounts -> nav.push(Route.Accounts)
-                                    BottomBarItem.Settings -> nav.push(Route.Settings)
-                                    BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
-                                    BottomBarItem.BottomBarOrderSettings -> nav.push(Route.BottomBarOrderSettings)
-                                    BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
-                                    BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
-                                    BottomBarItem.About -> nav.push(Route.About)
-                                    BottomBarItem.Changelog -> nav.push(Route.Changelog)
-                                    BottomBarItem.Refresh -> triggerBottomLeftAction(BottomLeftAction.Refresh)
-                                }
-                            }
-                        },
-                        profileAvatarUrl = if (profileTabAvatar && !guest) profileAvatarUrl else null,
-                        profileOverflowMenu = if (quickSwitchAccount && bottomBarActive) {
-                            {
-                                ProfileQuickSwitchMenu(
-                                    guest = guest,
-                                    onSwitchAccount = { account ->
-                                        App.repo.switchAccount(account)
-                                        nav.reset(Route.Main)
-                                    },
-                                    onAddAccount = { nav.push(Route.SmsLogin(addAccount = true)) },
-                                    onManageAccounts = { nav.push(Route.Accounts) },
-                                )
-                            }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { bottomBarHeightPx = it.height }
-                            .graphicsLayer {
-                                val hp = mainBarHideProgress.value.coerceIn(0f, 1f)
-                                val travel = if (bottomBarHeightPx > 0) bottomBarHeightPx.toFloat() else bottomBarExtraClearancePx * 5f
-                                translationY = hp * (travel + bottomBarExtraClearancePx)
-                                alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
-                            }
-                            .drawWithContent {
-                                // 滑出透明时跳过底栏 MetaBallSurface 模糊绘制，保留图层常驻（C1, C2）。
-                                if (mainBarHideProgress.value < 0.8f) drawContent()
-                            }
-                            .then(if (!bottomBarActive) Modifier.clearAndSetSemantics {} else Modifier),
-                    )
-                }
                 }
             }
         }
@@ -2301,7 +2328,7 @@ fun MainShell(nav: NavState) {
                     onFilterMenuOpen = { searchFilterMenuOpen = true },
                     onEditProfile = { editProfileOpen = true },
                     verticalRailInlineTabs = verticalRailActive,
-                    expandedInlineHeader = if (useExpandedInlineFeedBar) expandedInlineHeader else null,
+                    expandedInlineHeader = expandedInlineHeader,
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 )
                 }
@@ -2428,8 +2455,14 @@ private fun MainBarUnderlay(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding().let { raw ->
-        if (LocalVerticalRailActive.current) maxOf(raw, 12.dp) else raw
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
+    val statusBarTop = when {
+        expandedInlineHeader != null -> expandedInlineHeader.topPadding
+        LocalVerticalRailActive.current -> maxOf(
+            WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
+            12.dp,
+        )
+        else -> WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     }
     val statusBarTopPx = with(density) { statusBarTop.toPx() }
     val pageBarHeight = statusBarTop + FeedTitleRowHeight
@@ -3013,7 +3046,7 @@ private fun MainTitleRow(
                         showSearchButton = showProfileFilter,
                         modifier = Modifier.testTag("me_profile_search_bar"),
                         titleContent = {
-                            Box(Modifier.fillMaxHeight()) {
+                            Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
                                 Text(
                                     text = "我",
                                     color = meTitleColor,
@@ -3021,9 +3054,6 @@ private fun MainTitleRow(
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(bottom = 6.dp),
                                 )
                             }
                         },
@@ -4071,7 +4101,14 @@ internal fun resolveBottomBarAccessories(
             trailingItem = trailing,
             trailingItems = trailingItems,
             leftMode = BottomLeftBallMode.PinnedAction,
-         private fun FloatingBottomBar(
+            showStartAccessory = true,
+            showEndAccessory = trailing != null,
+        )
+    }
+}
+
+@Composable
+private fun FloatingBottomBar(
     tab: Int,
     itemOrder: List<BottomBarItem>,
     alwaysShowEndBall: Boolean = false,
@@ -4636,13 +4673,6 @@ internal fun resolveBottomBarAccessories(
                 }
             }
         }
-    }
-}
-
-/**
- * 悬浮底栏的「我」Tab：支持把图标切换为当前账号头像，并用更靠右的锚点对齐方式弹出切换账号菜单，
- * 避免 COUI 默认按导航项右缘减边距后整张弹窗偏到屏幕左侧。
- */     }
     }
 }
 

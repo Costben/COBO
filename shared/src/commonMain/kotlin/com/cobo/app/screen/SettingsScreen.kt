@@ -287,6 +287,8 @@ private class SettingsUiState(context: PlatformContext) {
     var foldableMode by mutableStateOf(App.settings.foldableMode)
     var landscapeLayoutMode by mutableStateOf(App.settings.landscapeLayoutMode)
     var landscapeFeedColumns by mutableIntStateOf(App.settings.landscapeFeedColumns)
+    var wideBottomBarAlwaysCentered by mutableStateOf(App.settings.wideBottomBarAlwaysCentered)
+    var waterfallSinglePaneOtherTabs by mutableStateOf(App.settings.waterfallSinglePaneOtherTabs)
     var searchPanelAnimation by mutableStateOf(App.settings.searchPanelAnimation)
     var confirmLike by mutableStateOf(App.settings.confirmLike)
     var autoPromptFollowGroup by mutableStateOf(App.settings.autoPromptFollowGroup)
@@ -376,6 +378,8 @@ private class SettingsUiState(context: PlatformContext) {
         foldableMode = App.settings.foldableMode
         landscapeLayoutMode = App.settings.landscapeLayoutMode
         landscapeFeedColumns = App.settings.landscapeFeedColumns
+        wideBottomBarAlwaysCentered = App.settings.wideBottomBarAlwaysCentered
+        waterfallSinglePaneOtherTabs = App.settings.waterfallSinglePaneOtherTabs
         searchPanelAnimation = App.settings.searchPanelAnimation
         confirmLike = App.settings.confirmLike
         autoPromptFollowGroup = App.settings.autoPromptFollowGroup
@@ -1374,6 +1378,53 @@ private fun displayAppearanceSubEntries(
                 state.landscapeFeedColumns = cols
                 App.settings.applyLandscapeFeedColumns(cols)
             },
+        )
+    },
+    SettingsEntry(
+        id = "waterfall_single_pane_other_tabs",
+        title = "瀑布流模式「消息」与「我」单栏显示",
+        summary = if (state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall) {
+            "开启后「消息」与「我」取消双栏，改用全宽单栏"
+        } else {
+            "仅瀑布流模式生效"
+        },
+        keywords = "宽屏 横屏 瀑布流 消息 我 双栏 单栏 分栏 平板 折叠屏 waterfall dual pane single pane messages profile",
+    ) { pos ->
+        val waterfallActive = state.allowLandscape && state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall
+        SettingsSwitchRow(
+            checked = state.waterfallSinglePaneOtherTabs,
+            onCheckedChange = {
+                state.waterfallSinglePaneOtherTabs = it
+                App.settings.applyWaterfallSinglePaneOtherTabs(it)
+            },
+            title = "瀑布流模式「消息」与「我」单栏显示",
+            summary = if (state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall) {
+                "开启后「消息」与「我」取消双栏，改用全宽单栏"
+            } else {
+                "仅瀑布流模式生效"
+            },
+            enabled = waterfallActive,
+            modifier = Modifier.testTag("settings_waterfall_single_pane_other_tabs"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "wide_bottom_bar_always_centered",
+        title = "宽屏底栏始终居中",
+        summary = "双栏模式下底栏保持全窗居中（聊天与正文页自动避让）",
+        keywords = "宽屏 横屏 双栏 底栏 居中 导航栏 平板 折叠屏 wide bottom bar center",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.wideBottomBarAlwaysCentered,
+            onCheckedChange = {
+                state.wideBottomBarAlwaysCentered = it
+                App.settings.applyWideBottomBarAlwaysCentered(it)
+            },
+            title = "宽屏底栏始终居中",
+            summary = "双栏模式下底栏保持全窗居中（聊天与正文页自动避让）",
+            enabled = state.allowLandscape,
+            modifier = Modifier.testTag("settings_wide_bottom_bar_always_centered"),
+            cardListPosition = pos,
         )
     },
 )

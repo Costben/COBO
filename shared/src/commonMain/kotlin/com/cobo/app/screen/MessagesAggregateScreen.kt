@@ -54,6 +54,7 @@ import com.cobo.app.data.shouldOfferLocalConversationDelete
 import com.cobo.app.data.stripHtml
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.FeedTitleRowHeight
+import com.cobo.app.ui.LocalExpandedInlineHeader
 import com.cobo.app.ui.LocalVerticalRailActive
 import com.cobo.app.ui.MeIconTint
 import com.cobo.app.ui.MeIcons
@@ -79,6 +80,7 @@ import com.cobo.app.ui.listScrollAlpha
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
+import com.cobo.app.ui.pinnedRowsHeight
 import com.cobo.app.ui.PublishVerticalRailTopButtons
 import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.Badge
@@ -522,8 +524,13 @@ fun MessagesAggregateScreen(
     val pullState = rememberFullPagePullToRefreshState()
     val manualRefresh = remember { kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
 
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
     val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight
-    val topBarHeight = pinnedHeight(firstRowHeight)
+    val topBarHeight = if (expandedInlineHeader != null) {
+        pinnedRowsHeight(listOf(expandedInlineHeader.topPadding, firstRowHeight))
+    } else {
+        pinnedHeight(firstRowHeight)
+    }
     val listTopPadding = glassBarContentTop(topBarHeight, 8.dp)
     val bottomPadding = if (embeddedInMainBar) 96.dp + navBottomPadding() else 16.dp + navBottomPadding()
     val listState = state.listState
@@ -581,7 +588,17 @@ fun MessagesAggregateScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .statusBarsPadding()
+                            .then(
+                                if (expandedInlineHeader != null) {
+                                    Modifier.padding(
+                                        top = expandedInlineHeader.topPadding,
+                                        start = expandedInlineHeader.leftClearance,
+                                        end = expandedInlineHeader.rightClearance,
+                                    )
+                                } else {
+                                    Modifier.statusBarsPadding()
+                                },
+                            )
                             .height(firstRowHeight),
                         contentAlignment = Alignment.Center,
                     ) {

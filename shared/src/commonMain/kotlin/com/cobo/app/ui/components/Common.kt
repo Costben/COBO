@@ -84,6 +84,7 @@ import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.cobo.app.data.Membership
 import com.cobo.app.data.VerifiedKind
+import com.cobo.app.ui.LocalDualPaneBottomBarClearance
 import com.cobo.app.ui.LocalFeedCardAlpha
 import com.cobo.app.ui.isDarkTheme
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
@@ -1031,10 +1032,12 @@ fun CoboFullPagePullToRefresh(
 fun navBottomPadding(): Dp =
     androidx.compose.foundation.layout.WindowInsets.navigationBars
         .asPaddingValues()
-        .calculateBottomPadding()
+        .calculateBottomPadding() + LocalDualPaneBottomBarClearance.current
 
 @Composable
 fun systemNavigationBarHeight(): Dp {
-    val fallback = navBottomPadding()
+    val fallback = androidx.compose.foundation.layout.WindowInsets.navigationBars
+        .asPaddingValues()
+        .calculateBottomPadding()
     return maxOf(fallback, 20.dp)
 }

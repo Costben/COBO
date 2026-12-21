@@ -30,6 +30,8 @@ class LocalBackupTest {
             allowLandscape = false,
             landscapeLayoutModeKey = LandscapeLayoutMode.DualPane.key,
             landscapeFeedColumns = 3,
+            wideBottomBarAlwaysCentered = true,
+            waterfallSinglePaneOtherTabs = true,
             animationSpeedKey = AnimationSpeed.Fast.key,
             searchPanelAnimationKey = SearchPanelAnimation.Vertical.key,
             predictiveBack = true,
