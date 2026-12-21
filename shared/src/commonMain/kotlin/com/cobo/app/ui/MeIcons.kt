@@ -146,6 +146,25 @@ internal object MeIcons {
         )
     }
 
+    /** 通知：实心铃身 + 半透明顶钮与铃锤，与「赞」「评论」保持统一双色面性风格。 */
+    val Notifications: ImageVector by lazy {
+        val crown = "M10.3,5.35V4.75A1.7,1.7 0 0,1 13.7,4.75V5.35Z"
+        val clapper = "M9.4,17.25H14.6V18.25A2.6,2.6 0 0,1 9.4,18.25Z"
+        val bellBody = "M12.0,4.75C8.8,4.75 6.2,7.35 6.2,10.55" +
+            "C6.2,12.85 4.8,14.05 3.9,15.35" +
+            "C3.35,16.15 4.1,17.55 5.3,17.55H18.7" +
+            "C19.9,17.55 20.65,16.15 20.1,15.35" +
+            "C19.2,14.05 17.8,12.85 17.8,10.55" +
+            "C17.8,7.35 15.2,4.75 12.0,4.75Z"
+        dualToneVector(
+            name = "MeNotifications",
+            layers = listOf(
+                MeLayer(path = crown + clapper, alpha = SECONDARY_ALPHA),
+                MeLayer(path = bellBody),
+            ),
+        )
+    }
+
     /** 发出的评论：带缺口文稿页 + 实心斜笔。 */
     val SentComments: ImageVector by lazy {
         val line1 = roundedRectPath(5.7f, 6.9f, 6.2f, 1.85f, 0.925f)

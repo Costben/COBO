@@ -53,7 +53,6 @@ import com.cobo.app.data.conversationStorageKey
 import com.cobo.app.data.shouldOfferLocalConversationDelete
 import com.cobo.app.data.stripHtml
 import com.cobo.app.ui.AppBarSurface
-import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.FeedTitleRowHeight
 import com.cobo.app.ui.LocalVerticalRailActive
 import com.cobo.app.ui.MeIconTint
@@ -336,7 +335,7 @@ fun MessagesAggregateContent(
                     AggregateEntryRow(
                         title = "通知",
                         summary = previews.notice.ifBlank { "提及微博、提及评论与提醒" },
-                        icon = CoboIcons.Bell,
+                        icon = MeIcons.Notifications,
                         tint = MeIconTint.Green,
                         badgeCount = noticeCount,
                         position = CardListPosition.Tail,
