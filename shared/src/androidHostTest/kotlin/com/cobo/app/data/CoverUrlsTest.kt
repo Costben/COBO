@@ -78,4 +78,34 @@ class CoverUrlsTest {
             extractUserCovers(obj),
         )
     }
+
+    @Test
+    fun extractUserCovers_supportsClientProfileCoversArray() {
+        val obj = JSONObject(
+            """
+            {
+              "cover_image_phone": "https://wx1.sinaimg.cn/crop.0.0.640.640.640/a.jpg",
+              "covers": [
+                {
+                  "pid": "a",
+                  "cover": "https://wx1.sinaimg.cn/crop.0.0.640.640.640/a.jpg",
+                  "cover_thumbnails": "https://wx1.sinaimg.cn/thumbnail/a.jpg"
+                },
+                {
+                  "pid": "b",
+                  "cover": "https://wx2.sinaimg.cn/crop.0.0.640.640.640/b.jpg",
+                  "cover_thumbnails": "https://wx2.sinaimg.cn/thumbnail/b.jpg"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                "https://wx1.sinaimg.cn/large/a.jpg",
+                "https://wx2.sinaimg.cn/large/b.jpg",
+            ),
+            extractUserCovers(obj),
+        )
+    }
 }
