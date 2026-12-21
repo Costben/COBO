@@ -70,15 +70,19 @@ class MainActivity : ComponentActivity() {
         setContent {
             CoboTheme {
                 val dark = isDarkTheme()
+                val pureBlack = App.settings.pureBlackMode
                 // 设置里改「宽屏布局 / 折叠屏模式」时立刻生效，不用等下次冷启动。
                 LaunchedEffect(App.settings.allowLandscape, App.settings.foldableMode) {
                     applyOrientation(resources.configuration)
                 }
-                DisposableEffect(dark) {
+                DisposableEffect(dark, pureBlack) {
                     window.setBackgroundDrawable(
                         ColorDrawable(
-                            if (dark) Color.rgb(0x30, 0x30, 0x30)
-                            else Color.rgb(0xF0, 0xF1, 0xF2),
+                            when {
+                                !dark -> Color.rgb(0xF0, 0xF1, 0xF2)
+                                pureBlack -> Color.BLACK
+                                else -> Color.rgb(0x30, 0x30, 0x30)
+                            },
                         ),
                     )
                     enableEdgeToEdge(

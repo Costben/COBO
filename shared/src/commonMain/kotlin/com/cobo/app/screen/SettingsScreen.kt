@@ -270,6 +270,7 @@ private class SettingsUiState(context: PlatformContext) {
     var guest by mutableStateOf(App.repo.guest)
 
     var darkMode by mutableIntStateOf(App.settings.darkMode)
+    var pureBlackMode by mutableStateOf(App.settings.pureBlackMode)
     var accentColor by mutableIntStateOf(App.settings.accentColor)
     var meIconStyle by mutableStateOf(App.settings.meIconStyle)
     var fontScale by mutableStateOf(App.settings.fontScale)
@@ -358,6 +359,7 @@ private class SettingsUiState(context: PlatformContext) {
     fun syncFromSettings() {
         guest = App.repo.guest
         darkMode = App.settings.darkMode
+        pureBlackMode = App.settings.pureBlackMode
         accentColor = App.settings.accentColor
         meIconStyle = App.settings.meIconStyle
         fontScale = App.settings.fontScale
@@ -1085,11 +1087,6 @@ private fun displayCoreEntries(
     nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> {
-    val darkSummary = when (state.darkMode) {
-        1 -> "浅色"
-        2 -> "深色"
-        else -> "跟随系统"
-    }
     val accentSummary = accentColorSummary(state.accentColor)
     val fontSummary = "${(state.fontScale * 100).toInt()}%"
     val wallpaperHasFile = remember(App.settings.feedWallpaperVersion) { FeedWallpaperStore.hasSavedFile() }
@@ -1102,15 +1099,36 @@ private fun displayCoreEntries(
         SettingsEntry(
             id = "dark_mode",
             title = "深色模式",
-            summary = darkSummary,
             keywords = "暗黑 夜间 黑夜 主题 浅色 日间 跟随系统 dark theme night",
         ) { pos ->
-            SettingsArrowRow(
+            SettingsDropdownRow(
+                items = listOf("跟随系统", "浅色", "深色"),
+                selectedIndex = state.darkMode.coerceIn(0, 2),
                 title = "深色模式",
                 modifier = Modifier.testTag("settings_dark"),
-                summary = darkSummary,
                 cardListPosition = pos,
-                onClick = { state.darkMode = App.settings.cycleDarkMode() },
+                onSelectedIndexChange = {
+                    state.darkMode = it
+                    App.settings.applyDarkMode(it)
+                },
+            )
+        },
+        SettingsEntry(
+            id = "pure_black_mode",
+            title = "纯黑模式",
+            summary = "深色模式下使用纯黑背景",
+            keywords = "黑屏 纯黑 黑色 背景 OLED 省电 深色 夜间 pure black amoled",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.pureBlackMode,
+                onCheckedChange = {
+                    state.pureBlackMode = it
+                    App.settings.applyPureBlackMode(it)
+                },
+                title = "纯黑模式",
+                summary = "深色模式下使用纯黑背景",
+                modifier = Modifier.testTag("settings_pure_black"),
+                cardListPosition = pos,
             )
         },
         SettingsEntry(

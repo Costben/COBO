@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -24,6 +25,7 @@ import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.platform.SafeAreaInsetsDp
 import com.cobo.app.platform.rememberWindowSafeAreaInsets
 import io.github.suqi8.coui.kmp.basic.AppBarBlurOverlayDefaults
+import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlin.math.abs
 
 const val WideLayoutMinWidthDp = 600
@@ -32,9 +34,16 @@ const val WideLayoutMinWidthDp = 600
  * The page surface the system apps paint behind their cards: the theme's surface in the light
  * theme, `#303030` in the dark theme. COUI's dark `background` is `#1E1E1E`, which reads a full
  * step darker than the platform pages and leaves every card floating on a darker sheet.
+ *
+ * 开启「纯黑模式」后，深色下的页面底色改为纯黑（不混入任何灰）；卡片、胶囊、弹窗等其余元素
+ * 仍走主题原色，所以只有背景这一层变黑。
  */
 @Composable
-fun pageContainerColor(): Color = AppBarBlurOverlayDefaults.containerColor()
+fun pageContainerColor(): Color {
+    val scheme = COUITheme.colorScheme
+    if (LocalPureBlackMode.current && scheme.background.luminance() < 0.5f) return Color.Black
+    return AppBarBlurOverlayDefaults.containerColor()
+}
 
 /**
  * 整页背景画布底色：自定义壁纸启用后透出下层壁纸，否则与 [pageContainerColor] 一致。

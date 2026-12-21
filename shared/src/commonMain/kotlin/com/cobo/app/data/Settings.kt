@@ -465,6 +465,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     )
         private set
 
+    /** 深色模式下是否把页面背景换成纯黑（卡片、胶囊与弹窗保持原色）；默认关闭（C27）。 */
+    var pureBlackMode by mutableStateOf(sp.getBoolean("pure_black_mode", false))
+        private set
+
     var fontScale by mutableFloatStateOf(sp.getFloat("font_scale", 1f))
         private set
 
@@ -1800,6 +1804,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putInt("dark_mode", value).apply()
     }
 
+    fun applyPureBlackMode(value: Boolean) {
+        pureBlackMode = value
+        sp.edit().putBoolean("pure_black_mode", value).apply()
+    }
+
     fun applyFontScale(value: Float) {
         fontScale = value
         sp.edit().putFloat("font_scale", value).apply()
@@ -1836,6 +1845,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     /** 导出显式白名单内的偏好设置；关注分组绑定账号 gid，不写入跨账号备份。 */
     internal fun exportBackup(): SettingsBackup = SettingsBackup(
         darkMode = darkMode,
+        pureBlackMode = pureBlackMode,
         fontScale = fontScale,
         accentColor = accentColor,
         meIconStyleKey = meIconStyle.key,
@@ -1941,6 +1951,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     /** 仅恢复备份中存在且合法的偏好键，未知或非法字段自动跳过。 */
     internal fun applyBackup(backup: SettingsBackup) {
         backup.darkMode?.let { applyDarkMode(it.coerceIn(0, 2)) }
+        backup.pureBlackMode?.let(::applyPureBlackMode)
         backup.fontScale?.takeIf { it.isFinite() && it in 0.5f..2.0f }?.let(::applyFontScale)
         backup.accentColor?.let(::applyAccentColor)
         backup.meIconStyleKey?.let { key ->

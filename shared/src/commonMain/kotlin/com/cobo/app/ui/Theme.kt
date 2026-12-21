@@ -4,6 +4,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +30,9 @@ import kotlin.math.PI
 import kotlin.math.cos
 
 private val LightPage = Color(0xFFF0F1F2)
+
+/** 深色模式下是否把页面背景换成纯黑；默认关闭，保持 COUI 的 `#303030` 页面底色（C27）。 */
+internal val LocalPureBlackMode = compositionLocalOf { false }
 
 val DefaultAccentSwatchColor = Color(0xFF0080FF)
 
@@ -154,12 +158,14 @@ fun CoboTheme(content: @Composable () -> Unit) {
     }
     val base = LocalDensity.current
     val scale = App.settings.fontScale
+    val pureBlack = App.settings.pureBlackMode
     val density = remember(base, scale) { Density(base.density, base.fontScale * scale) }
 
     COUITheme(controller = controller) {
         CompositionLocalProvider(
             LocalDensity provides density,
             LocalBlurEnabled provides blurEffectsEnabled(),
+            LocalPureBlackMode provides pureBlack,
         ) {
             content()
         }

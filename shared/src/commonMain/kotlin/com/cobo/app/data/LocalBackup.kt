@@ -20,6 +20,7 @@ internal const val MaxBackupSearchHistoryLimit = 10
  */
 data class SettingsBackup(
     val darkMode: Int? = null,
+    val pureBlackMode: Boolean? = null,
     val fontScale: Float? = null,
     val accentColor: Int? = null,
     val meIconStyleKey: String? = null,
@@ -468,6 +469,7 @@ internal fun applyLocalBackup(
 
 private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().apply {
     s.darkMode?.let { put("darkMode", it) }
+    s.pureBlackMode?.let { put("pureBlackMode", it) }
     s.fontScale?.let { put("fontScale", it.toDouble()) }
     s.accentColor?.let { put("accentColor", it) }
     s.meIconStyleKey?.let { put("meIconStyleKey", it) }
@@ -615,6 +617,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
 
     return SettingsBackup(
         darkMode = optIntOrNull("darkMode"),
+        pureBlackMode = optBoolOrNull("pureBlackMode"),
         fontScale = optFloatOrNull("fontScale"),
         accentColor = optIntOrNull("accentColor"),
         meIconStyleKey = optStrOrNull("meIconStyleKey"),
