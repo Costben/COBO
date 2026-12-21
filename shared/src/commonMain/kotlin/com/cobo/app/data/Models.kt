@@ -2748,8 +2748,10 @@ private fun enrichSuperTopicLinks(textHtml: String, urlStruct: JSONArray?): Stri
     var out = textHtml
     for (i in 0 until urlStruct.length()) {
         val entry = urlStruct.optJSONObject(i) ?: continue
-        val pageId = entry.str("page_id")
-        if (!pageId.startsWith("100808", ignoreCase = true)) continue
+        val pageId = entry.str("page_id").takeIf { it.startsWith("100808", ignoreCase = true) }
+            ?: superTopicId(entry.str("ori_url"))
+            ?: superTopicId(entry.str("long_url"))
+            ?: continue
         val target = "https://weibo.com/p/${pageId.lowercase()}"
         val shortUrl = entry.str("short_url")
         if (shortUrl.isNotBlank() && out.contains(shortUrl)) {

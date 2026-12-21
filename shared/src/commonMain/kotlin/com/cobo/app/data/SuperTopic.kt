@@ -665,3 +665,309 @@ private fun collectDesktopChaohuaItems(arr: JSONArray?, out: MutableMap<String, 
         collectDesktopChaohuaItems(node.optJSONArray("items"), out)
     }
 }
+
+enum class SuperTopicMatchLevel {
+    ExactId,
+    TitleTag,
+    None,
+}
+
+internal fun cleanSuperTopicTitle(title: String): String =
+    title.trim().trim('#').trim().removeSuffix("[超话]").removeSuffix("超话").trim()
+
+/** 组装超话内搜索查询词：「<超话名>超话 <关键词>」，避免重复拼接“超话”。 */
+internal fun superTopicSearchKeyword(title: String, keyword: String): String {
+    val cleanKeyword = keyword.trim()
+    if (cleanKeyword.isBlank()) return ""
+    val cleanTitle = cleanSuperTopicTitle(title)
+    if (cleanTitle.isBlank()) return cleanKeyword
+    return "${cleanTitle}超话 $cleanKeyword"
+}
+
+/** 构造在微博移动网页中打开的超话关键词搜索链接。 */
+internal fun superTopicWebSearchUrl(title: String, keyword: String): String {
+    val q = superTopicSearchKeyword(title, keyword).ifBlank { keyword.trim() }
+    return "https://m.weibo.cn/search?containerid=" + urlEncode("100103type=1&q=$q")
+}
+
+/** 判断单条微博与目标超话的归属匹配程度。 */
+internal fun matchStatusToSuperTopic(
+    status: Status,
+    containerId: String,
+    title: String,
+): SuperTopicMatchLevel {
+    val expectedId = normalizedSuperTopicId(containerId)
+    val cleanTitle = cleanSuperTopicTitle(title)
+    if (expectedId != null && (
+            status.textHtml.contains(expectedId, ignoreCase = true) ||
+                status.bigPic?.scheme?.contains(expectedId, ignoreCase = true) == true
+            )
+    ) {
+        return SuperTopicMatchLevel.ExactId
+    }
+    if (cleanTitle.isNotBlank()) {
+        val normalizedSource = stripHtml(status.source).trim()
+        if (normalizedSource.equals("${cleanTitle}超话", ignoreCase = true) ||
+            normalizedSource.equals("${cleanTitle}[超话]", ignoreCase = true)
+        ) {
+            return SuperTopicMatchLevel.ExactId
+        }
+        val plain = status.plainText
+        if (plain.contains("${cleanTitle}超话", ignoreCase = true) ||
+            plain.contains("${cleanTitle}[超话]", ignoreCase = true) ||
+            hasSuperTopicAnchor(status.textHtml, cleanTitle)
+        ) {
+            return SuperTopicMatchLevel.TitleTag
+        }
+    }
+    return SuperTopicMatchLevel.None
+}
+
+/**
+ * 识别被 `Models.kt` 转为 `<a href="...m.weibo.cn/k/...">超话名</a>` 的超话标记。
+ * 普通 `#话题#` 会保留前后 `#`，不会命中此规则。
+ */
+private fun hasSuperTopicAnchor(textHtml: String, cleanTitle: String): Boolean {
+    if (textHtml.isBlank() || cleanTitle.isBlank()) return false
+    val escaped = Regex.escape(cleanTitle)
+    val bareAnchor = Regex(
+        """<a[^>]+href=["']https?://(?:m\.weibo\.cn/k/|weibo\.com/p/|www\.weibo\.com/p/)[^"']*["'][^>]*>\s*(?:<span[^>]*>)?$escaped(?:超话|\[超话\])?(?:</span>)?\s*</a>""",
+        RegexOption.IGNORE_CASE,
+    )
+    return bareAnchor.containsMatchIn(textHtml)
+}
+
+internal fun filterStatusesForSuperTopic(
+    items: List<Status>,
+    containerId: String,
+    title: String,
+): List<Status> = items.filter {
+    matchStatusToSuperTopic(it, containerId, title) != SuperTopicMatchLevel.None
+}
+
+/** 已加载帖子本地关键词过滤（支持空格分词 AND 匹配，覆盖正文、作者与引用内容）。 */
+internal fun statusMatchesKeywordLocally(status: Status, keyword: String): Boolean {
+    val terms = keyword.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+    if (terms.isEmpty()) return false
+    val haystacks = listOf(
+        status.plainText,
+        status.user?.name.orEmpty(),
+        status.retweeted?.plainText.orEmpty(),
+        status.retweeted?.user?.name.orEmpty(),
+    )
+    return terms.all { term -> haystacks.any { it.contains(term, ignoreCase = true) } }
+}
+
+private val superTopicHashtagRegex = Regex("#([^#\\n\\r]{2,16})#")
+
+/** 超话内热搜条目：热帖保留原微博用于直达详情，热议话题用于发起搜索。 */
+data class SuperTopicHotEntry(
+    val item: HotItem,
+    val status: Status? = null,
+    val query: String = "",
+)
+
+/** 从当前超话已加载帖子中提取按互动热度排序的「超话热帖」榜单。 */
+internal fun buildSuperTopicHotItems(
+    items: List<Status>,
+    topicTitle: String,
+    limit: Int = 12,
+): List<SuperTopicHotEntry> {
+    if (items.isEmpty() || limit <= 0) return emptyList()
+    val cleanTopic = cleanSuperTopicTitle(topicTitle)
+    val seenTitles = HashSet<String>()
+    val ranked = items
+        .map { status ->
+            val score = status.attitudes.toLong() +
+                status.comments.toLong() * 2L +
+                status.reposts.toLong() * 3L
+            status to score
+        }
+        .sortedByDescending { it.second }
+    val out = ArrayList<SuperTopicHotEntry>(limit)
+    for ((status, score) in ranked) {
+        val rawTitle = status.plainText
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .let { text ->
+                if (cleanTopic.isNotBlank()) {
+                    text.removePrefix("${cleanTopic}超话")
+                        .removePrefix("${cleanTopic}[超话]")
+                        .removePrefix("#${cleanTopic}#")
+                        .removePrefix(cleanTopic)
+                        .trim(' ', '·', '-', ':', '：', '，', ',', '｜', '|', '【', '】')
+                        .ifBlank { text }
+                } else {
+                    text
+                }
+            }
+            .take(36)
+        if (rawTitle.length < 2) continue
+        if (!seenTitles.add(rawTitle.lowercase())) continue
+        val rank = out.size + 1
+        val detail = if (score > 0L) formatHotScore(score) else ""
+        val label = when {
+            rank == 1 && score >= 50L -> "热"
+            rank <= 3 && status.isTop -> "新"
+            else -> ""
+        }
+        out.add(
+            SuperTopicHotEntry(
+                item = HotItem(
+                    title = rawTitle,
+                    scheme = "",
+                    label = label,
+                    rank = rank,
+                    marker = HotMarker.Ranked,
+                    detail = detail,
+                ),
+                status = status,
+                query = rawTitle.take(16),
+            ),
+        )
+        if (out.size >= limit) break
+    }
+    return out
+}
+
+/** 从已加载帖子中提取高频 `#话题#`，构造「热门话题」榜单条目。 */
+internal fun buildSuperTopicHotTopicItems(
+    items: List<Status>,
+    topicTitle: String,
+    limit: Int = 12,
+): List<SuperTopicHotEntry> {
+    if (items.isEmpty() || limit <= 0) return emptyList()
+    val cleanTitle = cleanSuperTopicTitle(topicTitle).lowercase()
+    val counts = LinkedHashMap<String, Int>()
+    for (status in items) {
+        val seenInPost = HashSet<String>()
+        for (match in superTopicHashtagRegex.findAll(status.plainText)) {
+            val raw = match.groupValues[1].trim()
+            val cleaned = cleanSuperTopicTitle(raw)
+            if (cleaned.length < 2 || cleaned.length > 16) continue
+            val lower = cleaned.lowercase()
+            if (lower == cleanTitle || lower == "超话" || lower.contains("[超话]")) continue
+            if (raw.contains("超话")) continue
+            if (seenInPost.add(lower)) {
+                counts[cleaned] = (counts[cleaned] ?: 0) + 1
+            }
+        }
+    }
+    return counts.entries
+        .sortedByDescending { it.value }
+        .take(limit)
+        .mapIndexed { idx, (topic, count) ->
+            SuperTopicHotEntry(
+                item = HotItem(
+                    title = topic,
+                    scheme = "",
+                    label = if (idx == 0 && count >= 3) "热" else if (idx == 1 && count >= 2) "新" else "",
+                    rank = idx + 1,
+                    marker = HotMarker.Ranked,
+                    detail = "${count}条讨论",
+                ),
+                status = null,
+                query = topic,
+            )
+        }
+}
+
+/** 输入时从已加载超话帖子的话题与高频短句中提取匹配联想词。 */
+internal fun buildSuperTopicLocalSuggestions(
+    items: List<Status>,
+    query: String,
+    topicTitle: String,
+    limit: Int = 6,
+): List<String> {
+    val q = query.trim()
+    if (q.isBlank() || items.isEmpty() || limit <= 0) return emptyList()
+    val qLower = q.lowercase()
+    val cleanTopic = cleanSuperTopicTitle(topicTitle).lowercase()
+    val out = LinkedHashSet<String>()
+    for (status in items) {
+        for (match in superTopicHashtagRegex.findAll(status.plainText)) {
+            val tag = cleanSuperTopicTitle(match.groupValues[1])
+            val tagLower = tag.lowercase()
+            if (tag.length in 2..20 && tagLower != cleanTopic && tagLower.contains(qLower) && !tagLower.equals(qLower)) {
+                out.add(tag)
+                if (out.size >= limit) return out.toList()
+            }
+        }
+    }
+    for (status in items) {
+        val plain = status.plainText.replace(Regex("\\s+"), " ").trim()
+        val idx = plain.indexOf(q, ignoreCase = true)
+        if (idx >= 0) {
+            val end = plain.indexOfAny(charArrayOf('。', '！', '？', '，', ',', '；', ';', '\n'), startIndex = idx + q.length)
+                .takeIf { it in (idx + q.length)..(idx + 22) }
+                ?: (idx + 18).coerceAtMost(plain.length)
+            val start = (idx - 2).coerceAtLeast(0).let { s ->
+                val p = plain.lastIndexOfAny(charArrayOf('。', '！', '？', '，', ',', '；', ';', ' '), startIndex = idx)
+                if (p in 0 until idx && idx - p <= 6) p + 1 else s
+            }
+            val snippet = plain.substring(start, end).trim(' ', '·', '-', ':', '：', '#', '[', ']')
+            if (snippet.length in (q.length + 1)..22 && !snippet.equals(q, ignoreCase = true)) {
+                out.add(snippet)
+                if (out.size >= limit) return out.toList()
+            }
+        }
+    }
+    return out.toList()
+}
+
+/** 输入时从已加载超话帖子中提取昵称命中关键词的活跃博主。 */
+internal fun buildSuperTopicMatchedUsers(
+    items: List<Status>,
+    query: String,
+    limit: Int = 3,
+): List<User> {
+    val q = query.trim()
+    if (q.isBlank() || items.isEmpty() || limit <= 0) return emptyList()
+    val seen = HashSet<String>()
+    val out = ArrayList<User>(limit)
+    for (status in items) {
+        val u = status.user ?: continue
+        if (u.id.isBlank() || u.name.isBlank()) continue
+        if (!u.name.contains(q, ignoreCase = true)) continue
+        if (seen.add(u.id)) {
+            out.add(u)
+            if (out.size >= limit) break
+        }
+    }
+    return out
+}
+
+private fun formatHotScore(score: Long): String = when {
+    score >= 10_000L -> "${formatDecimal(score / 10_000.0, 1)}万"
+    else -> score.toString()
+}
+
+/** 从已加载的超话帖子正文中提取高频 `#话题#` 作为「超话热词」快捷标签。 */
+internal fun extractSuperTopicHotWords(
+    items: List<Status>,
+    topicTitle: String,
+    limit: Int = 8,
+): List<String> {
+    if (items.isEmpty() || limit <= 0) return emptyList()
+    val cleanTitle = cleanSuperTopicTitle(topicTitle).lowercase()
+    val counts = LinkedHashMap<String, Int>()
+    for (status in items) {
+        val text = status.plainText
+        val seenInPost = HashSet<String>()
+        for (match in superTopicHashtagRegex.findAll(text)) {
+            val raw = match.groupValues[1].trim()
+            val cleaned = cleanSuperTopicTitle(raw)
+            if (cleaned.length < 2 || cleaned.length > 14) continue
+            val lower = cleaned.lowercase()
+            if (lower == cleanTitle || lower == "超话" || lower.contains("[超话]")) continue
+            if (raw.contains("超话")) continue
+            if (seenInPost.add(lower)) {
+                counts[cleaned] = (counts[cleaned] ?: 0) + 1
+            }
+        }
+    }
+    return counts.entries
+        .sortedByDescending { it.value }
+        .take(limit)
+        .map { it.key }
+}

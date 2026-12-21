@@ -2715,6 +2715,24 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
     }
 
+    /**
+     * 在指定超话内按关键词搜索微博。
+     *
+     * 微博网页与容器端未公开独立的超话内检索接口；这里以「<超话名>超话 <关键词>」
+     * 复用真实搜索通道，并由调用侧按超话容器 ID / 标签进一步筛选归属帖子。
+     */
+    suspend fun searchInSuperTopic(
+        title: String,
+        keyword: String,
+        page: Int = 1,
+        sort: SearchSort = SearchSort.Comprehensive,
+        force: Boolean = true,
+    ): FeedPage {
+        val q = superTopicSearchKeyword(title, keyword)
+        if (q.isBlank()) return FeedPage(emptyList(), null)
+        return search(query = q, page = page, force = force, sort = sort)
+    }
+
     suspend fun search(
         query: String,
         page: Int = 1,

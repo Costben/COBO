@@ -381,7 +381,7 @@ fun ProfileContentFilterAction(
     }
 }
 
-/** 个人主页与「我」页共用的可展开微博关键词搜索顶栏。 */
+/** 个人主页、超话页与「我」页共用的可展开微博关键词搜索顶栏。 */
 @Composable
 fun ProfileTopAppBarSearchBar(
     query: String,
@@ -391,6 +391,8 @@ fun ProfileTopAppBarSearchBar(
     onSearch: (String) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: String = "搜索微博关键词",
+    searchButtonContentDescription: String = "搜索微博",
     showSearchButton: Boolean = true,
     cancelText: String? = "取消",
     backdrop: Backdrop? = LocalBackdrop.current,
@@ -419,12 +421,12 @@ fun ProfileTopAppBarSearchBar(
                     false
                 }
             },
-        placeholder = "搜索微博关键词",
+        placeholder = placeholder,
         cancelText = cancelText,
         onSearch = onSearch,
         onCancel = onCancel,
         showSearchButton = showSearchButton,
-        searchButtonContentDescription = "搜索微博",
+        searchButtonContentDescription = searchButtonContentDescription,
         backdrop = backdrop,
         gradientColor = Color.Transparent,
         titleContent = titleContent,
