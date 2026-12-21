@@ -215,6 +215,20 @@ enum class ImageBrowseQuality(val key: String, val label: String) {
     }
 }
 
+/** 底栏「微博」标签页点击行为。 */
+enum class FeedTabTapAction(val key: String, val label: String) {
+    DoubleTapRefresh("double_tap_refresh", "双击回顶并刷新"),
+    SingleTapTopReturn("single_tap_top_return", "单击回顶/返回原位，双击刷新"),
+    SingleTapRefresh("single_tap_refresh", "单击回顶并刷新"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): FeedTabTapAction {
+            return entries.firstOrNull { it.key == key } ?: DoubleTapRefresh
+        }
+    }
+}
+
 /** 视频播放默认清晰度。 */
 enum class VideoDefaultQuality(val key: String, val label: String) {
     Auto("auto", "自动"),
@@ -632,11 +646,21 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         private set
 
     /**
-     * 底栏「微博」单击回顶与返回：开启后在微博页单击底栏「微博」可在顶部与上次浏览位置间切换，
-     * 双击触发刷新；关闭时保留原有双击回顶手势。默认关。
+     * 底栏「微博」点击行为：默认双击回顶并刷新；也可选单击回顶/返回原位（双击刷新），
+     * 或单击直接回顶并刷新。兼容旧版 `feed_tab_tap_to_top_and_return` 布尔键。
      */
-    var feedTabTapToTopAndReturn by mutableStateOf(sp.getBoolean("feed_tab_tap_to_top_and_return", false))
+    var feedTabTapAction by mutableStateOf(
+        sp.getString("feed_tab_action", null)?.let(FeedTabTapAction::fromKey)
+            ?: if (sp.getBoolean("feed_tab_tap_to_top_and_return", false)) {
+                FeedTabTapAction.SingleTapTopReturn
+            } else {
+                FeedTabTapAction.DoubleTapRefresh
+            },
+    )
         private set
+
+    val feedTabTapToTopAndReturn: Boolean
+        get() = feedTabTapAction == FeedTabTapAction.SingleTapTopReturn
 
     /**
      * 宽屏布局：关掉之后锁定竖屏，也不再进入宽屏双栏或瀑布流排版。默认开。
@@ -1285,9 +1309,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("auto_hide_floating_bars", value).apply()
     }
 
+    fun applyFeedTabTapAction(value: FeedTabTapAction) {
+        feedTabTapAction = value
+        sp.edit()
+            .putString("feed_tab_action", value.key)
+            .putBoolean("feed_tab_tap_to_top_and_return", value == FeedTabTapAction.SingleTapTopReturn)
+            .apply()
+    }
+
     fun applyFeedTabTapToTopAndReturn(value: Boolean) {
-        feedTabTapToTopAndReturn = value
-        sp.edit().putBoolean("feed_tab_tap_to_top_and_return", value).apply()
+        applyFeedTabTapAction(if (value) FeedTabTapAction.SingleTapTopReturn else FeedTabTapAction.DoubleTapRefresh)
     }
 
     fun applyAllowLandscape(value: Boolean) {
@@ -1864,6 +1895,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         predictiveBackBackdropStyleKey = predictiveBackBackdropStyle.key,
         autoHideFloatingBars = autoHideFloatingBars,
         feedTabTapToTopAndReturn = feedTabTapToTopAndReturn,
+        feedTabTapActionKey = feedTabTapAction.key,
         bottomLeftActionKey = bottomLeftAction.key,
         bottomBarOrderKeys = bottomBarOrder.map { it.key },
         alwaysShowBottomEndBall = alwaysShowBottomEndBall,
@@ -1991,7 +2023,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             }
         }
         backup.autoHideFloatingBars?.let(::applyAutoHideFloatingBars)
-        backup.feedTabTapToTopAndReturn?.let(::applyFeedTabTapToTopAndReturn)
+        when {
+            backup.feedTabTapActionKey != null -> {
+                FeedTabTapAction.entries
+                    .firstOrNull { it.key == backup.feedTabTapActionKey }
+                    ?.let(::applyFeedTabTapAction)
+            }
+            backup.feedTabTapToTopAndReturn != null -> {
+                applyFeedTabTapToTopAndReturn(backup.feedTabTapToTopAndReturn)
+            }
+        }
         backup.bottomLeftActionKey?.let { key ->
             BottomLeftAction.entries.firstOrNull { it.key == key }?.let(::applyBottomLeftAction)
         }

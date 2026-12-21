@@ -87,6 +87,7 @@ import com.cobo.app.data.StatusMoreMenuItem
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FeedTopBarStyle
 import com.cobo.app.data.FeedWallpaperStore
+import com.cobo.app.data.FeedTabTapAction
 import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.ForegroundUnreadInterval
 import com.cobo.app.data.HotBoard
@@ -281,7 +282,7 @@ private class SettingsUiState(context: PlatformContext) {
     var inAppUpdate by mutableStateOf(App.settings.inAppUpdate)
     var blurEffects by mutableStateOf(App.settings.blurEffects)
     var autoHideFloatingBars by mutableStateOf(App.settings.autoHideFloatingBars)
-    var feedTabTapToTopAndReturn by mutableStateOf(App.settings.feedTabTapToTopAndReturn)
+    var feedTabTapAction by mutableStateOf(App.settings.feedTabTapAction)
     var allowLandscape by mutableStateOf(App.settings.allowLandscape)
     var foldableMode by mutableStateOf(App.settings.foldableMode)
     var landscapeLayoutMode by mutableStateOf(App.settings.landscapeLayoutMode)
@@ -370,7 +371,7 @@ private class SettingsUiState(context: PlatformContext) {
         inAppUpdate = App.settings.inAppUpdate
         blurEffects = App.settings.blurEffects
         autoHideFloatingBars = App.settings.autoHideFloatingBars
-        feedTabTapToTopAndReturn = App.settings.feedTabTapToTopAndReturn
+        feedTabTapAction = App.settings.feedTabTapAction
         allowLandscape = App.settings.allowLandscape
         foldableMode = App.settings.foldableMode
         landscapeLayoutMode = App.settings.landscapeLayoutMode
@@ -1666,20 +1667,21 @@ private fun displayBarsSubEntries(
         },
         SettingsEntry(
             id = "feed_tab_tap_to_top_and_return",
-            title = "底栏「微博」单击回顶与返回",
-            summary = "单击回顶/返回原位，双击刷新",
-            keywords = "回到顶部 刷新 原位置 双击 top return",
+            title = "底栏「微博」点击行为",
+            summary = state.feedTabTapAction.label,
+            keywords = "底栏 微博 按钮 单击 双击 回顶 返回 原位置 刷新 自定义 feed tab top return refresh",
         ) { pos ->
-            SettingsSwitchRow(
-                checked = state.feedTabTapToTopAndReturn,
-                onCheckedChange = {
-                    state.feedTabTapToTopAndReturn = it
-                    App.settings.applyFeedTabTapToTopAndReturn(it)
-                },
-                title = "底栏「微博」单击回顶与返回",
-                summary = "单击回顶/返回原位，双击刷新",
+            SettingsDropdownRow(
+                items = FeedTabTapAction.entries.map { it.label },
+                selectedIndex = state.feedTabTapAction.ordinal,
+                title = "底栏「微博」点击行为",
                 modifier = Modifier.testTag("settings_feed_tab_tap_to_top_and_return"),
                 cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    val picked = FeedTabTapAction.entries.getOrElse(index) { FeedTabTapAction.DoubleTapRefresh }
+                    state.feedTabTapAction = picked
+                    App.settings.applyFeedTabTapAction(picked)
+                },
             )
         },
     )

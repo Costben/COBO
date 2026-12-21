@@ -1,6 +1,7 @@
 package com.cobo.app.screen
 
 import com.cobo.app.FeedTopAction
+import com.cobo.app.data.FeedTabTapAction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -145,6 +146,23 @@ class FeedTopActionTest {
                 atTop = true,
                 hasSavedAnchor = false,
                 reverseBrowse = true,
+            ),
+        )
+    }
+
+    @Test
+    fun feedTabTapActionParsesKeysAndDefaultsToDoubleTapRefresh() {
+        assertEquals(FeedTabTapAction.DoubleTapRefresh, FeedTabTapAction.fromKey(null))
+        assertEquals(FeedTabTapAction.DoubleTapRefresh, FeedTabTapAction.fromKey("unknown"))
+        assertEquals(FeedTabTapAction.DoubleTapRefresh, FeedTabTapAction.fromKey("double_tap_refresh"))
+        assertEquals(FeedTabTapAction.SingleTapTopReturn, FeedTabTapAction.fromKey("single_tap_top_return"))
+        assertEquals(FeedTabTapAction.SingleTapRefresh, FeedTabTapAction.fromKey("single_tap_refresh"))
+        assertEquals(
+            FeedTopEffect.GlideToTopThenRefresh,
+            resolveFeedTopEffect(
+                action = FeedTopAction.RefreshFromTab,
+                atTop = true,
+                hasSavedAnchor = true,
             ),
         )
     }

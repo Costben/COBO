@@ -40,6 +40,7 @@ class LocalBackupTest {
             predictiveBackBackdropStyleKey = PredictiveBackBackdropStyle.Blur.key,
             autoHideFloatingBars = true,
             feedTabTapToTopAndReturn = true,
+            feedTabTapActionKey = FeedTabTapAction.SingleTapRefresh.key,
             bottomLeftActionKey = BottomLeftAction.Favorites.key,
             alwaysShowBottomEndBall = true,
             profileBottomLeftSearch = true,

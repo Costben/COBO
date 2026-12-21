@@ -39,6 +39,7 @@ data class SettingsBackup(
     val predictiveBackBackdropStyleKey: String? = null,
     val autoHideFloatingBars: Boolean? = null,
     val feedTabTapToTopAndReturn: Boolean? = null,
+    val feedTabTapActionKey: String? = null,
     val bottomLeftActionKey: String? = null,
     val bottomBarOrderKeys: List<String>? = null,
     val alwaysShowBottomEndBall: Boolean? = null,
@@ -488,6 +489,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.predictiveBackBackdropStyleKey?.let { put("predictiveBackBackdropStyleKey", it) }
     s.autoHideFloatingBars?.let { put("autoHideFloatingBars", it) }
     s.feedTabTapToTopAndReturn?.let { put("feedTabTapToTopAndReturn", it) }
+    s.feedTabTapActionKey?.let { put("feedTabTapActionKey", it) }
     s.bottomLeftActionKey?.let { put("bottomLeftActionKey", it) }
     s.bottomBarOrderKeys?.let { keys ->
         put("bottomBarOrderKeys", JSONArray().apply { keys.forEach { put(it) } })
@@ -636,6 +638,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         predictiveBackBackdropStyleKey = optStrOrNull("predictiveBackBackdropStyleKey"),
         autoHideFloatingBars = optBoolOrNull("autoHideFloatingBars"),
         feedTabTapToTopAndReturn = optBoolOrNull("feedTabTapToTopAndReturn"),
+        feedTabTapActionKey = optStrOrNull("feedTabTapActionKey"),
         bottomLeftActionKey = optStrOrNull("bottomLeftActionKey"),
         bottomBarOrderKeys = bottomBarOrderKeys,
         alwaysShowBottomEndBall = optBoolOrNull("alwaysShowBottomEndBall"),

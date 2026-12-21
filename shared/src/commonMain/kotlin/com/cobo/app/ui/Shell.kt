@@ -157,6 +157,7 @@ import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.FeedPage
 import com.cobo.app.data.FeedTabItem
 import com.cobo.app.data.FeedTabSelection
+import com.cobo.app.data.FeedTabTapAction
 import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
@@ -1521,7 +1522,7 @@ fun MainShell(nav: NavState) {
         // Layer 3: 悬浮底部导航栏（在面板之下，展开时被面板盖住）。
         val quickSwitchAccount = App.settings.quickSwitchAccount
         val bottomLeftAction = App.settings.bottomLeftAction
-        val feedTabTapToTopAndReturn = App.settings.feedTabTapToTopAndReturn
+        val feedTabTapAction = App.settings.feedTabTapAction
         val triggerBottomLeftAction: (BottomLeftAction) -> Unit = { action ->
             if (!feedPanelCovering && !bottomBarHidden) {
                 when (action) {
@@ -1702,7 +1703,7 @@ fun MainShell(nav: NavState) {
                                         onClick = {
                                             if (endItem == BottomBarItem.Feed && tab == 0) {
                                                 App.requestFeedTop(
-                                                    if (feedTabTapToTopAndReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
+                                                    if (feedTabTapAction == FeedTabTapAction.SingleTapTopReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
                                                 )
                                             } else {
                                                 triggerRailItemAction(endItem)
@@ -1802,7 +1803,7 @@ fun MainShell(nav: NavState) {
                                 onClick = {
                                     if (tab == 0) {
                                         App.requestFeedTop(
-                                            if (feedTabTapToTopAndReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
+                                            if (feedTabTapAction == FeedTabTapAction.SingleTapTopReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
                                         )
                                     } else {
                                         nav.setTab(0)
@@ -1954,7 +1955,7 @@ fun MainShell(nav: NavState) {
                                             onClick = {
                                                 if (option == BottomBarItem.Feed && tab == 0) {
                                                     App.requestFeedTop(
-                                                        if (feedTabTapToTopAndReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
+                                                        if (feedTabTapAction == FeedTabTapAction.SingleTapTopReturn) FeedTopAction.ToggleTopOrReturn else FeedTopAction.RefreshFromTab,
                                                     )
                                                 } else {
                                                     triggerRailItemAction(option)
@@ -2050,7 +2051,7 @@ fun MainShell(nav: NavState) {
                                 if (target == 1) openMessages() else nav.setTab(target)
                             }
                         },
-                        tapToTopAndReturn = feedTabTapToTopAndReturn,
+                        feedTabTapAction = feedTabTapAction,
                         bottomLeftAction = bottomLeftAction,
                         onBottomLeftClick = { triggerBottomLeftAction(bottomLeftAction) },
                         onBottomLeftActionTrigger = { action ->
@@ -4070,14 +4071,7 @@ internal fun resolveBottomBarAccessories(
             trailingItem = trailing,
             trailingItems = trailingItems,
             leftMode = BottomLeftBallMode.PinnedAction,
-            showStartAccessory = true,
-            showEndAccessory = trailing != null,
-        )
-    }
-}
-
-@Composable
-private fun FloatingBottomBar(
+         private fun FloatingBottomBar(
     tab: Int,
     itemOrder: List<BottomBarItem>,
     alwaysShowEndBall: Boolean = false,
@@ -4090,7 +4084,7 @@ private fun FloatingBottomBar(
     currentNotificationTab: NotificationTab? = null,
     onSelectNotificationTab: (NotificationTab) -> Unit = {},
     onTab: (Int) -> Unit,
-    tapToTopAndReturn: Boolean,
+    feedTabTapAction: FeedTabTapAction,
     bottomLeftAction: BottomLeftAction,
     onBottomLeftClick: () -> Unit,
     onBottomLeftActionTrigger: (BottomLeftAction) -> Unit,
@@ -4144,39 +4138,53 @@ private fun FloatingBottomBar(
     val tapScope = rememberCoroutineScope()
     var lastFeedTapAt by remember { mutableLongStateOf(0L) }
     var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
-    LaunchedEffect(tab, tapToTopAndReturn, menuEnabled) {
-        if (tab != 0 || !tapToTopAndReturn || !menuEnabled) {
+    LaunchedEffect(tab, feedTabTapAction, menuEnabled) {
+        if (tab != 0 || feedTabTapAction != FeedTabTapAction.SingleTapTopReturn || !menuEnabled) {
             pendingSingleTapJob?.cancel()
             pendingSingleTapJob = null
         }
         if (!menuEnabled) lastFeedTapAt = 0L
     }
     val onFeedTap: () -> Unit = {
-        if (!tapToTopAndReturn) {
-            // 默认关闭增强手势：保持原有「单击切页、320ms 内双击回顶/刷新」逻辑。
-            val now = uptimeMillis()
-            if (now - lastFeedTapAt <= 320L) {
-                lastFeedTapAt = 0L
-                onFeedAction(FeedTopAction.LegacyDoubleTap)
-            } else {
-                lastFeedTapAt = now
+        when (feedTabTapAction) {
+            FeedTabTapAction.DoubleTapRefresh -> {
+                // 默认关闭增强手势：保持原有「单击切页、320ms 内双击回顶/刷新」逻辑。
+                val now = uptimeMillis()
+                if (now - lastFeedTapAt <= 320L) {
+                    lastFeedTapAt = 0L
+                    onFeedAction(FeedTopAction.LegacyDoubleTap)
+                } else {
+                    lastFeedTapAt = now
+                }
+                onTab(0)
             }
-            onTab(0)
-        } else if (tab != 0) {
-            pendingSingleTapJob?.cancel()
-            pendingSingleTapJob = null
-            onTab(0)
-        } else {
-            val activePending = pendingSingleTapJob
-            if (activePending?.isActive == true) {
-                activePending.cancel()
-                pendingSingleTapJob = null
-                onFeedAction(FeedTopAction.RefreshFromTab)
-            } else {
-                pendingSingleTapJob = tapScope.launch {
-                    delay(240L)
+            FeedTabTapAction.SingleTapTopReturn -> {
+                if (tab != 0) {
+                    pendingSingleTapJob?.cancel()
                     pendingSingleTapJob = null
-                    onFeedAction(FeedTopAction.ToggleTopOrReturn)
+                    onTab(0)
+                } else {
+                    val activePending = pendingSingleTapJob
+                    if (activePending?.isActive == true) {
+                        activePending.cancel()
+                        pendingSingleTapJob = null
+                        onFeedAction(FeedTopAction.RefreshFromTab)
+                    } else {
+                        pendingSingleTapJob = tapScope.launch {
+                            delay(240L)
+                            pendingSingleTapJob = null
+                            onFeedAction(FeedTopAction.ToggleTopOrReturn)
+                        }
+                    }
+                }
+            }
+            FeedTabTapAction.SingleTapRefresh -> {
+                pendingSingleTapJob?.cancel()
+                pendingSingleTapJob = null
+                if (tab != 0) {
+                    onTab(0)
+                } else {
+                    onFeedAction(FeedTopAction.RefreshFromTab)
                 }
             }
         }
@@ -4628,6 +4636,13 @@ private fun FloatingBottomBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * 悬浮底栏的「我」Tab：支持把图标切换为当前账号头像，并用更靠右的锚点对齐方式弹出切换账号菜单，
+ * 避免 COUI 默认按导航项右缘减边距后整张弹窗偏到屏幕左侧。
+ */     }
     }
 }
 
