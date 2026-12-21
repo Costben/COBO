@@ -1264,7 +1264,9 @@ fun DetailScreen(
                                 .onFailure {
                                     val back = comments.indexOfFirst { it.id == current.id }
                                     if (back >= 0) comments[back] = current
-                                    App.toast(it.message ?: "操作失败")
+                                    if (!App.requestRiskVerify(it, "点赞")) {
+                                        App.toast(it.message ?: "操作失败")
+                                    }
                                 }
                         }
                     }
@@ -2163,7 +2165,9 @@ fun DetailScreen(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
-                            App.toast(t.message ?: "转发失败")
+                            if (!App.requestRiskVerify(t, "转发")) {
+                                App.toast(t.message ?: "转发失败")
+                            }
                             false
                         }
                     },
@@ -2186,7 +2190,9 @@ fun DetailScreen(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
-                            App.toast(t.message ?: "评论失败")
+                            if (!App.requestRiskVerify(t, "评论")) {
+                                App.toast(t.message ?: "评论失败")
+                            }
                             false
                         }
                     },
@@ -2760,7 +2766,9 @@ private fun CommentCard(
                 .onFailure {
                     val back = replies.indexOfFirst { it.id == current.id }
                     if (back >= 0) replies[back] = current
-                    App.toast(it.message ?: "操作失败")
+                    if (!App.requestRiskVerify(it, "点赞")) {
+                        App.toast(it.message ?: "操作失败")
+                    }
                 }
         }
     }
@@ -3008,7 +3016,9 @@ private fun CommentCard(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    App.toast(t.message ?: "回复失败")
+                    if (!App.requestRiskVerify(t, "回复")) {
+                        App.toast(t.message ?: "回复失败")
+                    }
                     false
                 }
             },

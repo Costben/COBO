@@ -91,6 +91,7 @@ internal fun isNonRetryableLikeTargetError(err: Throwable): Boolean {
 
 internal fun shouldFallbackClientLikeToDesktop(err: Throwable): Boolean {
     if (isLocalLikeGuardError(err) || isNonRetryableLikeTargetError(err)) return false
+    if (isRiskVerificationRequired(err)) return false
     // 客户端通道 (api.weibo.cn/2/like/*) 的 20016/100005/429 频控桶与桌面/H5 相互独立，允许回落到网页端兜底。
     if (isLikeCooldownRateLimit(err)) return true
     if (err is ApiHttpException) return err.code in setOf(403, 418, 432)

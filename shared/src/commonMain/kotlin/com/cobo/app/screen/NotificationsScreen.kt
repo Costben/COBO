@@ -765,7 +765,9 @@ fun NotificationsScreen(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
-                        App.toast(t.message ?: "回复失败")
+                        if (!App.requestRiskVerify(t, "回复")) {
+                            App.toast(t.message ?: "回复失败")
+                        }
                         false
                     }
                 },

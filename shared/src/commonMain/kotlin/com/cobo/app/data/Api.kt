@@ -21,6 +21,7 @@ open class ApiException(
     message: String,
     val errno: String? = null,
     cause: Throwable? = null,
+    val verifyUrl: String? = null,
 ) : Exception(message, cause)
 
 class ApiHttpException(
@@ -344,7 +345,7 @@ internal fun enrichFallbackFailure(
                 base.contains("\n诊断：") -> "$base · $effectiveDiag"
                 else -> "$base\n诊断：$effectiveDiag"
             }
-            ApiException(nextMsg, primary.errno, primary)
+            ApiException(nextMsg, primary.errno, primary, verifyUrl = primary.verifyUrl ?: extractRiskVerifyUrl(primary))
         }
         else -> {
             val base = primary.message.orEmpty().ifBlank { "加载失败" }
@@ -373,7 +374,8 @@ internal fun attachEndpointDiagnostic(
     ).filter { it.isNotBlank() }.joinToString(" · ")
     if (diag.isBlank()) return err
     val errno = (err as? ApiException)?.errno
-    return ApiException("$base\n诊断：$diag", errno, err)
+    val verifyUrl = (err as? ApiException)?.verifyUrl ?: extractRiskVerifyUrl(err)
+    return ApiException("$base\n诊断：$diag", errno, err, verifyUrl = verifyUrl)
 }
 
 object Api {

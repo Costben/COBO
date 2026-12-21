@@ -112,10 +112,14 @@ object ContainerApi {
     internal fun checkSuccess(root: JSONObject): JSONObject {
         val errno = ClientLogin.errorCode(root)
         if (errno != null) {
-            throw ApiException(ClientLogin.errorMessage(root), errno)
+            val msg = ClientLogin.errorMessage(root)
+            val verifyUrl = extractVerifyUrlFromJson(root, errno, msg)
+            throw ApiException(msg, errno, verifyUrl = verifyUrl)
         }
         if (root.has("ok") && root.optInt("ok", 1) != 1) {
-            throw ApiException(ClientLogin.errorMessage(root))
+            val msg = ClientLogin.errorMessage(root)
+            val verifyUrl = extractVerifyUrlFromJson(root, null, msg)
+            throw ApiException(msg, verifyUrl = verifyUrl)
         }
         return root
     }

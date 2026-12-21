@@ -144,6 +144,7 @@ import com.cobo.app.screen.HistoryScreen
 import com.cobo.app.screen.HotSearchScreen
 import com.cobo.app.screen.ImageViewerScreen
 import com.cobo.app.screen.LoginScreen
+import com.cobo.app.screen.RiskVerifyPrompt
 import com.cobo.app.screen.MessagesRouteScreen
 import com.cobo.app.screen.MyLikesScreen
 import com.cobo.app.screen.NearbyScreen
@@ -1081,6 +1082,8 @@ fun CoboRoot(
 
             // 更新提示挂在根节点：自动检查与设置页的手动检查都往 App.pendingUpdate 里写。
             UpdatePrompt()
+            // 风控安全验证弹层挂在根节点：点赞、转发、评论、关注或发博触发验证时统一唤起。
+            RiskVerifyPrompt()
             // 侧栏锚定弹窗必须挂载在根 Scaffold 内，才能接入根 COUIPopupHost 并以按钮真实物理矩形作为展开原点（C1）。
             if (verticalRailActive) {
                 verticalRailController.popupContent?.let { popup ->

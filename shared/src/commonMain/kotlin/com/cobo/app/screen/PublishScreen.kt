@@ -366,9 +366,12 @@ fun PublishScreen(
                                             nav.pop()
                                         }
                                     } catch (t: Throwable) {
+                                        val actionLabel = if (isEditMode) "保存" else "发布"
                                         val msg = t.message ?: if (isEditMode) "保存失败" else "发布失败"
                                         error = msg
-                                        App.toast(msg)
+                                        if (!App.requestRiskVerify(t, actionLabel)) {
+                                            App.toast(msg)
+                                        }
                                     } finally {
                                         progress = ""
                                         publishing = false

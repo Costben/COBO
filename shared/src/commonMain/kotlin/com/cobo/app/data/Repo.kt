@@ -655,6 +655,25 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         hotflowReplyCids.clear()
     }
 
+    /** 将用户在安全验证 WebView 内完成校验后更新的 Cookie 合回当前会话（保留 gsid）。 */
+    fun absorbWebCookies(cookies: Map<String, String>) {
+        if (cookies.isEmpty()) return
+        val active = session ?: return
+        val merged = LinkedHashMap(active.cookies)
+        cookies.forEach { (domain, value) ->
+            if (value.isNotBlank()) merged[domain] = value
+        }
+        val header = CookieVault.authHeader(merged, "m.weibo.cn")
+        if (!header.contains("SUB=")) return
+        store.updateCookies(merged)
+        session = active.copy(cookies = merged, cookie = header)
+        cachedConfig = null
+        configCookie = null
+        cachedConfigAt = 0L
+        clientMobileRejectedSub = null
+        clientMobileRejectedAt = 0L
+    }
+
     /**
      * 整表灌进 WebView，对应 Share 的 `C0353Gz.O000000o(account, true)`。
      * 这样一来站内 WebView 用的永远是本地这一份，不会和 App 的登录态各走一路。
@@ -4078,7 +4097,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val msg = root.str("msg")
                 .ifBlank { root.str("errmsg") }
                 .ifBlank { root.str("message", fallback) }
-            throw ApiException(msg, extractJsonErrorCode(root))
+            val errno = extractJsonErrorCode(root)
+            val verifyUrl = extractVerifyUrlFromJson(root, errno, msg)
+            throw ApiException(msg, errno, verifyUrl = verifyUrl)
         }
         return root
     }
@@ -4098,11 +4119,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 .ifBlank { dataObj?.str("msg").orEmpty() }
                 .ifBlank { "操作失败" }
             val errno = extractJsonErrorCode(root) ?: dataObj?.let(::extractJsonErrorCode)
+            val verifyUrl = extractVerifyUrlFromJson(root, errno, msg)
             if (msg == "操作失败" && errno.isNullOrBlank()) {
                 val keys = root.keys().asSequence().take(8).joinToString(",")
                 logDebug("CoboLike", "postOk_empty_fail endpoint=${sanitizeEndpointForDiagnostic(url)} ok=$ok keys=$keys")
             }
-            throw ApiException(msg, errno)
+            throw ApiException(msg, errno, verifyUrl = verifyUrl)
         }
         return true
     }
@@ -4552,9 +4574,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     "is_comment" to "0",
                 ),
             )
-            if (root.optInt("ok", 0) != 1) {
-                throw ApiException(root.str("msg").ifBlank { root.str("message", "评论失败") })
-            }
+            checkDesktopOk(root, "评论失败")
             true
         } else {
             // The mobile endpoint takes the body as `content`; `comment` gets rejected as 100013 参数缺失.
@@ -4578,9 +4598,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         "is_comment" to "0",
                     ),
                 )
-                if (root.optInt("ok", 0) != 1) {
-                    throw ApiException(root.str("msg").ifBlank { root.str("message", "评论失败") })
-                }
+                checkDesktopOk(root, "评论失败")
                 true
             }
         }
@@ -4624,9 +4642,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     "is_comment" to "0",
                 ),
             )
-            if (root.optInt("ok", 0) != 1) {
-                throw ApiException(root.str("msg").ifBlank { root.str("message", "回复失败") })
-            }
+            checkDesktopOk(root, "回复失败")
             App.cache.clear()
             return Comment.from(root.optJSONObject("data"), depth = 1)
                 ?: throw ApiException("回复失败")
@@ -4652,7 +4668,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             deskForm["is_comment"] = "0"
             desktopPost("/ajax/comments/reply", form = deskForm)
         }
-        if (root.optInt("ok", 0) != 1) throw ApiException(root.str("msg").ifBlank { root.str("message", "回复失败") })
+        checkDesktopOk(root, "回复失败")
         App.cache.clear()
         return Comment.from(root.optJSONObject("data"), depth = 1)
             ?: throw ApiException("回复失败")
@@ -8227,6 +8243,7 @@ internal fun resolveProfileUpdateErrorMessage(
 }
 
 internal fun shouldFallbackLikeToDesktop(err: Throwable): Boolean {
+    if (isRiskVerificationRequired(err)) return false
     if (err is ApiHttpException) {
         return err.code in setOf(400, 403, 412, 418, 429, 432)
     }

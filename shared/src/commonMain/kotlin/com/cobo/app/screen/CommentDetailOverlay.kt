@@ -341,7 +341,9 @@ private fun CommentDetailSheetContent(
                 .onFailure {
                     rootComment = current
                     onSyncComment(current)
-                    App.toast(it.message ?: "操作失败")
+                    if (!App.requestRiskVerify(it, "点赞")) {
+                        App.toast(it.message ?: "操作失败")
+                    }
                 }
         }
     }
@@ -364,7 +366,9 @@ private fun CommentDetailSheetContent(
                 .onFailure {
                     val back = rawReplies.indexOfFirst { it.id == current.id }
                     if (back >= 0) rawReplies[back] = current
-                    App.toast(it.message ?: "操作失败")
+                    if (!App.requestRiskVerify(it, "点赞")) {
+                        App.toast(it.message ?: "操作失败")
+                    }
                 }
         }
     }
@@ -839,7 +843,9 @@ private fun CommentDetailSheetContent(
                     } catch (c: CancellationException) {
                         throw c
                     } catch (t: Throwable) {
-                        App.toast(t.message ?: "回复失败")
+                        if (!App.requestRiskVerify(t, "回复")) {
+                            App.toast(t.message ?: "回复失败")
+                        }
                         false
                     }
                 },

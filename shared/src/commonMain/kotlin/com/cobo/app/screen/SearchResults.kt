@@ -758,7 +758,11 @@ fun LazyListScope.searchResultsItems(
                                                     if (targetFollow) App.maybePromptFollowGroup(target.id)
                                                 }
                                             }
-                                            .onFailure { App.toast(it.message ?: "操作失败") }
+                                            .onFailure {
+                                                if (!App.requestRiskVerify(it, "关注")) {
+                                                    App.toast(it.message ?: "操作失败")
+                                                }
+                                            }
                                     }
                                 }
                             },

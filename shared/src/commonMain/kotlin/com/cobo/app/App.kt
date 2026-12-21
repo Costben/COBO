@@ -31,6 +31,7 @@ import com.cobo.app.data.Updater
 import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.WeiboEmojiBitmaps
+import com.cobo.app.data.resolveRiskVerifyTarget
 import com.cobo.app.mcp.McpService
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformHttp
@@ -55,6 +56,16 @@ enum class FeedTopAction {
     LegacyDoubleTap,
     RefreshFromAccessory,
 }
+
+data class RiskVerifyRequest(
+    val id: Long,
+    val url: String,
+    val title: String = "安全验证",
+    val message: String = "",
+    val actionLabel: String = "操作",
+    val isFallbackUrl: Boolean = false,
+    val onCompleted: (() -> Unit)? = null,
+)
 
 @Composable
 fun CoboAppRoot() {
@@ -344,6 +355,44 @@ object App {
     var pendingLikeConfirm by mutableStateOf<CompletableDeferred<Boolean>?>(null)
         private set
 
+    var pendingRiskVerify by mutableStateOf<RiskVerifyRequest?>(null)
+        private set
+
+    private var riskVerifySeq: Long = 0L
+
+    /**
+     * 若 [error] 需要用户完成微博风控/身份验证，则弹出可见验证窗口并返回 `true`。
+     * 纯频率冷却错误（如 20016 / 25921 / 100005 / 无验证地址的 HTTP 429）不会触发弹窗。
+     */
+    fun requestRiskVerify(
+        error: Throwable,
+        actionLabel: String = "操作",
+        onCompleted: (() -> Unit)? = null,
+    ): Boolean {
+        val target = resolveRiskVerifyTarget(error) ?: return false
+        if (pendingRiskVerify != null) return true
+        val req = RiskVerifyRequest(
+            id = ++riskVerifySeq,
+            url = target.url,
+            title = if (target.isFallbackUrl) "账号安全验证" else "安全验证",
+            message = target.message,
+            actionLabel = actionLabel,
+            isFallbackUrl = target.isFallbackUrl,
+            onCompleted = onCompleted,
+        )
+        pendingRiskVerify = req
+        toast("需要完成安全验证后才能继续$actionLabel")
+        return true
+    }
+
+    fun dismissRiskVerify(completed: Boolean = false) {
+        val current = pendingRiskVerify ?: return
+        pendingRiskVerify = null
+        if (completed) {
+            current.onCompleted?.invoke()
+        }
+    }
+
     var likeCooldownUntilMs by mutableLongStateOf(0L)
         private set
 
@@ -398,7 +447,9 @@ object App {
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            toast(t.message ?: "操作失败")
+            if (!requestRiskVerify(t, "点赞")) {
+                toast(t.message ?: "操作失败")
+            }
             null
         }
     }
