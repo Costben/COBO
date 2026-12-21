@@ -19,28 +19,44 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,26 +66,44 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import com.cobo.app.App
+import com.cobo.app.data.ContainerApi
 import com.cobo.app.data.Membership
+import com.cobo.app.data.Pic
 import com.cobo.app.data.ProfileDetail
 import com.cobo.app.data.ProfileGroup
 import com.cobo.app.data.ProfileGroupSelection
@@ -77,22 +111,40 @@ import com.cobo.app.data.ProfileRenameRecord
 import com.cobo.app.data.ProfileWebFallbackException
 import com.cobo.app.data.User
 import com.cobo.app.data.computeProfileRenameStatus
+import coil3.compose.AsyncImage
 import androidx.compose.ui.platform.testTag
+import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Checkbox
+import io.github.suqi8.coui.kmp.basic.DropdownDefaults
+import io.github.suqi8.coui.kmp.basic.DropdownImpl
+import io.github.suqi8.coui.kmp.basic.DropdownItem
+import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.IconButton
+import io.github.suqi8.coui.kmp.basic.ListPopupColumn
+import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
+import io.github.suqi8.coui.kmp.basic.PopupPositionProvider
 import io.github.suqi8.coui.kmp.basic.Text
+import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.extended.Add
+import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Delete
+import io.github.suqi8.coui.kmp.icon.extended.Edit
+import io.github.suqi8.coui.kmp.icon.extended.Ok
 import io.github.suqi8.coui.kmp.icon.extended.Rename
 import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.layout.DialogDefaults
+import io.github.suqi8.coui.kmp.overlay.OverlayBottomSheet
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
+import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -846,12 +898,13 @@ fun ProfileInfoDialog(
     }
 }
 
-/** 个人主页「编辑资料」弹窗：支持更换头像（含裁剪）、修改昵称与简介、更换背景图及网页端兜底。 */
+/** 个人主页「编辑资料」底部面板（方案 A · 沉浸画廊型）：顶置主图实时预览、横向胶片带浏览全部已上传背景图、编辑头像/昵称/简介及网页版兜底。 */
 @Composable
 fun ProfileEditDialog(
     user: User?,
     onOpenWeb: () -> Unit,
     onDismiss: () -> Unit,
+    onOpenCover: ((List<Pic>, Int) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val scheme = COUITheme.colorScheme
@@ -863,6 +916,24 @@ fun ProfileEditDialog(
     var nameDraft by remember(user?.id) { mutableStateOf(initialName) }
     var descDraft by remember(user?.id) { mutableStateOf(initialDesc) }
     var avatarUrl by remember(user?.id) { mutableStateOf(user?.avatar.orEmpty()) }
+    val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var heroNameFocused by remember { mutableStateOf(false) }
+    var heroDescFocused by remember { mutableStateOf(false) }
+    var localCoverItems by remember(user?.id, user?.covers) {
+        mutableStateOf(
+            user?.covers.orEmpty().map { url ->
+                ContainerApi.ProfileCoverItem(pid = "", url = url, thumbnail = url)
+            },
+        )
+    }
+    var coverLoadError by remember(user?.id) { mutableStateOf<String?>(null) }
+    var showVipCoverGate by remember { mutableStateOf(false) }
+    var menuCoverIndex by remember { mutableStateOf<Int?>(null) }
+    var previewCoverIndex by remember { mutableStateOf<Int?>(null) }
+    var pendingDeleteCoverIndex by remember { mutableStateOf<Int?>(null) }
+    var updatingCovers by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var uploadingMedia by remember { mutableStateOf(false) }
     var cropUri by remember { mutableStateOf<PlatformUri?>(null) }
@@ -870,18 +941,131 @@ fun ProfileEditDialog(
     var pendingSave by remember { mutableStateOf<Pair<String?, String?>?>(null) }
     var webFallbackMessage by remember { mutableStateOf<String?>(null) }
 
+    val localCovers = localCoverItems.map { it.url }
+    val activeCoverUrl = localCoverItems.firstOrNull()?.url.orEmpty()
+    val isNonVipCoverRestricted = (user != null && user.membership == Membership.None) ||
+        coverLoadError?.contains("会员") == true
+
     val avatarPicker = rememberPhotoPicker(maxSelection = 1) { list -> list.firstOrNull()?.let { cropUri = PickedMediaRegistry.register(it) } }
     val coverPicker = rememberPhotoPicker(maxSelection = 1) { list -> list.firstOrNull()?.let { coverCropUri = PickedMediaRegistry.register(it) } }
+
+    val requestUploadCover: () -> Unit = {
+        if (!uploadingMedia && !saving && !updatingCovers) {
+            if (isNonVipCoverRestricted) {
+                showVipCoverGate = true
+            } else {
+                coverPicker()
+            }
+        }
+    }
+
+    suspend fun ensureCoverItemsWithPids(): List<ContainerApi.ProfileCoverItem>? {
+        if (localCoverItems.isNotEmpty() && localCoverItems.all { it.pid.isNotBlank() }) {
+            return localCoverItems
+        }
+        return runCatching { App.repo.myProfileCovers() }
+            .onSuccess { fetched ->
+                coverLoadError = null
+                if (fetched.isNotEmpty()) {
+                    localCoverItems = fetched
+                }
+            }
+            .onFailure { err ->
+                coverLoadError = err.message ?: "获取背景图列表失败"
+            }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() && it.all { item -> item.pid.isNotBlank() } }
+    }
+
+    fun applyCoverAsFirst(index: Int) {
+        if (updatingCovers || uploadingMedia || saving) return
+        if (isNonVipCoverRestricted) {
+            showVipCoverGate = true
+            return
+        }
+        if (index == 0) return
+        updatingCovers = true
+        scope.launch {
+            val items = ensureCoverItemsWithPids()
+            if (items == null) {
+                App.toast(coverLoadError ?: "未获取到背景图 ID，请使用客户端登录后重试")
+                updatingCovers = false
+                return@launch
+            }
+            val target = items.getOrNull(index)
+            if (target == null) {
+                updatingCovers = false
+                return@launch
+            }
+            val reordered = buildList {
+                add(target)
+                items.forEachIndexed { i, item ->
+                    if (i != index) add(item)
+                }
+            }
+            runCatching {
+                App.repo.setMyProfileCovers(reordered.map { it.pid })
+            }.onSuccess { (serverItems, _) ->
+                localCoverItems = if (serverItems.isNotEmpty()) serverItems else reordered
+                App.toast("已设为首图")
+            }.onFailure { err ->
+                val msg = err.message.orEmpty()
+                if (msg.contains("会员") || msg.contains("400003") || msg.contains("没有权限")) {
+                    showVipCoverGate = true
+                } else {
+                    App.toast(msg.ifBlank { "设为首图失败" })
+                }
+            }
+            updatingCovers = false
+        }
+    }
+
+    val openCurrentCover: () -> Unit = {
+        if (previewCoverIndex == null) {
+            if (localCoverItems.isNotEmpty()) {
+                previewCoverIndex = 0
+            } else {
+                requestUploadCover()
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         show = true
         runCatching { App.repo.syncServerRenameHint() }
+        runCatching { App.repo.myProfileCovers() }
+            .onSuccess { fetched ->
+                coverLoadError = null
+                if (fetched.isNotEmpty()) {
+                    localCoverItems = fetched
+                }
+            }
+            .onFailure { err ->
+                coverLoadError = err.message ?: "获取背景图列表失败"
+            }
     }
 
-    OverlayDialog(
+    val isDark = scheme.background.luminance() < 0.5f
+    val sheetBgColor = if (isDark) scheme.background else scheme.surfaceContainer
+    val cardColor = if (isDark) scheme.surfaceContainer else scheme.surface
+
+    OverlayBottomSheet(
         show = show,
         title = "编辑资料",
-        outsideMargin = DpSize(16.dp, 8.dp),
+        backgroundColor = sheetBgColor,
+        showDragHandle = true,
+        allowDismiss = !saving && !uploadingMedia,
+        enablePullUp = true,
+        enableNestedScroll = true,
+        insideMargin = DpSize(14.dp, 0.dp),
+        endAction = {
+            HighlightedIconButton(
+                onClick = { if (!saving && !uploadingMedia) show = false },
+                modifier = Modifier.testTag("edit_profile_close"),
+            ) {
+                Icon(COUIIcons.Close, contentDescription = "关闭", modifier = Modifier.size(20.dp))
+            }
+        },
         onDismissRequest = { if (!saving && !uploadingMedia) show = false },
         onDismissFinished = {
             if (!settled) {
@@ -890,40 +1074,443 @@ fun ProfileEditDialog(
             }
         },
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding(),
+        ) {
             Column(
-                Modifier
+                modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp)
+                    .heightIn(max = 520.dp)
                     .scrollEndHaptic()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(
+                // 顶置实时预览卡：封面 + 重叠头像（带编辑角标） + 实时昵称/简介
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.onSurface.copy(alpha = 0.06f))
-                        .clickable(enabled = !uploadingMedia && !saving) {
-                            avatarPicker()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(cardColor),
                 ) {
-                    Avatar(avatarUrl, 44.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("头像", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            if (uploadingMedia) "正在处理上传…" else "点击从相册选择并裁剪",
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .clickable(enabled = !uploadingMedia && !saving) { openCurrentCover() }
+                            .testTag("edit_profile_hero_cover"),
+                    ) {
+                        if (activeCoverUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = activeCoverUrl,
+                                contentDescription = "当前主页背景图",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                Color.Black.copy(alpha = 0.08f),
+                                                Color.Black.copy(alpha = 0.36f),
+                                            ),
+                                        ),
+                                    ),
+                            )
+                            Text(
+                                text = "查看当前封面",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(10.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.44f))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(scheme.onSurface.copy(alpha = 0.06f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "尚未设置主页背景图，点击上传",
+                                    fontSize = 12.sp,
+                                    color = scheme.onSurfaceSecondary,
+                                )
+                            }
+                        }
                     }
-                    Text("更换", fontSize = 13.sp, color = scheme.primary)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clickable(enabled = !uploadingMedia && !saving) { avatarPicker() }
+                                .testTag("edit_profile_avatar"),
+                        ) {
+                            Avatar(avatarUrl, 54.dp)
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(scheme.primary)
+                                    .border(2.dp, cardColor, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = COUIIcons.Edit,
+                                    contentDescription = "更换头像",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            BasicTextField(
+                                value = nameDraft,
+                                onValueChange = { nameDraft = it.take(30) },
+                                enabled = !uploadingMedia && !saving,
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (heroNameFocused) scheme.onSurface else Color.Transparent,
+                                ),
+                                cursorBrush = SolidColor(scheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        focusManager.clearFocus()
+                                        keyboard?.hide()
+                                    },
+                                ),
+                                decorationBox = { inner ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .then(
+                                                if (heroNameFocused) {
+                                                    Modifier
+                                                        .background(scheme.onSurface.copy(alpha = 0.06f))
+                                                        .border(1.dp, scheme.primary.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                                } else {
+                                                    Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
+                                                },
+                                            ),
+                                    ) {
+                                        if (!heroNameFocused || nameDraft.isEmpty()) {
+                                            Text(
+                                                text = nameDraft.ifBlank { "未填写昵称" },
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (nameDraft.isEmpty()) scheme.onSurfaceSecondary else scheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { heroNameFocused = it.isFocused }
+                                    .testTag("edit_profile_hero_name"),
+                            )
+                            BasicTextField(
+                                value = descDraft,
+                                onValueChange = { descDraft = it.take(140) },
+                                enabled = !uploadingMedia && !saving,
+                                singleLine = !heroDescFocused,
+                                maxLines = if (heroDescFocused) 4 else 1,
+                                textStyle = TextStyle(
+                                    fontSize = 12.sp,
+                                    color = if (heroDescFocused) scheme.onSurface else Color.Transparent,
+                                ),
+                                cursorBrush = SolidColor(scheme.primary),
+                                decorationBox = { inner ->
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .then(
+                                                if (heroDescFocused) {
+                                                    Modifier
+                                                        .background(scheme.onSurface.copy(alpha = 0.06f))
+                                                        .border(1.dp, scheme.primary.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                                } else {
+                                                    Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
+                                                },
+                                            ),
+                                    ) {
+                                        if (!heroDescFocused || descDraft.isEmpty()) {
+                                            Text(
+                                                text = when {
+                                                    uploadingMedia && !heroDescFocused -> "正在处理上传…"
+                                                    else -> descDraft.ifBlank { "暂无简介" }
+                                                },
+                                                fontSize = 12.sp,
+                                                color = scheme.onSurfaceSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { heroDescFocused = it.isFocused }
+                                    .testTag("edit_profile_hero_desc"),
+                            )
+                        }
+                    }
                 }
 
+                // 主页背景图横向胶片带
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "主页背景图",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = scheme.onSurface,
+                    )
+                    Text(
+                        text = when {
+                            localCovers.isEmpty() -> "暂无已上传背景图"
+                            localCovers.size == 1 -> "共 1 张 · 点按预览"
+                            else -> "共 ${localCovers.size} 张 · 点按预览，长按更多"
+                        },
+                        fontSize = 11.5.sp,
+                        color = scheme.onSurfaceSecondary,
+                    )
+                }
+
+                coverLoadError?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                    Text(
+                        text = if (errMsg.contains("会员")) {
+                            "微博限制：多背景图管理（查看列表/排序/删除）仅对会员用户开放"
+                        } else {
+                            "背景图管理暂不可用：$errMsg"
+                        },
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = scheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp).testTag("edit_profile_cover_limit_hint"),
+                    )
+                }
+
+                if (localCovers.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(cardColor)
+                            .padding(vertical = 18.dp, horizontal = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "还没有上传主页背景图",
+                            fontSize = 12.5.sp,
+                            color = scheme.onSurfaceSecondary,
+                        )
+                        TextButton(
+                            text = "+ 上传第一张背景图",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = requestUploadCover,
+                            modifier = Modifier.testTag("edit_profile_cover_upload"),
+                        )
+                    }
+                } else {
+                    val dashedColor = scheme.onSurfaceSecondary.copy(alpha = 0.45f)
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().testTag("edit_profile_cover_strip"),
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(localCovers) { index, url ->
+                            val isFirst = index == 0
+                            val canDelete = localCoverItems.size > 1
+                            val hasMenu = !isFirst || canDelete
+                            Box {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 86.dp, height = 62.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .then(
+                                            if (isFirst) {
+                                                Modifier.border(2.dp, scheme.primary, RoundedCornerShape(12.dp))
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .combinedClickable(
+                                            enabled = !uploadingMedia && !saving && !updatingCovers && previewCoverIndex == null,
+                                            onClick = { previewCoverIndex = index },
+                                            onLongClick = if (hasMenu) {
+                                                {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    menuCoverIndex = index
+                                                }
+                                            } else {
+                                                null
+                                            },
+                                        )
+                                        .testTag("edit_profile_cover_item_$index"),
+                                ) {
+                                    AsyncImage(
+                                        model = url,
+                                        contentDescription = "背景图 ${index + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    Text(
+                                        text = if (isFirst) "首图" else "${index + 1}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(if (isFirst) scheme.primary else Color.Black.copy(alpha = 0.56f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+
+                                if (hasMenu) {
+                                    OverlayListPopup(
+                                        show = menuCoverIndex == index,
+                                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                        alignment = PopupPositionProvider.Align.BottomStart,
+                                        onDismissRequest = { if (menuCoverIndex == index) menuCoverIndex = null },
+                                    ) {
+                                        val dismiss = LocalDismissState.current
+                                        val optionSize = (if (!isFirst) 1 else 0) + (if (canDelete) 1 else 0)
+                                        var optionIdx = 0
+                                        ListPopupColumn {
+                                            if (!isFirst) {
+                                                DropdownImpl(
+                                                    item = DropdownItem(
+                                                        text = "设为首图",
+                                                        icon = { iconModifier ->
+                                                            Icon(
+                                                                imageVector = COUIIcons.Ok,
+                                                                contentDescription = null,
+                                                                tint = scheme.onSurfaceContainer,
+                                                                modifier = iconModifier,
+                                                            )
+                                                        },
+                                                    ),
+                                                    optionSize = optionSize,
+                                                    isSelected = false,
+                                                    index = optionIdx++,
+                                                    onSelectedIndexChange = {
+                                                        dismiss?.invoke()
+                                                        menuCoverIndex = null
+                                                        applyCoverAsFirst(index)
+                                                    },
+                                                )
+                                            }
+                                            if (canDelete) {
+                                                DropdownImpl(
+                                                    item = DropdownItem(
+                                                        text = "删除",
+                                                        icon = { iconModifier ->
+                                                            Icon(
+                                                                imageVector = COUIIcons.Delete,
+                                                                contentDescription = null,
+                                                                tint = scheme.error,
+                                                                modifier = iconModifier,
+                                                            )
+                                                        },
+                                                    ),
+                                                    dropdownColors = DropdownDefaults.dropdownColors(contentColor = scheme.error),
+                                                    optionSize = optionSize,
+                                                    isSelected = false,
+                                                    index = optionIdx,
+                                                    onSelectedIndexChange = {
+                                                        dismiss?.invoke()
+                                                        menuCoverIndex = null
+                                                        if (isNonVipCoverRestricted) {
+                                                            showVipCoverGate = true
+                                                        } else {
+                                                            pendingDeleteCoverIndex = index
+                                                        }
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "add_cover") {
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 86.dp, height = 62.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cardColor)
+                                    .drawBehind {
+                                        drawRoundRect(
+                                            color = dashedColor,
+                                            style = Stroke(
+                                                width = 1.5.dp.toPx(),
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+                                            ),
+                                            cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                                        )
+                                    }
+                                    .clickable(enabled = !uploadingMedia && !saving && !updatingCovers) { requestUploadCover() }
+                                    .testTag("edit_profile_cover_upload"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = COUIIcons.Add,
+                                        contentDescription = "上传新背景图",
+                                        tint = scheme.onSurfaceSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "上传新图",
+                                        fontSize = 10.5.sp,
+                                        color = scheme.onSurfaceSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 昵称与个人简介卡片
                 val renameVersion = App.profileRenameVersion
                 val renameUid = user?.id.orEmpty().ifBlank { runCatching { App.repo.session?.uid.orEmpty() }.getOrDefault("") }
                 val renameRecord = remember(renameUid, renameVersion) {
@@ -933,127 +1520,125 @@ fun ProfileEditDialog(
                     computeProfileRenameStatus(renameRecord, user?.membership ?: Membership.None)
                 }
 
-                TextField(
-                    value = nameDraft,
-                    onValueChange = { nameDraft = it.take(30) },
-                    label = "昵称",
-                    singleLine = true,
-                    trailingIcon = {
-                        IconButton(
-                            onClick = { nameDraft = initialName },
-                            enabled = !saving && nameDraft != initialName,
-                            modifier = Modifier.testTag("edit_profile_name_restore"),
-                        ) {
-                            Icon(
-                                imageVector = COUIIcons.Undo,
-                                contentDescription = "恢复昵称",
-                                modifier = Modifier.size(18.dp),
-                                tint = if (!saving && nameDraft != initialName) {
-                                    scheme.primary
-                                } else {
-                                    scheme.onSurfaceSecondary.copy(alpha = 0.4f)
-                                },
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth().testTag("edit_profile_name"),
-                )
-
-                Text(
-                    text = renameStatus.summary,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    color = if (renameStatus.limited) scheme.error else scheme.onSurfaceSecondary,
-                    modifier = Modifier.padding(horizontal = 4.dp).testTag("edit_profile_name_hint"),
-                )
-
-                TextField(
-                    value = descDraft,
-                    onValueChange = { descDraft = it.take(140) },
-                    label = "个人简介",
-                    singleLine = false,
-                    maxLines = 4,
-                    trailingIcon = if (descDraft != initialDesc) {
-                        {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(cardColor)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    TextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it.take(30) },
+                        label = "昵称",
+                        singleLine = true,
+                        trailingIcon = {
                             IconButton(
-                                onClick = { descDraft = initialDesc },
-                                enabled = !saving,
-                                modifier = Modifier.testTag("edit_profile_desc_restore"),
+                                onClick = { nameDraft = initialName },
+                                enabled = !saving && nameDraft != initialName,
+                                modifier = Modifier.testTag("edit_profile_name_restore"),
                             ) {
                                 Icon(
                                     imageVector = COUIIcons.Undo,
-                                    contentDescription = "恢复简介",
+                                    contentDescription = "恢复昵称",
                                     modifier = Modifier.size(18.dp),
-                                    tint = scheme.primary,
+                                    tint = if (!saving && nameDraft != initialName) {
+                                        scheme.primary
+                                    } else {
+                                        scheme.onSurfaceSecondary.copy(alpha = 0.4f)
+                                    },
                                 )
                             }
-                        }
-                    } else null,
-                    modifier = Modifier.fillMaxWidth().testTag("edit_profile_desc"),
-                )
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("edit_profile_name"),
+                    )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(scheme.onSurface.copy(alpha = 0.06f))
-                        .clickable(enabled = !uploadingMedia && !saving) {
-                            coverPicker()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("主页背景图", fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            if (uploadingMedia) "正在处理上传…" else "点击从相册选择并裁剪",
-                            fontSize = 12.sp,
-                            color = scheme.onSurfaceSecondary,
-                        )
-                    }
-                    Text("更换", fontSize = 13.sp, color = scheme.primary)
+                    Text(
+                        text = renameStatus.summary,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = if (renameStatus.limited) scheme.error else scheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp).testTag("edit_profile_name_hint"),
+                    )
+
+                    TextField(
+                        value = descDraft,
+                        onValueChange = { descDraft = it.take(140) },
+                        label = "个人简介 (${descDraft.length}/140)",
+                        singleLine = false,
+                        maxLines = 4,
+                        trailingIcon = if (descDraft != initialDesc) {
+                            {
+                                IconButton(
+                                    onClick = { descDraft = initialDesc },
+                                    enabled = !saving,
+                                    modifier = Modifier.testTag("edit_profile_desc_restore"),
+                                ) {
+                                    Icon(
+                                        imageVector = COUIIcons.Undo,
+                                        contentDescription = "恢复简介",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = scheme.primary,
+                                    )
+                                }
+                            }
+                        } else null,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_profile_desc"),
+                    )
                 }
-
-                Text(
-                    text = "完整资料或受限时，点此打开微博网页版编辑 →",
-                    fontSize = 12.sp,
-                    color = scheme.primary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable {
-                            show = false
-                            onOpenWeb()
-                        }
-                        .padding(vertical = 4.dp),
-                )
             }
 
-            DialogButtonBar(
-                negative = DialogButtonBarAction(
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider()
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TextButton(
                     text = "取消",
                     onClick = { if (!saving && !uploadingMedia) show = false },
-                ),
-                positive = DialogButtonBarAction(
-                    text = if (saving) "保存中…" else "保存",
-                    recommended = true,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = if (saving) "保存中…" else "保存修改",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
                     onClick = {
-                        if (saving || uploadingMedia) return@DialogButtonBarAction
+                        if (saving || uploadingMedia) return@TextButton
                         val nextName = nameDraft.trim()
                         val nextDesc = descDraft.trim()
                         if (nextName.isEmpty()) {
                             App.toast("昵称不能为空")
-                            return@DialogButtonBarAction
+                            return@TextButton
                         }
                         val nameArg = if (nextName != initialName) nextName else null
                         val descArg = if (nextDesc != initialDesc) nextDesc else null
                         if (nameArg == null && descArg == null) {
                             show = false
-                            return@DialogButtonBarAction
+                            return@TextButton
                         }
                         pendingSave = nameArg to descArg
                     },
-                ),
-                modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.weight(1f).testTag("edit_profile_save"),
+                )
+            }
+
+            Text(
+                text = "更多完整资料 → 前往微博网页版",
+                fontSize = 12.sp,
+                color = scheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 12.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        show = false
+                        onOpenWeb()
+                    }
+                    .padding(vertical = 4.dp),
             )
         }
     }
@@ -1133,15 +1718,29 @@ fun ProfileEditDialog(
                     scope.launch {
                         runCatching {
                             App.repo.updateCover(bytes = bytes)
-                        }.onSuccess {
+                        }.onSuccess { updated ->
                             coverCropUri = null
+                            val fetched = runCatching { App.repo.myProfileCovers() }.getOrDefault(emptyList())
+                            if (fetched.isNotEmpty()) {
+                                localCoverItems = fetched
+                            } else if (updated.covers.isNotEmpty()) {
+                                localCoverItems = updated.covers.map { url ->
+                                    ContainerApi.ProfileCoverItem(pid = "", url = url, thumbnail = url)
+                                }
+                            }
                             App.toast("背景图已更新")
                         }.onFailure { err ->
-                            if (err is ProfileWebFallbackException) {
-                                coverCropUri = null
-                                webFallbackMessage = err.message
-                            } else {
-                                App.toast(err.message ?: "更换背景图失败")
+                            val msg = err.message.orEmpty()
+                            when {
+                                err is ProfileWebFallbackException -> {
+                                    coverCropUri = null
+                                    webFallbackMessage = err.message
+                                }
+                                msg.contains("会员") || msg.contains("400003") || msg.contains("没有权限") -> {
+                                    coverCropUri = null
+                                    showVipCoverGate = true
+                                }
+                                else -> App.toast(msg.ifBlank { "更换背景图失败" })
                             }
                         }
                         uploadingMedia = false
@@ -1163,6 +1762,146 @@ fun ProfileEditDialog(
                 onOpenWeb()
             },
         )
+    }
+
+    previewCoverIndex?.let { initialIdx ->
+        if (localCoverItems.isNotEmpty()) {
+            val safeIdx = initialIdx.coerceIn(0, localCoverItems.lastIndex)
+            CoverPreviewLightboxDialog(
+                covers = localCovers,
+                initialIndex = safeIdx,
+                onDismiss = { previewCoverIndex = null },
+            )
+        }
+    }
+
+    pendingDeleteCoverIndex?.let { delIdx ->
+        ConfirmDialog(
+            title = "删除主页背景图",
+            message = "确定删除这张主页背景图吗？删除后将立即同步到微博。",
+            confirmText = "删除",
+            onDismiss = { if (!updatingCovers) pendingDeleteCoverIndex = null },
+            onConfirm = {
+                if (updatingCovers) return@ConfirmDialog
+                pendingDeleteCoverIndex = null
+                updatingCovers = true
+                scope.launch {
+                    val items = ensureCoverItemsWithPids()
+                    if (items == null) {
+                        App.toast(coverLoadError ?: "未获取到背景图 ID，请使用客户端登录后重试")
+                        updatingCovers = false
+                        return@launch
+                    }
+                    if (items.size <= 1) {
+                        App.toast("至少保留 1 张主页背景图")
+                        updatingCovers = false
+                        return@launch
+                    }
+                    val remaining = items.filterIndexed { i, _ -> i != delIdx }
+                    if (remaining.isEmpty()) {
+                        App.toast("至少保留 1 张主页背景图")
+                        updatingCovers = false
+                        return@launch
+                    }
+                    runCatching {
+                        App.repo.setMyProfileCovers(remaining.map { it.pid })
+                    }.onSuccess { (serverItems, _) ->
+                        localCoverItems = if (serverItems.isNotEmpty()) serverItems else remaining
+                        App.toast("已删除背景图")
+                    }.onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        if (msg.contains("会员") || msg.contains("400003") || msg.contains("没有权限")) {
+                            showVipCoverGate = true
+                        } else {
+                            App.toast(msg.ifBlank { "删除背景图失败" })
+                        }
+                    }
+                    updatingCovers = false
+                }
+            },
+        )
+    }
+
+    if (showVipCoverGate) {
+        ConfirmDialog(
+            title = "仅限微博会员",
+            message = "微博限制：仅微博会员可使用多背景图管理（上传新背景图、设为首图与删除）。你仍可前往微博网页版查看或调整。",
+            confirmText = "打开网页版",
+            onDismiss = { showVipCoverGate = false },
+            onConfirm = {
+                showVipCoverGate = false
+                show = false
+                onOpenWeb()
+            },
+        )
+    }
+}
+
+/** 渲染在底部面板之上的纯全屏背景图预览弹窗（点按缩略图只预览，管理操作在缩略图原地长按菜单中完成）。 */
+@Composable
+private fun CoverPreviewLightboxDialog(
+    covers: List<String>,
+    initialIndex: Int,
+    onDismiss: () -> Unit,
+) {
+    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { covers.size })
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.94f))
+                .clickable(onClick = onDismiss),
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AsyncImage(
+                        model = covers[page],
+                        contentDescription = "背景图 ${page + 1}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${pagerState.currentPage + 1} / ${covers.size}",
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                HighlightedIconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("cover_preview_close"),
+                ) {
+                    Icon(
+                        imageVector = COUIIcons.Close,
+                        contentDescription = "关闭预览",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
+        }
     }
 }
 

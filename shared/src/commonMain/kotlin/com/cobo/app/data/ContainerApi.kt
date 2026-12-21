@@ -5,6 +5,7 @@ import com.cobo.app.platform.putIfAbsent
 import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.currentTimeMillis
+import com.cobo.app.platform.logDebug
 import com.cobo.app.platform.md5Hex
 import kotlin.concurrent.Volatile
 
@@ -304,6 +305,109 @@ object ContainerApi {
         )
     }
 
+    data class ProfileCoverItem(
+        val pid: String,
+        val url: String,
+        val thumbnail: String = "",
+    )
+
+    internal fun parseProfileCovers(root: JSONObject): List<ProfileCoverItem> {
+        val arr = root.optJSONArray("covers")
+            ?: root.optJSONObject("data")?.optJSONArray("covers")
+            ?: return emptyList()
+        val out = ArrayList<ProfileCoverItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val pid = obj.str("pid").trim()
+            val rawCover = obj.str("cover").ifBlank { obj.str("cover_thumbnails") }.trim()
+            val url = coverUrls(rawCover).firstOrNull().orEmpty().ifBlank { rawCover }
+            val thumb = obj.str("cover_thumbnails").trim().ifBlank { url }
+            if (url.isNotBlank()) {
+                out.add(ProfileCoverItem(pid = pid, url = url, thumbnail = thumb))
+            }
+        }
+        return out
+    }
+
+    /** 校验多封面接口返回：除通用 `errno`/`error_code`/`ok` 外，官方 `MultCoverElementList` 也会通过 `code` 返回失败。 */
+    private fun checkCoversResponse(root: JSONObject): JSONObject {
+        checkSuccess(root)
+        if (root.has("code")) {
+            val codeRaw = root.optString("code").trim()
+            val codeInt = codeRaw.toIntOrNull()
+            if (codeInt != null && codeInt != 0 && codeInt != 1 && codeInt != 100000) {
+                val msg = root.optString("msg")
+                    .ifBlank { root.optString("errmsg") }
+                    .ifBlank { root.optString("message") }
+                    .ifBlank { "背景图设置失败（$codeRaw）" }
+                throw ApiException(msg, codeRaw)
+            }
+        }
+        return root
+    }
+
+    /** 拉取当前账号已上传的全部主页背景图及对应 `pid`（官方 `profile/get/covers`）。 */
+    suspend fun getCovers(
+        uid: String,
+        gsid: String,
+        aid: String = "",
+    ): List<ProfileCoverItem> {
+        return try {
+            val root = get(
+                path = "profile/get/covers",
+                uid = uid,
+                gsid = gsid,
+                aid = aid,
+                extra = mapOf("uid" to uid),
+            )
+            checkCoversResponse(root)
+            val parsed = parseProfileCovers(root)
+            val withPid = parsed.count { it.pid.isNotBlank() }
+            logDebug(
+                "CoboCovers",
+                "getCovers ok count=${parsed.size} withPid=$withPid code=${root.optString("code")} msg=${root.optString("msg")} keys=${root.keys().asSequence().take(8).joinToString(",")}",
+            )
+            parsed
+        } catch (t: Throwable) {
+            logDebug("CoboCovers", "getCovers fail err=${compactThrowableSummary(t)}")
+            throw t
+        }
+    }
+
+    /** 提交完整有序的主页背景图 `pid` 列表（`;` 分隔，官方 `profile/set/pure/covers`），用于排序或删除单张封面。 */
+    suspend fun setPureCovers(
+        uid: String,
+        gsid: String,
+        aid: String = "",
+        pids: List<String>,
+    ): List<ProfileCoverItem> {
+        val cleaned = pids.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) throw ApiException("至少保留 1 张主页背景图")
+        val joined = cleaned.joinToString(";")
+        return try {
+            val root = post(
+                path = "profile/set/pure/covers",
+                uid = uid,
+                gsid = gsid,
+                aid = aid,
+                form = mapOf(
+                    "uid" to uid,
+                    "pids" to joined,
+                ),
+            )
+            checkCoversResponse(root)
+            val parsed = parseProfileCovers(root)
+            logDebug(
+                "CoboCovers",
+                "setPureCovers ok reqCount=${cleaned.size} respCount=${parsed.size} code=${root.optString("code")} msg=${root.optString("msg")} keys=${root.keys().asSequence().take(8).joinToString(",")}",
+            )
+            parsed
+        } catch (t: Throwable) {
+            logDebug("CoboCovers", "setPureCovers fail reqCount=${cleaned.size} err=${compactThrowableSummary(t)}")
+            throw t
+        }
+    }
+
     /** 上传并更换主页背景图：先上传图片拿到媒体 ID，再提交 `profile/set/pure/covers`。 */
     suspend fun updateCover(
         uid: String,
@@ -320,16 +424,36 @@ object ContainerApi {
             fileName = fileName,
             md5Hex = md5Hex(bytes),
         )
-        return post(
-            path = "profile/set/pure/covers",
-            uid = uid,
-            gsid = gsid,
-            aid = aid,
-            form = mapOf(
-                "covers" to uploaded.fid,
-                "pic_id" to uploaded.fid,
-            ),
+        val existingPids = runCatching { getCovers(uid, gsid, aid).map { it.pid } }
+            .getOrDefault(emptyList())
+            .filter { it.isNotBlank() && it != uploaded.fid }
+        val mergedPids = (listOf(uploaded.fid) + existingPids).joinToString(";")
+        logDebug(
+            "CoboCovers",
+            "updateCover uploaded fidLen=${uploaded.fid.length} existingPids=${existingPids.size}",
         )
+        return try {
+            val root = post(
+                path = "profile/set/pure/covers",
+                uid = uid,
+                gsid = gsid,
+                aid = aid,
+                form = mapOf(
+                    "uid" to uid,
+                    "pids" to mergedPids,
+                    "covers" to uploaded.fid,
+                    "pic_id" to uploaded.fid,
+                ),
+            )
+            logDebug(
+                "CoboCovers",
+                "updateCover resp ok=${root.optString("ok")} errno=${root.optString("errno")} code=${root.optString("code")} msg=${root.optString("msg")} errmsg=${root.optString("errmsg")} keys=${root.keys().asSequence().take(10).joinToString(",")}",
+            )
+            checkCoversResponse(root)
+        } catch (t: Throwable) {
+            logDebug("CoboCovers", "updateCover fail err=${compactThrowableSummary(t)}")
+            throw t
+        }
     }
 
     internal fun buildPublishMediaJson(media: List<UploadedMedia>): String {

@@ -59,6 +59,56 @@ class CoverUrlsTest {
     }
 
     @Test
+    fun parseProfileCovers_extractsPidAndNormalizedUrl() {
+        val obj = JSONObject(
+            """
+            {
+              "code": 100000,
+              "covers": [
+                {
+                  "pid": "pid_1",
+                  "cover": "https://wx1.sinaimg.cn/crop.0.0.640.640.640/a.jpg",
+                  "cover_thumbnails": "https://wx1.sinaimg.cn/thumb150/a.jpg"
+                },
+                {
+                  "pid": "pid_2",
+                  "cover_thumbnails": "https://wx2.sinaimg.cn/large/b.jpg"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val parsed = ContainerApi.parseProfileCovers(obj)
+        assertEquals(2, parsed.size)
+        assertEquals("pid_1", parsed[0].pid)
+        assertEquals("https://wx1.sinaimg.cn/large/a.jpg", parsed[0].url)
+        assertEquals("https://wx1.sinaimg.cn/thumb150/a.jpg", parsed[0].thumbnail)
+        assertEquals("pid_2", parsed[1].pid)
+        assertEquals("https://wx2.sinaimg.cn/large/b.jpg", parsed[1].url)
+    }
+
+    @Test
+    fun extractUserCovers_deduplicatesSameAssetAcrossCdnHostsAndSizes() {
+        val obj = JSONObject(
+            """
+            {
+              "cover_image_phone": "https://wx1.sinaimg.cn/crop.0.0.640.640.640/74ada239gy1igm8i0gv8lj20wi0wi756.jpg",
+              "covers": [
+                {
+                  "pid": "74ada239gy1igm8i0gv8lj20wi0wi756",
+                  "cover": "http://wx3.sinaimg.cn/orj1080/74ada239gy1igm8i0gv8lj20wi0wi756.jpg?expires=123"
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf("https://wx1.sinaimg.cn/large/74ada239gy1igm8i0gv8lj20wi0wi756.jpg"),
+            extractUserCovers(obj),
+        )
+    }
+
+    @Test
     fun extractUserCovers_supportsCoverImagePhoneArray() {
         val obj = JSONObject(
             """

@@ -322,17 +322,49 @@ private fun vipIconDataOf(o: JSONObject): JSONObject? {
 }
 
 private val CoverCrop = Regex("""^(https?://[^/]+)/crop\.[^/]+/(.+)$""")
+private val SinaCoverKeyRegex = Regex("""https?://[^/]+(?:/[^/]+)+/([0-9a-zA-Z]{16,}(?:\.[a-zA-Z0-9]+)?)(?:\?.*)?$""")
+
+/**
+ * 提取封面图片的去重键：同一张微博图床封面在不同接口字段（`cover_image_phone` / `covers` / `cover_images`）里
+ * 可能以不同域名（如 `wx1` / `wx3`）、协议（`http` / `https`）、尺寸段（`crop...` / `large` / `orj1080`）或查询参数出现。
+ */
+internal fun canonicalCoverKey(rawUrl: String): String {
+    val trimmed = rawUrl.trim()
+    val match = SinaCoverKeyRegex.find(trimmed)
+    if (match != null && (trimmed.contains("sinaimg.", ignoreCase = true) || trimmed.contains("weibocdn.", ignoreCase = true))) {
+        return match.groupValues[1].lowercase()
+    }
+    return trimmed
+        .substringBefore('?')
+        .substringBefore('#')
+        .removePrefix("https://")
+        .removePrefix("http://")
+        .lowercase()
+}
+
+internal fun distinctCoverUrls(urls: Iterable<String>): List<String> {
+    val seen = HashSet<String>()
+    val out = ArrayList<String>()
+    for (url in urls) {
+        if (url.isBlank()) continue
+        if (seen.add(canonicalCoverKey(url))) {
+            out.add(url)
+        }
+    }
+    return out
+}
 
 /**
  * `cover_image_phone` 给的是 `crop.0.0.640.640.640/<pid>.jpg` 这种 640 方图，可能多张用 `;` 拼接。
  * 拆开后把裁剪段换成 `large`，拿到同一张的原图。
  */
 internal fun coverUrls(raw: String): List<String> =
-    raw.split(';')
-        .map { it.trim() }
-        .filter { it.startsWith("http") }
-        .map { url -> CoverCrop.replace(url) { "${it.groupValues[1]}/large/${it.groupValues[2]}" } }
-        .distinct()
+    distinctCoverUrls(
+        raw.split(';')
+            .map { it.trim() }
+            .filter { it.startsWith("http") }
+            .map { url -> CoverCrop.replace(url) { "${it.groupValues[1]}/large/${it.groupValues[2]}" } },
+    )
 
 /**
  * 兼容个人主页接口的多封面字段：
@@ -385,7 +417,7 @@ internal fun extractUserCovers(o: JSONObject): List<String> {
     appendRaw(o.opt("cover_image_phone"))
     appendRaw(o.opt("covers"))
     appendRaw(o.opt("cover_images"))
-    return collected.distinct()
+    return distinctCoverUrls(collected)
 }
 
 data class Pic(

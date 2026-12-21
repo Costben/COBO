@@ -6891,6 +6891,29 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return syncUpdatedProfile(uid, merged)
     }
 
+    /** 拉取当前账号全部已上传的主页背景图（含 `pid`），供应用内浏览、排序与删除。 */
+    suspend fun myProfileCovers(): List<ContainerApi.ProfileCoverItem> {
+        if (guest || !isClientChannel()) return emptyList()
+        return withContainerAuth { authUid, gsid, aid ->
+            ContainerApi.getCovers(uid = authUid, gsid = gsid, aid = aid)
+        }
+    }
+
+    /** 按传入的有序 `pid` 列表更新当前账号主页背景图（用于删除单张或调整首图顺序）。 */
+    suspend fun setMyProfileCovers(pids: List<String>): Pair<List<ContainerApi.ProfileCoverItem>, User?> {
+        if (guest) throw ApiException(LOGIN_REQUIRED)
+        if (!isClientChannel()) {
+            throw ApiException("当前登录方式暂不支持直接管理背景图，请使用客户端登录")
+        }
+        val uid = ownUid()
+        val updatedItems = withContainerAuth { authUid, gsid, aid ->
+            ContainerApi.setPureCovers(uid = authUid, gsid = gsid, aid = aid, pids = pids)
+        }
+        val fresh = runCatching { profile(uid, force = true) }.getOrNull()
+        val synced = fresh?.let { syncUpdatedProfile(uid, it) }
+        return updatedItems to synced
+    }
+
     /** 更换当前账号主页背景图；非客户端会话时提示通过网页版修改。 */
     suspend fun updateCover(
         bytes: ByteArray,
@@ -6901,7 +6924,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             throw ProfileWebFallbackException("当前登录方式暂不支持直接更换背景图，请前往微博网页版修改")
         }
         val uid = ownUid()
-        withContainerAuth { authUid, gsid, aid ->
+        val resp = withContainerAuth { authUid, gsid, aid ->
             ContainerApi.updateCover(
                 uid = authUid,
                 gsid = gsid,
@@ -6912,6 +6935,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val fresh = runCatching { profile(uid, force = true) }.getOrNull()
             ?: User(id = uid, name = "", avatar = "")
+        logDebug(
+            "CoboCovers",
+            "repo.updateCover done freshCovers=${fresh.covers.size} respKeys=${resp.keys().asSequence().take(8).joinToString(",")}",
+        )
         return syncUpdatedProfile(uid, fresh)
     }
 
