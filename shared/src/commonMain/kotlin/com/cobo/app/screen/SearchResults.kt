@@ -332,11 +332,15 @@ class SearchResultsState(
         places.reset()
     }
 
-    fun runSearch(keyword: String, discoverState: SearchDiscoverState? = null) {
+    fun runSearch(
+        keyword: String,
+        discoverState: SearchDiscoverState? = null,
+        recordHistory: Boolean = true,
+    ) {
         val q = keyword.trim()
         if (q.isEmpty()) return
         discoverState?.clearEditing()
-        App.settings.pushSearchHistory(q)
+        if (recordHistory) App.settings.pushSearchHistory(q)
         resetAllTabs()
         submitted = q
         // 「加载中」要在这一次组合里就摆上：结果容器下一帧才读得到 loading，

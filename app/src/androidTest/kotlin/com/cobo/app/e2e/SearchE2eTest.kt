@@ -37,6 +37,7 @@ class SearchE2eTest : UiE2eTest() {
         tapTag("top_search")
         waitText("取消")
         val feedInput = waitDesc("搜索微博 / 用户 / 话题")
+        feedInput.click()
         feedInput.text = "微博"
         waitUntil("首页搜索框没有接受输入") { waitDesc("搜索微博 / 用户 / 话题").text == "微博" }
         device.executeShellCommand("input keyevent 111")
@@ -307,6 +308,7 @@ class SearchE2eTest : UiE2eTest() {
      */
     private fun submitQuery(query: String) {
         val input = waitDesc("搜索微博 / 用户 / 话题")
+        input.click()
         input.text = query
         waitUntil("搜索框没有接受输入") { waitDesc("搜索微博 / 用户 / 话题").text == query }
         device.executeShellCommand("input keyevent 111")
@@ -314,7 +316,8 @@ class SearchE2eTest : UiE2eTest() {
     }
 
     @Test
-    fun hotItem_opensSearchResults() {
+    fun hotItem_opensSearchResultsWithoutRecordingHistory() {
+        io { App.settings.clearSearchHistory() }
         openFeedSearchPanel()
         val hot = io { App.repo.hot() }
         assertTrue("热搜为空", hot.isNotEmpty())
@@ -323,5 +326,6 @@ class SearchE2eTest : UiE2eTest() {
         tapText(title)
         waitTag("search_tabs")
         waitAny(By.res("search_card_0"), By.text("没有找到相关微博"))
+        assertTrue("点击热搜词条不应写入搜索历史", App.settings.searchHistory.isEmpty())
     }
 }
