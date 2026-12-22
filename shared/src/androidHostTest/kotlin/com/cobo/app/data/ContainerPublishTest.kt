@@ -118,6 +118,27 @@ class ContainerPublishTest {
         assertEquals("转发看看", textOnly["status"])
         assertEquals("0", textOnly["visible"])
         assertFalse(textOnly.containsKey("media"))
+        assertFalse(textOnly.containsKey("is_comment"))
+
+        val withComment = ContainerApi.buildRepostParts(
+            id = "500123",
+            text = "转发并评论",
+            visible = 3,
+            listId = "77",
+            isComment = true,
+        )
+        assertEquals("500123", withComment["id"])
+        assertEquals("转发并评论", withComment["status"])
+        assertEquals("3", withComment["visible"])
+        assertEquals("77", withComment["list_id"])
+        assertEquals("1", withComment["is_comment"])
+
+        val editRepost = ContainerApi.buildEditRepostParts(
+            mid = "600123",
+            originalId = "500123",
+            text = "编辑转发",
+        )
+        assertFalse(editRepost.containsKey("is_comment"))
 
         val withMedia = ContainerApi.buildRepostParts(
             id = "500123",
@@ -148,6 +169,18 @@ class ContainerPublishTest {
         assertEquals("500123", textOnly["id"])
         assertEquals("纯文字评论", textOnly["comment"])
         assertFalse(textOnly.containsKey("media"))
+        assertFalse(textOnly.containsKey("is_repost"))
+
+        val withRepost = ContainerApi.buildCommentParts(
+            id = "500123",
+            text = "",
+            media = listOf(ContainerApi.UploadedMedia(fid = "0096n9LBgy1test", md5 = "abc", bypass = "unistore.pic")),
+            alsoRepost = true,
+        )
+        assertEquals("500123", withRepost["id"])
+        assertEquals("图片评论", withRepost["comment"])
+        assertEquals("1", withRepost["is_repost"])
+        assertTrue(withRepost.containsKey("media"))
 
         val picOnly = ContainerApi.buildCommentParts(
             id = "500123",
@@ -172,6 +205,68 @@ class ContainerPublishTest {
         val replyMedia = JSONArray(replyWithPic.getValue("media"))
         assertEquals(1, replyMedia.length())
         assertEquals("0096n9LBgy1reply", replyMedia.getJSONObject(0).getString("fid"))
+    }
+
+    @Test
+    fun buildWebAndMobileDualPostFormsMatchChannelContracts() {
+        assertEquals("", effectiveRepostText("", isComment = false))
+        assertEquals("转发微博", effectiveRepostText("", isComment = true))
+        assertEquals("说点什么", effectiveRepostText("说点什么", isComment = true))
+
+        val desktopDefault = buildDesktopCommentForm(id = "500123", comment = "评论")
+        assertEquals("500123", desktopDefault["id"])
+        assertEquals("评论", desktopDefault["comment"])
+        assertEquals("0", desktopDefault["is_repost"])
+        assertEquals("0", desktopDefault["is_comment"])
+        assertFalse(desktopDefault.containsKey("pic_id"))
+
+        val desktopDual = buildDesktopCommentForm(
+            id = "500123",
+            comment = "评论并转发",
+            picIds = listOf("pic1", "pic2"),
+            alsoRepost = true,
+        )
+        assertEquals("pic1,pic2", desktopDual["pic_id"])
+        assertEquals("1", desktopDual["is_repost"])
+        assertEquals("0", desktopDual["is_comment"])
+
+        val mobileCommentDefault = buildMobileCommentForm(id = "500123", mid = "", comment = "评论")
+        assertEquals("500123", mobileCommentDefault["mid"])
+        assertEquals("评论", mobileCommentDefault["content"])
+        assertFalse(mobileCommentDefault.containsKey("dualPost"))
+
+        val mobileCommentDual = buildMobileCommentForm(
+            id = "500123",
+            mid = "500999",
+            comment = "评论并转发",
+            picIds = listOf("pic1"),
+            alsoRepost = true,
+        )
+        assertEquals("500999", mobileCommentDual["mid"])
+        assertEquals("pic1", mobileCommentDual["picId"])
+        assertEquals("1", mobileCommentDual["dualPost"])
+
+        val mobileRepostDefault = buildMobileRepostForm(id = "500123", mid = "500123", text = "")
+        assertEquals("", mobileRepostDefault["content"])
+        assertFalse(mobileRepostDefault.containsKey("dualPost"))
+        assertFalse(mobileRepostDefault.containsKey("visible"))
+
+        val mobileRepostDual = buildMobileRepostForm(
+            id = "500123",
+            mid = "",
+            text = "  ",
+            visible = 3,
+            picIds = listOf("pic1"),
+            listId = "77",
+            isComment = true,
+        )
+        assertEquals("500123", mobileRepostDual["mid"])
+        assertEquals("转发微博", mobileRepostDual["content"])
+        assertEquals("3", mobileRepostDual["visible"])
+        assertEquals("77", mobileRepostDual["list_id"])
+        assertEquals("pic1", mobileRepostDual["picId"])
+        assertEquals("1", mobileRepostDual["dualPost"])
+        assertFalse(mobileRepostDual.containsKey("is_comment"))
     }
 
     @Test
