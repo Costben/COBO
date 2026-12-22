@@ -1659,6 +1659,7 @@ fun MainShell(nav: NavState) {
                         itemOrder = bottomBarOrder,
                         alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
                         profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
+                        showHomeBottomLeftBall = App.settings.showHomeBottomLeftBall,
                         messagesUnread = messagesUnread,
                         notificationsUnread = notificationsUnread,
                         unreadState = unreadState,
@@ -1842,6 +1843,7 @@ fun MainShell(nav: NavState) {
                         bottomBarOrder,
                         App.settings.alwaysShowBottomEndBall,
                         App.settings.profileBottomLeftSearch,
+                        App.settings.showHomeBottomLeftBall,
                     ) {
                         resolveBottomBarAccessories(
                             tab = tab,
@@ -1850,6 +1852,7 @@ fun MainShell(nav: NavState) {
                             itemOrder = bottomBarOrder,
                             alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
                             profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
+                            showHomeBottomLeftBall = App.settings.showHomeBottomLeftBall,
                         )
                     }
                     var railFusionMenuOpen by remember { mutableStateOf(false) }
@@ -1864,6 +1867,11 @@ fun MainShell(nav: NavState) {
                         railFusionMenuOpen = false
                         railMessagesMoreOpen = false
                         railEndMoreOpen = false
+                    }
+                    LaunchedEffect(railAccessorySpec.showStartAccessory, railAccessorySpec.leftMode) {
+                        if (!railAccessorySpec.showStartAccessory || railAccessorySpec.leftMode != BottomLeftBallMode.PinnedAction) {
+                            railFusionMenuOpen = false
+                        }
                     }
                     val openMessagesRail = {
                         if (messagesAggregate) {
@@ -4276,6 +4284,7 @@ internal fun resolveBottomBarAccessories(
     itemOrder: List<BottomBarItem>,
     alwaysShowEndBall: Boolean = false,
     profileBottomLeftSearch: Boolean = false,
+    showHomeBottomLeftBall: Boolean = true,
 ): BottomBarAccessorySpec {
     val normalized = BottomBarItem.normalize(itemOrder)
     val basePrimary = normalized.take(BottomBarItem.MinCount)
@@ -4303,8 +4312,8 @@ internal fun resolveBottomBarAccessories(
             primaryItems = basePrimary,
             trailingItem = trailing,
             trailingItems = trailingItems,
-            leftMode = BottomLeftBallMode.PinnedAction,
-            showStartAccessory = true,
+            leftMode = if (showHomeBottomLeftBall) BottomLeftBallMode.PinnedAction else BottomLeftBallMode.Hidden,
+            showStartAccessory = showHomeBottomLeftBall,
             showEndAccessory = trailing != null,
         )
     }
@@ -4316,6 +4325,7 @@ private fun FloatingBottomBar(
     itemOrder: List<BottomBarItem>,
     alwaysShowEndBall: Boolean = false,
     profileBottomLeftSearch: Boolean = false,
+    showHomeBottomLeftBall: Boolean = true,
     messagesUnread: Int = 0,
     notificationsUnread: Int = 0,
     guest: Boolean = false,
@@ -4348,6 +4358,7 @@ private fun FloatingBottomBar(
         itemOrder,
         alwaysShowEndBall,
         profileBottomLeftSearch,
+        showHomeBottomLeftBall,
     ) {
         resolveBottomBarAccessories(
             tab = tab,
@@ -4356,6 +4367,7 @@ private fun FloatingBottomBar(
             itemOrder = itemOrder,
             alwaysShowEndBall = alwaysShowEndBall,
             profileBottomLeftSearch = profileBottomLeftSearch,
+            showHomeBottomLeftBall = showHomeBottomLeftBall,
         )
     }
     val primaryItems = accessorySpec.primaryItems
@@ -4440,6 +4452,9 @@ private fun FloatingBottomBar(
         leftMenuExpanded = false
         messagesMoreMenuExpanded = false
         if (!menuEnabled || trailingItems.size <= 1) endMoreMenuExpanded = false
+    }
+    LaunchedEffect(accessorySpec.showStartAccessory) {
+        if (!accessorySpec.showStartAccessory) leftMenuExpanded = false
     }
     val leftPopupPositionProvider = remember { bottomAccessoryPopupPositionProvider(alignEnd = false) }
     val rightPopupPositionProvider = remember { bottomAccessoryPopupPositionProvider(alignEnd = true) }
@@ -4549,6 +4564,7 @@ private fun FloatingBottomBar(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("bottom_refresh")
+                                .then(if (!accessorySpec.showStartAccessory) Modifier.clearAndSetSemantics {} else Modifier)
                                 .combinedClickable(
                                     enabled = accessorySpec.showStartAccessory,
                                     interactionSource = remember { MutableInteractionSource() },
@@ -4568,7 +4584,7 @@ private fun FloatingBottomBar(
                                 contentDescription = bottomLeftAction.label,
                                 tint = COUITheme.colorScheme.onSurface,
                             )
-                            if (menuEnabled) {
+                            if (menuEnabled && accessorySpec.showStartAccessory) {
                                 OverlayCascadingListPopup(
                                     show = leftMenuExpanded,
                                     entries = listOf(
