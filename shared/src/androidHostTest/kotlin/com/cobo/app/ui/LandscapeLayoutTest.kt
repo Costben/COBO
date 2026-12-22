@@ -821,4 +821,74 @@ class LandscapeLayoutTest {
             ),
         )
     }
+
+    // C1: 宽屏常驻宿主切换至双栏页签时底栏须收窄到左栏；左栏过窄（如竖屏平板）且右栏无自有底栏时自动全窗居中。
+    @Test
+    fun dualPaneBottomBarScopesToLeftPaneAndAutoCentersWhenNarrow() {
+        assertFalse(shouldScopeMainShellLayerToLeftPane(tab = WeiboMainTabIndex, hasDualPaneGeometry = true))
+        assertTrue(shouldScopeMainShellLayerToLeftPane(tab = 1, hasDualPaneGeometry = true))
+        assertTrue(shouldScopeMainShellLayerToLeftPane(tab = 2, hasDualPaneGeometry = true))
+        assertFalse(shouldScopeMainShellLayerToLeftPane(tab = 1, hasDualPaneGeometry = false))
+
+        assertTrue(shouldAutoCenterNarrowDualPaneBottomBar(leftPaneWidthDp = 251f))
+        assertTrue(shouldAutoCenterNarrowDualPaneBottomBar(leftPaneWidthDp = 278f))
+        assertFalse(shouldAutoCenterNarrowDualPaneBottomBar(leftPaneWidthDp = MinDualPaneBottomBarLeftPaneWidthDp))
+        assertFalse(shouldAutoCenterNarrowDualPaneBottomBar(leftPaneWidthDp = 350f))
+        assertFalse(shouldAutoCenterNarrowDualPaneBottomBar(leftPaneWidthDp = 429f))
+
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = null,
+                alwaysCentered = false,
+                leftPaneWidthDp = 278f,
+            ),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = Route.Settings,
+                alwaysCentered = false,
+                leftPaneWidthDp = 278f,
+            ),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.WindowCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = Route.SettingsDetail(SettingsGroup.Display),
+                alwaysCentered = false,
+                leftPaneWidthDp = 251f,
+            ),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = Route.Chat(uid = "1", name = "A"),
+                alwaysCentered = false,
+                leftPaneWidthDp = 278f,
+            ),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = Route.Detail("1", "1"),
+                alwaysCentered = false,
+                leftPaneWidthDp = 278f,
+            ),
+        )
+        assertEquals(
+            DualPaneBottomBarPlacement.LeftPaneCenter,
+            resolveDualPaneBottomBarPlacement(
+                dualPaneLayout = true,
+                topRightPaneRoute = null,
+                alwaysCentered = false,
+                leftPaneWidthDp = 350f,
+            ),
+        )
+    }
 }

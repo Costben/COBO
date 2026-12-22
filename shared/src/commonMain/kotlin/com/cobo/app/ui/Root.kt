@@ -781,7 +781,12 @@ fun CoboRoot(
                     val hasFullscreenOverlay = overlayStartIndex < nav.stack.size
                     val rightPaneAnimating = dualPaneLayout && !hasFullscreenOverlay && paneEntries.any { it.animating || it.exiting }
                     val wideBottomBarAlwaysCentered = App.settings.wideBottomBarAlwaysCentered
-                    val liftBottomBar = !verticalRailActive && wideBottomBarAlwaysCentered
+                    val autoCenterNarrowDualPaneBottomBar =
+                        shouldAutoCenterNarrowDualPaneBottomBar(listPaneWidth.value)
+                    val liftBottomBar = !verticalRailActive && (
+                        wideBottomBarAlwaysCentered ||
+                            ((dualPaneLayout || keepWaterfallSplitHost) && autoCenterNarrowDualPaneBottomBar)
+                        )
                     val dualPaneBackdrop = rememberLayerBackdrop()
                     val dualPaneBottomBarHost = remember { DualPaneBottomBarHost() }
                     val activeTopRightRoute = paneEntries.lastOrNull { !it.exiting }?.route
@@ -789,6 +794,7 @@ fun CoboRoot(
                         dualPaneLayout = dualPaneLayout,
                         topRightPaneRoute = activeTopRightRoute,
                         alwaysCentered = wideBottomBarAlwaysCentered,
+                        leftPaneWidthDp = listPaneWidth.value,
                     )
                     val fullscreenCoversBelow by remember(nav, overlayStartIndex) {
                         derivedStateOf {
