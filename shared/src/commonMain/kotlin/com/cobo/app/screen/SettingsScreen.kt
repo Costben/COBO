@@ -94,7 +94,10 @@ import com.cobo.app.data.HotBoard
 import com.cobo.app.data.ImageBrowseQuality
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.MaxLandscapeFeedColumns
+import com.cobo.app.data.MaxPinchZoomSensitivity
 import com.cobo.app.data.MinLandscapeFeedColumns
+import com.cobo.app.data.MinPinchZoomSensitivity
+import com.cobo.app.data.PinchStepMode
 import com.cobo.app.data.OverNineImageDisplayMode
 import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.ProfileHeaderStyle
@@ -257,6 +260,7 @@ enum class SettingsSubPage(val title: String, val group: SettingsGroup) {
     AppearanceLayout("宽屏模式", SettingsGroup.Display),
     ProfileHeaderStyle("个人主页头部样式", SettingsGroup.Display),
     BarsAndNavigation("顶栏与底栏", SettingsGroup.Display),
+    FusionBallSettings("融合球设置", SettingsGroup.Display),
     GesturesAndMotion("手势与动效", SettingsGroup.Display),
     MediaPlayback("图片与视频", SettingsGroup.Media),
     FeedTabs("主页分栏", SettingsGroup.Feed),
@@ -289,6 +293,10 @@ private class SettingsUiState(context: PlatformContext) {
     var landscapeFeedColumns by mutableIntStateOf(App.settings.landscapeFeedColumns)
     var wideBottomBarAlwaysCentered by mutableStateOf(App.settings.wideBottomBarAlwaysCentered)
     var waterfallSinglePaneOtherTabs by mutableStateOf(App.settings.waterfallSinglePaneOtherTabs)
+    var pinchZoomEnabled by mutableStateOf(App.settings.pinchZoomEnabled)
+    var pinchCardReflowEnabled by mutableStateOf(App.settings.pinchCardReflowEnabled)
+    var pinchStepMode by mutableStateOf(App.settings.pinchStepMode)
+    var pinchZoomSensitivity by mutableIntStateOf(App.settings.pinchZoomSensitivity)
     var searchPanelAnimation by mutableStateOf(App.settings.searchPanelAnimation)
     var confirmLike by mutableStateOf(App.settings.confirmLike)
     var autoPromptFollowGroup by mutableStateOf(App.settings.autoPromptFollowGroup)
@@ -381,6 +389,10 @@ private class SettingsUiState(context: PlatformContext) {
         landscapeFeedColumns = App.settings.landscapeFeedColumns
         wideBottomBarAlwaysCentered = App.settings.wideBottomBarAlwaysCentered
         waterfallSinglePaneOtherTabs = App.settings.waterfallSinglePaneOtherTabs
+        pinchZoomEnabled = App.settings.pinchZoomEnabled
+        pinchCardReflowEnabled = App.settings.pinchCardReflowEnabled
+        pinchStepMode = App.settings.pinchStepMode
+        pinchZoomSensitivity = App.settings.pinchZoomSensitivity
         searchPanelAnimation = App.settings.searchPanelAnimation
         confirmLike = App.settings.confirmLike
         autoPromptFollowGroup = App.settings.autoPromptFollowGroup
@@ -648,8 +660,22 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
                 entries = displayAppearanceSubEntries(state = state),
                 group = page.group,
             ),
+            SettingsGroupSection(
+                key = "sub_${page.name}_pinch",
+                title = "双指缩放列数",
+                entries = displayPinchColumnsSubEntries(state = state),
+                group = page.group,
+            ),
         )
         SettingsSubPage.BarsAndNavigation -> displayBarsSubSections(nav = nav, state = state)
+        SettingsSubPage.FusionBallSettings -> listOf(
+            SettingsGroupSection(
+                key = "sub_${page.name}",
+                title = "",
+                entries = displayFusionBallSubEntries(),
+                group = page.group,
+            ),
+        )
         SettingsSubPage.GesturesAndMotion -> listOf(
             SettingsGroupSection(
                 key = "sub_${page.name}",
@@ -1429,6 +1455,117 @@ private fun displayAppearanceSubEntries(
 }
 
 @Composable
+private fun displayPinchColumnsSubEntries(
+    state: SettingsUiState,
+): List<SettingsEntry> = listOf(
+    SettingsEntry(
+        id = "pinch_zoom_enabled",
+        title = "双指缩放列数",
+        summary = "在宽屏瀑布流页面使用双指捏合切换列数",
+        keywords = "双指 捏合 缩放 列数 瀑布流 手势 pinch zoom columns waterfall",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.pinchZoomEnabled,
+            onCheckedChange = {
+                state.pinchZoomEnabled = it
+                App.settings.applyPinchZoomEnabled(it)
+            },
+            title = "双指缩放列数",
+            summary = "在宽屏瀑布流页面使用双指捏合切换列数",
+            enabled = state.allowLandscape,
+            modifier = Modifier.testTag("settings_pinch_zoom_enabled"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "pinch_card_reflow_enabled",
+        title = "卡片重排",
+        summary = "切列时保留卡片位移重排动画；关闭则仅整体缩放淡入",
+        keywords = "双指 捏合 缩放 卡片 重排 动画 pinch reflow",
+        visible = state.pinchZoomEnabled,
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.pinchCardReflowEnabled,
+            onCheckedChange = {
+                state.pinchCardReflowEnabled = it
+                App.settings.applyPinchCardReflowEnabled(it)
+            },
+            title = "卡片重排",
+            summary = "切列时保留卡片位移重排动画；关闭则仅整体缩放淡入",
+            enabled = state.allowLandscape,
+            modifier = Modifier.testTag("settings_pinch_card_reflow_enabled"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "pinch_step_mode",
+        title = "切换模式",
+        summary = state.pinchStepMode.summary,
+        keywords = "双指 捏合 缩放 切换模式 单次 连续 pinch step mode",
+        visible = state.pinchZoomEnabled,
+    ) { pos ->
+        SettingsDropdownRow(
+            items = PinchStepMode.entries.map { it.label },
+            selectedIndex = state.pinchStepMode.ordinal,
+            title = "切换模式",
+            summary = state.pinchStepMode.summary,
+            enabled = state.allowLandscape,
+            modifier = Modifier.testTag("settings_pinch_step_mode"),
+            cardListPosition = pos,
+            onSelectedIndexChange = { index ->
+                val picked = PinchStepMode.entries.getOrElse(index) { PinchStepMode.OneByOne }
+                state.pinchStepMode = picked
+                App.settings.applyPinchStepMode(picked)
+            },
+        )
+    },
+    SettingsEntry(
+        id = "pinch_zoom_sensitivity",
+        title = "灵敏度",
+        summary = "数值越小越稳，越大切换越快",
+        keywords = "双指 捏合 缩放 灵敏度 阈值 pinch sensitivity",
+        visible = state.pinchZoomEnabled,
+    ) { pos ->
+        val haptic = LocalHapticFeedback.current
+        var draftSensitivity by remember {
+            mutableFloatStateOf(
+                state.pinchZoomSensitivity.coerceIn(MinPinchZoomSensitivity, MaxPinchZoomSensitivity).toFloat(),
+            )
+        }
+        LaunchedEffect(state.pinchZoomSensitivity) {
+            draftSensitivity = state.pinchZoomSensitivity
+                .coerceIn(MinPinchZoomSensitivity, MaxPinchZoomSensitivity)
+                .toFloat()
+        }
+        SliderPreference(
+            value = draftSensitivity,
+            onValueChange = { raw ->
+                val next = raw.roundToInt().coerceIn(MinPinchZoomSensitivity, MaxPinchZoomSensitivity)
+                if (next != draftSensitivity.roundToInt()) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                draftSensitivity = raw.coerceIn(MinPinchZoomSensitivity.toFloat(), MaxPinchZoomSensitivity.toFloat())
+            },
+            onValueChangeFinished = {
+                val committed = draftSensitivity.roundToInt().coerceIn(MinPinchZoomSensitivity, MaxPinchZoomSensitivity)
+                draftSensitivity = committed.toFloat()
+                if (committed != state.pinchZoomSensitivity) {
+                    state.pinchZoomSensitivity = committed
+                    App.settings.applyPinchZoomSensitivity(committed)
+                }
+            },
+            title = "灵敏度",
+            summary = "数值越小越稳，越大切换越快",
+            valueText = "${draftSensitivity.roundToInt()}%",
+            valueRange = MinPinchZoomSensitivity.toFloat()..MaxPinchZoomSensitivity.toFloat(),
+            enabled = state.allowLandscape,
+            modifier = Modifier.testTag("settings_pinch_zoom_sensitivity"),
+            cardListPosition = pos,
+        )
+    },
+)
+
+@Composable
 private fun displayTopBarSubEntries(
     state: SettingsUiState,
 ): List<SettingsEntry> = listOf(
@@ -1629,6 +1766,55 @@ private fun displayBarsSubSections(
 )
 
 @Composable
+private fun displayFusionBallSubEntries(): List<SettingsEntry> = listOf(
+    SettingsEntry(
+        id = "show_home_bottom_left_ball",
+        title = "首页左下角融合球",
+        summary = "关闭后隐藏左侧快捷圆钮",
+        keywords = "底栏 左下角 融合球 刷新 左侧 圆钮 隐藏 显示 关闭 首页 home bottom left ball",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.showHomeBottomLeftBall,
+            onCheckedChange = { App.settings.applyShowHomeBottomLeftBall(it) },
+            title = "首页左下角融合球",
+            summary = "关闭后隐藏左侧快捷圆钮",
+            modifier = Modifier.testTag("settings_show_home_bottom_left_ball"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "always_show_bottom_end_ball",
+        title = "始终显示右下角融合球",
+        summary = "通知页与「我」页也保留发微博球",
+        keywords = "底栏 右下角 融合球 发微博 始终显示 常驻 不收起 bottom end ball",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.alwaysShowBottomEndBall,
+            onCheckedChange = { App.settings.applyAlwaysShowBottomEndBall(it) },
+            title = "始终显示右下角融合球",
+            summary = "通知页与「我」页也保留发微博球",
+            modifier = Modifier.testTag("settings_always_show_bottom_end_ball"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "profile_bottom_left_search",
+        title = "「我」页左下角快捷搜索融合球",
+        summary = "点击快速搜索设置项",
+        keywords = "底栏 左下角 融合球 我页 快捷搜索 设置搜索 profile search ball",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.profileBottomLeftSearch,
+            onCheckedChange = { App.settings.applyProfileBottomLeftSearch(it) },
+            title = "「我」页左下角快捷搜索融合球",
+            summary = "点击快速搜索设置项",
+            modifier = Modifier.testTag("settings_profile_bottom_left_search"),
+            cardListPosition = pos,
+        )
+    },
+)
+
+@Composable
 private fun displayBarsSubEntries(
     nav: NavState,
     state: SettingsUiState,
@@ -1650,6 +1836,20 @@ private fun displayBarsSubEntries(
             )
         },
         SettingsEntry(
+            id = "sub_fusion_ball_settings",
+            title = SettingsSubPage.FusionBallSettings.title,
+            summary = "控制首页左/右与「我」页融合球显示",
+            keywords = "融合球 融合球设置 左下角 右下角 快捷搜索 圆钮 显示 隐藏 fusion ball",
+        ) { pos ->
+            SettingsArrowRow(
+                title = SettingsSubPage.FusionBallSettings.title,
+                modifier = Modifier.testTag("settings_sub_fusion_ball"),
+                summary = "控制首页左/右与「我」页融合球显示",
+                cardListPosition = pos,
+                onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.FusionBallSettings)) },
+            )
+        },
+        SettingsEntry(
             id = "bottom_left_action",
             title = "底栏左下角按钮",
             summary = App.settings.bottomLeftAction.label,
@@ -1665,51 +1865,6 @@ private fun displayBarsSubEntries(
                     val picked = BottomLeftAction.entries.getOrElse(index) { BottomLeftAction.Refresh }
                     App.settings.applyBottomLeftAction(picked)
                 },
-            )
-        },
-        SettingsEntry(
-            id = "show_home_bottom_left_ball",
-            title = "首页左下角融合球",
-            summary = "关闭后隐藏左侧快捷圆钮",
-            keywords = "底栏 左下角 融合球 刷新 左侧 圆钮 隐藏 显示 关闭 首页 home bottom left ball",
-        ) { pos ->
-            SettingsSwitchRow(
-                checked = App.settings.showHomeBottomLeftBall,
-                onCheckedChange = { App.settings.applyShowHomeBottomLeftBall(it) },
-                title = "首页左下角融合球",
-                summary = "关闭后隐藏左侧快捷圆钮",
-                modifier = Modifier.testTag("settings_show_home_bottom_left_ball"),
-                cardListPosition = pos,
-            )
-        },
-        SettingsEntry(
-            id = "always_show_bottom_end_ball",
-            title = "始终显示右下角融合球",
-            summary = "通知页与「我」页也保留发微博球",
-            keywords = "底栏 右下角 融合球 发微博 始终显示 常驻 不收起 bottom end ball",
-        ) { pos ->
-            SettingsSwitchRow(
-                checked = App.settings.alwaysShowBottomEndBall,
-                onCheckedChange = { App.settings.applyAlwaysShowBottomEndBall(it) },
-                title = "始终显示右下角融合球",
-                summary = "通知页与「我」页也保留发微博球",
-                modifier = Modifier.testTag("settings_always_show_bottom_end_ball"),
-                cardListPosition = pos,
-            )
-        },
-        SettingsEntry(
-            id = "profile_bottom_left_search",
-            title = "「我」页左下角快捷搜索融合球",
-            summary = "点击快速搜索设置项",
-            keywords = "底栏 左下角 融合球 我页 快捷搜索 设置搜索 profile search ball",
-        ) { pos ->
-            SettingsSwitchRow(
-                checked = App.settings.profileBottomLeftSearch,
-                onCheckedChange = { App.settings.applyProfileBottomLeftSearch(it) },
-                title = "「我」页左下角快捷搜索融合球",
-                summary = "点击快速搜索设置项",
-                modifier = Modifier.testTag("settings_profile_bottom_left_search"),
-                cardListPosition = pos,
             )
         },
         SettingsEntry(
@@ -2321,8 +2476,10 @@ private fun displayAllSearchableEntries(
             )
         } +
         displayAppearanceSubEntries(state) +
+        displayPinchColumnsSubEntries(state) +
         displayTopBarSubEntries(state) +
         displayBarsSubEntries(nav, state) +
+        displayFusionBallSubEntries() +
         displayTabPresentationSubEntries(state) +
         displayGesturesSubEntries(nav, state) +
         anywhereOverviewEntry(nav) +
@@ -5413,45 +5570,6 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                                 }
                             }
                         }
-                    }
-                }
-
-                item {
-                    SectionTitle("融合球显示")
-                }
-
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        cornerRadius = CardDefaults.GroupCornerRadius,
-                        insideMargin = PaddingValues(0.dp),
-                        colors = wallpaperCardColors(),
-                        weight = CardDefaults.GroupWeight,
-                    ) {
-                        SwitchPreference(
-                            checked = showHomeBottomLeftBall,
-                            onCheckedChange = { App.settings.applyShowHomeBottomLeftBall(it) },
-                            title = "首页左下角融合球",
-                            summary = "关闭后隐藏左侧快捷圆钮",
-                            modifier = Modifier.testTag("settings_show_home_bottom_left_ball"),
-                            cardListPosition = cardListPositionOf(0, 3),
-                        )
-                        SwitchPreference(
-                            checked = App.settings.alwaysShowBottomEndBall,
-                            onCheckedChange = { App.settings.applyAlwaysShowBottomEndBall(it) },
-                            title = "始终显示右下角融合球",
-                            summary = "通知页与「我」页也保留发微博球",
-                            modifier = Modifier.testTag("settings_always_show_bottom_end_ball"),
-                            cardListPosition = cardListPositionOf(1, 3),
-                        )
-                        SwitchPreference(
-                            checked = App.settings.profileBottomLeftSearch,
-                            onCheckedChange = { App.settings.applyProfileBottomLeftSearch(it) },
-                            title = "「我」页左下角快捷搜索融合球",
-                            summary = "点击快速搜索设置项",
-                            modifier = Modifier.testTag("settings_profile_bottom_left_search"),
-                            cardListPosition = cardListPositionOf(2, 3),
-                        )
                     }
                 }
             }

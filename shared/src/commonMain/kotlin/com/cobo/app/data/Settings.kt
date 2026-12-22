@@ -451,6 +451,100 @@ const val MinLandscapeFeedColumns = 1
 const val MaxLandscapeFeedColumns = 4
 const val DefaultLandscapeFeedColumns = 2
 
+const val MinPinchZoomSensitivity = 20
+const val MaxPinchZoomSensitivity = 150
+const val DefaultPinchZoomSensitivity = 65
+
+/** 宽屏双指缩放切换列数时的步进模式。 */
+enum class PinchStepMode(
+    val code: Int,
+    val label: String,
+    val summary: String,
+) {
+    OneByOne(
+        0,
+        "单次切换",
+        "每次双指缩放最多切换 1 列，松手后再继续切换下一列",
+    ),
+    Continuous(
+        1,
+        "连续切换",
+        "单次双指缩放不松手即可连续跨越多个列数",
+    ),
+    ;
+
+    companion object {
+        fun fromCode(
+            code: Int,
+            default: PinchStepMode = OneByOne,
+        ): PinchStepMode = entries.firstOrNull { it.code == code } ?: default
+    }
+}
+
+/** 宽屏双指缩放切换列数时的动效风格（默认 ColorOS 17 相册原生版）。 */
+enum class PinchReflowStyle(
+    val code: Int,
+    val label: String,
+    val summary: String,
+) {
+    ClassicBounce(
+        0,
+        "高弹原版（中点适应）",
+        "围绕双指中点缩放回弹 + 卡片错峰过冲弹簧，锁定手指标的卡片不跑偏",
+    ),
+    GentleElastic(
+        1,
+        "温柔弹性版（中点适应）",
+        "围绕双指中点 ±5% 轻柔跟手，全卡同步低过冲温柔落位并锚定当前卡片",
+    ),
+    MicroSync(
+        2,
+        "微跟手同步版（中点适应）",
+        "围绕双指中点 ±6% 实时微跟手与轻拖动，换列后无回弹同步平滑落位",
+    ),
+    LinearNoBounce(
+        3,
+        "零回弹直线版（中点适应）",
+        "无外层缩放，临界阻尼直线滑移落位，同时锁定双指中点卡片不跳位置",
+    ),
+    FocalContinuous(
+        4,
+        "焦点中心连续重排",
+        "以两指中点为绝对中心向四周发散/聚拢，逐卡实时跟随手指连续过渡并锁定焦点",
+    ),
+    Dokar3Continuous(
+        5,
+        "逐卡跟手重排",
+        "跟随手指进度 0→100% 逐卡位移与等比缩放，松手按捏合速度自动吸附或回弹",
+    ),
+    AldefyBreath(
+        6,
+        "呼吸淡入切换",
+        "带防抖死区与 15% 张开灵敏度补偿，围绕双指中点 ±10% 呼吸缩放并柔淡入换列",
+    ),
+    UiKitTransition(
+        7,
+        "平滑过渡插值",
+        "实时插值两套格子坐标与尺寸并减速停稳",
+    ),
+    ColorOsGallery(
+        8,
+        "ColorOS 17 相册原生版",
+        "双指平滑滤波与中心锚点整块缩放 + COUIEase 交叉过渡，前快后柔停稳无过冲",
+    ),
+    ;
+
+    val isContinuous: Boolean
+        get() = this == FocalContinuous || this == Dokar3Continuous || this == UiKitTransition
+
+    companion object {
+        fun fromCode(
+            code: Int,
+            default: PinchReflowStyle = ColorOsGallery,
+        ): PinchReflowStyle = entries.firstOrNull { it.code == code } ?: default
+    }
+}
+
 class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = PlatformContext()) {
     private val sp = PlatformPrefs("app")
 
@@ -693,6 +787,33 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 瀑布流模式下「消息」与「我」页也使用单栏全宽显示（关闭时保持双栏）。默认关（C27）。 */
     var waterfallSinglePaneOtherTabs by mutableStateOf(sp.getBoolean("waterfall_single_pane_other_tabs", false))
+        private set
+
+    /** 宽屏瀑布流下是否启用双指捏合切换列数。默认关（C27）。 */
+    var pinchZoomEnabled by mutableStateOf(sp.getBoolean("pinch_zoom_enabled", false))
+        private set
+
+    /** 双指捏合切换列数时是否保留卡片重排位移动画；关闭则仅保留整体缩放与淡入切换。 */
+    var pinchCardReflowEnabled by mutableStateOf(sp.getBoolean("pinch_card_reflow_enabled", true))
+        private set
+
+    /** 宽屏双指缩放换列的步进模式（单次切换 / 连续切换）。 */
+    var pinchStepMode by mutableStateOf(
+        PinchStepMode.fromCode(sp.getInt("pinch_step_mode", PinchStepMode.OneByOne.code)),
+    )
+        private set
+
+    /** 宽屏双指缩放换列的灵敏度百分比（20~150，默认 65）。 */
+    var pinchZoomSensitivity by mutableIntStateOf(
+        sp.getInt("pinch_zoom_sensitivity", DefaultPinchZoomSensitivity)
+            .coerceIn(MinPinchZoomSensitivity, MaxPinchZoomSensitivity),
+    )
+        private set
+
+    /** 宽屏双指缩放换列的动效风格（默认 ColorOS 17 相册原生版）。 */
+    var pinchReflowStyle by mutableStateOf(
+        PinchReflowStyle.fromCode(sp.getInt("pinch_reflow_style", PinchReflowStyle.ColorOsGallery.code)),
+    )
         private set
 
     /** 点赞前确认：点爱心之后先弹窗问一句，避免手滑。默认关，和以前一样点一下就赞；取消赞不拦。 */
@@ -1376,6 +1497,32 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("waterfall_single_pane_other_tabs", value).apply()
     }
 
+    fun applyPinchZoomEnabled(value: Boolean) {
+        pinchZoomEnabled = value
+        sp.edit().putBoolean("pinch_zoom_enabled", value).apply()
+    }
+
+    fun applyPinchCardReflowEnabled(value: Boolean) {
+        pinchCardReflowEnabled = value
+        sp.edit().putBoolean("pinch_card_reflow_enabled", value).apply()
+    }
+
+    fun applyPinchStepMode(value: PinchStepMode) {
+        pinchStepMode = value
+        sp.edit().putInt("pinch_step_mode", value.code).apply()
+    }
+
+    fun applyPinchZoomSensitivity(value: Int) {
+        val resolved = value.coerceIn(MinPinchZoomSensitivity, MaxPinchZoomSensitivity)
+        pinchZoomSensitivity = resolved
+        sp.edit().putInt("pinch_zoom_sensitivity", resolved).apply()
+    }
+
+    fun applyPinchReflowStyle(value: PinchReflowStyle) {
+        pinchReflowStyle = value
+        sp.edit().putInt("pinch_reflow_style", value.code).apply()
+    }
+
     fun applyConfirmLike(value: Boolean) {
         confirmLike = value
         sp.edit().putBoolean("confirm_like", value).apply()
@@ -1941,6 +2088,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         landscapeFeedColumns = landscapeFeedColumns,
         wideBottomBarAlwaysCentered = wideBottomBarAlwaysCentered,
         waterfallSinglePaneOtherTabs = waterfallSinglePaneOtherTabs,
+        pinchZoomEnabled = pinchZoomEnabled,
+        pinchCardReflowEnabled = pinchCardReflowEnabled,
+        pinchStepModeCode = pinchStepMode.code,
+        pinchZoomSensitivity = pinchZoomSensitivity,
         animationSpeedKey = animationSpeed.key,
         searchPanelAnimationKey = searchPanelAnimation.key,
         predictiveBack = predictiveBack,
@@ -2058,6 +2209,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.landscapeFeedColumns?.let(::applyLandscapeFeedColumns)
         backup.wideBottomBarAlwaysCentered?.let(::applyWideBottomBarAlwaysCentered)
         backup.waterfallSinglePaneOtherTabs?.let(::applyWaterfallSinglePaneOtherTabs)
+        backup.pinchZoomEnabled?.let(::applyPinchZoomEnabled)
+        backup.pinchCardReflowEnabled?.let(::applyPinchCardReflowEnabled)
+        backup.pinchStepModeCode?.let { applyPinchStepMode(PinchStepMode.fromCode(it)) }
+        backup.pinchZoomSensitivity?.let(::applyPinchZoomSensitivity)
         backup.animationSpeedKey?.let { key ->
             AnimationSpeed.entries.firstOrNull { it.key == key }?.let(::applyAnimationSpeed)
         }

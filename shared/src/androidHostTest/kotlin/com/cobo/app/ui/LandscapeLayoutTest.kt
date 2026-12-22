@@ -4,6 +4,8 @@ import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.MaxLandscapeFeedColumns
 import com.cobo.app.data.MinLandscapeFeedColumns
 import com.cobo.app.data.NotificationTab
+import com.cobo.app.data.PinchReflowStyle
+import com.cobo.app.data.PinchStepMode
 import com.cobo.app.data.SettingsBackup
 import com.cobo.app.data.decodeLocalBackupJson
 import com.cobo.app.data.encodeLocalBackupJson
@@ -890,5 +892,33 @@ class LandscapeLayoutTest {
                 leftPaneWidthDp = 350f,
             ),
         )
+    }
+
+    @Test
+    fun pinchColumnSettingsModesAndBackupRoundTrip() {
+        assertEquals(PinchStepMode.OneByOne, PinchStepMode.fromCode(0))
+        assertEquals(PinchStepMode.Continuous, PinchStepMode.fromCode(1))
+        assertEquals(PinchStepMode.OneByOne, PinchStepMode.fromCode(99))
+        assertEquals(PinchReflowStyle.ColorOsGallery, PinchReflowStyle.fromCode(8))
+        assertEquals(PinchReflowStyle.ColorOsGallery, PinchReflowStyle.fromCode(-1))
+        assertFalse(PinchReflowStyle.ColorOsGallery.isContinuous)
+        assertTrue(PinchReflowStyle.FocalContinuous.isContinuous)
+
+        val bundle = LocalBackupBundle(
+            version = LocalBackupSchemaVersion,
+            exportedAt = 1_795_660_000_000L,
+            appVersion = "1.4.0",
+            settings = SettingsBackup(
+                pinchZoomEnabled = true,
+                pinchCardReflowEnabled = false,
+                pinchStepModeCode = PinchStepMode.Continuous.code,
+                pinchZoomSensitivity = 80,
+            ),
+        )
+        val decoded = decodeLocalBackupJson(encodeLocalBackupJson(bundle))
+        assertEquals(true, decoded.settings?.pinchZoomEnabled)
+        assertEquals(false, decoded.settings?.pinchCardReflowEnabled)
+        assertEquals(PinchStepMode.Continuous.code, decoded.settings?.pinchStepModeCode)
+        assertEquals(80, decoded.settings?.pinchZoomSensitivity)
     }
 }

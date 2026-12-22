@@ -31,6 +31,10 @@ data class SettingsBackup(
     val landscapeFeedColumns: Int? = null,
     val wideBottomBarAlwaysCentered: Boolean? = null,
     val waterfallSinglePaneOtherTabs: Boolean? = null,
+    val pinchZoomEnabled: Boolean? = null,
+    val pinchCardReflowEnabled: Boolean? = null,
+    val pinchStepModeCode: Int? = null,
+    val pinchZoomSensitivity: Int? = null,
     val animationSpeedKey: String? = null,
     val searchPanelAnimationKey: String? = null,
     val predictiveBack: Boolean? = null,
@@ -487,6 +491,10 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.landscapeFeedColumns?.let { put("landscapeFeedColumns", it) }
     s.wideBottomBarAlwaysCentered?.let { put("wideBottomBarAlwaysCentered", it) }
     s.waterfallSinglePaneOtherTabs?.let { put("waterfallSinglePaneOtherTabs", it) }
+    s.pinchZoomEnabled?.let { put("pinchZoomEnabled", it) }
+    s.pinchCardReflowEnabled?.let { put("pinchCardReflowEnabled", it) }
+    s.pinchStepModeCode?.let { put("pinchStepModeCode", it) }
+    s.pinchZoomSensitivity?.let { put("pinchZoomSensitivity", it) }
     s.animationSpeedKey?.let { put("animationSpeedKey", it) }
     s.searchPanelAnimationKey?.let { put("searchPanelAnimationKey", it) }
     s.predictiveBack?.let { put("predictiveBack", it) }
@@ -642,6 +650,10 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         landscapeFeedColumns = optIntOrNull("landscapeFeedColumns"),
         wideBottomBarAlwaysCentered = optBoolOrNull("wideBottomBarAlwaysCentered"),
         waterfallSinglePaneOtherTabs = optBoolOrNull("waterfallSinglePaneOtherTabs"),
+        pinchZoomEnabled = optBoolOrNull("pinchZoomEnabled"),
+        pinchCardReflowEnabled = optBoolOrNull("pinchCardReflowEnabled"),
+        pinchStepModeCode = optIntOrNull("pinchStepModeCode"),
+        pinchZoomSensitivity = optIntOrNull("pinchZoomSensitivity"),
         animationSpeedKey = optStrOrNull("animationSpeedKey"),
         searchPanelAnimationKey = optStrOrNull("searchPanelAnimationKey"),
         predictiveBack = optBoolOrNull("predictiveBack"),

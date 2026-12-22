@@ -107,8 +107,11 @@ import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
+import com.cobo.app.ui.components.PinchColumnsContainer
 import com.cobo.app.ui.components.StatusCard
 import com.cobo.app.ui.components.navBottomPadding
+import com.cobo.app.ui.components.pinchReflowItemScale
+import com.cobo.app.ui.components.rememberPinchReflowPlacementSpec
 import com.cobo.app.ui.pageContainerColor
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
@@ -1795,67 +1798,98 @@ private fun TimelinePage(
             }
             val effectiveKeepFrame = feedCardFrame || waterfallColumns >= 2
             val compactCards = waterfallColumns >= 3
-            LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Fixed(waterfallColumns),
-                state = gridState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .scrollEndHaptic()
-                    .overScrollVertical()
-                    .graphicsLayer { alpha = listAlpha.value }
-                    .testTag("feed_waterfall_$page"),
-                contentPadding = PaddingValues(
-                    start = horizontalPadding.calculateLeftPadding(layoutDirection),
-                    top = topInset + 16.dp,
-                    end = horizontalPadding.calculateRightPadding(layoutDirection),
-                    bottom = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
-                ),
-                horizontalArrangement = Arrangement.spacedBy(gridSpacing),
-                verticalItemSpacing = 8.dp,
+            val pinchZoomEnabled = App.settings.pinchZoomEnabled
+            PinchColumnsContainer(
+                enabled = true,
+                columns = waterfallColumns,
+                onColumnsChange = App.settings::applyLandscapeFeedColumns,
+                scrollableState = gridState,
+                hudTopOffset = topInset + 16.dp,
+                modifier = Modifier.fillMaxSize(),
             ) {
-                if (showEmpty) {
-                    item(key = "empty_state", span = StaggeredGridItemSpan.FullLine) {
-                        FeedEmptyOrErrorBlock(store = store, emptyText = emptyText, scope = scope)
-                    }
-                }
-                if (showFilteredEmpty) {
-                    item(key = "filtered_empty", span = StaggeredGridItemSpan.FullLine) {
-                        EmptyState("当前页微博均已被屏蔽规则隐藏")
-                    }
-                }
-                staggeredItemsIndexed(
-                    items = entries,
-                    key = { _, entry -> entry.key },
-                    contentType = { _, entry -> entry.contentTypeName() },
-                    span = { _, entry ->
-                        when (entry) {
-                            is FeedEntry.Gap, is FeedEntry.ReadMarker -> StaggeredGridItemSpan.FullLine
-                            is FeedEntry.Post -> StaggeredGridItemSpan.SingleLane
+                val placementSpec = rememberPinchReflowPlacementSpec()
+                LazyVerticalStaggeredGrid(
+                    columns = StaggeredGridCells.Fixed(waterfallColumns),
+                    state = gridState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .scrollEndHaptic()
+                        .overScrollVertical()
+                        .graphicsLayer { alpha = listAlpha.value }
+                        .testTag("feed_waterfall_$page"),
+                    contentPadding = PaddingValues(
+                        start = horizontalPadding.calculateLeftPadding(layoutDirection),
+                        top = topInset + 16.dp,
+                        end = horizontalPadding.calculateRightPadding(layoutDirection),
+                        bottom = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+                    verticalItemSpacing = 8.dp,
+                ) {
+                    if (showEmpty) {
+                        item(key = "empty_state", span = StaggeredGridItemSpan.FullLine) {
+                            FeedEmptyOrErrorBlock(store = store, emptyText = emptyText, scope = scope)
                         }
-                    },
-                ) { entryIndex, entry ->
-                    TimelineEntryItem(
-                        entry = entry,
-                        entryIndex = entryIndex,
-                        entries = entries,
-                        store = store,
-                        nav = nav,
-                        scope = scope,
-                        feedCardFrame = effectiveKeepFrame,
-                        compact = compactCards,
-                        recordedSeenIds = recordedSeenIds,
-                        listState = null,
-                        gridState = gridState,
-                    )
-                }
-                if (showFooter) {
-                    item(key = "footer", span = StaggeredGridItemSpan.FullLine) {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            FeedFooterBlock(
+                    }
+                    if (showFilteredEmpty) {
+                        item(key = "filtered_empty", span = StaggeredGridItemSpan.FullLine) {
+                            EmptyState("当前页微博均已被屏蔽规则隐藏")
+                        }
+                    }
+                    staggeredItemsIndexed(
+                        items = entries,
+                        key = { _, entry -> entry.key },
+                        contentType = { _, entry -> entry.contentTypeName() },
+                        span = { _, entry ->
+                            when (entry) {
+                                is FeedEntry.Gap, is FeedEntry.ReadMarker -> StaggeredGridItemSpan.FullLine
+                                is FeedEntry.Post -> StaggeredGridItemSpan.SingleLane
+                            }
+                        },
+                    ) { entryIndex, entry ->
+                        val itemContent: @Composable () -> Unit = {
+                            TimelineEntryItem(
+                                entry = entry,
+                                entryIndex = entryIndex,
+                                entries = entries,
                                 store = store,
-                                onLoadMore = { scope.launch { store.loadMore() } },
-                                onRefresh = { scope.launch { store.refresh() } },
+                                nav = nav,
+                                scope = scope,
+                                feedCardFrame = effectiveKeepFrame,
+                                compact = compactCards,
+                                recordedSeenIds = recordedSeenIds,
+                                listState = null,
+                                gridState = gridState,
                             )
+                        }
+                        if (pinchZoomEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .animateItem(
+                                        fadeInSpec = null,
+                                        placementSpec = placementSpec,
+                                        fadeOutSpec = null,
+                                    )
+                                    .pinchReflowItemScale(
+                                        index = entryIndex,
+                                        itemKey = entry.key,
+                                    ),
+                            ) {
+                                itemContent()
+                            }
+                        } else {
+                            itemContent()
+                        }
+                    }
+                    if (showFooter) {
+                        item(key = "footer", span = StaggeredGridItemSpan.FullLine) {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                FeedFooterBlock(
+                                    store = store,
+                                    onLoadMore = { scope.launch { store.loadMore() } },
+                                    onRefresh = { scope.launch { store.refresh() } },
+                                )
+                            }
                         }
                     }
                 }
