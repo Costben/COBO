@@ -59,6 +59,7 @@ data class SettingsBackup(
     val centerMenuItemKeys: List<String>? = null,
     val collapseFollowGroups: Boolean? = null,
     val autoRefreshOnLaunch: Boolean? = null,
+    val showFeedRefreshCountBanner: Boolean? = null,
     val autoRefreshOnGroupSwitch: Boolean? = null,
     val showFeedCenterArrow: Boolean? = null,
     val minimalTopBar: Boolean? = null,
@@ -523,6 +524,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     }
     s.collapseFollowGroups?.let { put("collapseFollowGroups", it) }
     s.autoRefreshOnLaunch?.let { put("autoRefreshOnLaunch", it) }
+    s.showFeedRefreshCountBanner?.let { put("showFeedRefreshCountBanner", it) }
     s.autoRefreshOnGroupSwitch?.let { put("autoRefreshOnGroupSwitch", it) }
     s.showFeedCenterArrow?.let { put("showFeedCenterArrow", it) }
     s.minimalTopBar?.let { put("minimalTopBar", it) }
@@ -678,6 +680,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         centerMenuItemKeys = optStringListOrNull("centerMenuItemKeys"),
         collapseFollowGroups = optBoolOrNull("collapseFollowGroups"),
         autoRefreshOnLaunch = optBoolOrNull("autoRefreshOnLaunch"),
+        showFeedRefreshCountBanner = optBoolOrNull("showFeedRefreshCountBanner"),
         autoRefreshOnGroupSwitch = optBoolOrNull("autoRefreshOnGroupSwitch"),
         showFeedCenterArrow = optBoolOrNull("showFeedCenterArrow"),
         minimalTopBar = optBoolOrNull("minimalTopBar"),

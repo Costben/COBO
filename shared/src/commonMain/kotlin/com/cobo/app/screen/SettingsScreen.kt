@@ -330,6 +330,7 @@ private class SettingsUiState(context: PlatformContext) {
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
     var autoRefreshOnLaunch by mutableStateOf(App.settings.autoRefreshOnLaunch)
+    var showFeedRefreshCountBanner by mutableStateOf(App.settings.showFeedRefreshCountBanner)
     var autoRefreshOnGroupSwitch by mutableStateOf(App.settings.autoRefreshOnGroupSwitch)
     var showFeedCenterArrow by mutableStateOf(App.settings.showFeedCenterArrow)
     var feedTopBarStyle by mutableStateOf(App.settings.feedTopBarStyle)
@@ -426,6 +427,7 @@ private class SettingsUiState(context: PlatformContext) {
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
         autoRefreshOnLaunch = App.settings.autoRefreshOnLaunch
+        showFeedRefreshCountBanner = App.settings.showFeedRefreshCountBanner
         autoRefreshOnGroupSwitch = App.settings.autoRefreshOnGroupSwitch
         showFeedCenterArrow = App.settings.showFeedCenterArrow
         feedTopBarStyle = App.settings.feedTopBarStyle
@@ -2931,6 +2933,24 @@ private fun feedReadingInteractionEntries(
             title = "启动时自动刷新",
             summary = "重启应用恢复快照后自动刷新当前内容",
             modifier = Modifier.testTag("settings_auto_refresh_on_launch"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "show_feed_refresh_count_banner",
+        title = "显示刷新新增条数提示",
+        summary = "首页刷新有新增时，在顶栏下方弹出数量浮条",
+        keywords = "刷新 新增 数量 条数 浮条 胶囊 提示 refresh count banner",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.showFeedRefreshCountBanner,
+            onCheckedChange = {
+                state.showFeedRefreshCountBanner = it
+                App.settings.applyShowFeedRefreshCountBanner(it)
+            },
+            title = "显示刷新新增条数提示",
+            summary = "首页刷新有新增时，在顶栏下方弹出数量浮条",
+            modifier = Modifier.testTag("settings_show_feed_refresh_count_banner"),
             cardListPosition = pos,
         )
     },

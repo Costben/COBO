@@ -3,9 +3,15 @@ package com.cobo.app.screen
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.ioDispatcher
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -50,12 +56,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -113,13 +124,18 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.components.pinchReflowItemScale
 import com.cobo.app.ui.components.rememberPinchReflowPlacementSpec
 import com.cobo.app.ui.pageContainerColor
+import io.github.suqi8.coui.kmp.anim.COUIInEase
+import io.github.suqi8.coui.kmp.anim.COUIOutEase
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
+import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
+import io.github.suqi8.coui.kmp.basic.ChipTabDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
+import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
@@ -186,6 +202,38 @@ internal interface ScrollAnchorController {
     fun restoreAfterGap(anchor: GapAnchor?, beforeStatusId: String, gapId: String)
 }
 
+internal data class RefreshNewCountNotice(
+    val seq: Long,
+    val count: Int,
+)
+
+internal const val FeedRefreshCountBannerDurationMillis = 2_000L
+
+internal fun countNewStatusIds(
+    previousIds: Set<String>,
+    incoming: List<Status>,
+): Int {
+    if (previousIds.isEmpty() || incoming.isEmpty()) return 0
+    val seen = HashSet<String>(incoming.size)
+    var count = 0
+    for (status in incoming) {
+        val id = status.id
+        if (id.isNotBlank() && seen.add(id) && id !in previousIds) {
+            count++
+        }
+    }
+    return count
+}
+
+internal fun formatFeedRefreshCountText(count: Int): String = "刷新成功，新增 $count 条"
+
+internal fun shouldShowFeedRefreshBanner(
+    enabled: Boolean,
+    newCount: Int,
+    isActivePage: Boolean,
+    isMessagesPage: Boolean,
+): Boolean = enabled && newCount > 0 && isActivePage && !isMessagesPage
+
 class FeedStore(
     /** 这条流的标识：默认取数容器用它，快照与滚动位置也按它分文件。 */
     val key: String,
@@ -243,6 +291,22 @@ class FeedStore(
      */
     var refreshSwapGeneration by mutableIntStateOf(0)
         private set
+
+    /** 最近一次主动刷新真实去重后的新增微博条数（失败、首次空列表加载或无新增时为 0）。 */
+    var lastRefreshNewCount by mutableIntStateOf(0)
+        private set
+
+    /** 主动刷新且确实有新增时递增序号，供首页胶囊浮条按需消费。 */
+    internal var refreshNotice by mutableStateOf<RefreshNewCountNotice?>(null)
+        private set
+
+    private fun recordRefreshResult(newCount: Int) {
+        lastRefreshNewCount = newCount
+        if (newCount > 0) {
+            val nextSeq = (refreshNotice?.seq ?: 0L) + 1L
+            refreshNotice = RefreshNewCountNotice(seq = nextSeq, count = newCount)
+        }
+    }
 
     internal var scrollAnchorController: ScrollAnchorController? = null
     internal var pendingGapRestore: PendingGapRestore? = null
@@ -450,6 +514,7 @@ class FeedStore(
             lock.withLock {
                 fetch(
                     force = true,
+                    isRefresh = true,
                     startedAt = startedAt,
                     minimumSpinMillis = minimumSpinMillis,
                     minAfterBarrierMillis = minAfterBarrierMillis,
@@ -485,6 +550,7 @@ class FeedStore(
 
     private suspend fun fetch(
         force: Boolean,
+        isRefresh: Boolean = false,
         startedAt: Long = currentTimeMillis(),
         minimumSpinMillis: Long = 0L,
         minAfterBarrierMillis: Long = 0L,
@@ -496,6 +562,7 @@ class FeedStore(
             if (isReverseBrowse() && items.isNotEmpty()) {
                 fetchReverse(
                     force = force,
+                    isRefresh = isRefresh,
                     startedAt = startedAt,
                     minimumSpinMillis = minimumSpinMillis,
                     minAfterBarrierMillis = minAfterBarrierMillis,
@@ -521,6 +588,7 @@ class FeedStore(
                 if (batch.freshItems.isEmpty() && batch.filteredCount > 0) {
                     if (items.isNotEmpty()) {
                         // 候选池暂全部命中已看：保留原有推荐列表与位置不动，避免整屏刷新成空白。
+                        if (isRefresh) recordRefreshResult(0)
                         onAllSeenFiltered?.invoke(batch.filteredCount)
                         return
                     }
@@ -529,11 +597,13 @@ class FeedStore(
                     lastAppliedLikeSeq = if (App.isRepoReady()) App.repo.currentLikeSeq() else 0L
                     loaded = true
                     resumed = false
+                    if (isRefresh) recordRefreshResult(0)
                     persistDetached()
                     onAllSeenFiltered?.invoke(batch.filteredCount)
                     return
                 }
-                val hasNewContent = previousIds.isNotEmpty() && batch.freshItems.any { it.id !in previousIds }
+                val newCount = countNewStatusIds(previousIds, batch.freshItems)
+                val hasNewContent = newCount > 0
                 gaps.clear()
                 items.clear()
                 items.addAll(batch.freshItems)
@@ -552,6 +622,7 @@ class FeedStore(
                 resumed = false
                 generation++
                 if (hasNewContent) refreshSwapGeneration++
+                if (isRefresh) recordRefreshResult(newCount)
                 persistDetached()
                 return
             }
@@ -559,7 +630,8 @@ class FeedStore(
             awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             val known = HashSet<String>()
             val unique = page.items.filter { !isStatusDeleted(it.id) && known.add(it.id) }
-            val hasNewContent = previousIds.isNotEmpty() && unique.any { it.id !in previousIds }
+            val newCount = countNewStatusIds(previousIds, unique)
+            val hasNewContent = newCount > 0
             gaps.clear()
             items.clear()
             items.addAll(unique)
@@ -578,11 +650,13 @@ class FeedStore(
             resumed = false
             generation++
             if (hasNewContent) refreshSwapGeneration++
+            if (isRefresh) recordRefreshResult(newCount)
             persistDetached()
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
             awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+            if (isRefresh) lastRefreshNewCount = 0
             error = t.message ?: "加载失败"
             if (items.isNotEmpty()) App.toast(error!!)
         } finally {
@@ -597,6 +671,7 @@ class FeedStore(
      */
     private suspend fun fetchReverse(
         force: Boolean,
+        isRefresh: Boolean,
         startedAt: Long,
         minimumSpinMillis: Long,
         minAfterBarrierMillis: Long,
@@ -609,6 +684,7 @@ class FeedStore(
             lastReadBeforeStatusId = null
             loaded = true
             resumed = false
+            if (isRefresh) recordRefreshResult(0)
             persistDetached()
             return
         }
@@ -639,6 +715,7 @@ class FeedStore(
             lastReadBeforeStatusId = null
             loaded = true
             resumed = false
+            if (isRefresh) recordRefreshResult(0)
             persistDetached()
             return
         }
@@ -679,6 +756,7 @@ class FeedStore(
         loaded = true
         resumed = false
         scrollAnchorController?.restoreAfterPrepend(anchor)
+        if (isRefresh) recordRefreshResult(collected.size)
         persistDetached()
     }
 
@@ -1293,57 +1371,189 @@ fun TimelineScreen(
     )
 
     val feedVideoRouteActive = LocalFeedVideoRouteActive.current
-    HorizontalPager(
-        state = pagerState,
-        beyondViewportPageCount = (stores.size - 1).coerceIn(1, 2),
-        modifier = Modifier.fillMaxSize(),
-    ) { page ->
-        val store = stores.getOrNull(page) ?: return@HorizontalPager
-        val emptyText = emptyTexts.getOrNull(page).orEmpty()
-        val listState = listStates.getOrNull(page) ?: return@HorizontalPager
-        val gridState = gridStates.getOrNull(page) ?: return@HorizontalPager
-        val isMessagesPage = page in messageTabIndices
-        if (useGridFor(page)) {
-            BindScrollToTop(gridState, enabled = page == pagerState.settledPage)
-        } else {
-            BindScrollToTop(listState, enabled = page == pagerState.settledPage)
+    val bannerEnabled = App.isSettingsReady() && App.settings.showFeedRefreshCountBanner
+    val activePage = pagerState.currentPage
+    val activeStore = stores.getOrNull(activePage)
+    val activeIsMessages = activePage in messageTabIndices
+    val seenNoticeSeqs = remember { HashMap<FeedStore, Long>() }
+    var lastBannerPage by remember { mutableIntStateOf(activePage) }
+    var bannerVisible by remember { mutableStateOf(false) }
+    var bannerCount by remember { mutableIntStateOf(0) }
+    var bannerEventId by remember { mutableLongStateOf(0L) }
+    val noticeSnapshot = stores.map { it to it.refreshNotice }
+
+    LaunchedEffect(noticeSnapshot, activePage, activeIsMessages, bannerEnabled) {
+        if (lastBannerPage != activePage) {
+            lastBannerPage = activePage
+            bannerVisible = false
         }
-        CompositionLocalProvider(
-            LocalFeedVideoRouteActive provides (feedVideoRouteActive && page == pagerState.settledPage && !isMessagesPage),
-        ) {
-            if (isMessagesPage) {
-                if (guest) {
-                    LocalMessagesPlaceholder(nav = nav, topInset = topInset)
+        if (!bannerEnabled || activeIsMessages) {
+            bannerVisible = false
+        }
+        for ((store, notice) in noticeSnapshot) {
+            val latestSeq = notice?.seq ?: 0L
+            val seenSeq = seenNoticeSeqs[store]
+            if (seenSeq == null) {
+                seenNoticeSeqs[store] = latestSeq
+                continue
+            }
+            if (latestSeq > seenSeq) {
+                seenNoticeSeqs[store] = latestSeq
+                val count = notice?.count ?: 0
+                if (shouldShowFeedRefreshBanner(
+                        enabled = bannerEnabled,
+                        newCount = count,
+                        isActivePage = store === activeStore,
+                        isMessagesPage = activeIsMessages,
+                    )
+                ) {
+                    bannerCount = count
+                    bannerEventId++
+                    bannerVisible = true
+                }
+            }
+        }
+    }
+    LaunchedEffect(bannerEventId) {
+        if (bannerEventId <= 0L) return@LaunchedEffect
+        delay(FeedRefreshCountBannerDurationMillis)
+        bannerVisible = false
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        HorizontalPager(
+            state = pagerState,
+            beyondViewportPageCount = (stores.size - 1).coerceIn(1, 2),
+            modifier = Modifier.fillMaxSize(),
+        ) { page ->
+            val store = stores.getOrNull(page) ?: return@HorizontalPager
+            val emptyText = emptyTexts.getOrNull(page).orEmpty()
+            val listState = listStates.getOrNull(page) ?: return@HorizontalPager
+            val gridState = gridStates.getOrNull(page) ?: return@HorizontalPager
+            val isMessagesPage = page in messageTabIndices
+            if (useGridFor(page)) {
+                BindScrollToTop(gridState, enabled = page == pagerState.settledPage)
+            } else {
+                BindScrollToTop(listState, enabled = page == pagerState.settledPage)
+            }
+            CompositionLocalProvider(
+                LocalFeedVideoRouteActive provides (feedVideoRouteActive && page == pagerState.settledPage && !isMessagesPage),
+            ) {
+                if (isMessagesPage) {
+                    if (guest) {
+                        LocalMessagesPlaceholder(nav = nav, topInset = topInset)
+                    } else {
+                        val effectiveMessagesState = messagesState ?: remember { MessagesTabState() }
+                        MessagesAggregateContent(
+                            nav = nav,
+                            state = effectiveMessagesState,
+                            listState = listState,
+                            topInset = topInset,
+                            listTopPadding = topInset + 16.dp,
+                            bottomPadding = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
+                            active = page == pagerState.settledPage,
+                            refreshEvents = embeddedMessagesRefresh,
+                            onPullState = { if (page < pullStates.size) pullStates[page] = it },
+                            testTag = "feed_tab_messages_aggregate",
+                        )
+                    }
                 } else {
-                    val effectiveMessagesState = messagesState ?: remember { MessagesTabState() }
-                    MessagesAggregateContent(
+                    TimelinePage(
                         nav = nav,
-                        state = effectiveMessagesState,
-                        listState = listState,
+                        store = store,
+                        page = page,
                         topInset = topInset,
-                        listTopPadding = topInset + 16.dp,
-                        bottomPadding = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
-                        active = page == pagerState.settledPage,
-                        refreshEvents = embeddedMessagesRefresh,
+                        emptyText = emptyText,
+                        listState = listState,
+                        gridState = gridState,
+                        isWaterfall = isWaterfall,
+                        waterfallColumns = waterfallColumns,
+                        memory = pageMemory.getOrNull(page) ?: return@CompositionLocalProvider,
                         onPullState = { if (page < pullStates.size) pullStates[page] = it },
-                        testTag = "feed_tab_messages_aggregate",
+                        isActivePage = page == pagerState.settledPage,
                     )
                 }
-            } else {
-                TimelinePage(
-                    nav = nav,
-                    store = store,
-                    page = page,
-                    topInset = topInset,
-                    emptyText = emptyText,
-                    listState = listState,
-                    gridState = gridState,
-                    isWaterfall = isWaterfall,
-                    waterfallColumns = waterfallColumns,
-                    memory = pageMemory.getOrNull(page) ?: return@CompositionLocalProvider,
-                    onPullState = { if (page < pullStates.size) pullStates[page] = it },
-                    isActivePage = page == pagerState.settledPage,
-                )
+            }
+        }
+        FeedRefreshCountBanner(
+            visible = bannerVisible,
+            count = bannerCount,
+            topInset = topInset,
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+    }
+}
+
+@Composable
+private fun FeedRefreshCountBanner(
+    visible: Boolean,
+    count: Int,
+    topInset: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val safe = rememberHorizontalSafePadding()
+    val layoutDirection = LocalLayoutDirection.current
+    val squircleEnabled = isSquircleEnabled()
+    val pillShape = remember(squircleEnabled) {
+        CapsuleOutlineShape(cornerRadius = 18.dp, squircleEnabled = squircleEnabled)
+    }
+    val scheme = COUITheme.colorScheme
+    // 复用主题强调色与对应前景对比色，在浅色、深色及纯黑模式下保持清晰可读。
+    val containerColor = scheme.primary.copy(alpha = scheme.primary.alpha * 0.92f)
+    val contentColor = scheme.onPrimary
+    val borderColor = contentColor.copy(alpha = contentColor.alpha * 0.16f)
+
+    Box(
+        modifier = modifier
+            .padding(top = topInset)
+            .fillMaxWidth()
+            .clipToBounds(),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        AnimatedVisibility(
+            visible = visible && count > 0,
+            enter = slideInVertically(
+                animationSpec = tween(260, easing = COUIOutEase),
+                initialOffsetY = { -it },
+            ) + fadeIn(animationSpec = tween(200, easing = COUIOutEase)),
+            exit = slideOutVertically(
+                animationSpec = tween(200, easing = COUIInEase),
+                targetOffsetY = { -it },
+            ) + fadeOut(animationSpec = tween(160, easing = COUIInEase)),
+        ) {
+            Box(
+                modifier = Modifier.padding(
+                    top = 10.dp,
+                    bottom = 12.dp,
+                    start = 16.dp + safe.calculateLeftPadding(layoutDirection),
+                    end = 16.dp + safe.calculateRightPadding(layoutDirection),
+                ),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .dropShadow(pillShape) {
+                            val shadow = ChipTabDefaults.CheckedShadow
+                            radius = shadow.radius.toPx()
+                            color = shadow.color
+                            offset = Offset(shadow.offset.x.toPx(), shadow.offset.y.toPx())
+                            alpha = shadow.alpha
+                        }
+                        .clip(pillShape)
+                        .background(containerColor, pillShape)
+                        .border(0.5.dp, borderColor, pillShape)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("feed_refresh_count_banner"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = formatFeedRefreshCountText(count),
+                        color = contentColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
