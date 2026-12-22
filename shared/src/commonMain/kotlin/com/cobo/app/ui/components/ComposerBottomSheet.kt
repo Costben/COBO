@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -74,11 +75,14 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -104,6 +108,7 @@ import com.cobo.app.data.detectComposerTrigger
 import com.cobo.app.data.findComposerMentionRanges
 import com.cobo.app.ui.CoboIcons
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
+import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.ChipTabData
 import io.github.suqi8.coui.kmp.basic.ChipTabGroup
 import io.github.suqi8.coui.kmp.basic.GradientStrokeStyle
@@ -224,11 +229,17 @@ fun ComposerBottomSheet(
     showVisibility: Boolean = false,
     maxLength: Int = 500,
     maxImages: Int = 0,
+    secondaryOptionLabel: String? = null,
+    secondaryOptionChecked: Boolean = false,
+    onSecondaryOptionChange: ((Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSubmit: suspend (String, List<PlatformUri>, WeiboVisibility) -> Boolean,
 ) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val haptic = LocalHapticFeedback.current
+    val squircleEnabled = isSquircleEnabled()
+    val optionShape = remember(squircleEnabled) { SquircleShape(8.dp, squircleEnabled = squircleEnabled) }
     val input = rememberComposerInputState(initialText, initialCursor ?: initialText.length)
     var images by remember { mutableStateOf<List<PlatformUri>>(emptyList()) }
     var emojiPanel by remember { mutableStateOf(false) }
@@ -356,16 +367,87 @@ fun ComposerBottomSheet(
                     textStyle = COUITheme.textStyles.body1,
                     onFocused = { emojiPanel = false },
                 )
-                Text(
-                    text = "${input.text.length}/$maxLength",
-                    style = trimmedLineHeight,
-                    fontSize = 12.sp,
-                    lineHeight = 12.sp,
-                    color = COUITheme.colorScheme.onSurfaceSecondary,
-                    modifier = Modifier
-                        .align(Alignment.End)
-                        .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                )
+                if (secondaryOptionLabel != null) {
+                    val optionEnabled = !submitting && onSecondaryOptionChange != null
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(start = 5.dp)
+                                .clip(optionShape)
+                                .toggleable(
+                                    value = secondaryOptionChecked,
+                                    enabled = optionEnabled,
+                                    interactionSource = null,
+                                    indication = null,
+                                    role = Role.Checkbox,
+                                    onValueChange = { checked ->
+                                        onSecondaryOptionChange?.invoke(checked)
+                                        haptic.performHapticFeedback(
+                                            if (checked) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff,
+                                        )
+                                    },
+                                )
+                                .graphicsLayer { alpha = if (!submitting) 1f else 0.5f }
+                                .testTag("composer_secondary_option")
+                                .padding(start = 6.dp, end = 10.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier.size(16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                // COUI Checkbox 固定占用 24dp，缩放后保留原生圆角方形与勾动画，并与字数统计对齐且不撑高弹窗。
+                                Checkbox(
+                                    state = ToggleableState(secondaryOptionChecked),
+                                    onClick = null,
+                                    enabled = optionEnabled,
+                                    modifier = Modifier.graphicsLayer {
+                                        scaleX = 0.78f
+                                        scaleY = 0.78f
+                                    },
+                                )
+                            }
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = secondaryOptionLabel,
+                                style = trimmedLineHeight,
+                                fontSize = 12.sp,
+                                lineHeight = 12.sp,
+                                color = if (secondaryOptionChecked) {
+                                    COUITheme.colorScheme.onSurface
+                                } else {
+                                    COUITheme.colorScheme.onSurfaceSecondary
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = "${input.text.length}/$maxLength",
+                            style = trimmedLineHeight,
+                            fontSize = 12.sp,
+                            lineHeight = 12.sp,
+                            color = COUITheme.colorScheme.onSurfaceSecondary,
+                            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "${input.text.length}/$maxLength",
+                        style = trimmedLineHeight,
+                        fontSize = 12.sp,
+                        lineHeight = 12.sp,
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                    )
+                }
             }
         }
 

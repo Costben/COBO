@@ -2124,6 +2124,7 @@ fun DetailScreen(
                 val repostPreviewText = buildRepostInitialText(status, quoting)
                 val initialRepostText = if (App.settings.hideRepostPreview) "" else repostPreviewText
                 val initialRepostCursor = if (initialRepostText.isNotEmpty()) 0 else initialRepostText.length
+                var alsoComment by remember(quoting?.id) { mutableStateOf(false) }
                 ComposerBottomSheet(
                     title = "转发",
                     hint = "说点什么",
@@ -2135,6 +2136,9 @@ fun DetailScreen(
                     maxLength = maxOf(500, initialRepostText.length + 200),
                     showVisibility = true,
                     maxImages = 1,
+                    secondaryOptionLabel = "同时评论",
+                    secondaryOptionChecked = alsoComment,
+                    onSecondaryOptionChange = { alsoComment = it },
                     onDismiss = {
                         repostDialog = false
                         repostComment = null
@@ -2154,12 +2158,16 @@ fun DetailScreen(
                                 visible = visibility.code,
                                 picIds = picIds,
                                 listId = visibility.listId,
+                                isComment = alsoComment,
                             )
                             App.toast("转发成功")
                             if (activeTab == DetailSectionTab.Reposts) {
                                 loadReposts(true, force = true)
                             } else {
                                 repostsInitialized = false
+                            }
+                            if (alsoComment) {
+                                loadComments(true, force = true)
                             }
                             true
                         } catch (e: CancellationException) {
@@ -2174,18 +2182,29 @@ fun DetailScreen(
                 )
             }
             if (commentDialog) {
+                var alsoRepost by remember(id) { mutableStateOf(false) }
                 ComposerBottomSheet(
                     title = "评论",
                     hint = "写评论",
                     submitText = "发布",
                     maxImages = 1,
+                    secondaryOptionLabel = "同时转发",
+                    secondaryOptionChecked = alsoRepost,
+                    onSecondaryOptionChange = { alsoRepost = it },
                     onDismiss = { commentDialog = false },
                     onSubmit = { text, images, _ ->
                         try {
                             val picIds = images.map { App.repo.uploadImage(it) }
-                            App.repo.comment(id, effectiveMid(), text, picIds)
+                            App.repo.comment(id, effectiveMid(), text, picIds, alsoRepost = alsoRepost)
                             App.toast("评论成功")
                             loadComments(true, force = true)
+                            if (alsoRepost) {
+                                if (activeTab == DetailSectionTab.Reposts) {
+                                    loadReposts(true, force = true)
+                                } else {
+                                    repostsInitialized = false
+                                }
+                            }
                             true
                         } catch (e: CancellationException) {
                             throw e

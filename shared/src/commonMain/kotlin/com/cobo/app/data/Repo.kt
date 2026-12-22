@@ -182,6 +182,62 @@ internal fun groupIdsParam(ids: List<String>): String =
     ids.filter { it.isNotBlank() }.joinToString(",").ifBlank { UNGROUPED_GID }
 
 /** 客户端通道 `groups/members_add` / `groups/members_destroy` 表单：参数名必须是单数 `uid`，传 `uids` 会直接报「参数错误」。 */
+internal fun effectiveRepostText(text: String, isComment: Boolean): String =
+    if (isComment && text.isBlank()) "转发微博" else text
+
+internal fun buildDesktopCommentForm(
+    id: String,
+    comment: String,
+    picIds: List<String> = emptyList(),
+    alsoRepost: Boolean = false,
+): LinkedHashMap<String, String> {
+    val form = LinkedHashMap<String, String>()
+    form["id"] = id
+    form["comment"] = comment
+    if (picIds.isNotEmpty()) form["pic_id"] = picIds.joinToString(",")
+    form["is_repost"] = if (alsoRepost) "1" else "0"
+    form["is_comment"] = "0"
+    return form
+}
+
+internal fun buildMobileCommentForm(
+    id: String,
+    mid: String,
+    comment: String,
+    picIds: List<String> = emptyList(),
+    alsoRepost: Boolean = false,
+): LinkedHashMap<String, String> {
+    val form = LinkedHashMap<String, String>()
+    form["id"] = id
+    form["mid"] = mid.ifBlank { id }
+    form["content"] = comment
+    if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
+    // m.weibo.cn 的评论接口使用 dualPost=1 表示同时转发到我的微博。
+    if (alsoRepost) form["dualPost"] = "1"
+    return form
+}
+
+internal fun buildMobileRepostForm(
+    id: String,
+    mid: String,
+    text: String,
+    visible: Int = 0,
+    picIds: List<String> = emptyList(),
+    listId: String? = null,
+    isComment: Boolean = false,
+): LinkedHashMap<String, String> {
+    val form = LinkedHashMap<String, String>()
+    form["id"] = id
+    form["mid"] = mid.ifBlank { id }
+    form["content"] = if ((picIds.isNotEmpty() || isComment) && text.isBlank()) "转发微博" else text
+    if (visible != 0) form["visible"] = visible.toString()
+    if (visible == 3 && !listId.isNullOrBlank()) form["list_id"] = listId
+    if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
+    // m.weibo.cn 的转发接口使用 dualPost=1 表示同时评论当前微博。
+    if (isComment) form["dualPost"] = "1"
+    return form
+}
+
 internal fun clientGroupMemberForm(listId: String, uid: String): Map<String, String> =
     mapOf("list_id" to listId, "uid" to uid)
 
@@ -4617,6 +4673,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         mid: String,
         text: String,
         picIds: List<String> = emptyList(),
+        alsoRepost: Boolean = false,
     ): Boolean {
         val effectiveText = if (picIds.isNotEmpty() && text.isBlank()) "图片评论" else text
         val ok = if (isClientChannel()) {
@@ -4625,29 +4682,20 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             containerPost(
                 "comments/create",
-                form = ContainerApi.buildCommentParts(id, effectiveText, mediaList),
+                form = ContainerApi.buildCommentParts(id, effectiveText, mediaList, alsoRepost = alsoRepost),
             )
             true
-        } else if (picIds.isNotEmpty() && hasDesktopCookie()) {
+        } else if ((picIds.isNotEmpty() || alsoRepost) && hasDesktopCookie()) {
+            // 桌面端明确支持 is_repost 字段，带图或同时转发且有桌面 Cookie 时直走桌面通道，避免 H5 回落重复发送。
             val root = desktopPost(
                 "/ajax/comments/create",
-                form = mapOf(
-                    "id" to id,
-                    "comment" to effectiveText,
-                    "pic_id" to picIds.joinToString(","),
-                    "is_repost" to "0",
-                    "is_comment" to "0",
-                ),
+                form = buildDesktopCommentForm(id, effectiveText, picIds, alsoRepost = alsoRepost),
             )
             checkDesktopOk(root, "评论失败")
             true
         } else {
             // The mobile endpoint takes the body as `content`; `comment` gets rejected as 100013 参数缺失.
-            val form = LinkedHashMap<String, String>()
-            form["id"] = id
-            form["mid"] = mid.ifBlank { id }
-            form["content"] = effectiveText
-            if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
+            val form = buildMobileCommentForm(id, mid, effectiveText, picIds, alsoRepost = alsoRepost)
             try {
                 postOk("https://m.weibo.cn/api/comments/create", form)
             } catch (e: Throwable) {
@@ -4656,12 +4704,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 }
                 val root = desktopPost(
                     "/ajax/comments/create",
-                    form = mapOf(
-                        "id" to id,
-                        "comment" to effectiveText,
-                        "is_repost" to "0",
-                        "is_comment" to "0",
-                    ),
+                    form = buildDesktopCommentForm(id, effectiveText, picIds, alsoRepost = alsoRepost),
                 )
                 checkDesktopOk(root, "评论失败")
                 true
@@ -4746,13 +4789,22 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         visible: Int = 0,
         picIds: List<String> = emptyList(),
         listId: String? = null,
+        isComment: Boolean = false,
     ): Boolean {
+        val effectiveText = effectiveRepostText(text, isComment)
         val ok = if (isClientChannel()) {
             if (picIds.isNotEmpty()) {
                 val mediaList = picIds.map { fid ->
                     uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
                 }
-                val parts = ContainerApi.buildRepostParts(id, text, visible, mediaList, listId)
+                val parts = ContainerApi.buildRepostParts(
+                    id = id,
+                    text = effectiveText,
+                    visible = visible,
+                    media = mediaList,
+                    listId = listId,
+                    isComment = isComment,
+                )
                 containerPostMultipart(
                     "statuses/repost",
                     parts = parts,
@@ -4763,25 +4815,26 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     ),
                 )
             } else {
-                val form = linkedMapOf(
-                    "id" to id,
-                    "status" to text,
-                    "visible" to visible.toString(),
+                val form = ContainerApi.buildRepostParts(
+                    id = id,
+                    text = effectiveText,
+                    visible = visible,
+                    listId = listId,
+                    isComment = isComment,
                 )
-                if (visible == 3 && !listId.isNullOrBlank()) {
-                    form["list_id"] = listId
-                }
                 containerPost("statuses/repost", form = form)
             }
             true
         } else {
-            val form = LinkedHashMap<String, String>()
-            form["id"] = id
-            form["mid"] = mid.ifBlank { id }
-            form["content"] = if (picIds.isNotEmpty() && text.isBlank()) "转发微博" else text
-            if (visible != 0) form["visible"] = visible.toString()
-            if (visible == 3 && !listId.isNullOrBlank()) form["list_id"] = listId
-            if (picIds.isNotEmpty()) form["picId"] = picIds.joinToString(",")
+            val form = buildMobileRepostForm(
+                id = id,
+                mid = mid,
+                text = text,
+                visible = visible,
+                picIds = picIds,
+                listId = listId,
+                isComment = isComment,
+            )
             postOk("https://m.weibo.cn/api/statuses/repost", form)
         }
         App.cache.clear()

@@ -512,6 +512,7 @@ object ContainerApi {
         visible: Int = 0,
         media: List<UploadedMedia> = emptyList(),
         listId: String? = null,
+        isComment: Boolean = false,
     ): LinkedHashMap<String, String> {
         val parts = linkedMapOf<String, String>()
         parts["id"] = id
@@ -519,6 +520,9 @@ object ContainerApi {
         parts["visible"] = visible.toString()
         if (visible == 3 && !listId.isNullOrBlank()) {
             parts["list_id"] = listId
+        }
+        if (isComment) {
+            parts["is_comment"] = "1"
         }
         if (media.isNotEmpty()) {
             parts["media"] = buildPublishMediaJson(media)
@@ -543,10 +547,14 @@ object ContainerApi {
         id: String,
         text: String,
         media: List<UploadedMedia> = emptyList(),
+        alsoRepost: Boolean = false,
     ): LinkedHashMap<String, String> {
         val parts = linkedMapOf<String, String>()
         parts["id"] = id
         parts["comment"] = if (media.isNotEmpty() && text.isBlank()) "图片评论" else text
+        if (alsoRepost) {
+            parts["is_repost"] = "1"
+        }
         if (media.isNotEmpty()) {
             parts["media"] = buildPublishMediaJson(media)
         }
