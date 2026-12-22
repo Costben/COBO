@@ -84,6 +84,7 @@ import com.cobo.app.data.Membership
 import com.cobo.app.data.SearchSuggestEntry
 import com.cobo.app.data.User
 import com.cobo.app.data.buildSearchSuggestEntries
+import com.cobo.app.data.visibleSearchHistory
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.ErrorState
 import com.cobo.app.ui.components.LoadingState
@@ -223,11 +224,13 @@ fun LazyListScope.searchDiscoverItems(
     onSelectUser: (User) -> Unit = { onSelectKeyword(it.name) },
     filterRules: ContentFilterRules = ContentFilters.rules,
     query: String = "",
+    onSelectHotKeyword: (String) -> Unit = onSelectKeyword,
 ) {
     val foldHistory = App.settings.foldSearchHistory
+    val displayedHistory = visibleSearchHistory(history, App.settings.searchHistoryEnabled)
     if (suggesting) {
         val terms = SearchTextMatcher.parseTerms(query)
-        val matchedHistory = filterSearchHistoryItems(history, terms)
+        val matchedHistory = filterSearchHistoryItems(displayedHistory, terms)
         if (matchedHistory.isNotEmpty()) {
             item(key = "search_history_filtered_panel") {
                 CoboSearchHistoryPanel(
@@ -279,10 +282,10 @@ fun LazyListScope.searchDiscoverItems(
             HotPageHeader(page.title, state::backToPreviousBoard)
         }
     } else {
-        if (history.isNotEmpty()) {
+        if (displayedHistory.isNotEmpty()) {
             item(key = "search_history_panel") {
                 CoboSearchHistoryPanel(
-                    items = history,
+                    items = displayedHistory,
                     editingItem = state.editingHistoryItem,
                     onItemClick = { keyword -> onSelectKeyword(keyword) },
                     onStartEditing = { keyword -> state.editingHistoryItem = keyword },
@@ -314,7 +317,7 @@ fun LazyListScope.searchDiscoverItems(
             if (error == null) LoadingState() else ErrorState(error, onRetry = onRetryHot)
         }
     } else {
-        hotSectionItems(sections, filterRules, locationGranted, onSelectKeyword, onOpenLink)
+        hotSectionItems(sections, filterRules, locationGranted, onSelectHotKeyword, onOpenLink)
     }
 }
 

@@ -314,6 +314,7 @@ private class SettingsUiState(context: PlatformContext) {
     var selfProfileHeaderStyle by mutableStateOf(App.settings.selfProfileHeaderStyle)
     var profileCoverCarousel by mutableStateOf(App.settings.profileCoverCarousel)
     var reverseBrowse by mutableStateOf(App.settings.reverseBrowse)
+    var searchHistoryEnabled by mutableStateOf(App.settings.searchHistoryEnabled)
     var foldSearchHistory by mutableStateOf(App.settings.foldSearchHistory)
     var showHotDetail by mutableStateOf(App.settings.showHotDetail)
     var showHotBadge by mutableStateOf(App.settings.showHotBadge)
@@ -405,6 +406,7 @@ private class SettingsUiState(context: PlatformContext) {
         selfProfileHeaderStyle = App.settings.selfProfileHeaderStyle
         profileCoverCarousel = App.settings.profileCoverCarousel
         reverseBrowse = App.settings.reverseBrowse
+        searchHistoryEnabled = App.settings.searchHistoryEnabled
         foldSearchHistory = App.settings.foldSearchHistory
         showHotDetail = App.settings.showHotDetail
         showHotBadge = App.settings.showHotBadge
@@ -2667,10 +2669,29 @@ private fun feedSearchHotSubEntries(
             )
         },
         SettingsEntry(
+            id = "search_history_enabled",
+            title = "搜索历史",
+            summary = "记录并展示手动搜索的关键词",
+            keywords = "搜索历史 历史记录 记录 开关 search history enable",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.searchHistoryEnabled,
+                onCheckedChange = {
+                    state.searchHistoryEnabled = it
+                    App.settings.applySearchHistoryEnabled(it)
+                },
+                title = "搜索历史",
+                summary = "记录并展示手动搜索的关键词",
+                modifier = Modifier.testTag("settings_search_history_enabled"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
             id = "fold_search_history",
             title = "折叠搜索历史",
             summary = "超过两行时默认收起",
             keywords = "搜索历史 折叠 展开 收起 箭头 search history fold",
+            visible = state.searchHistoryEnabled,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.foldSearchHistory,

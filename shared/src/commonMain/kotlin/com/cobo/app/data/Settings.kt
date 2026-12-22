@@ -1051,6 +1051,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var hotBoards by mutableStateOf(parseHotBoards(sp.getString("hot_boards", null)))
         private set
 
+    /** 是否启用搜索历史记录与展示；用户明确要求默认开启。 */
+    var searchHistoryEnabled by mutableStateOf(sp.getBoolean("search_history_enabled", true))
+        private set
+
     /** 搜索历史超过两行时是否默认收纳并显示展开箭头。默认关闭，保留全量平铺。 */
     var foldSearchHistory by mutableStateOf(sp.getBoolean("fold_search_history", false))
         private set
@@ -1096,9 +1100,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putInt("main_tab", value).apply()
     }
 
-    /** Records a submitted query, newest first, keeping at most [SearchHistoryLimit] entries. */
+    /** Records a submitted query when [searchHistoryEnabled] is on, newest first, keeping at most [SearchHistoryLimit] entries. */
     fun pushSearchHistory(keyword: String) {
-        if (!pushSearchHistoryItem(searchHistory, keyword, SearchHistoryLimit)) return
+        if (!pushSearchHistoryItem(searchHistory, keyword, SearchHistoryLimit, enabled = searchHistoryEnabled)) return
         saveSearchHistory()
     }
 
@@ -1831,6 +1835,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putString("hot_boards", ordered.joinToString(",") { it.filterType }).apply()
     }
 
+    fun applySearchHistoryEnabled(value: Boolean) {
+        searchHistoryEnabled = value
+        sp.edit().putBoolean("search_history_enabled", value).apply()
+    }
+
     fun applyFoldSearchHistory(value: Boolean) {
         foldSearchHistory = value
         sp.edit().putBoolean("fold_search_history", value).apply()
@@ -1952,6 +1961,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedTopBarStyleKey = feedTopBarStyle.key,
         feedTopBarAvatar = feedTopBarAvatar,
         hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
+        searchHistoryEnabled = searchHistoryEnabled,
         foldSearchHistory = foldSearchHistory,
         showHotDetail = showHotDetail,
         showHotBadge = showHotBadge,
@@ -2124,6 +2134,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             val keySet = keys.toSet()
             applyHotBoards(HotBoard.entries.filter { it.filterType in keySet }.toSet())
         }
+        backup.searchHistoryEnabled?.let(::applySearchHistoryEnabled)
         backup.foldSearchHistory?.let(::applyFoldSearchHistory)
         backup.showHotDetail?.let(::applyShowHotDetail)
         backup.showHotBadge?.let(::applyShowHotBadge)
@@ -2274,7 +2285,9 @@ internal fun pushSearchHistoryItem(
     history: MutableList<String>,
     keyword: String,
     limit: Int = 10,
+    enabled: Boolean = true,
 ): Boolean {
+    if (!enabled) return false
     val query = keyword.trim()
     if (query.isEmpty()) return false
     history.remove(query)
@@ -2284,6 +2297,11 @@ internal fun pushSearchHistoryItem(
     }
     return true
 }
+
+internal fun visibleSearchHistory(
+    history: List<String>,
+    enabled: Boolean,
+): List<String> = if (enabled) history else emptyList()
 
 internal fun removeSearchHistoryItem(
     history: MutableList<String>,

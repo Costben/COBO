@@ -72,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -82,13 +83,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -109,6 +113,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
@@ -117,9 +122,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.roundToIntRect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
+import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -169,6 +177,7 @@ import com.cobo.app.data.WEIBO_PROFILE_EDIT_URL
 import com.cobo.app.data.feedCenterMenuOptions
 import com.cobo.app.data.feedTabOptions
 import com.cobo.app.data.nearbyCoords
+import com.cobo.app.data.visibleSearchHistory
 import com.cobo.app.screen.BindSearchSuggestionsEffect
 import com.cobo.app.screen.FeedFilter
 import com.cobo.app.screen.FeedStore
@@ -276,6 +285,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -615,6 +625,7 @@ fun MainShell(nav: NavState) {
 
     val feedHasTabs = feedTabs.size > 1
     var feedSearchExpanded by remember { mutableStateOf(false) }
+    val searchFocusGate = remember { SearchFocusGate() }
     var railTopActionBounds by remember { mutableStateOf(IntRect.Zero) }
     val verticalRailActive = LocalVerticalRailActive.current
     val railController = LocalVerticalRailController.current
@@ -799,6 +810,9 @@ fun MainShell(nav: NavState) {
     LaunchedEffect(searchShowingResults) {
         if (!searchShowingResults) searchFilterMenuOpen = false
     }
+    LaunchedEffect(feedSearchExpanded, searchShowingResults) {
+        if (!feedSearchExpanded || searchShowingResults) searchFocusGate.allowed = false
+    }
 
     // 搜索页两种内容的进出场交给 coui 的 SearchResultContainer 统一编排：
     // 提交后搜索结果从底部上浮，加载指示器跟着一起消散；
@@ -811,6 +825,7 @@ fun MainShell(nav: NavState) {
     )
 
     val openFeedSearch: () -> Unit = {
+        searchFocusGate.allowed = false
         discoverState.clearPages()
         discoverState.clearEditing()
         homeResultsState.clearResults()
@@ -823,12 +838,14 @@ fun MainShell(nav: NavState) {
         onDispose { AnywhereEngine.registerOpenSearch(null) }
     }
     val cancelFeedSearch: () -> Unit = {
+        searchFocusGate.allowed = false
         keyboard?.hide()
         focusManager.clearFocus()
         discoverState.clearEditing()
         feedSearchExpanded = false
     }
     val closeFeedSearchImmediately: suspend () -> Unit = {
+        searchFocusGate.allowed = false
         keyboard?.hide()
         focusManager.clearFocus()
         discoverState.clearEditing()
@@ -839,16 +856,19 @@ fun MainShell(nav: NavState) {
         panelProgress.snapTo(0f)
         panelAlpha.snapTo(0f)
     }
-    val submitHomeSearch: (String) -> Unit = { raw ->
+    val runHomeSearch: (String, Boolean) -> Unit = { raw, recordHistory ->
         val keyword = raw.trim()
         if (keyword.isNotEmpty()) {
+            searchFocusGate.allowed = false
             feedSearchQuery = keyword
             keyboard?.hide()
             focusManager.clearFocus()
             discoverState.clearEditing()
-            homeResultsState.runSearch(keyword, discoverState)
+            homeResultsState.runSearch(keyword, discoverState, recordHistory = recordHistory)
         }
     }
+    val submitHomeSearch: (String) -> Unit = { raw -> runHomeSearch(raw, true) }
+    val submitHotSearch: (String) -> Unit = { raw -> runHomeSearch(raw, false) }
 
     if (PerfBenchHooks.enabled) {
         SideEffect {
@@ -2259,6 +2279,7 @@ fun MainShell(nav: NavState) {
                 nav = nav,
                 scope = scope,
                 onSelectKeyword = submitHomeSearch,
+                onSelectHotKeyword = submitHotSearch,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -2352,6 +2373,7 @@ fun MainShell(nav: NavState) {
                         }
                     },
                     searchExpanded = feedSearchExpanded,
+                    searchFocusGate = searchFocusGate,
                     onSearchOpen = openFeedSearch,
                     onSearchCancel = cancelFeedSearch,
                     onSearchSubmit = submitHomeSearch,
@@ -2724,6 +2746,7 @@ private fun HomeSearchOverlay(
     nav: NavState,
     scope: CoroutineScope,
     onSelectKeyword: (String) -> Unit,
+    onSelectHotKeyword: (String) -> Unit = onSelectKeyword,
     modifier: Modifier = Modifier,
 ) {
     val surfaceColor = pageSurfaceColor()
@@ -2790,6 +2813,9 @@ private fun HomeSearchOverlay(
     val activeSelectKeyword: (String) -> Unit = { keyword ->
         if (searchExpanded) onSelectKeyword(keyword)
     }
+    val activeSelectHotKeyword: (String) -> Unit = { keyword ->
+        if (searchExpanded) onSelectHotKeyword(keyword)
+    }
 
     val searchScrolling = searchExpanded && listState.isScrollInProgress
     ReportPaneScrolling(inDetailPane = false, active = searchScrolling)
@@ -2803,7 +2829,11 @@ private fun HomeSearchOverlay(
     )
 
     Box(modifier) {
-        val history = App.settings.searchHistory
+        val historyEnabled = App.settings.searchHistoryEnabled
+        val history = visibleSearchHistory(App.settings.searchHistory.toList(), historyEnabled)
+        LaunchedEffect(historyEnabled) {
+            if (!historyEnabled) discoverState.clearEditing()
+        }
         // 外层负责淡入/裁切动画，内层始终挂载 layerBackdrop(searchBackdrop)，保证首帧即发布坐标并持续录制，
         // 避免搜索结果页顶栏采样不到 backdrop 而退化为实心底。
         Box(
@@ -2880,8 +2910,9 @@ private fun HomeSearchOverlay(
                                     state = discoverState,
                                     suggesting = suggesting,
                                     locationGranted = locationGranted,
-                                    history = history.toList(),
+                                    history = history,
                                     onSelectKeyword = activeSelectKeyword,
+                                    onSelectHotKeyword = activeSelectHotKeyword,
                                     onRetryHot = { scope.launch { hotList?.refresh() } },
                                     onOpenLink = openLink@{ link ->
                                         discoverState.clearEditing()
@@ -2965,6 +2996,7 @@ private fun MainTitleRow(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     searchExpanded: Boolean,
+    searchFocusGate: SearchFocusGate,
     onSearchOpen: () -> Unit,
     onSearchCancel: () -> Unit,
     onSearchSubmit: (String) -> Unit,
@@ -3025,6 +3057,7 @@ private fun MainTitleRow(
                 searchQuery = searchQuery,
                 onSearchQueryChange = onSearchQueryChange,
                 searchExpanded = searchExpanded,
+                searchFocusGate = searchFocusGate,
                 onSearchOpen = onSearchOpen,
                 onSearchCancel = onSearchCancel,
                 onSearchSubmit = onSearchSubmit,
@@ -3290,6 +3323,80 @@ internal val FeedTitleRowHeight = TopAppBarDefaults.CollapsedHeight
  */
 internal val SearchChipRowGap = 11.dp
 
+@Stable
+private class SearchFocusGate {
+    var allowed by mutableStateOf(false)
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun NoAutoFocusSearchBarContainer(
+    expanded: Boolean,
+    focusGate: SearchFocusGate,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val baseKeyboard = LocalSoftwareKeyboardController.current
+    val guardedKeyboard = remember(baseKeyboard, focusGate) {
+        baseKeyboard?.let { delegate ->
+            object : SoftwareKeyboardController {
+                override fun show() {
+                    if (focusGate.allowed) delegate.show()
+                }
+
+                override fun hide() {
+                    delegate.hide()
+                }
+            }
+        }
+    }
+    val inputInterceptor = remember(focusGate) {
+        PlatformTextInputInterceptor { request, nextHandler ->
+            if (focusGate.allowed) {
+                nextHandler.startInputMethod(request)
+            } else {
+                awaitCancellation()
+            }
+        }
+    }
+    var unexpectedFocusTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(unexpectedFocusTick, expanded) {
+        if (unexpectedFocusTick > 0 && expanded && !focusGate.allowed) {
+            focusManager.clearFocus(force = true)
+        }
+    }
+    InterceptPlatformTextInput(interceptor = inputInterceptor) {
+        CompositionLocalProvider(LocalSoftwareKeyboardController provides guardedKeyboard) {
+            Box(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .pointerInput(expanded, focusGate) {
+                        if (!expanded) return@pointerInput
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed && !it.previousPressed }) {
+                                    focusGate.allowed = true
+                                }
+                            }
+                        }
+                    }
+                    .onFocusChanged { state ->
+                        if (expanded && !focusGate.allowed && state.hasFocus) {
+                            unexpectedFocusTick++
+                        }
+                    }
+                    .focusProperties {
+                        if (expanded) canFocus = focusGate.allowed
+                    },
+            ) {
+                content()
+            }
+        }
+    }
+}
+
 @Composable
 private fun FeedTitleRow(
     minimalTopBar: Boolean,
@@ -3317,6 +3424,7 @@ private fun FeedTitleRow(
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     searchExpanded: Boolean,
+    searchFocusGate: SearchFocusGate,
     onSearchOpen: () -> Unit,
     onSearchCancel: () -> Unit,
     onSearchSubmit: (String) -> Unit,
@@ -3619,49 +3727,59 @@ private fun FeedTitleRow(
                         expanded = searchExpanded,
                         titleContent = feedTitleContent,
                         searchContent = {
-                            TopAppBarSearchBar(
-                                query = searchQuery,
-                                onQueryChange = onSearchQueryChange,
-                                expanded = true,
-                                onExpandedChange = { isExpanded ->
-                                    if (isExpanded) onSearchOpen() else onSearchCancel()
-                                },
-                                modifier = feedSearchKeyModifier,
-                                placeholder = "搜索微博 / 图片 / 视频 / 用户 / 超话",
-                                cancelText = null,
-                                onSearch = onSearchSubmit,
-                                onCancel = onSearchCancel,
-                                enabled = searchBarEnabled,
-                                showSearchButton = false,
-                                searchButtonContentDescription = "搜索",
-                                backdrop = LocalBackdrop.current,
-                                gradientColor = Color.Transparent,
-                                trailingIcon = feedSearchTrailing,
-                                titleContent = {},
-                            )
+                            NoAutoFocusSearchBarContainer(
+                                expanded = searchExpanded,
+                                focusGate = searchFocusGate,
+                            ) {
+                                TopAppBarSearchBar(
+                                    query = searchQuery,
+                                    onQueryChange = onSearchQueryChange,
+                                    expanded = true,
+                                    onExpandedChange = { isExpanded ->
+                                        if (isExpanded) onSearchOpen() else onSearchCancel()
+                                    },
+                                    modifier = feedSearchKeyModifier,
+                                    placeholder = "搜索微博 / 图片 / 视频 / 用户 / 超话",
+                                    cancelText = null,
+                                    onSearch = onSearchSubmit,
+                                    onCancel = onSearchCancel,
+                                    enabled = searchBarEnabled,
+                                    showSearchButton = false,
+                                    searchButtonContentDescription = "搜索",
+                                    backdrop = LocalBackdrop.current,
+                                    gradientColor = Color.Transparent,
+                                    trailingIcon = feedSearchTrailing,
+                                    titleContent = {},
+                                )
+                            }
                         },
                     )
                 } else {
-                    TopAppBarSearchBar(
-                        query = searchQuery,
-                        onQueryChange = onSearchQueryChange,
+                    NoAutoFocusSearchBarContainer(
                         expanded = searchExpanded,
-                        onExpandedChange = { isExpanded ->
-                            if (isExpanded) onSearchOpen() else onSearchCancel()
-                        },
-                        modifier = feedSearchKeyModifier,
-                        placeholder = "搜索微博 / 图片 / 视频 / 用户 / 超话",
-                        cancelText = "取消",
-                        onSearch = onSearchSubmit,
-                        onCancel = onSearchCancel,
-                        enabled = searchBarEnabled,
-                        showSearchButton = true,
-                        searchButtonContentDescription = "搜索",
-                        backdrop = LocalBackdrop.current,
-                        gradientColor = Color.Transparent,
-                        trailingIcon = feedSearchTrailing,
-                        titleContent = feedTitleContent,
-                    )
+                        focusGate = searchFocusGate,
+                    ) {
+                        TopAppBarSearchBar(
+                            query = searchQuery,
+                            onQueryChange = onSearchQueryChange,
+                            expanded = searchExpanded,
+                            onExpandedChange = { isExpanded ->
+                                if (isExpanded) onSearchOpen() else onSearchCancel()
+                            },
+                            modifier = feedSearchKeyModifier,
+                            placeholder = "搜索微博 / 图片 / 视频 / 用户 / 超话",
+                            cancelText = "取消",
+                            onSearch = onSearchSubmit,
+                            onCancel = onSearchCancel,
+                            enabled = searchBarEnabled,
+                            showSearchButton = true,
+                            searchButtonContentDescription = "搜索",
+                            backdrop = LocalBackdrop.current,
+                            gradientColor = Color.Transparent,
+                            trailingIcon = feedSearchTrailing,
+                            titleContent = feedTitleContent,
+                        )
+                    }
                 }
             }
             if (showSearchSemantics && !verticalRailInlineTabs) {

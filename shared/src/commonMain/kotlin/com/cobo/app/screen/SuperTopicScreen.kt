@@ -99,6 +99,7 @@ import com.cobo.app.data.statusMatchesKeywordLocally
 import com.cobo.app.data.superTopicFollowState
 import com.cobo.app.data.superTopicId
 import com.cobo.app.data.superTopicWebSearchUrl
+import com.cobo.app.data.visibleSearchHistory
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.PlatformPrefs
 import com.cobo.app.platform.urlEncode
@@ -582,7 +583,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
     }
     val pushSearchHistory: (String) -> Unit = { kw ->
         val clean = kw.trim()
-        if (clean.isNotEmpty()) {
+        if (App.settings.searchHistoryEnabled && clean.isNotEmpty()) {
             val updated = (listOf(clean) + searchHistory.filterNot { it.equals(clean, ignoreCase = true) }).take(12)
             searchHistory = updated
             saveSuperTopicSearchHistory(searchHistoryPrefs, baseId, updated)
@@ -597,10 +598,10 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
         searchHistory = emptyList()
         saveSuperTopicSearchHistory(searchHistoryPrefs, baseId, emptyList())
     }
-    val submitInTopicSearch: (String) -> Unit = { raw ->
+    val runInTopicSearch: (String, Boolean) -> Unit = { raw, recordHistory ->
         val trimmed = raw.trim()
         if (trimmed.isNotEmpty()) {
-            pushSearchHistory(trimmed)
+            if (recordHistory) pushSearchHistory(trimmed)
             keyboard?.hide()
             focusManager.clearFocus()
             scope.launch {
@@ -609,6 +610,8 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
             }
         }
     }
+    val submitInTopicSearch: (String) -> Unit = { raw -> runInTopicSearch(raw, true) }
+    val submitInTopicHotSearch: (String) -> Unit = { raw -> runInTopicSearch(raw, false) }
     PlatformBackHandler(enabled = searchStore.expanded) {
         keyboard?.hide()
         focusManager.clearFocus()
@@ -676,6 +679,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                             readOnly = App.repo.guest,
                             nav = nav,
                             onSubmit = submitInTopicSearch,
+                            onSubmitHot = submitInTopicHotSearch,
                             onOpenWebSearch = { kw ->
                                 val url = superTopicWebSearchUrl(title, kw)
                                 nav.push(Route.Web(url, "$title · $kw"))
@@ -1216,6 +1220,7 @@ private fun SuperTopicInSearchContent(
     readOnly: Boolean,
     nav: NavState,
     onSubmit: (String) -> Unit,
+    onSubmitHot: (String) -> Unit = onSubmit,
     onOpenWebSearch: (String) -> Unit,
     onLogin: () -> Unit,
 ) {
@@ -1248,8 +1253,13 @@ private fun SuperTopicInSearchContent(
     val safeBoardIndex = selectedBoardIndex.coerceIn(0, (boardTabs.size - 1).coerceAtLeast(0))
 
     val searchTerms = remember(trimmedInput) { SearchTextMatcher.parseTerms(trimmedInput) }
-    val matchedHistory = remember(history, searchTerms) {
-        filterSearchHistoryItems(history, searchTerms)
+    val historyEnabled = App.settings.searchHistoryEnabled
+    val visibleHistory = visibleSearchHistory(history, historyEnabled)
+    LaunchedEffect(historyEnabled) {
+        if (!historyEnabled) editingHistoryItem = null
+    }
+    val matchedHistory = remember(visibleHistory, searchTerms) {
+        filterSearchHistoryItems(visibleHistory, searchTerms)
     }
     val localSuggestions = remember(filteredPool, trimmedInput, title) {
         buildSuperTopicLocalSuggestions(filteredPool, trimmedInput, title, limit = 6)
@@ -1305,10 +1315,10 @@ private fun SuperTopicInSearchContent(
             if (!showingSubmitted) {
                 if (trimmedInput.isBlank()) {
                     // 1:1 复刻主搜索页 SearchDiscoverPanel：搜索历史 + 超话内热搜榜（零分割线）
-                    if (history.isNotEmpty()) {
+                    if (visibleHistory.isNotEmpty()) {
                         item(key = "st_search_history") {
                             CoboSearchHistoryPanel(
-                                items = history,
+                                items = visibleHistory,
                                 editingItem = editingHistoryItem,
                                 onItemClick = { kw ->
                                     editingHistoryItem = null
@@ -1375,13 +1385,13 @@ private fun SuperTopicInSearchContent(
                                         if (status != null) {
                                             nav.push(Route.Detail(status.id, status.mid, readOnly), origin)
                                         } else {
-                                            onSubmit(entry.query)
+                                            onSubmitHot(entry.query)
                                         }
                                     },
                                 )
                             }
                         }
-                    } else if (history.isEmpty()) {
+                    } else if (visibleHistory.isEmpty()) {
                         item(key = "st_hot_empty") {
                             EmptyState("暂无超话热帖，输入关键词搜索")
                         }
