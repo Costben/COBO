@@ -62,6 +62,15 @@ private const val CLIENT_REFRESH_COOLDOWN_MS = 60_000L
 /** 特别关注名单缓存时间：名单变动不频繁，翻页时不必每页重拉。 */
 private const val SPECIAL_UIDS_TTL_MS = 5 * 60 * 1000L
 
+/** 特别关注兜底拉取成员列表时的最大翻页数，避免只取第 1 页漏人也防止异常死循环。 */
+private const val SPECIAL_UIDS_MAX_PAGES = 20
+
+/** 特别关注分组的历史固定 gid（仅在 `allGroups` 未返回时作为兜底）。 */
+private const val DEFAULT_SPECIAL_GROUP_ID = "4040233714204024"
+
+/** 桌面端 `groupstimeline` 续翻游标前缀，防止与客户端 `groups/timeline` 游标混传。 */
+internal const val SPECIAL_DESKTOP_CURSOR_PREFIX = "sg:"
+
 /** 关注分组列表缓存：分组只在网页版改，开一次「更多」菜单不必每次打一遍 weibo.com。 */
 private const val GROUP_FEED_PAGE_SIZE = 25
 private const val FOLLOW_GROUPS_TTL_MS = 10 * 60 * 1000L
@@ -102,16 +111,20 @@ private const val MAX_CHAT_VIDEO_BYTES = 100L * 1024L * 1024L
 private const val WEBIM_SOURCE = "209678993"
 
 /** 「本地关注」每轮并发拉几个人的主页时间线：并发再高容易被微博限流。 */
-private const val TAG_FEED_CONCURRENCY = 4
+private const val TAG_FEED_CONCURRENCY = 5
 
 /** 「本地关注」一页给多少条：多个人合并时按全局时间切，不按人切。 */
 private const val TAG_FEED_PAGE_SIZE = 20
 
-/** 为了让页与页之间保持时间序，翻得慢的人最多再补几轮。 */
-private const val TAG_FEED_CATCHUP_ROUNDS = 3
+/** 为了让页与页之间保持时间序，翻得慢的人最多再补几轮（1 轮首拉 + 1 轮补拉）。 */
+private const val TAG_FEED_CATCHUP_ROUNDS = 2
 
 /** 游标里表示「这个人已经翻到底」的记号。 */
 private const val TAG_CURSOR_END = ""
+
+/** 「悄悄关注」桌面端与本机合并流的游标前缀，避免跨通道混传。 */
+internal const val SECRET_DESKTOP_CURSOR_PREFIX = "qd:"
+internal const val SECRET_LOCAL_CURSOR_PREFIX = "ql:"
 
 /** 超九图列表补齐缓存上限与单帖失败冷却时间。 */
 private const val FULL_PICS_CACHE_LIMIT = 200
@@ -122,6 +135,30 @@ internal fun pickLocalFollowCookie(uid: String, accounts: List<Account>, current
     if (uid.isBlank()) return current
     return accounts.firstOrNull { it.uid == uid }?.cookie?.takeIf { it.isNotBlank() } ?: current
 }
+
+internal fun resolveLocalFollowAccount(
+    selectedUid: String,
+    currentUid: String?,
+    accounts: List<Account>,
+): Account? {
+    val target = selectedUid.trim()
+    if (target.isBlank() || (!currentUid.isNullOrBlank() && target == currentUid.trim())) return null
+    return accounts.firstOrNull { it.uid == target && (it.cookie.isNotBlank() || it.gsid.isNotBlank()) }
+}
+
+internal data class TagUserCursor(
+    val serverCursor: String? = null,
+    val emittedOldestId: String? = null,
+    val exhausted: Boolean = false,
+    val serverExhausted: Boolean = exhausted,
+)
+
+internal data class TagFeedPartitionResult(
+    val pageItems: List<Status>,
+    val remainingByUid: Map<String, List<Status>>,
+    val nextCursors: Map<String, TagUserCursor>,
+    val hasMore: Boolean,
+)
 
 /**
  * 「本地关注」的翻页游标：uid -> 这个人翻到的 since_id，空串表示他已经没有更早的微博。
@@ -140,6 +177,124 @@ internal fun parseTagCursor(cursor: String?): Map<String, String> {
     val out = LinkedHashMap<String, String>()
     o.keys().forEach { uid -> out[uid] = o.optString(uid) }
     return out
+}
+
+internal fun encodeTagCursorV2(entries: Map<String, TagUserCursor>): String {
+    val users = JSONObject()
+    entries.forEach { (uid, entry) ->
+        val obj = JSONObject()
+        if (entry.serverCursor != null) obj.put("c", entry.serverCursor)
+        if (entry.emittedOldestId != null) obj.put("o", entry.emittedOldestId)
+        obj.put("e", entry.exhausted)
+        obj.put("s", entry.serverExhausted)
+        users.put(uid, obj)
+    }
+    return JSONObject()
+        .put("__v", 2)
+        .put("u", users)
+        .toString()
+}
+
+internal fun parseTagCursorV2(raw: String?): Map<String, TagUserCursor> {
+    if (raw.isNullOrBlank()) return emptyMap()
+    val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyMap()
+    val out = LinkedHashMap<String, TagUserCursor>()
+    if (root.optInt("__v", 0) == 2) {
+        val users = root.optJSONObject("u") ?: return emptyMap()
+        users.keys().forEach { uid ->
+            val obj = users.optJSONObject(uid) ?: return@forEach
+            val serverCursor = if (obj.has("c") && !obj.isNull("c")) obj.optString("c") else null
+            val emittedOldestId = if (obj.has("o") && !obj.isNull("o")) obj.optString("o") else null
+            val exhausted = obj.optBoolean("e", false)
+            val serverExhausted = if (obj.has("s")) obj.optBoolean("s", exhausted) else exhausted
+            out[uid] = TagUserCursor(
+                serverCursor = serverCursor,
+                emittedOldestId = emittedOldestId,
+                exhausted = exhausted,
+                serverExhausted = serverExhausted,
+            )
+        }
+        return out
+    }
+    root.keys().forEach { uid ->
+        val value = root.optString(uid)
+        out[uid] = if (value == TAG_CURSOR_END) {
+            TagUserCursor(exhausted = true, serverExhausted = true)
+        } else {
+            TagUserCursor(serverCursor = value, emittedOldestId = value, exhausted = false, serverExhausted = false)
+        }
+    }
+    return out
+}
+
+internal fun partitionTagFeedPool(
+    uids: List<String>,
+    poolByUid: Map<String, List<Status>>,
+    previousCursors: Map<String, TagUserCursor>,
+    serverNextCursorByUid: Map<String, String?>,
+    serverExhaustedUids: Set<String>,
+    pageSize: Int,
+): TagFeedPartitionResult {
+    val merged = LinkedHashMap<String, Pair<Status, String>>()
+    poolByUid.forEach { (uid, list) ->
+        list.forEach { status -> merged.putIfAbsent(status.id, status to uid) }
+    }
+    val ordered = merged.values.sortedByDescending { it.first.id.toLongOrNull() ?: 0L }
+    val page = ordered.take(pageSize.coerceAtLeast(0))
+    val emittedIds = page.mapTo(HashSet(page.size)) { it.first.id }
+    val emittedOldestByUid = HashMap<String, String>()
+    page.forEach { (status, uid) ->
+        val prev = emittedOldestByUid[uid]?.toLongOrNull()
+        val cur = status.id.toLongOrNull()
+        if (prev == null || (cur != null && cur < prev)) {
+            emittedOldestByUid[uid] = status.id
+        }
+    }
+
+    val remainingByUid = LinkedHashMap<String, List<Status>>()
+    val nextCursors = LinkedHashMap<String, TagUserCursor>()
+    for (uid in uids) {
+        val seen = HashSet<String>()
+        val remaining = poolByUid[uid]
+            .orEmpty()
+            .filter { it.id !in emittedIds && seen.add(it.id) }
+            .sortedByDescending { it.id.toLongOrNull() ?: 0L }
+        if (remaining.isNotEmpty()) {
+            remainingByUid[uid] = remaining
+        }
+        val prevCursor = previousCursors[uid]
+        val prevOldestStr = prevCursor?.emittedOldestId
+        val prevOldestNum = prevOldestStr?.toLongOrNull()
+        val newOldestStr = emittedOldestByUid[uid]
+        val newOldestNum = newOldestStr?.toLongOrNull()
+        val nextEmittedOldest = when {
+            newOldestStr == null -> prevOldestStr
+            prevOldestStr == null -> newOldestStr
+            newOldestNum != null && prevOldestNum != null ->
+                if (newOldestNum < prevOldestNum) newOldestStr else prevOldestStr
+            else -> newOldestStr
+        }
+        val nextServerCursor = if (uid in serverNextCursorByUid) {
+            serverNextCursorByUid[uid]
+        } else {
+            prevCursor?.serverCursor
+        }
+        val serverExhausted = uid in serverExhaustedUids || prevCursor?.serverExhausted == true || prevCursor?.exhausted == true
+        val exhausted = serverExhausted && remaining.isEmpty()
+        nextCursors[uid] = TagUserCursor(
+            serverCursor = nextServerCursor,
+            emittedOldestId = nextEmittedOldest,
+            exhausted = exhausted,
+            serverExhausted = serverExhausted,
+        )
+    }
+    val hasMore = nextCursors.values.any { !it.exhausted }
+    return TagFeedPartitionResult(
+        pageItems = page.map { it.first },
+        remainingByUid = remainingByUid,
+        nextCursors = nextCursors,
+        hasMore = hasMore,
+    )
 }
 
 /** 合并后的第 [size] 条微博的 id，作为这一页的时间切点；条数不够时没有切点。 */
@@ -1175,6 +1330,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         cachedFollowGroupsAt = 0L
         cachedCircleGroupId = null
         cachedSpecialGroupId = null
+        cachedSecretGroupId = null
+        tagFeedBuffers.clear()
+        followedSuperTopicForceClientUid = null
+        followedSuperTopicClientSinceIds.clear()
         specialUids = emptySet()
         specialUidsAt = 0L
         cachedConfig = null
@@ -2038,12 +2197,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return page.copy(sinceId = page.sinceId?.let { "ft:$it" })
     }
 
-    /** The "好友圈" feed: 客户端登录走 `groups/timeline`（`10009<uid>`），网页登录走 `/feed/circle`。 */
+    /** The "好友圈" feed: 客户端登录走 `groups/timeline`（`10009<uid>`），网页登录优先桌面端 `groupstimeline` 再回落 `/feed/circle`。 */
     suspend fun circle(maxId: String? = null, force: Boolean = false): FeedPage {
         if (maxId?.startsWith("cg:") == true) {
             val gid = circleGroupId(force) ?: throw ApiException("未找到好友圈分组")
-            val page = groupFeed(gid, maxId.removePrefix("cg:"))
-            return page.copy(sinceId = page.sinceId?.let { "cg:$it" })
+            val page = desktopGroupFeed(gid, maxId.removePrefix("cg:"))
+            return withPrefixedCursor(page, "cg:")
         }
         if (isClientChannel()) {
             val uid = session?.uid.orEmpty()
@@ -2060,9 +2219,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 val attempts = mutableListOf("客户端" to e)
                 val gid = if (hasDesktopCookie()) runCatching { circleGroupId(force) }.getOrNull() else null
                 if (!gid.isNullOrBlank()) {
-                    val deskRes = runCatching { groupFeed(gid, null) }
+                    val deskRes = runCatching { withPrefixedCursor(desktopGroupFeed(gid, null), "cg:") }
                         .onFailure { if (it is CancellationException) throw it }
-                    deskRes.getOrNull()?.let { p -> return p.copy(sinceId = p.sinceId?.let { "cg:$it" }) }
+                    deskRes.getOrNull()?.let { return it }
                     deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
                 }
                 return try {
@@ -2074,51 +2233,180 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 }
             }
         }
-        return try {
-            statusFeed("https://m.weibo.cn/feed/circle", maxId, force, requireFollowedAuthor = true)
-        } catch (e: Throwable) {
-            if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank() || !hasDesktopCookie()) throw e
-            val gid = circleGroupId(force) ?: throw e
-            try {
-                val page = groupFeed(gid, null)
-                page.copy(sinceId = page.sinceId?.let { "cg:$it" })
-            } catch (deskErr: Throwable) {
-                if (deskErr is CancellationException) throw deskErr
-                throw enrichFallbackFailure(e, listOf("移动端" to e, "桌面端" to deskErr), loginModeLabel())
+        if (hasDesktopCookie()) {
+            val gid = runCatching { circleGroupId(force) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (!gid.isNullOrBlank()) {
+                val deskRes = runCatching { withPrefixedCursor(desktopGroupFeed(gid, maxId), "cg:") }
+                    .onFailure { if (it is CancellationException) throw it }
+                deskRes.getOrNull()?.let { return it }
+                val deskErr = deskRes.exceptionOrNull()
+                if (deskErr != null && !maxId.isNullOrBlank()) throw deskErr
+                return try {
+                    statusFeed("https://m.weibo.cn/feed/circle", maxId, force, requireFollowedAuthor = true)
+                } catch (mobileErr: Throwable) {
+                    if (mobileErr is CancellationException) throw mobileErr
+                    if (deskErr != null) {
+                        throw enrichFallbackFailure(deskErr, listOf("桌面端" to deskErr, "移动端" to mobileErr), loginModeLabel())
+                    }
+                    throw mobileErr
+                }
             }
         }
+        return statusFeed("https://m.weibo.cn/feed/circle", maxId, force, requireFollowedAuthor = true)
     }
 
     /**
      * The "特别关注" feed.
+     *
+     * 优先直连服务端原生分组时间线（客户端 `groups/timeline` / 桌面端 `ajax/feed/groupstimeline`），
+     * 保证完整覆盖全部特别关注成员并支持 `max_id` 续翻；仅在分组流不可用时回落 `byUsers`
+     * （完整翻页拉取成员名单）。桌面端游标统一加 `sg:` 前缀，避免跨通道混传。
      */
     suspend fun special(maxId: String? = null, force: Boolean = false): FeedPage {
+        val localUids = FollowTags.uids(FollowTag.Special)
+        if (maxId?.startsWith(SPECIAL_DESKTOP_CURSOR_PREFIX) == true) {
+            val gid = specialGroupId(force = false) ?: DEFAULT_SPECIAL_GROUP_ID
+            return withSpecialDesktopCursor(desktopGroupFeed(gid, maxId.removePrefix(SPECIAL_DESKTOP_CURSOR_PREFIX)))
+        }
         if (isClientChannel()) {
-            val gid = runCatching { specialGroupId(force) }.getOrNull() ?: "4040233714204024"
+            val gid = specialGroupId(force) ?: DEFAULT_SPECIAL_GROUP_ID
             val params = LinkedHashMap<String, String?>()
             params["list_id"] = gid
             params["count"] = GROUP_FEED_PAGE_SIZE.toString()
             params["isGetLongText"] = "1"
             if (!maxId.isNullOrBlank()) params["max_id"] = maxId
-            val page = parseContainerStatusPage(containerGet("groups/timeline", params), maxId, requireFollowedAuthor = true)
-            val localUids = FollowTags.uids(FollowTag.Special)
-            if (maxId.isNullOrBlank() && localUids.isNotEmpty()) {
-                val extra = byUsers(localUids.toSet(), maxId = null, force = force)
-                if (extra.items.isNotEmpty()) {
-                    val merged = LinkedHashMap<String, Status>()
-                    (page.items + extra.items).forEach { merged.putIfAbsent(it.id, it) }
-                    val sorted = merged.values.sortedByDescending { it.id.toLongOrNull() ?: 0L }
-                    return FeedPage(sorted, page.sinceId)
+            val primary = try {
+                parseContainerStatusPage(containerGet("groups/timeline", params), maxId, requireFollowedAuthor = true)
+            } catch (e: Throwable) {
+                if (e is CancellationException || !isAuthRejection(e) || !maxId.isNullOrBlank()) throw e
+                val attempts = mutableListOf("客户端" to e)
+                if (hasDesktopCookie()) {
+                    val deskRes = runCatching { withSpecialDesktopCursor(desktopGroupFeed(gid, null)) }
+                        .onFailure { if (it is CancellationException) throw it }
+                    deskRes.getOrNull()?.let { return mergeLocalSpecial(it, maxId, force, localUids) }
+                    deskRes.exceptionOrNull()?.let { attempts.add("桌面端" to it) }
                 }
+                val fallbackRes = runCatching {
+                    byUsers(specialFollowUids(force) + localUids, maxId, force)
+                }.onFailure { if (it is CancellationException) throw it }
+                fallbackRes.getOrNull()?.takeIf { it.items.isNotEmpty() }?.let { return it }
+                fallbackRes.exceptionOrNull()?.let { attempts.add("移动端" to it) }
+                throw enrichFallbackFailure(e, attempts, loginModeLabel())
             }
-            return page
+            return mergeLocalSpecial(primary, maxId, force, localUids)
         }
-        return byUsers(specialFollowUids(force) + FollowTags.uids(FollowTag.Special), maxId, force)
+        if (hasDesktopCookie()) {
+            val gid = specialGroupId(force) ?: DEFAULT_SPECIAL_GROUP_ID
+            val deskRes = runCatching { withSpecialDesktopCursor(desktopGroupFeed(gid, maxId)) }
+                .onFailure { if (it is CancellationException) throw it }
+            deskRes.getOrNull()?.let { return mergeLocalSpecial(it, maxId, force, localUids) }
+            val deskErr = deskRes.exceptionOrNull()
+            if (deskErr != null && !maxId.isNullOrBlank()) throw deskErr
+            val fallbackRes = runCatching {
+                byUsers(specialFollowUids(force) + localUids, maxId, force)
+            }.onFailure { if (it is CancellationException) throw it }
+            fallbackRes.getOrNull()?.let { return it }
+            val fallbackErr = fallbackRes.exceptionOrNull()
+            if (deskErr != null && fallbackErr != null) {
+                throw enrichFallbackFailure(deskErr, listOf("桌面端" to deskErr, "移动端" to fallbackErr), loginModeLabel())
+            }
+            if (deskErr != null) throw deskErr
+            if (fallbackErr != null) throw fallbackErr
+        }
+        return byUsers(specialFollowUids(force) + localUids, maxId, force)
     }
 
-    /** 「悄悄关注」：服务端没有这个名单，就按本机打的「悄悄」标记拼。 */
-    suspend fun secret(maxId: String? = null, force: Boolean = false): FeedPage =
-        byUsers(FollowTags.uids(FollowTag.Secret).toSet(), maxId, force)
+    private suspend fun mergeLocalSpecial(
+        page: FeedPage,
+        maxId: String?,
+        force: Boolean,
+        localUids: List<String>,
+    ): FeedPage {
+        if (!maxId.isNullOrBlank() || localUids.isEmpty()) return page
+        val extra = runCatching { byUsers(localUids.toSet(), maxId = null, force = force) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return page
+        return mergeFeedPagesDescending(page, extra.items)
+    }
+
+    /**
+     * 「悄悄关注」：优先接入服务端原生「悄悄关注」分组时间线（`groups/timeline` / `ajax/feed/groupstimeline`，
+     * 严禁启用 `requireFollowedAuthor`，因为悄悄关注作者在服务端返回 `following=false`），
+     * 本机标记的悄悄关注则走优化后的多主页合并引擎，避免旧 `byUsers` 截断与无法续翻。
+     */
+    suspend fun secret(maxId: String? = null, force: Boolean = false): FeedPage {
+        val localUids = FollowTags.uids(FollowTag.Secret)
+        if (guest || maxId?.startsWith(SECRET_LOCAL_CURSOR_PREFIX) == true) {
+            val clean = maxId?.removePrefix(SECRET_LOCAL_CURSOR_PREFIX)
+            return withPrefixedCursor(
+                mergedProfileFeeds(streamKey = "secret", uids = localUids, maxId = clean, force = force),
+                SECRET_LOCAL_CURSOR_PREFIX,
+            )
+        }
+        if (maxId?.startsWith(SECRET_DESKTOP_CURSOR_PREFIX) == true) {
+            val gid = secretGroupId(force = false) ?: throw ApiException("未找到悄悄关注分组")
+            return withPrefixedCursor(
+                desktopGroupFeed(gid, maxId.removePrefix(SECRET_DESKTOP_CURSOR_PREFIX), requireFollowedAuthor = false),
+                SECRET_DESKTOP_CURSOR_PREFIX,
+            )
+        }
+        val gid = secretGroupId(force)
+        var serverPage: FeedPage? = null
+        var serverError: Throwable? = null
+        if (isClientChannel() && !gid.isNullOrBlank()) {
+            val params = LinkedHashMap<String, String?>()
+            params["list_id"] = gid
+            params["count"] = GROUP_FEED_PAGE_SIZE.toString()
+            params["isGetLongText"] = "1"
+            if (!maxId.isNullOrBlank()) params["max_id"] = maxId
+            try {
+                serverPage = parseContainerStatusPage(containerGet("groups/timeline", params), maxId, requireFollowedAuthor = false)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                serverError = e
+                if (isAuthRejection(e) && maxId.isNullOrBlank() && hasDesktopCookie()) {
+                    val deskRes = runCatching {
+                        withPrefixedCursor(desktopGroupFeed(gid, null, requireFollowedAuthor = false), SECRET_DESKTOP_CURSOR_PREFIX)
+                    }.onFailure { if (it is CancellationException) throw it }
+                    deskRes.getOrNull()?.let {
+                        serverPage = it
+                        serverError = null
+                    }
+                    deskRes.exceptionOrNull()?.let { serverError = it }
+                }
+            }
+        } else if (hasDesktopCookie() && !gid.isNullOrBlank()) {
+            val deskRes = runCatching {
+                withPrefixedCursor(desktopGroupFeed(gid, maxId, requireFollowedAuthor = false), SECRET_DESKTOP_CURSOR_PREFIX)
+            }.onFailure { if (it is CancellationException) throw it }
+            serverPage = deskRes.getOrNull()
+            serverError = deskRes.exceptionOrNull()
+        }
+
+        if (maxId.isNullOrBlank()) {
+            val page = serverPage
+            if (page != null && page.items.isNotEmpty()) {
+                if (localUids.isEmpty()) return page
+                val extra = runCatching {
+                    mergedProfileFeeds(streamKey = "secret_local", uids = localUids, maxId = null, force = force)
+                }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                return if (extra == null || extra.items.isEmpty()) page else mergeFeedPagesDescending(page, extra.items)
+            }
+            if (localUids.isNotEmpty()) {
+                return withPrefixedCursor(
+                    mergedProfileFeeds(streamKey = "secret", uids = localUids, maxId = null, force = force),
+                    SECRET_LOCAL_CURSOR_PREFIX,
+                )
+            }
+            val missingGroup = serverError?.message.orEmpty().contains("这个分组已经不存在了")
+            if (missingGroup) return FeedPage(emptyList(), null)
+        }
+        serverPage?.let { return it }
+        serverError?.let { throw it }
+        return FeedPage(emptyList(), null)
+    }
 
     @Volatile
     private var cachedFollowGroups: List<FollowGroup> = emptyList()
@@ -2131,6 +2419,16 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     @Volatile
     private var cachedSpecialGroupId: String? = null
+
+    @Volatile
+    private var cachedSecretGroupId: String? = null
+
+    @Volatile
+    internal var followedSuperTopicForceClientUid: String? = null
+
+    internal val followedSuperTopicClientSinceIds = SynchronizedMap<Int, String>()
+
+    private val tagFeedBuffers = SynchronizedMap<String, Map<String, List<Status>>>()
 
     private suspend fun fetchDesktopAllGroups(): JSONObject =
         if (isClientChannel()) {
@@ -2170,6 +2468,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         cachedFollowGroupsAt = currentTimeMillis()
         cachedCircleGroupId = findGroupIdByTitle(root, "好友圈", "互相关注")
         cachedSpecialGroupId = findGroupIdByTitle(root, "特别关注")
+        cachedSecretGroupId = findGroupIdByTitle(root, "悄悄关注")
         return groups
     }
 
@@ -2221,12 +2520,25 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
         val cleanMaxId = maxId?.removePrefix("dg:")
+        val page = desktopGroupFeed(gid, cleanMaxId)
+        return if (isClientChannel() && page.sinceId != null) {
+            page.copy(sinceId = "dg:${page.sinceId}")
+        } else {
+            page
+        }
+    }
+
+    private suspend fun desktopGroupFeed(
+        gid: String,
+        maxId: String?,
+        requireFollowedAuthor: Boolean = true,
+    ): FeedPage {
         val params = LinkedHashMap<String, String?>()
         params["list_id"] = gid
         params["refresh"] = "4"
         params["fast_refresh"] = "1"
         params["count"] = GROUP_FEED_PAGE_SIZE.toString()
-        if (!cleanMaxId.isNullOrBlank()) params["max_id"] = cleanMaxId
+        if (!maxId.isNullOrBlank()) params["max_id"] = maxId
         val root = try {
             desktopGetAuthenticated(Api.url("https://weibo.com/ajax/feed/groupstimeline", params))
         } catch (e: ApiHttpException) {
@@ -2235,34 +2547,36 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (message.contains("列表不存在")) throw ApiException("这个分组已经不存在了，在「更多」里换一个")
             throw e
         }
-        val page = parseDesktopTimeline(root, requireFollowedAuthor = true)
-        return if (isClientChannel() && page.sinceId != null) {
-            page.copy(sinceId = "dg:${page.sinceId}")
-        } else {
-            page
-        }
+        return parseDesktopTimeline(root, requireFollowedAuthor = requireFollowedAuthor)
     }
 
     /**
-     * 「本地关注」：把本机打了「本地」标记的人的主页时间线合并成一条能一直往下翻的流。
-     *
-     * 游标是「uid -> 这个人翻到哪了」的 JSON，每个人单独记 since_id，才不会因为某个人更新
-     * 得多就把别人的旧微博挤掉。合并按全局时间序切页：页尾定在全局第 N 条，谁这一轮还没
-     * 翻到这条线就以他为准再补一页——不然下一页会冒出比本页最后一条更新的微博。
+     * 多人主页时间线合并引擎：
+     * - 使用当前账号时走 `userStatuses()`（客户端/桌面端/移动端自动兜底，继承 C12）。
+     * - 溢出条数按 `streamKey + uid` 暂存在内存缓冲池，翻下一页优先消费缓冲避免重拉。
+     * - 超时或单人请求失败不标记为已到底，留待后续翻页自动补拉。
      */
-    suspend fun localFollows(maxId: String? = null, force: Boolean = false): FeedPage {
-        val uids = FollowTags.uids(FollowTag.Local)
+    private suspend fun mergedProfileFeeds(
+        streamKey: String,
+        uids: List<String>,
+        maxId: String?,
+        force: Boolean,
+        customAccount: Account? = null,
+    ): FeedPage {
         if (uids.isEmpty()) return FeedPage(emptyList(), null)
-        val cookie = localFollowCookie()
-        val positions = parseTagCursor(maxId)
+        val isFirstPage = maxId.isNullOrBlank()
+        if (isFirstPage) tagFeedBuffers.remove(streamKey)
+        val previous = parseTagCursorV2(maxId)
         val deadline = currentTimeMillis() + SPECIAL_REFRESH_BUDGET_MS
         val lock = Mutex()
-        val fetched = HashMap<String, MutableList<Status>>()
-        val pending = HashMap<String, String?>()
-        val done = HashSet<String>()
-        uids.forEach { uid ->
-            if (positions[uid] == TAG_CURSOR_END) done.add(uid) else pending[uid] = positions[uid]
+        val pool = HashMap<String, MutableList<Status>>()
+        if (!isFirstPage) {
+            tagFeedBuffers[streamKey]?.forEach { (uid, buffered) ->
+                if (buffered.isNotEmpty()) pool[uid] = buffered.toMutableList()
+            }
         }
+        val serverNextCursorByUid = HashMap<String, String?>()
+        val serverExhaustedUids = HashSet<String>()
 
         suspend fun pull(targets: List<String>) {
             if (targets.isEmpty()) return
@@ -2272,25 +2586,38 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     async {
                         if (currentTimeMillis() > deadline) return@async
                         permits.withPermit {
-                            val since = lock.withLock { pending[uid] }
-                            val page = runCatching {
-                                filterUserStatusesPage(
-                                    uid,
-                                    container("107603$uid", sinceId = since, force = force, cookie = cookie),
-                                )
-                            }.getOrNull() ?: return@withPermit
-                            lock.withLock {
-                                // since_id 是闭区间：边界那条会原样再回来一次，只要更旧的。
-                                val cutoff = since?.toLongOrNull()
-                                val items = if (cutoff == null) page.items else page.items.filter {
-                                    (it.id.toLongOrNull() ?: Long.MIN_VALUE) < cutoff
-                                }
-                                fetched.getOrPut(uid) { ArrayList() }.addAll(items)
-                                if (page.sinceId.isNullOrBlank()) {
-                                    done.add(uid)
-                                    pending.remove(uid)
+                            if (currentTimeMillis() > deadline) return@withPermit
+                            val serverCursor = lock.withLock {
+                                if (uid in serverNextCursorByUid) serverNextCursorByUid[uid]
+                                else previous[uid]?.serverCursor
+                            }
+                            val page = try {
+                                if (customAccount == null) {
+                                    userStatuses(uid = uid, sinceId = serverCursor, force = force)
                                 } else {
-                                    pending[uid] = page.sinceId
+                                    userStatusesForAccount(
+                                        account = customAccount,
+                                        uid = uid,
+                                        sinceId = serverCursor,
+                                        force = force,
+                                    )
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                return@withPermit
+                            }
+                            lock.withLock {
+                                val prevEmittedOldest = previous[uid]?.emittedOldestId?.toLongOrNull()
+                                val items = if (prevEmittedOldest == null) {
+                                    page.items
+                                } else {
+                                    page.items.filter { (it.id.toLongOrNull() ?: Long.MIN_VALUE) < prevEmittedOldest }
+                                }
+                                pool.getOrPut(uid) { ArrayList() }.addAll(items)
+                                serverNextCursorByUid[uid] = page.sinceId
+                                if (page.sinceId.isNullOrBlank()) {
+                                    serverExhaustedUids.add(uid)
                                 }
                             }
                         }
@@ -2299,52 +2626,162 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
 
-        val alive = uids.filter { it !in done }
-        pull(alive)
+        val initialTargets = uids.filter { uid ->
+            previous[uid]?.exhausted != true &&
+                previous[uid]?.serverExhausted != true &&
+                pool[uid].isNullOrEmpty()
+        }
+        pull(initialTargets)
         repeat(TAG_FEED_CATCHUP_ROUNDS - 1) {
-            val cut = tagFeedCut(fetched, TAG_FEED_PAGE_SIZE) ?: return@repeat
-            val behind = alive.filter { uid ->
-                uid !in done && (oldestStatusId(fetched[uid]) ?: Long.MAX_VALUE) > cut
+            if (currentTimeMillis() > deadline) return@repeat
+            val cut = tagFeedCut(pool, TAG_FEED_PAGE_SIZE) ?: return@repeat
+            val behind = uids.filter { uid ->
+                previous[uid]?.exhausted != true &&
+                    previous[uid]?.serverExhausted != true &&
+                    uid !in serverExhaustedUids &&
+                    !pool[uid].isNullOrEmpty() &&
+                    (oldestStatusId(pool[uid]) ?: Long.MAX_VALUE) > cut
             }
             pull(behind)
         }
 
-        val merged = LinkedHashMap<String, Pair<Status, String>>()
-        fetched.forEach { (uid, items) -> items.forEach { merged.putIfAbsent(it.id, it to uid) } }
-        val ordered = merged.values.sortedByDescending { it.first.id.toLongOrNull() ?: 0L }
-        val page = ordered.take(TAG_FEED_PAGE_SIZE)
-        if (page.isEmpty()) return FeedPage(emptyList(), null)
-
-        val emittedOldest = HashMap<String, String>()
-        val emittedCount = HashMap<String, Int>()
-        page.forEach { (status, uid) ->
-            emittedOldest[uid] = status.id
-            emittedCount[uid] = (emittedCount[uid] ?: 0) + 1
+        val partitioned = partitionTagFeedPool(
+            uids = uids,
+            poolByUid = pool,
+            previousCursors = previous,
+            serverNextCursorByUid = serverNextCursorByUid,
+            serverExhaustedUids = serverExhaustedUids,
+            pageSize = TAG_FEED_PAGE_SIZE,
+        )
+        if (partitioned.remainingByUid.isEmpty()) {
+            tagFeedBuffers.remove(streamKey)
+        } else {
+            tagFeedBuffers[streamKey] = partitioned.remainingByUid
         }
-        val cursor = LinkedHashMap<String, String>()
-        for (uid in uids) {
-            val total = fetched[uid]?.size ?: 0
-            val sent = emittedCount[uid] ?: 0
-            val oldest = emittedOldest[uid]
-            val old = positions[uid]
-            if (uid in done && sent == total) {
-                cursor[uid] = TAG_CURSOR_END
-            } else if (oldest != null) {
-                // 只推到真正发出去的最旧一条；被切在页外的下轮会重新拉，不会漏。
-                cursor[uid] = oldest
-            } else if (old != null) {
-                cursor[uid] = old
-            }
-        }
-        return FeedPage(page.map { it.first }, encodeTagCursor(cursor))
+        return FeedPage(
+            items = partitioned.pageItems,
+            sinceId = if (partitioned.hasMore) encodeTagCursorV2(partitioned.nextCursors) else null,
+        )
     }
 
     /**
-     * 「本地关注」的取数身份：设置里选了哪个已保存账号就用它的 cookie，
-     * 没选、或那个账号已经被删掉，就回到当前登录账号。
+     * 「本地关注」：把本机打了「本地」标记的人的主页时间线合并成一条能一直往下翻的流。
      */
-    private fun localFollowCookie(): String? =
-        if (guest) cookie() else pickLocalFollowCookie(App.settings.localFollowUid, store.accounts(), cookie())
+    suspend fun localFollows(maxId: String? = null, force: Boolean = false): FeedPage {
+        val customAccount = if (guest) {
+            null
+        } else {
+            resolveLocalFollowAccount(App.settings.localFollowUid, session?.uid, store.accounts())
+        }
+        return mergedProfileFeeds(
+            streamKey = "local",
+            uids = FollowTags.uids(FollowTag.Local),
+            maxId = maxId,
+            force = force,
+            customAccount = customAccount,
+        )
+    }
+
+    private suspend fun userStatusesForAccount(
+        account: Account,
+        uid: String,
+        sinceId: String?,
+        force: Boolean,
+    ): FeedPage {
+        val hasAccountClient = account.gsid.isNotBlank() && account.uid.isNotBlank()
+        val hasAccountDesktop = account.cookie.contains("SUB=")
+        val currentPage = sinceId
+            ?.takeIf { it.startsWith("pg:") }
+            ?.removePrefix("pg:")
+            ?.toIntOrNull()
+            ?.coerceAtLeast(1)
+            ?: 1
+        fun applyContainerPageFallback(parsed: FeedPage, root: JSONObject?): FeedPage {
+            if (parsed.sinceId != null) return parsed
+            val fallbackCursor = extractContainerPageFallbackCursor(root, currentPage, parsed.items.isNotEmpty())
+            return if (fallbackCursor != null) parsed.copy(sinceId = fallbackCursor) else parsed
+        }
+        return resolveUserStatusesWithFallback(
+            uid = uid,
+            sinceId = sinceId,
+            isClientChannel = hasAccountClient,
+            preferDesktopForClient = hasAccountClient && hasAccountDesktop,
+            allowDesktopFallbackOnContinuation = hasAccountDesktop,
+            loginMode = "localFollow(${account.uid})",
+            fetchClient = {
+                val params = LinkedHashMap<String, String?>()
+                params["containerid"] = "107603$uid"
+                params["count"] = "20"
+                params["isGetLongText"] = "1"
+                if (sinceId?.startsWith("pg:") == true) {
+                    params["page"] = currentPage.toString()
+                } else if (!sinceId.isNullOrBlank()) {
+                    params["since_id"] = sinceId
+                }
+                val root = ContainerApi.get("profile/statuses", account.uid, account.gsid, ClientLogin.ensureAid(), params)
+                val cardParsed = applyContainerPageFallback(parseContainerCards(root, preserveAuthorUid = uid), root)
+                if (cardParsed.items.isNotEmpty() || root.optJSONArray("statuses") == null) {
+                    cardParsed
+                } else {
+                    val arr = root.optJSONArray("statuses")
+                    if (arr != null) {
+                        val next = listOf(
+                            root.str("since_id"),
+                            root.str("next_cursor"),
+                            root.str("max_id"),
+                            root.optJSONObject("cardlistInfo")?.str("since_id").orEmpty(),
+                        ).map { it.trim() }
+                            .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+                        applyContainerPageFallback(FeedPage(statusesOf(arr, preserveAuthorUid = uid), next), root)
+                    } else {
+                        cardParsed
+                    }
+                }
+            },
+            fetchMobile = {
+                val extra = LinkedHashMap<String, String>()
+                if (sinceId?.startsWith("pg:") == true) {
+                    extra["page"] = currentPage.toString()
+                }
+                val cursorArg = if (sinceId?.startsWith("pg:") == true) null else sinceId
+                container(
+                    cid = "107603$uid",
+                    sinceId = cursorArg,
+                    extra = extra,
+                    force = force,
+                    cookie = account.cookie.ifBlank { null },
+                    allowClientChannel = false,
+                    fallbackPage = currentPage,
+                    allowVisitorFallback = !hasAccountDesktop,
+                )
+            },
+            fetchDesktop = {
+                if (!hasAccountDesktop) return@resolveUserStatusesWithFallback null
+                if (sinceId == null || sinceId.startsWith("wb:")) {
+                    desktopUserStatuses(
+                        uid = uid,
+                        cursor = sinceId,
+                        desk = account.cookie,
+                        includeCurrentXsrf = false,
+                    )
+                } else {
+                    collectDesktopUserStatusesAfterCutoff(
+                        cutoffId = sinceId.toLongOrNull(),
+                        excludeIds = emptySet(),
+                        maxPages = 15,
+                        fetchPage = { c ->
+                            desktopUserStatuses(
+                                uid = uid,
+                                cursor = c,
+                                desk = account.cookie,
+                                includeCurrentXsrf = false,
+                            )
+                        },
+                    )
+                }
+            },
+        )
+    }
 
     /**
      * 把一组人的微博拼成一条流。
@@ -2410,41 +2847,62 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      */
     private suspend fun specialFollowUids(force: Boolean): Set<String> {
         val fresh = currentTimeMillis() - specialUidsAt < SPECIAL_UIDS_TTL_MS
-        if (!force && fresh) return specialUids
-        val ids = HashSet<String>()
-        val gid = runCatching { specialGroupId() }.getOrNull()
+        if (!force && fresh && specialUids.isNotEmpty()) return specialUids
+        val ids = LinkedHashSet<String>()
+        val gid = specialGroupId(force)
         if (!gid.isNullOrBlank()) {
-            runCatching {
-                val url = Api.url(
-                    "https://m.weibo.cn/api/container/getIndex",
-                    linkedMapOf<String, String?>("containerid" to "231093_-_selfgroupfollow_-_$gid", "page" to "1"),
-                )
-                collectUserIds(get(url, cookie(), force), ids)
+            val deadline = currentTimeMillis() + SPECIAL_REFRESH_BUDGET_MS
+            for (page in 1..SPECIAL_UIDS_MAX_PAGES) {
+                if (page > 1 && currentTimeMillis() > deadline) break
+                val pageIds = LinkedHashSet<String>()
+                val res = runCatching {
+                    val url = Api.url(
+                        "https://m.weibo.cn/api/container/getIndex",
+                        linkedMapOf<String, String?>(
+                            "containerid" to "231093_-_selfgroupfollow_-_$gid",
+                            "page" to page.toString(),
+                        ),
+                    )
+                    collectUserIds(get(url, cookie(), force), pageIds)
+                }.onFailure { if (it is CancellationException) throw it }
+                if (res.isFailure) break
+                val before = ids.size
+                ids.addAll(pageIds)
+                if (ids.size == before) break
             }
-            if (ids.isEmpty()) {
+            if (ids.isEmpty() && hasDesktopCookie()) {
                 runCatching {
-                    val root = Api.getDesktop("https://weibo.com/ajax/feed/groupstimeline?list_id=$gid", desktopCookieOrNull())
-                    val statuses = root.optJSONArray("statuses") ?: JSONArray()
-                    for (i in 0 until statuses.length()) {
-                        statuses.optJSONObject(i)
-                            ?.optJSONObject("user")
-                            ?.str("id")
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let(ids::add)
-                    }
-                }
+                    val root = desktopGetAuthenticated(
+                        Api.url(
+                            "https://weibo.com/ajax/feed/groupstimeline",
+                            mapOf("list_id" to gid, "count" to GROUP_FEED_PAGE_SIZE.toString()),
+                        ),
+                    )
+                    collectStatusAuthorIds(root.optJSONArray("statuses"), ids)
+                }.onFailure { if (it is CancellationException) throw it }
             }
         }
-        specialUids = ids
-        specialUidsAt = currentTimeMillis()
+        if (ids.isNotEmpty()) {
+            specialUids = ids
+            specialUidsAt = currentTimeMillis()
+        }
         return ids
     }
 
     /** weibo.com 分组表里标题为「特别关注」那一组的 gid，4040233714204024 是它的历史固定值。 */
     private suspend fun specialGroupId(force: Boolean = false): String? {
-        cachedSpecialGroupId?.takeIf { it.isNotBlank() }?.let { return it }
-        val root = fetchDesktopAllGroups()
-        return findGroupIdByTitle(root, "特别关注").also { cachedSpecialGroupId = it }
+        if (!force) {
+            cachedSpecialGroupId?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        val fetched = runCatching {
+            val root = fetchDesktopAllGroups()
+            findGroupIdByTitle(root, "特别关注")
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        if (!fetched.isNullOrBlank()) {
+            cachedSpecialGroupId = fetched
+            return fetched
+        }
+        return cachedSpecialGroupId?.takeIf { it.isNotBlank() }
     }
 
     private suspend fun circleGroupId(force: Boolean): String? {
@@ -2453,20 +2911,20 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return findGroupIdByTitle(root, "好友圈", "互相关注").also { cachedCircleGroupId = it }
     }
 
-    private fun findGroupIdByTitle(root: JSONObject?, vararg titles: String): String? {
-        val groups = root?.optJSONArray("groups") ?: return null
-        for (wanted in titles) {
-            for (i in 0 until groups.length()) {
-                val items = groups.optJSONObject(i)?.optJSONArray("group") ?: continue
-                for (j in 0 until items.length()) {
-                    val item = items.optJSONObject(j) ?: continue
-                    if (item.str("title") == wanted) {
-                        item.str("gid").ifBlank { item.str("id") }.takeIf { it.isNotBlank() }?.let { return it }
-                    }
-                }
-            }
+    private suspend fun secretGroupId(force: Boolean = false): String? {
+        if (!force) {
+            cachedSecretGroupId?.takeIf { it.isNotBlank() }?.let { return it }
         }
-        return null
+        val fetched = runCatching {
+            val root = fetchDesktopAllGroups()
+            findGroupIdByTitle(root, "悄悄关注")
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        if (!fetched.isNullOrBlank()) {
+            cachedSecretGroupId = fetched
+            return fetched
+        }
+        return cachedSecretGroupId?.takeIf { it.isNotBlank() }
+            ?: session?.uid?.takeIf { it.isNotBlank() }?.let { "10005$it" }
     }
 
     /** 卡片里挖用户：关注类容器的 user 可能挂在卡片本身，也可能挂在 mblog 里，统一递归取。 */
@@ -5093,11 +5551,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         } catch (_: Throwable) {
             emptyList()
         }
-        val fromDesktop = if (fromCompose.isEmpty() && isClientLogin() && uid.isNotBlank()) {
+        val fromDesktop = if (fromCompose.isEmpty() && hasDesktopCookie() && uid.isNotBlank()) {
             runCatching {
-                val root = Api.getDesktop(
+                val root = desktopGetAuthenticated(
                     Api.url("https://weibo.com/ajax/friendships/friends", mapOf("uid" to uid, "page" to "1")),
-                    desktopCookieOrNull(),
                 )
                 val arr = root.optJSONArray("users")
                 buildList<User> {
@@ -5107,7 +5564,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         }
                     }
                 }
-            }.getOrDefault(emptyList())
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
@@ -7542,6 +7999,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         desk: String? = desktopCookieOrNull(),
         feature: Int? = null,
         onDiag: ((String) -> Unit)? = null,
+        includeCurrentXsrf: Boolean = true,
     ): FeedPage? {
         if (desk.isNullOrBlank()) return null
         var page = 1
@@ -7557,7 +8015,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         params["page"] = page.toString()
         params["feature"] = (feature ?: 0).toString()
         if (since.isNotBlank()) params["since_id"] = since
-        val xsrf = if (session != null && desk != visitorCookie) desktopXsrf() else null
+        val xsrf = if (includeCurrentXsrf && session != null && desk != visitorCookie) desktopXsrf() else null
         val root = Api.getDesktop(
             url = Api.url("https://weibo.com/ajax/statuses/mymblog", params),
             cookie = desk,
@@ -9758,5 +10216,52 @@ internal fun absorbMultiVideoPicCandidate(
         incomingVideos == currentVideos && incomingPhotos >= currentPhotos && scoreOf(pics) > scoreOf(currentBest) ->
             mergeMultiVideoPicEntries(pics, currentBest)
         else -> mergeMultiVideoPicEntries(currentBest, pics)
+    }
+}
+
+internal fun findGroupIdByTitle(root: JSONObject?, vararg titles: String): String? {
+    val groups = root?.optJSONArray("groups") ?: return null
+    for (wanted in titles) {
+        for (i in 0 until groups.length()) {
+            val items = groups.optJSONObject(i)?.optJSONArray("group") ?: continue
+            for (j in 0 until items.length()) {
+                val item = items.optJSONObject(j) ?: continue
+                val label = item.str("title").ifBlank { item.str("name") }
+                if (label == wanted) {
+                    val id = item.str("gid")
+                        .ifBlank { item.str("list_id") }
+                        .ifBlank { item.str("idstr") }
+                        .ifBlank { item.str("id") }
+                    if (id.isNotBlank()) return id
+                }
+            }
+        }
+    }
+    return null
+}
+
+internal fun withPrefixedCursor(page: FeedPage, prefix: String): FeedPage {
+    val cursor = page.sinceId?.takeIf { it.isNotBlank() } ?: return page
+    return if (cursor.startsWith(prefix)) page else page.copy(sinceId = "$prefix$cursor")
+}
+
+internal fun withSpecialDesktopCursor(page: FeedPage): FeedPage =
+    withPrefixedCursor(page, SPECIAL_DESKTOP_CURSOR_PREFIX)
+
+internal fun mergeFeedPagesDescending(primary: FeedPage, extraItems: List<Status>): FeedPage {
+    if (extraItems.isEmpty()) return primary
+    val merged = LinkedHashMap<String, Status>(primary.items.size + extraItems.size)
+    primary.items.forEach { merged.putIfAbsent(it.id, it) }
+    extraItems.forEach { merged.putIfAbsent(it.id, it) }
+    val sorted = merged.values.sortedByDescending { it.id.toLongOrNull() ?: 0L }
+    return FeedPage(sorted, primary.sinceId)
+}
+
+internal fun collectStatusAuthorIds(statuses: JSONArray?, into: MutableSet<String>) {
+    if (statuses == null) return
+    for (i in 0 until statuses.length()) {
+        val user = statuses.optJSONObject(i)?.optJSONObject("user") ?: continue
+        val uid = user.str("idstr").ifBlank { user.str("id") }
+        if (uid.isNotBlank()) into.add(uid)
     }
 }

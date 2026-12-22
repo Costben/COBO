@@ -4724,7 +4724,7 @@ internal fun JSONObject.isFollowedOrSelfAuthor(selfUid: String? = null): Boolean
     val user = optJSONObject("user") ?: return false
     val authorId = user.str("idstr").ifBlank { user.str("id") }
     if (!selfUid.isNullOrBlank() && authorId == selfUid) return true
-    return user.optBoolean("following", false)
+    return user.optBoolean("following", false) || user.optBoolean("special_follow", false)
 }
 
 /**
@@ -4780,7 +4780,7 @@ internal fun summarizeContainerCardSkips(root: JSONObject?, preserveAuthorUid: S
 internal fun JSONObject.isUnfollowedInjectedInFollowFeed(selfUid: String? = null): Boolean {
     val user = optJSONObject("user") ?: return false
     if (!user.has("following") || user.isNull("following")) return false
-    if (user.optBoolean("following", true)) return false
+    if (user.optBoolean("following", true) || user.optBoolean("special_follow", false)) return false
     val authorId = user.str("idstr").ifBlank { user.str("id") }
     if (!selfUid.isNullOrBlank() && authorId == selfUid) return false
     return true

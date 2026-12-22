@@ -477,31 +477,77 @@ internal fun parseClientSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInRe
     return SuperTopicCheckInResult.Failure(msg.ifBlank { "签到失败" })
 }
 
+/**
+ * 解析客户端 `cardlist`（`100803_-_followsuper`）中的已关注超话分页信息（含 `since_id` 续翻游标）。
+ */
+internal fun parseFollowedSuperTopicCardListPage(
+    root: JSONObject,
+    page: Int,
+): Pair<FollowedSuperTopicPage, String?> {
+    val safePage = page.coerceAtLeast(1)
+    val items = parseFollowedSuperTopicCardList(root)
+    val info = root.optJSONObject("cardlistInfo") ?: root.optJSONObject("data")?.optJSONObject("cardlistInfo")
+    val nextSince = info?.str("since_id").orEmpty().trim()
+        .takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+    val infoPage = info?.int("page", 0) ?: 0
+    val total = info?.int("total", 0) ?: 0
+    val hasMore = items.isNotEmpty() &&
+        safePage < FOLLOWED_SUPERTOPICS_PAGE_LIMIT &&
+        (nextSince != null || infoPage > safePage || (total > 0 && safePage * 20 < total))
+    val maxPage = if (hasMore) maxOf(safePage + 1, infoPage) else safePage
+    return FollowedSuperTopicPage(
+        items = items,
+        page = safePage,
+        maxPage = maxPage,
+        hasMore = hasMore,
+    ) to nextSince
+}
+
 /** 读取已关注超话的指定页（1-based）。鉴权失败或结构异常一律抛 [ApiException]，不伪装为空列表。 */
 internal suspend fun Repo.followedSuperTopicsPage(page: Int = 1): FollowedSuperTopicPage {
     val safePage = page.coerceAtLeast(1)
     if (!hasSession()) throw ApiException("登录微博后查看已关注超话", "-100")
-    val url = Api.url(
-        "https://weibo.com/ajax/profile/topicContent",
-        mapOf("tabid" to FOLLOWED_SUPERTOPICS_TAB, "page" to safePage.toString()),
-    )
-    val desktopResult = runCatching {
-        val root = desktopGetAuthenticated(url)
-        parseFollowedSuperTopicPage(root, safePage)
+    val activeUid = currentUidOrNull().orEmpty()
+    if (safePage == 1) {
+        followedSuperTopicForceClientUid = null
+        followedSuperTopicClientSinceIds.clear()
     }
-    val clientMeta = if (isClientChannel()) {
+    val useClientOnly = isClientChannel() && safePage > 1 && followedSuperTopicForceClientUid == activeUid
+    val desktopResult = if (!useClientOnly) {
+        val url = Api.url(
+            "https://weibo.com/ajax/profile/topicContent",
+            mapOf("tabid" to FOLLOWED_SUPERTOPICS_TAB, "page" to safePage.toString()),
+        )
         runCatching {
-            val extra = if (safePage > 1) {
-                mapOf("containerid" to "100803_-_followsuper", "page" to safePage.toString())
-            } else {
-                mapOf("containerid" to "100803_-_followsuper")
+            val root = desktopGetAuthenticated(url)
+            parseFollowedSuperTopicPage(root, safePage)
+        }
+    } else {
+        null
+    }
+    val clientPair = if (isClientChannel()) {
+        runCatching {
+            val extra = linkedMapOf<String, String?>("containerid" to "100803_-_followsuper")
+            if (safePage > 1) {
+                val cachedSince = followedSuperTopicClientSinceIds[safePage]
+                if (!cachedSince.isNullOrBlank()) {
+                    extra["since_id"] = cachedSince
+                } else {
+                    extra["page"] = safePage.toString()
+                }
             }
             val cardRoot = containerGet("cardlist", extra)
-            parseFollowedSuperTopicCardList(cardRoot)
-        }.getOrNull().orEmpty()
+            parseFollowedSuperTopicCardListPage(cardRoot, safePage)
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     } else {
-        emptyList()
+        null
     }
+    val clientPage = clientPair?.first
+    val clientNextSince = clientPair?.second
+    if (clientNextSince != null) {
+        followedSuperTopicClientSinceIds[safePage + 1] = clientNextSince
+    }
+    val clientMeta = clientPage?.items.orEmpty()
     if (clientMeta.isNotEmpty()) {
         withContext(Dispatchers.Main.immediate) {
             clientMeta.filter { it.checkedInToday }.forEach {
@@ -509,7 +555,7 @@ internal suspend fun Repo.followedSuperTopicsPage(page: Int = 1): FollowedSuperT
             }
         }
     }
-    val desktopPage = desktopResult.getOrNull()
+    val desktopPage = desktopResult?.getOrNull()
     if (desktopPage != null) {
         val merged = mergeFollowedSuperTopicMetadata(desktopPage.items, clientMeta)
         withContext(Dispatchers.Main.immediate) {
@@ -519,15 +565,11 @@ internal suspend fun Repo.followedSuperTopicsPage(page: Int = 1): FollowedSuperT
         }
         return desktopPage.copy(items = merged)
     }
-    if (safePage == 1 && clientMeta.isNotEmpty()) {
-        return FollowedSuperTopicPage(
-            items = clientMeta,
-            page = 1,
-            maxPage = 1,
-            hasMore = false,
-        )
+    if (clientPage != null && (clientPage.items.isNotEmpty() || useClientOnly)) {
+        followedSuperTopicForceClientUid = activeUid
+        return clientPage
     }
-    val err = desktopResult.exceptionOrNull()
+    val err = desktopResult?.exceptionOrNull()
     if (err is CancellationException) throw err
     if (err is ApiHttpException) {
         val diag = err.diagnosticLine()
