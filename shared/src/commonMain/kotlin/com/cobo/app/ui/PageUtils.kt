@@ -210,13 +210,31 @@ internal enum class DualPaneBottomBarPlacement {
 internal fun Route.hasOwnBottomBarInDetailPane(): Boolean =
     this is Route.Chat || this is Route.Detail || this is Route.Web || this is Route.Vote
 
+/**
+ * 双栏模式下左侧栏能完整容纳带双侧附件悬浮底栏（3 个主标签 + 双侧 56dp 附件球及间距）的最小宽度。
+ * 固定开销为外边距 16×2 + 双侧附件 (56+12)×2 + 胶囊内边距 12×2 + 项间距 8×2 = 208dp，
+ * 320dp 可为每个主标签保留约 37dp 宽度，避免竖屏平板上标签与图标严重挤压。
+ */
+internal const val MinDualPaneBottomBarLeftPaneWidthDp = 320f
+
+internal fun shouldAutoCenterNarrowDualPaneBottomBar(leftPaneWidthDp: Float): Boolean =
+    leftPaneWidthDp < MinDualPaneBottomBarLeftPaneWidthDp
+
+internal fun shouldScopeMainShellLayerToLeftPane(
+    tab: Int,
+    hasDualPaneGeometry: Boolean,
+): Boolean = tab != WeiboMainTabIndex && hasDualPaneGeometry
+
 internal fun resolveDualPaneBottomBarPlacement(
     dualPaneLayout: Boolean,
     topRightPaneRoute: Route?,
     alwaysCentered: Boolean = true,
+    leftPaneWidthDp: Float = Float.POSITIVE_INFINITY,
 ): DualPaneBottomBarPlacement {
     if (!dualPaneLayout) return DualPaneBottomBarPlacement.WindowCenter
-    if (!alwaysCentered) return DualPaneBottomBarPlacement.LeftPaneCenter
+    if (!alwaysCentered && !shouldAutoCenterNarrowDualPaneBottomBar(leftPaneWidthDp)) {
+        return DualPaneBottomBarPlacement.LeftPaneCenter
+    }
     return if (topRightPaneRoute?.hasOwnBottomBarInDetailPane() == true) {
         DualPaneBottomBarPlacement.LeftPaneCenter
     } else {

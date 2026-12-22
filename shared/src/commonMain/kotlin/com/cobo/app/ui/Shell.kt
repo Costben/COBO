@@ -2248,10 +2248,21 @@ fun MainShell(nav: NavState) {
                         )
                     }
                 } else if (!verticalRailActive && dualPaneBottomBarHost == null) {
+                    val bottomBarDualPaneGeo = LocalMainShellDualPaneGeometry.current
+                    val scopeBottomBarToLeftPane = shouldScopeMainShellLayerToLeftPane(
+                        tab = tab,
+                        hasDualPaneGeometry = bottomBarDualPaneGeo != null,
+                    )
                     Box(
-                        Modifier
-                            .align(Alignment.BottomCenter)
-                            .fillMaxWidth(),
+                        if (scopeBottomBarToLeftPane) {
+                            Modifier
+                                .align(Alignment.BottomStart)
+                                .width(bottomBarDualPaneGeo!!.leftPaneWidth)
+                        } else {
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                        },
                     ) {
                         floatingBottomBarSlot()
                     }
@@ -2686,6 +2697,11 @@ private fun MainBarUnderlay(
             }
         }
         if ((tab == 2 || meWeight.value > 0.001f) && profileTabState.usingTabbedLayout) {
+            val meUnderlayWidthMod = if (underlayDualPaneGeo != null) {
+                Modifier.align(Alignment.TopStart).width(underlayDualPaneGeo.leftPaneWidth)
+            } else {
+                Modifier.fillMaxWidth()
+            }
             ProvideAppBarMaterialRecorder(meTopBarLayer) {
                 ProfileTwoRowBarUnderlay(
                     tabState = profileTabState,
@@ -2694,7 +2710,7 @@ private fun MainBarUnderlay(
                     backdrop = LocalBackdrop.current,
                     row1Alpha = { (meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f) },
                     topBarBounds = if (tab == 2) bounds else null,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = meUnderlayWidthMod,
                 )
             }
         }
