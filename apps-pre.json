@@ -21,6 +21,15 @@
       ],
       "versions": [
         {
+          "version": "1.4.4",
+          "buildVersion": "10178",
+          "date": "2026-12-22T04:06:18Z",
+          "localizedDescription": "- 新增操作触发风控安全验证时的内嵌验证窗口 (b36505c)\n- 新增纯黑模式并将深色模式改为下拉选择 (040ba4f)\n- 新增超话内搜索与字号滑动条，并优化个人主页资料编辑与多封面解析 (43d6e43, e586abd, 6739211, 93f0826, fd15d40, 370eb23)\n- 支持自定义底栏微博按钮点击行为，并新增双击快进与快进按钮开关 (d314e01, 20b5b54)\n- 修复私信与群聊引用定位、发图显示、视频发送及回底按钮体验 (7770c12)\n- 修复宽屏双栏对齐、瀑布流切换闪烁与 iPad 瀑布流滑动卡顿，并拆分为两个默认关闭的宽屏开关 (4745bd7, eba2716, f559dee)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.4-pre/Cobo-1.4.4-pre-unsigned.ipa",
+          "size": 25817475,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.4.3",
           "buildVersion": "10177",
           "date": "2026-12-21T03:20:03Z",
@@ -300,12 +309,12 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.4.3",
-      "buildVersion": "10177",
-      "versionDate": "2026-12-21T03:20:03Z",
-      "versionDescription": "- 支持个人主页多张封面自动轮播并提供开关 (de3dd47)\n- 支持启动时自动刷新信息流并提供开关 (5857b5d)\n- 统一消息聚合页通知图标为双色面性风格 (4dfb236)\n- 统一看图页与视频播放器顶部控件高度及竖屏位置 (48d1968)\n- 修复主页信息流看图时原卡片不避让顶栏与底栏的问题 (6ad172f)\n- 修复查看个人主页封面时的层级遮挡、占位底色突兀、标题变色与顶栏按钮闪烁问题 (e5dc61c)",
-      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.3-pre/Cobo-1.4.3-pre-unsigned.ipa",
-      "size": 25447721
+      "version": "1.4.4",
+      "buildVersion": "10178",
+      "versionDate": "2026-12-22T04:06:18Z",
+      "versionDescription": "- 新增操作触发风控安全验证时的内嵌验证窗口 (b36505c)\n- 新增纯黑模式并将深色模式改为下拉选择 (040ba4f)\n- 新增超话内搜索与字号滑动条，并优化个人主页资料编辑与多封面解析 (43d6e43, e586abd, 6739211, 93f0826, fd15d40, 370eb23)\n- 支持自定义底栏微博按钮点击行为，并新增双击快进与快进按钮开关 (d314e01, 20b5b54)\n- 修复私信与群聊引用定位、发图显示、视频发送及回底按钮体验 (7770c12)\n- 修复宽屏双栏对齐、瀑布流切换闪烁与 iPad 瀑布流滑动卡顿，并拆分为两个默认关闭的宽屏开关 (4745bd7, eba2716, f559dee)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.4-pre/Cobo-1.4.4-pre-unsigned.ipa",
+      "size": 25817475
     }
   ],
   "news": []
