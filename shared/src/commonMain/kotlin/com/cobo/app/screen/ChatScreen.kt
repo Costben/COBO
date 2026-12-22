@@ -97,6 +97,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -200,7 +202,6 @@ import io.github.suqi8.coui.kmp.icon.extended.Info
 import io.github.suqi8.coui.kmp.icon.extended.Location
 import io.github.suqi8.coui.kmp.icon.extended.Notes
 import io.github.suqi8.coui.kmp.icon.extended.Photos
-import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.icon.line.TopBarMore
@@ -230,6 +231,12 @@ private val ChatComposerHeight = 40.dp
 private val ChatComposerMaxHeight = 108.dp
 
 private val WeiboTimeFormat = "EEE MMM dd HH:mm:ss Z yyyy"
+
+private data class QuotedTargetResolution(
+    val index: Int,
+    val message: ChatMessage?,
+    val quote: ChatQuote,
+)
 
 @Composable
 fun ChatScreen(
@@ -564,7 +571,8 @@ fun ChatScreen(
         quote: ChatQuote,
         fromIndex: Int,
         loadOlderPages: Boolean,
-    ): Pair<Int, ChatMessage?> {
+        loadOlderIfPreviewIncomplete: Boolean = false,
+    ): QuotedTargetResolution {
         var effectiveQuote = quote
         var detailMsg: ChatMessage? = null
         if (effectiveQuote.id.isBlank() && isGroup) {
@@ -580,7 +588,13 @@ fun ChatScreen(
             }
         }
         var target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, fromIndex)
-        if (target < 0 && loadOlderPages) {
+        var fetched: ChatMessage? = null
+        if (target < 0 && !loadOlderPages && loadOlderIfPreviewIncomplete && isGroup && effectiveQuote.id.isNotBlank()) {
+            fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
+        }
+        val shouldLoadOlder = loadOlderPages ||
+            (loadOlderIfPreviewIncomplete && shouldLoadOlderForQuotePreview(target, fetched, effectiveQuote))
+        if (target < 0 && shouldLoadOlder) {
             val targetIdNum = effectiveQuote.id.toLongOrNull()
             var pages = 0
             while (target < 0 && !end && pages < 15) {
@@ -592,12 +606,12 @@ fun ChatScreen(
                 target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, before.coerceAtMost(fromIndex))
             }
         }
-        if (target >= 0) return target to messages[target]
-        if (isGroup && effectiveQuote.id.isNotBlank()) {
-            val fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
-            if (fetched != null) return -1 to fetched
+        if (target >= 0) return QuotedTargetResolution(target, messages[target], effectiveQuote)
+        if (fetched == null && isGroup && effectiveQuote.id.isNotBlank() && loadOlderPages) {
+            fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
         }
-        return -1 to detailMsg?.takeIf { it.id == effectiveQuote.id }
+        if (fetched != null) return QuotedTargetResolution(-1, fetched, effectiveQuote)
+        return QuotedTargetResolution(-1, detailMsg?.takeIf { it.id == effectiveQuote.id }, effectiveQuote)
     }
 
     fun openQuotePreviewDialog(
@@ -625,15 +639,18 @@ fun ChatScreen(
         locating = true
         scope.launch {
             try {
-                val (target, fetched) = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = true)
+                val resolved = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = true)
+                val target = resolved.index
+                val fetched = resolved.message
+                val effectiveQuote = resolved.quote
                 if (target >= 0) {
                     revealMessage(target, alignTop = false)
                 } else {
-                    val src = quote.source
+                    val src = effectiveQuote.source
                     val fallbackPlain = when {
                         fetched != null -> chatPlainText(fetched.text).ifBlank { chatQuoteSnippet(fetched) }
-                        src != null -> chatPlainText(src.text).ifBlank { quote.snippet }
-                        else -> quote.snippet
+                        src != null -> chatPlainText(src.text).ifBlank { effectiveQuote.snippet }
+                        else -> effectiveQuote.snippet
                     }
                     if (fetched != null || src != null) {
                         val fallbackHtml = fetched?.text.orEmpty().ifBlank { src?.text.orEmpty() }
@@ -641,9 +658,9 @@ fun ChatScreen(
                         val fallbackCards = fetched?.linkCards?.ifEmpty { src?.linkCards.orEmpty() }
                             ?: src?.linkCards.orEmpty()
                         openQuotePreviewDialog(
-                            quote = quote,
+                            quote = effectiveQuote,
                             fromIndex = fromIndex,
-                            sender = quote.name.ifBlank { src?.sender.orEmpty() },
+                            sender = effectiveQuote.name.ifBlank { src?.sender.orEmpty() },
                             timeLabel = chatBubbleClock(fetched?.createdAt ?: src?.createdAt),
                             rawHtml = fallbackHtml,
                             plain = fallbackPlain,
@@ -693,9 +710,18 @@ fun ChatScreen(
         locating = true
         scope.launch {
             try {
-                val (target, fetched) = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = false)
+                val resolved = resolveQuotedTarget(
+                    replyMessage = replyMessage,
+                    quote = quote,
+                    fromIndex = fromIndex,
+                    loadOlderPages = false,
+                    loadOlderIfPreviewIncomplete = true,
+                )
+                val target = resolved.index
+                val fetched = resolved.message
+                val effectiveQuote = resolved.quote
                 val resolvedMsg = if (target >= 0) messages[target] else fetched
-                val src = quote.source
+                val src = effectiveQuote.source
 
                 val collectionPid = resolvedMsg?.collectionPid.orEmpty().ifBlank { src?.collectionPid.orEmpty() }
                 val cachedCollectionUrl = collectionPid.takeIf { it.isNotBlank() }?.let {
@@ -746,7 +772,7 @@ fun ChatScreen(
                         nav.push(
                             Route.Video(
                                 url = vUrl,
-                                title = quote.name.ifBlank { peerName },
+                                title = effectiveQuote.name.ifBlank { peerName },
                                 fid = vFid,
                                 cover = vCover,
                             ),
@@ -757,14 +783,14 @@ fun ChatScreen(
 
                 val cards = resolvedMsg?.linkCards?.ifEmpty { src?.linkCards.orEmpty() } ?: src?.linkCards.orEmpty()
                 val rawBody = resolvedMsg?.text.orEmpty().ifBlank { src?.text.orEmpty() }
-                val plainBody = chatPlainText(rawBody).trim().ifBlank { quote.snippet }
+                val plainBody = chatPlainText(rawBody).trim().ifBlank { effectiveQuote.snippet }
                 val trimmedPlain = plainBody.trim()
                 if (cards.isNotEmpty() &&
                     (trimmedPlain.isBlank() ||
                         trimmedPlain == cards[0].sourceText ||
                         SingleUrlOnlyRegex.matches(trimmedPlain) ||
                         trimmedPlain == cards[0].title ||
-                        trimmedPlain == quote.snippet)
+                        trimmedPlain == effectiveQuote.snippet)
                 ) {
                     openChatLink(cards[0].url, quoteOrigin)
                     return@launch
@@ -774,9 +800,9 @@ fun ChatScreen(
                     return@launch
                 }
                 openQuotePreviewDialog(
-                    quote = quote,
+                    quote = effectiveQuote,
                     fromIndex = fromIndex,
-                    sender = if (resolvedMsg != null) nameOf(resolvedMsg) else quote.name.ifBlank { src?.sender.orEmpty() },
+                    sender = if (resolvedMsg != null) nameOf(resolvedMsg) else effectiveQuote.name.ifBlank { src?.sender.orEmpty() },
                     timeLabel = chatBubbleClock(resolvedMsg?.createdAt ?: src?.createdAt),
                     rawHtml = rawBody.ifBlank { toChatHtml(trimmedPlain) },
                     plain = trimmedPlain,
@@ -849,6 +875,13 @@ fun ChatScreen(
         val end = draft.selection.max.coerceIn(start, current.length)
         val next = current.substring(0, start) + snippet + current.substring(end)
         draft = TextFieldValue(next, TextRange((start + snippet.length).coerceIn(0, next.length)))
+    }
+
+    fun insertMention(rawName: String) {
+        val mentionName = resolveGroupMentionName(rawName) ?: return
+        draft = insertChatMention(draft, mentionName)
+        emojiOpen = false
+        focusComposerRequestId++
     }
 
     fun send() {
@@ -1172,6 +1205,16 @@ fun ChatScreen(
                                             val targetUid = item.senderId.ifBlank { if (!isGroup) uid else "" }
                                             if (targetUid.isNotBlank()) {
                                                 { nav.push(Route.Profile(targetUid)) }
+                                            } else {
+                                                null
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onAvatarLongClick = if (isGroup && item.senderId != me) {
+                                            val mentionName = resolveGroupMentionName(sender?.name)
+                                            if (mentionName != null) {
+                                                { insertMention(mentionName) }
                                             } else {
                                                 null
                                             }
@@ -2000,6 +2043,7 @@ private fun ChatBubble(
     continued: Boolean,
     avatar: String?,
     onAvatarClick: (() -> Unit)? = null,
+    onAvatarLongClick: (() -> Unit)? = null,
     senderName: String? = null,
     highlighted: Boolean = false,
     likeBusy: Boolean = false,
@@ -2084,7 +2128,7 @@ private fun ChatBubble(
         }
     }
     val rawPlainText = remember(message.text) { chatPlainText(message.text).trim() }
-    val quote = remember(message.id, message.quoteId, message.quoteSender, message.quoteText, rawPlainText) {
+    val quote = remember(message.id, message.quoteId, message.quoteSender, message.quoteText, message.quoteSource, rawPlainText) {
         resolveChatQuote(
             message = message,
             rawPlainText = rawPlainText,
@@ -2156,10 +2200,18 @@ private fun ChatBubble(
                 Avatar(
                     url = avatar,
                     size = 34.dp,
-                    modifier = if (onAvatarClick != null) {
+                    modifier = if (onAvatarClick != null || onAvatarLongClick != null) {
                         Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = onAvatarClick)
+                            .combinedClickable(
+                                onClick = { onAvatarClick?.invoke() },
+                                onLongClick = onAvatarLongClick?.let { action ->
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        action()
+                                    }
+                                },
+                            )
                             .testTag("chat_sender_avatar")
                     } else {
                         Modifier
@@ -2479,35 +2531,63 @@ private fun ChatBubble(
                 }
             }
             if (quote != null) {
-                var quoteMenuMounted by remember(message.id) { mutableStateOf(false) }
-                var quoteMenuExpanded by remember(message.id) { mutableStateOf(false) }
                 var quoteCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
                 val quoteShape = remember(squircle) { SquircleShape(8.dp, squircleEnabled = squircle) }
+                val quoteColor = if (isDark) {
+                    scheme.surfaceContainer
+                } else {
+                    scheme.surfaceContainerHigh.copy(alpha = scheme.surfaceContainerHigh.alpha * 0.78f)
+                }
                 val quoteExpandOrigin = rememberExpandOrigin(
                     cornerRadius = 8.dp,
                     squircle = squircle,
                 ).apply { originKey = "chat_quote:${message.id}" }
-                Box(modifier = Modifier.padding(top = 4.dp)) {
+                val quoteLocateButton = @Composable {
                     Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLocateQuote(quote)
+                        },
                         shape = quoteShape,
-                        color = if (isDark) scheme.surfaceContainer else scheme.surfaceContainerHigh.copy(alpha = scheme.surfaceContainerHigh.alpha * 0.78f),
+                        color = quoteColor,
+                        contentColor = scheme.onSurfaceSecondary,
                         modifier = Modifier
-                            .widthIn(max = 264.dp)
+                            .size(28.dp)
+                            .semantics { role = Role.Button }
+                            .testTag("chat_quote_locate_${message.id}"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = COUIIcons.Location,
+                                contentDescription = "定位到原消息",
+                                tint = scheme.onSurfaceSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (mine) {
+                        quoteLocateButton()
+                    }
+                    Surface(
+                        onClick = { onPreviewQuote(quote, quoteCoords, quoteExpandOrigin) },
+                        shape = quoteShape,
+                        color = quoteColor,
+                        contentColor = scheme.onSurfaceSecondary,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .widthIn(max = 244.dp)
                             .onPlaced { quoteCoords = it }
                             .expandOrigin(quoteExpandOrigin)
                             .testTag("chat_quote_${message.id}"),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .combinedClickable(
-                                    onClick = { onLocateQuote(quote) },
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        quoteMenuMounted = true
-                                        quoteMenuExpanded = true
-                                    },
-                                )
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -2530,50 +2610,8 @@ private fun ChatBubble(
                             )
                         }
                     }
-                    if (quoteMenuMounted) {
-                        OverlayListPopup(
-                            show = quoteMenuExpanded,
-                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                            onDismissRequest = { quoteMenuExpanded = false },
-                        ) {
-                            val dismiss = LocalDismissState.current
-                            val quoteEntries = listOf(
-                                Triple("预览", COUIIcons.Search, 0),
-                                Triple("定位", COUIIcons.Location, 1),
-                            )
-                            ListPopupColumn {
-                                quoteEntries.forEachIndexed { index, (label, icon, kind) ->
-                                    DropdownImpl(
-                                        item = DropdownItem(
-                                            text = label,
-                                            icon = { iconModifier ->
-                                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = icon,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp),
-                                                        tint = scheme.onSurfaceContainer,
-                                                    )
-                                                }
-                                            },
-                                        ),
-                                        optionSize = quoteEntries.size,
-                                        isSelected = false,
-                                        index = index,
-                                        groupKey = "chat_quote_menu_${message.id}",
-                                        onSelectedIndexChange = {
-                                            dismiss?.invoke()
-                                            quoteMenuExpanded = false
-                                            if (kind == 0) {
-                                                onPreviewQuote(quote, quoteCoords, quoteExpandOrigin)
-                                            } else {
-                                                onLocateQuote(quote)
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                    if (!mine) {
+                        quoteLocateButton()
                     }
                 }
             }
@@ -2938,4 +2976,36 @@ internal class ChatRecallDraftCache(
     fun clear() {
         backing.clear()
     }
+}
+
+private const val GroupMemberFallbackName = "群成员"
+
+internal fun normalizeChatMentionName(rawName: String): String {
+    var cleaned = rawName.replace("\r", "").replace("\n", "").trim()
+    while (cleaned.startsWith('@')) {
+        cleaned = cleaned.removePrefix("@").trimStart()
+    }
+    return cleaned.trim()
+}
+
+internal fun resolveGroupMentionName(rawName: String?): String? =
+    rawName
+        ?.let(::normalizeChatMentionName)
+        ?.takeIf { it.isNotEmpty() && it != GroupMemberFallbackName }
+
+internal fun insertChatMention(draft: TextFieldValue, rawName: String): TextFieldValue {
+    val mentionName = normalizeChatMentionName(rawName)
+    if (mentionName.isEmpty()) return draft
+    val current = draft.text
+    val start = draft.selection.min.coerceIn(0, current.length)
+    val end = draft.selection.max.coerceIn(start, current.length)
+    val before = current.substring(0, start)
+    val after = current.substring(end)
+    val leadingSpace = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+    val core = "$leadingSpace@$mentionName"
+    val reusesTrailingSpace = after.startsWith(' ')
+    val trailingSpace = if (reusesTrailingSpace) "" else " "
+    val next = before + core + trailingSpace + after
+    val cursor = (before.length + core.length + 1).coerceIn(0, next.length)
+    return TextFieldValue(next, TextRange(cursor))
 }

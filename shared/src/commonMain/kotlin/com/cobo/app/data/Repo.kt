@@ -5358,7 +5358,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         if (isClientChannel() && gid.isBlank()) {
             val root = containerPost("direct_messages/create", mapOf("uid" to uid, "text" to text))
-            return ChatMessage.fromClient(root)
+            return ChatMessage.fromClient(root)?.let { msg ->
+                if (cleanReplyTo != null && msg.quoteId.isBlank()) msg.copy(quoteId = cleanReplyTo) else msg
+            }
         }
         if (isClientLogin()) {
             return clientSendChat(uid, gid, text, cleanReplyTo)
@@ -5381,6 +5383,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     if (cleanReplyTo != null) put("source_msg_id", cleanReplyTo)
                 },
             )
+        }?.let { msg ->
+            if (cleanReplyTo != null && msg.quoteId.isBlank()) msg.copy(quoteId = cleanReplyTo) else msg
         }
     }
 

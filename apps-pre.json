@@ -21,6 +21,15 @@
       ],
       "versions": [
         {
+          "version": "1.4.5",
+          "buildVersion": "10179",
+          "date": "2026-12-22T08:58:23Z",
+          "localizedDescription": "- 新增宽屏瀑布流双指捏合切换列数及对应设置选项，默认关闭 (a97a239)\n- 新增首页左下角融合球显示开关，并将融合球显示开关统一收纳至「顶栏与底栏 → 融合球设置」二级页 (05b2417, #102, a97a239)\n- 支持进入热搜不自动弹出键盘，并新增搜索历史开关 (5d12d02, #97)\n- 修复搜索最新结果时的续翻页稳定性问题 (f07811e, #96)\n- 修复平板双栏模式下底部导航栏被右侧分栏遮挡的问题 (189d9c7, #99)",
+          "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.5-pre/Cobo-1.4.5-pre-unsigned.ipa",
+          "size": 25938106,
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "1.4.4",
           "buildVersion": "10178",
           "date": "2026-12-22T04:06:18Z",
@@ -309,12 +318,12 @@
           "minOSVersion": "17.0"
         }
       ],
-      "version": "1.4.4",
-      "buildVersion": "10178",
-      "versionDate": "2026-12-22T04:06:18Z",
-      "versionDescription": "- 新增操作触发风控安全验证时的内嵌验证窗口 (b36505c)\n- 新增纯黑模式并将深色模式改为下拉选择 (040ba4f)\n- 新增超话内搜索与字号滑动条，并优化个人主页资料编辑与多封面解析 (43d6e43, e586abd, 6739211, 93f0826, fd15d40, 370eb23)\n- 支持自定义底栏微博按钮点击行为，并新增双击快进与快进按钮开关 (d314e01, 20b5b54)\n- 修复私信与群聊引用定位、发图显示、视频发送及回底按钮体验 (7770c12)\n- 修复宽屏双栏对齐、瀑布流切换闪烁与 iPad 瀑布流滑动卡顿，并拆分为两个默认关闭的宽屏开关 (4745bd7, eba2716, f559dee)",
-      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.4-pre/Cobo-1.4.4-pre-unsigned.ipa",
-      "size": 25817475
+      "version": "1.4.5",
+      "buildVersion": "10179",
+      "versionDate": "2026-12-22T08:58:23Z",
+      "versionDescription": "- 新增宽屏瀑布流双指捏合切换列数及对应设置选项，默认关闭 (a97a239)\n- 新增首页左下角融合球显示开关，并将融合球显示开关统一收纳至「顶栏与底栏 → 融合球设置」二级页 (05b2417, #102, a97a239)\n- 支持进入热搜不自动弹出键盘，并新增搜索历史开关 (5d12d02, #97)\n- 修复搜索最新结果时的续翻页稳定性问题 (f07811e, #96)\n- 修复平板双栏模式下底部导航栏被右侧分栏遮挡的问题 (189d9c7, #99)",
+      "downloadURL": "https://github.com/Costben/COBO/releases/download/v1.4.5-pre/Cobo-1.4.5-pre-unsigned.ipa",
+      "size": 25938106
     }
   ],
   "news": []
