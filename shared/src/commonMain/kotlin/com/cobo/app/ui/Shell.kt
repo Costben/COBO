@@ -799,6 +799,7 @@ fun MainShell(nav: NavState) {
 
     val homeResultsState = rememberSearchResultsState(scope)
     val searchListState = rememberLazyListState()
+    val discoverListState = rememberLazyListState()
 
     // 搜索面板的两种中间态：关键词还没提交（「建议中」，底下仍是热搜/历史），以及已有结果在显示。
     // 顶栏的筛选行与列表区都读同一份判断，避免两处各写一份后漂移。
@@ -828,6 +829,7 @@ fun MainShell(nav: NavState) {
         searchFocusGate.allowed = false
         discoverState.clearPages()
         discoverState.clearEditing()
+        discoverListState.requestScrollToItem(0)
         homeResultsState.clearResults()
         feedSearchQuery = ""
         feedSearchExpanded = true
@@ -2294,6 +2296,7 @@ fun MainShell(nav: NavState) {
                 resultsState = homeResultsState,
                 transitionState = searchTransition,
                 mainListState = searchListState,
+                discoverListState = discoverListState,
                 searchTopBarBounds = searchTopBarBounds,
                 nav = nav,
                 scope = scope,
@@ -2399,7 +2402,12 @@ fun MainShell(nav: NavState) {
                     filtersVisible = searchTransition.filtersVisible,
                     filtersAlpha = { searchTransition.filtersAlpha },
                     resultsState = homeResultsState,
-                    searchListState = searchListState,
+                    searchListState = resolveSearchListState(
+                        showingHotList = !searchTransition.shownResults && !searchSuggesting,
+                        hotSubPageScroll = discoverState.page?.scroll,
+                        discoverListState = discoverListState,
+                        resultsListState = searchListState,
+                    ),
                     searchTopBarBounds = searchTopBarBounds,
                     panelAlpha = { panelAlpha.value },
                     onFilterMenuOpen = { searchFilterMenuOpen = true },
@@ -2751,6 +2759,17 @@ private class SearchPanelClipShape(
     override fun hashCode(): Int = 31 * progress.hashCode() + topBarHeightPx.hashCode()
 }
 
+internal fun resolveSearchListState(
+    showingHotList: Boolean,
+    hotSubPageScroll: LazyListState?,
+    discoverListState: LazyListState,
+    resultsListState: LazyListState,
+): LazyListState = when {
+    !showingHotList -> resultsListState
+    hotSubPageScroll != null -> hotSubPageScroll
+    else -> discoverListState
+}
+
 @Composable
 private fun HomeSearchOverlay(
     topBarHeight: Dp,
@@ -2766,6 +2785,7 @@ private fun HomeSearchOverlay(
     resultsState: SearchResultsState,
     transitionState: SearchResultsTransitionState,
     mainListState: LazyListState,
+    discoverListState: LazyListState,
     searchTopBarBounds: TopBarBounds,
     nav: NavState,
     scope: CoroutineScope,
@@ -2784,7 +2804,12 @@ private fun HomeSearchOverlay(
     val suggesting = searchQuery.isNotBlank() && !showingResults
     // 提交后热搜还会淡出一段时间，滚动状态和刷新容器要跟着实际显示的列表切换。
     val showingHotList = !transitionState.shownResults && !suggesting
-    val listState = if (page != null && showingHotList) page.scroll else mainListState
+    val listState = resolveSearchListState(
+        showingHotList = showingHotList,
+        hotSubPageScroll = page?.scroll,
+        discoverListState = discoverListState,
+        resultsListState = mainListState,
+    )
     val hotList = discoverState.currentList
     LaunchedEffect(hotList) { hotList?.load() }
     BindScrollToTop(listState)
@@ -2827,11 +2852,19 @@ private fun HomeSearchOverlay(
         }
     }
 
-    LaunchedEffect(transitionState.shownResults, resultsState.submitted, suggesting, resultsState.tab, resultsState.sort, discoverState.hotBoard) {
+    LaunchedEffect(transitionState.shownResults, resultsState.submitted, suggesting, resultsState.tab, resultsState.sort) {
         // 淡出过程中旧内容还在画，先把滚动位置钉住；换完内容再回到顶部。
-        // 二级子榜有独立的 page.scroll，从搜索结果或联想词退回子榜时保留原阅读位置。
+        // 热搜主榜与二级子榜各自持有独立的滚动状态，从搜索结果或联想词退回时保留原阅读位置。
         if (transitionState.shownResults != showingResults) return@LaunchedEffect
         if (listState === mainListState) mainListState.scrollToItem(0)
+    }
+    var lastHotBoard by remember { mutableStateOf(discoverState.hotBoard) }
+    LaunchedEffect(discoverState.hotBoard) {
+        val current = discoverState.hotBoard
+        if (current != lastHotBoard) {
+            lastHotBoard = current
+            discoverListState.scrollToItem(0)
+        }
     }
 
     val activeSelectKeyword: (String) -> Unit = { keyword ->
