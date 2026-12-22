@@ -202,6 +202,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Notes
 import io.github.suqi8.coui.kmp.icon.extended.Photos
 import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.icon.extended.Settings
+import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.icon.line.TopBarMore
 import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
@@ -291,6 +292,8 @@ fun ChatScreen(
     val initialLastRead = remember(uid, gid) { ChatReadMarks.lastRead(uid, gid) }
     var effectiveLastRead by remember(uid, gid) { mutableStateOf(initialLastRead) }
     var deleting by remember { mutableStateOf(false) }
+    var recallingMessageIds by remember(uid, gid) { mutableStateOf<Set<String>>(emptySet()) }
+    val recallDraftCache = remember(uid, gid) { ChatRecallDraftCache(mutableStateMapOf()) }
     // 底栏实测高度（px）：输入框换行会整体往上长，列表底部要按它让位。
     var composerHeightPx by remember { mutableIntStateOf(0) }
     // 输入框要把 [表情] 就地画成图，先备好「标记 -> 图片地址」。
@@ -426,6 +429,7 @@ fun ChatScreen(
             messages.firstOrNull { !it.id.startsWith("local-") && !it.pending }?.let {
                 ChatReadMarks.markRead(uid, gid, it.id)
             }
+            recallDraftCache.clear()
         }
     }
 
@@ -466,6 +470,34 @@ fun ChatScreen(
                 }
                 .onFailure { App.toast("已本地标记已读") }
         }
+    }
+
+    fun recallMessage(target: ChatMessage, reeditText: String?) {
+        if (target.id in recallingMessageIds) return
+        if (target.pending || target.failed || target.isRecalled || target.id.isBlank() || target.id.startsWith("local-")) return
+        recallingMessageIds = recallingMessageIds + target.id
+        scope.launch {
+            try {
+                val recallText = App.repo.recallChatMessage(messageId = target.id, gid = gid)
+                val index = messages.indexOfFirst { it.id == target.id }
+                if (index >= 0) {
+                    messages[index] = buildRecalledChatMessage(messages[index], recallText)
+                }
+                recallDraftCache.record(target.id, reeditText)
+                App.notifyMessagesChanged()
+            } catch (t: Throwable) {
+                App.toast(t.message ?: "撤回失败")
+            } finally {
+                recallingMessageIds = recallingMessageIds - target.id
+            }
+        }
+    }
+
+    fun reeditRecalledMessage(messageId: String) {
+        val cached = recallDraftCache.consume(messageId) ?: return
+        draft = TextFieldValue(text = cached, selection = TextRange(cached.length))
+        emojiOpen = false
+        focusComposerRequestId++
     }
 
     fun toggleGroupLike(target: ChatMessage) {
@@ -1176,6 +1208,11 @@ fun ChatScreen(
                                         onRequestDelete = {
                                             if (!deleting && !item.pending) pendingDelete = item
                                         },
+                                        currentUid = me,
+                                        recallAllowed = item.id !in recallingMessageIds,
+                                        reeditAvailable = item.isRecalled && item.senderId == me && recallDraftCache.get(item.id) != null,
+                                        onRecall = { reeditText -> recallMessage(item, reeditText) },
+                                        onReedit = { reeditRecalledMessage(item.id) },
                                     )
                                 }
                             }
@@ -1980,6 +2017,11 @@ private fun ChatBubble(
     onOpenVideo: () -> Unit = {},
     onRetry: () -> Unit,
     onRequestDelete: () -> Unit,
+    currentUid: String = "",
+    recallAllowed: Boolean = true,
+    reeditAvailable: Boolean = false,
+    onRecall: (String?) -> Unit = {},
+    onReedit: () -> Unit = {},
 ) {
     val scheme = COUITheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
@@ -1996,13 +2038,39 @@ private fun ChatBubble(
                 shape = SquircleShape(12.dp, squircleEnabled = squircle),
                 color = if (highlighted) scheme.primary.copy(alpha = 0.2f) else scheme.surfaceContainerHigh,
             ) {
-                Text(
-                    text = chatPlainText(message.text).ifBlank { if (message.isRecalled) "一条消息已撤回" else "" },
-                    fontSize = 12.sp,
-                    color = scheme.onSurfaceSecondary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
+                if (message.isRecalled && mine && reeditAvailable) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = chatPlainText(message.text).ifBlank { "你撤回了一条消息" },
+                            fontSize = 12.sp,
+                            color = scheme.onSurfaceSecondary,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "重新编辑",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = scheme.primary,
+                            modifier = Modifier
+                                .clip(SquircleShape(6.dp, squircleEnabled = squircle))
+                                .clickable(onClick = onReedit)
+                                .padding(horizontal = 2.dp)
+                                .testTag("chat_reedit_${message.id}"),
+                        )
+                    }
+                } else {
+                    Text(
+                        text = chatPlainText(message.text).ifBlank { if (message.isRecalled) "一条消息已撤回" else "" },
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    )
+                }
             }
         }
         return
@@ -2067,6 +2135,7 @@ private fun ChatBubble(
     }
     var menuMounted by remember(message.id) { mutableStateOf(false) }
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
+    var showRecallInMenu by remember(message.id) { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
@@ -2170,6 +2239,11 @@ private fun ChatBubble(
                                 onLongClick = if (!message.pending) {
                                     {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        showRecallInMenu = recallAllowed && canRecallChatMessage(
+                                            message = message,
+                                            currentUid = currentUid,
+                                            nowMs = currentTimeMillis(),
+                                        )
                                         menuMounted = true
                                         menuExpanded = true
                                     }
@@ -2341,6 +2415,9 @@ private fun ChatBubble(
                                 val entries = buildList {
                                     if (canCopy) add(Triple("复制", COUIIcons.Copy, 0))
                                     add(Triple("引用", COUIIcons.Reply, 1))
+                                    if (showRecallInMenu && recallAllowed) {
+                                        add(Triple("撤回", COUIIcons.Undo, 4))
+                                    }
                                     if (isGroup && onToggleLike != null) {
                                         add(Triple(if (likedByMe) "取消点赞" else "点赞", CoboIcons.ThumbUp, 2))
                                     }
@@ -2376,6 +2453,13 @@ private fun ChatBubble(
                                                 }
                                                 1 -> onQuote()
                                                 2 -> onToggleLike?.invoke()
+                                                4 -> onRecall(
+                                                    recallablePlainText(
+                                                        message = message,
+                                                        plainText = plainText,
+                                                        hasResolvedImage = !resolvedCollectionUrl.isNullOrBlank(),
+                                                    ),
+                                                )
                                                 else -> onRequestDelete()
                                             }
                                         },
@@ -2779,4 +2863,79 @@ private fun chatDayLabel(raw: String?): String {
 private fun chatBubbleClock(raw: String?): String {
     val millis = parseTime(raw) ?: return ""
     return formatEpochMillis(millis, "HH:mm")
+}
+
+// 与微博官方 WebIM 服务端限制一致（超过 3 分钟返回「只能撤销三分钟之内的消息」）。
+internal const val ChatRecallWindowMillis = 3L * 60L * 1000L
+
+internal fun canRecallChatMessage(
+    message: ChatMessage,
+    currentUid: String,
+    nowMs: Long = currentTimeMillis(),
+    parseTimeMillis: (String?) -> Long? = ::parseTime,
+): Boolean {
+    if (currentUid.isBlank() || message.senderId != currentUid) return false
+    if (message.pending || message.failed || message.isRecalled || message.isCenteredNotice) return false
+    if (message.id.isBlank() || message.id.startsWith("local-")) return false
+    val rawMillis = parseTimeMillis(message.createdAt) ?: return false
+    val sentAt = if (rawMillis in 1_000_000_000L..9_999_999_999L) rawMillis * 1000L else rawMillis
+    return nowMs - sentAt <= ChatRecallWindowMillis
+}
+
+internal fun recallablePlainText(
+    message: ChatMessage,
+    plainText: String,
+    hasResolvedImage: Boolean = false,
+): String? {
+    if (hasResolvedImage || message.isImage || message.isVideo || message.collectionPid.isNotBlank()) return null
+    if (message.mediaType != 0) return null
+    return plainText.trim().takeIf { it.isNotEmpty() }
+}
+
+internal fun buildRecalledChatMessage(
+    message: ChatMessage,
+    recallText: String = "你撤回了一条消息",
+): ChatMessage = message.copy(
+    text = recallText.trim().removeSuffix("。").ifBlank { "你撤回了一条消息" },
+    mediaType = 0,
+    imageUrl = "",
+    thumbUrl = "",
+    width = 0,
+    height = 0,
+    pending = false,
+    failed = false,
+    quoteId = "",
+    quoteSender = "",
+    quoteText = "",
+    quoteSource = null,
+    reactions = emptyList(),
+    isRecalled = true,
+    isMentioned = false,
+    groupNotice = "",
+    videoUrl = "",
+    videoFid = "",
+    videoCover = "",
+    collectionPid = "",
+    linkCards = emptyList(),
+)
+
+/** 仅在当前会话内存中保留撤回前的纯文本，不落盘；回填或离开会话时清理。 */
+internal class ChatRecallDraftCache(
+    private val backing: MutableMap<String, String> = mutableMapOf(),
+) {
+    fun record(messageId: String, text: String?) {
+        val id = messageId.trim()
+        val content = text?.trim().orEmpty()
+        if (id.isNotEmpty() && content.isNotEmpty()) {
+            backing[id] = content
+        }
+    }
+
+    fun get(messageId: String): String? = backing[messageId.trim()]
+
+    fun consume(messageId: String): String? = backing.remove(messageId.trim())
+
+    fun clear() {
+        backing.clear()
+    }
 }
