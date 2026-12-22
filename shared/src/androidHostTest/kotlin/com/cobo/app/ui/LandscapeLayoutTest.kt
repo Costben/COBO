@@ -270,6 +270,49 @@ class LandscapeLayoutTest {
         assertSame(Route.Main, nav.current)
     }
 
+    @Test
+    fun switchingFromDualPaneTabToSinglePaneWaterfallClearsRightPaneImmediately() {
+        val nav = NavState(initialRoute = Route.Main, initialTab = 2).apply { wide = true }
+        val settings = Route.Settings
+        val appearance = Route.SettingsSubDetail(SettingsSubPage.AppearanceLayout)
+        nav.push(settings)
+        nav.push(appearance)
+        assertEquals(listOf<Route>(settings, appearance), nav.paneEntries.map { it.route })
+
+        // 瀑布流模式下切到「微博」单栏前必须立刻清掉旧分栏页，避免 wide 变 false 后被全屏最大化。
+        nav.clearPaneOnTabSwitch(
+            targetTab = WeiboMainTabIndex,
+            mode = LandscapeLayoutMode.Waterfall,
+            waterfallSinglePaneOtherTabs = false,
+        )
+        nav.wide = false
+        assertTrue(nav.paneEntries.isEmpty())
+        assertSame(Route.Main, nav.current)
+        assertEquals(listOf<Route>(Route.Main), nav.stack.map { it.route })
+
+        // 若目标页签仍为双栏，则交由 dismissPane 走常规退场动画，不在切换前硬删。
+        val navDual = NavState(initialRoute = Route.Main, initialTab = 2).apply { wide = true }
+        navDual.push(settings)
+        navDual.clearPaneOnTabSwitch(
+            targetTab = 1,
+            mode = LandscapeLayoutMode.Waterfall,
+            waterfallSinglePaneOtherTabs = false,
+        )
+        assertEquals(listOf<Route>(settings), navDual.paneEntries.map { it.route })
+    }
+
+    // C1: 瀑布流切到消息/我当帧 SideEffect 尚未同步 nav.wide 时，双栏根节点仍不得回落 index 0 叠画第二份全宽 MainShell。
+    @Test
+    fun firstFullscreenIndexForDualPaneIgnoresStaleWideFlag() {
+        val nav = NavState(initialRoute = Route.Main, initialTab = 0).apply { wide = false }
+        assertEquals(0, nav.firstFullscreenIndex)
+        assertEquals(1, nav.firstFullscreenIndexFor(dualPane = true))
+        assertEquals(0, nav.firstFullscreenIndexFor(dualPane = false))
+
+        nav.push(Route.Settings)
+        assertEquals(2, nav.firstFullscreenIndexFor(dualPane = true))
+    }
+
     // C1, C2: 双栏单边滚动时仅冻结对侧静止的顶层分栏；双侧同时滚动或处于转场态时不触发。
     @Test
     fun dualPaneFreezeTargetsOppositeIdlePaneOnly() {

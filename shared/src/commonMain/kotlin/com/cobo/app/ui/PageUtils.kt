@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -227,9 +228,23 @@ internal fun resolveDualPaneBottomBarPlacement(
 @Stable
 class DualPaneBottomBarHost {
     var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+    var leftPaneBackdrop by mutableStateOf<LayerBackdrop?>(null)
 }
 
 val LocalDualPaneBottomBarHost = staticCompositionLocalOf<DualPaneBottomBarHost?> { null }
 
 /** 双栏底栏全窗居中时为右侧无自有底栏的列表页补充的底部滚动留白。 */
 val LocalDualPaneBottomBarClearance = staticCompositionLocalOf { 0.dp }
+
+/**
+ * 瀑布流模式下「微博」保持全宽、「消息/我」保持双栏左栏时，供主壳内部按页签分别套用
+ * 对应宽度与顶栏避让参数的几何信息，确保切换页签时主壳不会重建且能完整播放淡入淡出过渡。
+ */
+internal data class MainShellDualPaneGeometry(
+    val leftPaneWidth: Dp,
+    val leftPaneExpandedInlineHeader: com.cobo.app.platform.ExpandedInlineHeaderSpec?,
+    val leftPaneConsumedSideSafe: com.cobo.app.platform.SafeAreaInsetsDp,
+    val leftPaneVerticalRailActive: Boolean,
+)
+
+internal val LocalMainShellDualPaneGeometry = staticCompositionLocalOf<MainShellDualPaneGeometry?> { null }

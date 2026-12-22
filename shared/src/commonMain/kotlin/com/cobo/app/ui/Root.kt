@@ -21,7 +21,9 @@ import com.cobo.app.platform.setScreenOrientation
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -740,8 +742,24 @@ fun CoboRoot(
                 val dualPaneLayout = dualPaneMode &&
                     nav.stack.isNotEmpty() &&
                     nav.stack[0].route is Route.Main
-                val firstFullscreenIndex = if (dualPaneLayout) nav.firstFullscreenIndex else 0
-                val paneEntries = if (dualPaneLayout) nav.paneEntries else emptyList()
+                val mainRootEntry = nav.stack.firstOrNull()
+                val keepWaterfallSplitHost = wide &&
+                    App.settings.landscapeLayoutMode == LandscapeLayoutMode.Waterfall &&
+                    !App.settings.waterfallSinglePaneOtherTabs &&
+                    mainRootEntry != null &&
+                    mainRootEntry.route is Route.Main
+                val hostMainInDualShell = dualPaneLayout || keepWaterfallSplitHost
+                val firstFullscreenIndex = if (dualPaneLayout) nav.firstFullscreenIndexFor(true) else 0
+                val overlayStartIndex = when {
+                    dualPaneLayout -> firstFullscreenIndex
+                    keepWaterfallSplitHost -> 1
+                    else -> 0
+                }
+                val paneEntries = if (dualPaneLayout && firstFullscreenIndex > 1) {
+                    nav.stack.subList(1, firstFullscreenIndex).toList()
+                } else {
+                    emptyList()
+                }
                 val divisionGap = activeDivisionGap
                 val listPaneWidth = if (divisionGap != null) {
                     divisionGap.first.dp
@@ -758,24 +776,24 @@ fun CoboRoot(
                 val rightPaneStartPx = with(LocalDensity.current) { rightPaneStartX.toPx() }
                 val detailPaneWidthPx = (widthPx - rightPaneStartPx).coerceAtLeast(1f)
 
-                if (dualPaneLayout) {
+                if (hostMainInDualShell) {
                     val mainEntry = nav.stack[0]
-                    val hasFullscreenOverlay = firstFullscreenIndex < nav.stack.size
-                    val rightPaneAnimating = !hasFullscreenOverlay && paneEntries.any { it.animating || it.exiting }
+                    val hasFullscreenOverlay = overlayStartIndex < nav.stack.size
+                    val rightPaneAnimating = dualPaneLayout && !hasFullscreenOverlay && paneEntries.any { it.animating || it.exiting }
                     val wideBottomBarAlwaysCentered = App.settings.wideBottomBarAlwaysCentered
                     val liftBottomBar = !verticalRailActive && wideBottomBarAlwaysCentered
                     val dualPaneBackdrop = rememberLayerBackdrop()
                     val dualPaneBottomBarHost = remember { DualPaneBottomBarHost() }
                     val activeTopRightRoute = paneEntries.lastOrNull { !it.exiting }?.route
                     val bottomBarPlacement = resolveDualPaneBottomBarPlacement(
-                        dualPaneLayout = true,
+                        dualPaneLayout = dualPaneLayout,
                         topRightPaneRoute = activeTopRightRoute,
                         alwaysCentered = wideBottomBarAlwaysCentered,
                     )
-                    val fullscreenCoversBelow by remember(nav, firstFullscreenIndex) {
+                    val fullscreenCoversBelow by remember(nav, overlayStartIndex) {
                         derivedStateOf {
-                            if (firstFullscreenIndex >= nav.stack.size) return@derivedStateOf false
-                            for (i in firstFullscreenIndex until nav.stack.size) {
+                            if (overlayStartIndex >= nav.stack.size) return@derivedStateOf false
+                            for (i in overlayStartIndex until nav.stack.size) {
                                 val fs = nav.stack[i]
                                 if (!fs.exiting && !fs.previewing && !fs.growsFromImage &&
                                     fs.progress.value >= 1f && fs.fade.value >= 1f
@@ -786,6 +804,11 @@ fun CoboRoot(
                             false
                         }
                     }
+                    val rightPaneAlpha by animateFloatAsState(
+                        targetValue = if (dualPaneLayout) 1f else 0f,
+                        animationSpec = tween(220),
+                        label = "dualPaneRightAlpha",
+                    )
                     // 双栏 + 垂直栏（如展开横屏 iPhone Duo）：左边栏不贴右侧系统栏，扣除右安全区避免多出空白（C1）；
                     // 右边栏紧贴右侧系统栏，由右侧垂直栏承接其返回/刷新/顶栏按钮（C1）。
                     val leftPaneConsumed = if (hasWindowVerticalRail) {
@@ -813,16 +836,40 @@ fun CoboRoot(
                         paneEndDp = windowWidth.value,
                     )
                     val rightPaneBottomBarClearance = if (
-                        liftBottomBar && bottomBarPlacement == DualPaneBottomBarPlacement.WindowCenter
+                        dualPaneLayout && liftBottomBar && bottomBarPlacement == DualPaneBottomBarPlacement.WindowCenter
                     ) {
                         80.dp
                     } else {
                         0.dp
                     }
+                    val mainDualPaneGeometry = if (keepWaterfallSplitHost) {
+                        remember(
+                            listPaneWidth,
+                            leftPaneExpandedInlineHeader,
+                            leftPaneConsumed,
+                            hasWindowVerticalRail,
+                        ) {
+                            MainShellDualPaneGeometry(
+                                leftPaneWidth = listPaneWidth,
+                                leftPaneExpandedInlineHeader = leftPaneExpandedInlineHeader,
+                                leftPaneConsumedSideSafe = leftPaneConsumed,
+                                leftPaneVerticalRailActive = hasWindowVerticalRail,
+                            )
+                        }
+                    } else {
+                        null
+                    }
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .layerBackdropIf(blur && liftBottomBar && !fullscreenCoversBelow, dualPaneBackdrop)
+                            // 仅在双栏页签可见且底栏全窗居中时录制跨栏 backdrop；瀑布流单栏页签直接复用主壳自身的 backdrop，
+                            // 避免 iPad 高分屏每帧嵌套双层全屏离屏录制导致滑动严重掉帧。
+                            .layerBackdropIf(
+                                blur && liftBottomBar && dualPaneLayout &&
+                                    bottomBarPlacement == DualPaneBottomBarPlacement.WindowCenter &&
+                                    !fullscreenCoversBelow,
+                                dualPaneBackdrop,
+                            )
                             .background(pageSurface)
                             .zIndex(1f),
                     ) {
@@ -838,10 +885,15 @@ fun CoboRoot(
                             Box(
                                 Modifier
                                     .align(Alignment.CenterStart)
-                                    .width(listPaneWidth)
-                                    .fillMaxHeight()
                                     .then(
-                                        if (hasWindowVerticalRail) {
+                                        if (keepWaterfallSplitHost) {
+                                            Modifier.fillMaxSize()
+                                        } else {
+                                            Modifier.width(listPaneWidth).fillMaxHeight()
+                                        },
+                                    )
+                                    .then(
+                                        if (hasWindowVerticalRail && !keepWaterfallSplitHost) {
                                             // 展开态左边栏顶栏不再额外缩进右侧 84pt 系统栏安全区，且打开视频/图片时不抖动缩小（C1）。
                                             Modifier.consumeWindowInsets(
                                                 WindowInsets.displayCutout
@@ -852,157 +904,175 @@ fun CoboRoot(
                                             Modifier
                                         },
                                     )
-                                    .dualPaneScrollAndTouchObserver(inDetailPane = false, scope = scope)
+                                    .then(
+                                        if (dualPaneLayout) {
+                                            Modifier.dualPaneScrollAndTouchObserver(inDetailPane = false, scope = scope)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
                                     .zIndex(1f),
                             ) {
                                 CompositionLocalProvider(
-                                    LocalVerticalRailActive provides hasWindowVerticalRail,
+                                    LocalVerticalRailActive provides if (keepWaterfallSplitHost) verticalRailActive else hasWindowVerticalRail,
                                     LocalVerticalRailController provides if (verticalRailActive) verticalRailController else null,
-                                    LocalConsumedSideSafePadding provides leftPaneConsumed,
-                                    LocalExpandedInlineHeader provides leftPaneExpandedInlineHeader,
+                                    LocalConsumedSideSafePadding provides if (keepWaterfallSplitHost) consumedSideSafe else leftPaneConsumed,
+                                    LocalExpandedInlineHeader provides if (keepWaterfallSplitHost) expandedInlineHeader else leftPaneExpandedInlineHeader,
                                     LocalDualPaneBottomBarHost provides if (liftBottomBar) dualPaneBottomBarHost else null,
+                                    LocalMainShellDualPaneGeometry provides mainDualPaneGeometry,
                                 ) {
                                     RouteLayer(
                                         entry = mainEntry,
                                         index = 0,
                                         lastIndex = 0,
-                                        inPane = true,
+                                        inPane = if (keepWaterfallSplitHost) true else dualPaneLayout,
                                         isRightPaneEntry = false,
-                                        widthPx = listPaneWidthPx,
+                                        widthPx = if (keepWaterfallSplitHost) widthPx else listPaneWidthPx,
                                         screenCorners = screenCorners,
                                         nav = nav,
                                         mainPaneNav = mainPaneNav,
                                         mainLinkHandler = mainLinkHandler,
-                                        firstFullscreenIndex = firstFullscreenIndex,
-                                        dualPaneFreezeEnabled = !hasFullscreenOverlay && paneEntries.isNotEmpty(),
+                                        firstFullscreenIndex = overlayStartIndex,
+                                        dualPaneFreezeEnabled = dualPaneLayout && !hasFullscreenOverlay && paneEntries.isNotEmpty(),
                                         rightPaneAnimating = rightPaneAnimating,
                                     )
                                 }
                             }
                         }
 
-                        // 右侧分栏：寄宿所有从主页/消息/我的打开的二级页与内部跳转栈；未打开任何右侧页面时显示当前 tab 提示。
-                        val rightPaneCoveredByContent by remember(nav, paneEntries.size) {
-                            derivedStateOf {
-                                paneEntries.any {
-                                    !it.exiting && !it.previewing && !it.growsFromImage &&
-                                        it.progress.value >= 1f && it.fade.value >= 1f
+                        if (dualPaneLayout || rightPaneAlpha > 0.001f) {
+                            // 右侧分栏：寄宿所有从主页/消息/我的打开的二级页与内部跳转栈；未打开任何右侧页面时显示当前 tab 提示。
+                            val rightPaneCoveredByContent by remember(nav, paneEntries.size) {
+                                derivedStateOf {
+                                    paneEntries.any {
+                                        !it.exiting && !it.previewing && !it.growsFromImage &&
+                                            it.progress.value >= 1f && it.fade.value >= 1f
+                                    }
                                 }
                             }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .offset { IntOffset(rightPaneStartPx.roundToInt(), 0) }
-                                .width(detailPaneWidth)
-                                .fillMaxHeight()
-                                .clipToBounds()
-                                .dualPaneScrollAndTouchObserver(inDetailPane = true, scope = scope)
-                                .zIndex(1.5f),
-                        ) {
                             Box(
                                 modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(pageSurface)
-                                    .zIndex(0f)
-                                    .drawWithContent { if (!rightPaneCoveredByContent) drawContent() }
-                                    .testTag("dual_pane_empty_placeholder"),
-                                contentAlignment = Alignment.Center,
+                                    .align(Alignment.CenterStart)
+                                    .offset { IntOffset(rightPaneStartPx.roundToInt(), 0) }
+                                    .width(detailPaneWidth)
+                                    .fillMaxHeight()
+                                    .clipToBounds()
+                                    .graphicsLayer { alpha = rightPaneAlpha }
+                                    .then(
+                                        if (dualPaneLayout) {
+                                            Modifier.dualPaneScrollAndTouchObserver(inDetailPane = true, scope = scope)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .zIndex(1.5f),
                             ) {
-                                if (activeWallpaperBitmap != null) {
-                                    FeedWallpaperBackdrop(
-                                        bitmap = activeWallpaperBitmap,
-                                        scrimAlpha = App.settings.feedWallpaperScrimAlpha,
-                                        blurDp = App.settings.feedWallpaperBlurDp,
-                                        modifier = Modifier.matchParentSize(),
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(pageSurface)
+                                        .zIndex(0f)
+                                        .drawWithContent { if (!rightPaneCoveredByContent) drawContent() }
+                                        .testTag("dual_pane_empty_placeholder"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (activeWallpaperBitmap != null) {
+                                        FeedWallpaperBackdrop(
+                                            bitmap = activeWallpaperBitmap,
+                                            scrimAlpha = App.settings.feedWallpaperScrimAlpha,
+                                            blurDp = App.settings.feedWallpaperBlurDp,
+                                            modifier = Modifier.matchParentSize(),
+                                        )
+                                    }
+                                    val (placeholderText, placeholderIcon) = when (nav.mainTab) {
+                                        1 -> "请在左边选择会话或通知查看" to COUIIcons.Messages
+                                        2 -> "请在左边选择功能或设置" to COUIIcons.Settings
+                                        else -> "请在左边选择微博进行浏览" to CoboIcons.FeedOutline
+                                    }
+                                    EmptyState(
+                                        text = placeholderText,
+                                        icon = placeholderIcon,
                                     )
                                 }
-                                val (placeholderText, placeholderIcon) = when (nav.mainTab) {
-                                    1 -> "请在左边选择会话或通知查看" to COUIIcons.Messages
-                                    2 -> "请在左边选择功能或设置" to COUIIcons.Settings
-                                    else -> "请在左边选择微博进行浏览" to CoboIcons.FeedOutline
-                                }
-                                EmptyState(
-                                    text = placeholderText,
-                                    icon = placeholderIcon,
-                                )
-                            }
 
-                            val paneLast = paneEntries.lastOrNull()
-                            paneEntries.forEachIndexed { paneIndex, entry ->
-                                key(entry.id) {
-                                    val isPaneTop = paneIndex == paneEntries.lastIndex
-                                    val isPaneBelow = paneIndex == paneEntries.lastIndex - 1
-                                    val paneTopProgress: () -> Float = { paneLast?.progress?.value?.coerceIn(0f, 1f) ?: 1f }
-                                    Box(
-                                        Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                when {
-                                                    isPaneTop -> {
-                                                        val f = entry.progress.value.coerceIn(0f, 1f)
-                                                        translationX = (1f - f) * detailPaneWidthPx
-                                                        alpha = entry.fade.value.coerceIn(0f, 1f)
-                                                    }
-                                                    isPaneBelow && !entry.exiting && paneLast != null -> {
-                                                        translationX = -paneTopProgress() * detailPaneWidthPx / RouteParallaxDivisor
-                                                        alpha = 1f
-                                                    }
-                                                    else -> {
-                                                        translationX = 0f
-                                                        alpha = 1f
+                                val paneLast = paneEntries.lastOrNull()
+                                paneEntries.forEachIndexed { paneIndex, entry ->
+                                    key(entry.id) {
+                                        val isPaneTop = paneIndex == paneEntries.lastIndex
+                                        val isPaneBelow = paneIndex == paneEntries.lastIndex - 1
+                                        val paneTopProgress: () -> Float = { paneLast?.progress?.value?.coerceIn(0f, 1f) ?: 1f }
+                                        Box(
+                                            Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    when {
+                                                        isPaneTop -> {
+                                                            val f = entry.progress.value.coerceIn(0f, 1f)
+                                                            translationX = (1f - f) * detailPaneWidthPx
+                                                            alpha = entry.fade.value.coerceIn(0f, 1f)
+                                                        }
+                                                        isPaneBelow && !entry.exiting && paneLast != null -> {
+                                                            translationX = -paneTopProgress() * detailPaneWidthPx / RouteParallaxDivisor
+                                                            alpha = 1f
+                                                        }
+                                                        else -> {
+                                                            translationX = 0f
+                                                            alpha = 1f
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            .zIndex(if (isPaneTop) 2f else 1f),
-                                    ) {
-                                        CompositionLocalProvider(
-                                            LocalVerticalRailActive provides verticalRailActive,
-                                            LocalVerticalRailController provides if (verticalRailActive) verticalRailController else null,
-                                            LocalConsumedSideSafePadding provides rightPaneConsumed,
-                                            LocalExpandedInlineHeader provides rightPaneExpandedInlineHeader,
-                                            LocalDualPaneBottomBarClearance provides rightPaneBottomBarClearance,
+                                                .zIndex(if (isPaneTop) 2f else 1f),
                                         ) {
-                                            RouteLayer(
-                                                entry = entry,
-                                                index = paneIndex + 1,
-                                                lastIndex = paneEntries.size,
-                                                inPane = true,
-                                                isRightPaneEntry = true,
-                                                widthPx = detailPaneWidthPx,
-                                                screenCorners = screenCorners,
-                                                nav = nav,
-                                                mainPaneNav = mainPaneNav,
-                                                mainLinkHandler = mainLinkHandler,
-                                                firstFullscreenIndex = firstFullscreenIndex,
-                                                dualPaneFreezeEnabled = !hasFullscreenOverlay,
-                                            )
+                                            CompositionLocalProvider(
+                                                LocalVerticalRailActive provides verticalRailActive,
+                                                LocalVerticalRailController provides if (verticalRailActive) verticalRailController else null,
+                                                LocalConsumedSideSafePadding provides rightPaneConsumed,
+                                                LocalExpandedInlineHeader provides rightPaneExpandedInlineHeader,
+                                                LocalDualPaneBottomBarClearance provides rightPaneBottomBarClearance,
+                                            ) {
+                                                RouteLayer(
+                                                    entry = entry,
+                                                    index = paneIndex + 1,
+                                                    lastIndex = paneEntries.size,
+                                                    inPane = true,
+                                                    isRightPaneEntry = true,
+                                                    widthPx = detailPaneWidthPx,
+                                                    screenCorners = screenCorners,
+                                                    nav = nav,
+                                                    mainPaneNav = mainPaneNav,
+                                                    mainLinkHandler = mainLinkHandler,
+                                                    firstFullscreenIndex = overlayStartIndex,
+                                                    dualPaneFreezeEnabled = !hasFullscreenOverlay,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        // The two panes share one surface tone, so a hairline is what tells the reader
-                        // where the list ends.
-                        if (!hasFullscreenOverlay) {
-                            Box(
-                                Modifier
-                                    .align(Alignment.CenterStart)
-                                    .width(1.dp)
-                                    .fillMaxHeight()
-                                    .graphicsLayer {
-                                        translationX = listPaneWidthPx
-                                    }
-                                    .background(COUITheme.colorScheme.dividerLine)
-                                    .zIndex(2.5f)
-                            )
+                            // The two panes share one surface tone, so a hairline is what tells the reader
+                            // where the list ends.
+                            if (!hasFullscreenOverlay) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.CenterStart)
+                                        .width(1.dp)
+                                        .fillMaxHeight()
+                                        .graphicsLayer {
+                                            translationX = listPaneWidthPx
+                                            alpha = rightPaneAlpha
+                                        }
+                                        .background(COUITheme.colorScheme.dividerLine)
+                                        .zIndex(2.5f)
+                                )
+                            }
                         }
                     }
 
                     if (liftBottomBar) {
                         DualPaneBottomBarOverlay(
                             host = dualPaneBottomBarHost,
+                            dualPaneLayout = dualPaneLayout,
                             placement = bottomBarPlacement,
                             windowWidth = windowWidth,
                             listPaneWidth = listPaneWidth,
@@ -1014,7 +1084,7 @@ fun CoboRoot(
                     }
                 }
 
-                for (index in firstFullscreenIndex until nav.stack.size) {
+                for (index in overlayStartIndex until nav.stack.size) {
                     val entry = nav.stack[index]
                     key(entry.id) {
                         RouteLayer(
@@ -1212,6 +1282,7 @@ private val ToastFixedBottomOffset = 82.dp
 @Composable
 private fun DualPaneBottomBarOverlay(
     host: DualPaneBottomBarHost,
+    dualPaneLayout: Boolean,
     placement: DualPaneBottomBarPlacement,
     windowWidth: Dp,
     listPaneWidth: Dp,
@@ -1231,8 +1302,15 @@ private fun DualPaneBottomBarOverlay(
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dualPaneBottomBarWidth",
     )
+    val sampledBackdrop = if (
+        dualPaneLayout && placement == DualPaneBottomBarPlacement.WindowCenter
+    ) {
+        backdrop
+    } else {
+        host.leftPaneBackdrop ?: backdrop
+    }
     CompositionLocalProvider(
-        LocalBackdrop provides if (blur) backdrop else null,
+        LocalBackdrop provides if (blur) sampledBackdrop else null,
         LocalPlatformBottomBarMaterialEnabled provides false,
     ) {
         Box(

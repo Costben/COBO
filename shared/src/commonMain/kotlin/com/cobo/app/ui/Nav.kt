@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.cobo.app.App
 import com.cobo.app.data.DetailInitialSection
+import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.NotificationTab
 import com.cobo.app.data.Pic
 import com.cobo.app.data.RelationKind
@@ -521,14 +522,16 @@ class NavState private constructor(
      * 双栏布局下首个需全屏展示的路由索引（如大图浏览、全屏视频、登录与发帖页）；
      * 不存在全屏覆盖层时等于 `stack.size`。
      */
-    val firstFullscreenIndex: Int
-        get() {
-            if (!wide || stack.isEmpty() || stack[0].route !is Route.Main) return 0
-            for (i in 1 until stack.size) {
-                if (stack[i].route.isFullscreenOnlyRoute()) return i
-            }
-            return stack.size
+    internal fun firstFullscreenIndexFor(dualPane: Boolean): Int {
+        if (!dualPane || stack.isEmpty() || stack[0].route !is Route.Main) return 0
+        for (i in 1 until stack.size) {
+            if (stack[i].route.isFullscreenOnlyRoute()) return i
         }
+        return stack.size
+    }
+
+    val firstFullscreenIndex: Int
+        get() = firstFullscreenIndexFor(wide)
 
     /** 双栏模式下当前寄宿在右侧分栏中的路由列表（不含左侧主壳与上层全屏浮层）。 */
     val paneEntries: List<NavEntry>
@@ -586,7 +589,43 @@ class NavState private constructor(
         }
     }
 
+    /**
+     * 当双栏页签切换到单栏页签（如瀑布流模式下从「我」「消息」切回「微博」）时，
+     * 必须在 [mainTab] 变更触发 `wide` 归零之前立即移除右侧分栏路由，
+     * 否则原分栏页面会滞留在栈中并在单栏模式下被全屏最大化展示。
+     */
+    internal fun clearPaneOnTabSwitch(
+        targetTab: Int,
+        mode: LandscapeLayoutMode,
+        waterfallSinglePaneOtherTabs: Boolean,
+    ) {
+        if (targetTab == mainTab || !wide) return
+        val targetDualPane = resolveDualPane(
+            isWide = true,
+            mode = mode,
+            mainTab = targetTab,
+            waterfallSinglePaneOtherTabs = waterfallSinglePaneOtherTabs,
+        )
+        if (!targetDualPane) {
+            val entries = paneEntries
+            if (entries.isNotEmpty()) {
+                entries.forEach {
+                    it.transitionJob?.cancel()
+                    it.origin?.recording = false
+                }
+                stack.removeAll(entries)
+                navigationVersion++
+                PerfDiag.logNav("clear_pane_on_tab_switch", this, "targetTab=$targetTab")
+            }
+        }
+    }
+
     fun setTab(index: Int) {
+        clearPaneOnTabSwitch(
+            targetTab = index,
+            mode = App.settings.landscapeLayoutMode,
+            waterfallSinglePaneOtherTabs = App.settings.waterfallSinglePaneOtherTabs,
+        )
         mainTab = index
         App.settings.applyMainTab(index)
     }

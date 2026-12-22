@@ -1308,6 +1308,7 @@ fun MainShell(nav: NavState) {
                     .then(if (feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
                 WallpaperBackdropLayer()
+                val mainDualPaneGeo = LocalMainShellDualPaneGeometry.current
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
                     // The bottom bar only switches on tap, so the page carries the transition itself:
                     // both tabs stay composed through the same state holder and cross-fade.
@@ -1317,75 +1318,100 @@ fun MainShell(nav: NavState) {
                         modifier = Modifier.fillMaxSize(),
                         label = "mainTabPage",
                     ) { page ->
-                        holder.SaveableStateProvider(page) {
-                            when (page) {
-                                0 -> TimelineScreen(
-                                    nav = nav,
-                                    pagerState = feedPager,
-                                    stores = feedStores,
-                                    emptyTexts = feedEmptyTexts,
-                                    followStore = followStore,
-                                    recommendStore = recommendStore,
-                                    topInset = feedTopBarHeight,
-                                    onScrollOffset = { feedCollapse = it },
-                                    syncTopFold = !minimalTopBar,
-                                    slotKeys = feedSlotKeys,
-                                    scrollHolder = timelineScrollHolder,
-                                    messageTabIndices = messageTabIndices,
-                                    messagesState = messagesState,
-                                    guest = guest,
-                                )
-                                1 -> if (guest) {
-                                    LocalMessagesPlaceholder(nav, topBarHeight)
-                                } else if (messagesAggregate) {
-                                    MessagesAggregateScreen(
-                                        nav = nav,
-                                        topInset = topBarHeight,
-                                        state = messagesState,
-                                        embeddedInMainBar = true,
-                                    )
-                                } else if (messagesAsNotifications) {
-                                    NotificationsScreen(
-                                        nav = nav,
-                                        embeddedInMainBar = true,
-                                        messagesState = messagesState,
-                                        onActiveListStateChange = { embeddedNotifListState = it },
-                                        onActiveTabChange = { embeddedNotifTab = it },
+                        val pageDualPane = page != 0 && mainDualPaneGeo != null
+                        Box(Modifier.fillMaxSize()) {
+                            val contentModifier = if (pageDualPane) {
+                                Modifier
+                                    .align(Alignment.CenterStart)
+                                    .width(mainDualPaneGeo.leftPaneWidth)
+                                    .fillMaxHeight()
+                                    .clipToBounds()
+                            } else {
+                                Modifier.fillMaxSize()
+                            }
+                            Box(contentModifier) {
+                                val pageProviders = if (pageDualPane) {
+                                    arrayOf(
+                                        LocalVerticalRailActive provides mainDualPaneGeo.leftPaneVerticalRailActive,
+                                        LocalConsumedSideSafePadding provides mainDualPaneGeo.leftPaneConsumedSideSafe,
+                                        LocalExpandedInlineHeader provides mainDualPaneGeo.leftPaneExpandedInlineHeader,
                                     )
                                 } else {
-                                    MessagesScreen(nav, topBarHeight, state = messagesState)
+                                    emptyArray()
                                 }
-                                else -> if (guest) LocalHome(
-                                    nav = nav,
-                                    topInset = topBarHeight,
-                                    extraBottom = FloatingBarContentGap,
-                                    listState = profileListState,
-                                ) else CompositionLocalProvider(LocalCoverTopBarOverlay provides meCoverTopBarOverlay) {
-                                    if (!App.settings.profileShowStatuses) ProfileHubContent(
-                                        nav = nav,
-                                        guest = false,
-                                        modifier = Modifier.fillMaxSize(),
-                                        topInset = topBarHeight,
-                                        extraBottom = FloatingBarContentGap,
-                                        listState = profileListState,
-                                        state = profileTabState,
-                                        onActiveCover = { profileActiveCover = it },
-                                        onEditProfile = { editProfileOpen = true },
-                                        carouselActive = tab == 2 && isTopRoute,
-                                    ) else ProfileContent(
-                                        nav = nav,
-                                        uid = null,
-                                        modifier = Modifier.fillMaxSize(),
-                                        topInset = topBarHeight,
-                                        tabDockedTopPx = meTabDockedTopPx,
-                                        tabDockedBottomPx = meTabDockedBottomPx,
-                                        extraBottom = FloatingBarContentGap,
-                                        listState = profileListState,
-                                        state = profileTabState,
-                                        onActiveCover = { profileActiveCover = it },
-                                        onEditProfile = { editProfileOpen = true },
-                                        carouselActive = tab == 2 && isTopRoute,
-                                    )
+                                CompositionLocalProvider(*pageProviders) {
+                                    holder.SaveableStateProvider(page) {
+                                        when (page) {
+                                            0 -> TimelineScreen(
+                                                nav = nav,
+                                                pagerState = feedPager,
+                                                stores = feedStores,
+                                                emptyTexts = feedEmptyTexts,
+                                                followStore = followStore,
+                                                recommendStore = recommendStore,
+                                                topInset = feedTopBarHeight,
+                                                onScrollOffset = { feedCollapse = it },
+                                                syncTopFold = !minimalTopBar,
+                                                slotKeys = feedSlotKeys,
+                                                scrollHolder = timelineScrollHolder,
+                                                messageTabIndices = messageTabIndices,
+                                                messagesState = messagesState,
+                                                guest = guest,
+                                            )
+                                            1 -> if (guest) {
+                                                LocalMessagesPlaceholder(nav, topBarHeight)
+                                            } else if (messagesAggregate) {
+                                                MessagesAggregateScreen(
+                                                    nav = nav,
+                                                    topInset = topBarHeight,
+                                                    state = messagesState,
+                                                    embeddedInMainBar = true,
+                                                )
+                                            } else if (messagesAsNotifications) {
+                                                NotificationsScreen(
+                                                    nav = nav,
+                                                    embeddedInMainBar = true,
+                                                    messagesState = messagesState,
+                                                    onActiveListStateChange = { embeddedNotifListState = it },
+                                                    onActiveTabChange = { embeddedNotifTab = it },
+                                                )
+                                            } else {
+                                                MessagesScreen(nav, topBarHeight, state = messagesState)
+                                            }
+                                            else -> if (guest) LocalHome(
+                                                nav = nav,
+                                                topInset = topBarHeight,
+                                                extraBottom = FloatingBarContentGap,
+                                                listState = profileListState,
+                                            ) else CompositionLocalProvider(LocalCoverTopBarOverlay provides meCoverTopBarOverlay) {
+                                                if (!App.settings.profileShowStatuses) ProfileHubContent(
+                                                    nav = nav,
+                                                    guest = false,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    topInset = topBarHeight,
+                                                    extraBottom = FloatingBarContentGap,
+                                                    listState = profileListState,
+                                                    state = profileTabState,
+                                                    onActiveCover = { profileActiveCover = it },
+                                                    onEditProfile = { editProfileOpen = true },
+                                                    carouselActive = tab == 2 && isTopRoute,
+                                                ) else ProfileContent(
+                                                    nav = nav,
+                                                    uid = null,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    topInset = topBarHeight,
+                                                    tabDockedTopPx = meTabDockedTopPx,
+                                                    tabDockedBottomPx = meTabDockedBottomPx,
+                                                    extraBottom = FloatingBarContentGap,
+                                                    listState = profileListState,
+                                                    state = profileTabState,
+                                                    onActiveCover = { profileActiveCover = it },
+                                                    onEditProfile = { editProfileOpen = true },
+                                                    carouselActive = tab == 2 && isTopRoute,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1505,6 +1531,7 @@ fun MainShell(nav: NavState) {
         }
 
         // 「我」页外置分段标签栏：直接挂在根 Box（layerBackdrop 之外），未吸顶前跟随封面下沿且保持整颗胶囊可点。
+        val meDualPaneGeo = LocalMainShellDualPaneGeometry.current
         if ((tab == 2 || meWeight.value > 0.001f) && !guest && App.settings.profileShowStatuses && profileTabState.usingTabbedLayout) {
             ProfileFloatingTabBar(
                 tabState = profileTabState,
@@ -1513,6 +1540,13 @@ fun MainShell(nav: NavState) {
                 row1Alpha = { (meWeight.value * profileScrollAlpha()).coerceIn(0f, 1f) },
                 interactive = tab == 2 && !feedPanelCovering && !bottomBarMenuOpen,
                 modifier = Modifier
+                    .then(
+                        if (meDualPaneGeo != null) {
+                            Modifier.align(Alignment.TopStart).width(meDualPaneGeo.leftPaneWidth)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .drawWithContent { if (!hideMainBehindSearch) drawContent() }
                     .graphicsLayer { alpha = meWeight.value }
                     .then(if (tab != 2 || feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
@@ -1753,12 +1787,14 @@ fun MainShell(nav: NavState) {
                 } else {
                     null
                 }
+                dualPaneBottomBarHost.leftPaneBackdrop = if (blur && !hideMainBehindSearch) backdrop else null
             }
         }
         DisposableEffect(dualPaneBottomBarHost) {
             onDispose {
                 if (dualPaneBottomBarHost != null) {
                     dualPaneBottomBarHost.content = null
+                    dualPaneBottomBarHost.leftPaneBackdrop = null
                 }
             }
         }
@@ -2526,6 +2562,7 @@ private fun MainBarUnderlay(
         (guest && tab == 1) ||
         (!profileTabState.usingTabbedLayout && tab == 2)
 
+    val underlayDualPaneGeo = LocalMainShellDualPaneGeometry.current
     Box(modifier) {
         if (singleRowFeed || singleRowMessages || singleRowMe) {
             val singleRowRecorder = when {
@@ -2535,10 +2572,14 @@ private fun MainBarUnderlay(
                 singleRowMe -> meTopBarLayer
                 else -> null
             }
+            val singleRowWidthMod = if (underlayDualPaneGeo != null && tab != 0) {
+                Modifier.align(Alignment.TopStart).width(underlayDualPaneGeo.leftPaneWidth)
+            } else {
+                Modifier.fillMaxWidth()
+            }
             ProvideAppBarMaterialRecorder(singleRowRecorder) {
                 AppBarSurface(
-                    modifier = Modifier
-                        .fillMaxWidth()
+                    modifier = singleRowWidthMod
                         .offset {
                             val shift = if (!feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)) {
                                 materialShift() + if (minimalTopBar) barSurfaceHideShift() else 0
@@ -2925,12 +2966,24 @@ private fun MainTitleRow(
     expandedInlineHeader: com.cobo.app.platform.ExpandedInlineHeaderSpec? = null,
     modifier: Modifier = Modifier,
 ) {
+    val titleDualPaneGeo = LocalMainShellDualPaneGeometry.current
     Crossfade(
         targetState = tab,
         animationSpec = tween(MainTabFadeMillis),
         modifier = modifier,
         label = "mainTitleRow",
     ) { page ->
+        val pageDualPane = page != 0 && titleDualPaneGeo != null
+        val pageInlineHeader = if (pageDualPane) titleDualPaneGeo.leftPaneExpandedInlineHeader else expandedInlineHeader
+        val pageVerticalRail = if (pageDualPane) titleDualPaneGeo.leftPaneVerticalRailActive else verticalRailInlineTabs
+        Box(Modifier.fillMaxWidth()) {
+        Box(
+            modifier = if (pageDualPane) {
+                Modifier.align(Alignment.TopStart).width(titleDualPaneGeo.leftPaneWidth)
+            } else {
+                Modifier.fillMaxWidth()
+            },
+        ) {
         when (page) {
             0 -> FeedTitleRow(
                 minimalTopBar = minimalTopBar,
@@ -2968,15 +3021,15 @@ private fun MainTitleRow(
                 searchTopBarBounds = searchTopBarBounds,
                 panelAlpha = panelAlpha,
                 onFilterMenuOpen = onFilterMenuOpen,
-                verticalRailInlineTabs = verticalRailInlineTabs,
-                expandedInlineHeader = expandedInlineHeader,
+                verticalRailInlineTabs = pageVerticalRail,
+                expandedInlineHeader = pageInlineHeader,
             )
 
             1 -> if (guest) {
                 PageTitleBar(
                     title = "消息",
-                    verticalRailActive = verticalRailInlineTabs,
-                    expandedInlineHeader = expandedInlineHeader,
+                    verticalRailActive = pageVerticalRail,
+                    expandedInlineHeader = pageInlineHeader,
                 )
             }
 
@@ -2984,10 +3037,10 @@ private fun MainTitleRow(
                 PageTitleBar(
                     title = "我",
                     titleColor = meTitleColor,
-                    verticalRailActive = verticalRailInlineTabs,
-                    expandedInlineHeader = expandedInlineHeader,
+                    verticalRailActive = pageVerticalRail,
+                    expandedInlineHeader = pageInlineHeader,
                     actions = {
-                        if (!verticalRailInlineTabs) {
+                        if (!pageVerticalRail) {
                             HighlightedIconButton(
                                 onClick = { nav.push(Route.Settings) },
                                 modifier = Modifier.couiTopAppBarActionItem().testTag("top_settings"),
@@ -3003,14 +3056,14 @@ private fun MainTitleRow(
                 val meCoverTopBarOverlay = LocalCoverTopBarOverlay.current
                 val meOrigins = LocalImageOrigins.current
                 val meHeaderPadding = when {
-                    expandedInlineHeader != null -> Modifier
+                    pageInlineHeader != null -> Modifier
                         .padding(
-                            top = expandedInlineHeader.topPadding,
-                            start = expandedInlineHeader.leftClearance,
-                            end = expandedInlineHeader.rightClearance,
+                            top = pageInlineHeader.topPadding,
+                            start = pageInlineHeader.leftClearance,
+                            end = pageInlineHeader.rightClearance,
                         )
                         .consumeWindowInsets(WindowInsets.statusBars)
-                    verticalRailInlineTabs -> Modifier.padding(top = 12.dp)
+                    pageVerticalRail -> Modifier.padding(top = 12.dp)
                     else -> Modifier.padding(top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding())
                 }
                 Column(
@@ -3147,6 +3200,8 @@ private fun MainTitleRow(
                     }
                 }
             }
+        }
+        }
         }
     }
 }
