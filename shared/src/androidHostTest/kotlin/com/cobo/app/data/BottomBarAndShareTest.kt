@@ -320,6 +320,108 @@ class BottomBarAndShareTest {
             resolveBottomBarAccessories(tab = 1, guest = true, messagesAsNotifications = false, itemOrder = defaultOrder).leftMode,
         )
 
+        // 关闭「首页左下角融合球」后：首页与访客态消息页隐藏左圆钮且不影响右圆钮
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(
+                tab = 0,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(
+                tab = 1,
+                guest = true,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+
+        // 关闭「首页左下角融合球」不影响消息页「更多」圆钮与「我」页搜索球开关
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.NotificationsMoreMenu,
+                showStartAccessory = true,
+                showEndAccessory = true,
+            ),
+            resolveBottomBarAccessories(
+                tab = 1,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.NotificationsMoreMenu,
+                showStartAccessory = true,
+                showEndAccessory = false,
+            ),
+            resolveBottomBarAccessories(
+                tab = 1,
+                guest = false,
+                messagesAsNotifications = true,
+                itemOrder = defaultOrder,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.SettingsSearch,
+                showStartAccessory = true,
+                showEndAccessory = false,
+            ),
+            resolveBottomBarAccessories(
+                tab = 2,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                profileBottomLeftSearch = true,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = false,
+            ),
+            resolveBottomBarAccessories(
+                tab = 2,
+                guest = false,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                profileBottomLeftSearch = false,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+
         // 消息页（私信模式）：左下角切换为通知更多菜单，右下角保留发微博融合球
         assertEquals(
             BottomBarAccessorySpec(

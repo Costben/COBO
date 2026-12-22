@@ -46,6 +46,7 @@ class LocalBackupTest {
             bottomLeftActionKey = BottomLeftAction.Favorites.key,
             alwaysShowBottomEndBall = true,
             profileBottomLeftSearch = true,
+            showHomeBottomLeftBall = false,
             feedLeftTabKey = FeedTabItem.Recommend.key,
             feedCenterTabKey = FeedTabItem.Follow.key,
             feedRightTabKey = FeedTabItem.None.key,
@@ -168,6 +169,7 @@ class LocalBackupTest {
         assertEquals(2, decoded.settings?.darkMode)
         assertEquals(emptyList<String>(), decoded.settings?.hotBoardKeys)
         assertNull(decoded.settings?.blurEffects)
+        assertNull(decoded.settings?.showHomeBottomLeftBall)
         assertNull(decoded.settings?.predictiveBackBackdropStyleKey)
         assertNull(decoded.favorites)
     }

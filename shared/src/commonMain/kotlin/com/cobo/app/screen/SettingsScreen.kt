@@ -1668,6 +1668,21 @@ private fun displayBarsSubEntries(
             )
         },
         SettingsEntry(
+            id = "show_home_bottom_left_ball",
+            title = "首页左下角融合球",
+            summary = "关闭后隐藏左侧快捷圆钮",
+            keywords = "底栏 左下角 融合球 刷新 左侧 圆钮 隐藏 显示 关闭 首页 home bottom left ball",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = App.settings.showHomeBottomLeftBall,
+                onCheckedChange = { App.settings.applyShowHomeBottomLeftBall(it) },
+                title = "首页左下角融合球",
+                summary = "关闭后隐藏左侧快捷圆钮",
+                modifier = Modifier.testTag("settings_show_home_bottom_left_ball"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
             id = "always_show_bottom_end_ball",
             title = "始终显示右下角融合球",
             summary = "通知页与「我」页也保留发微博球",
@@ -5269,6 +5284,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
 
     val savedOrder = App.settings.bottomBarOrder
     val leftAction = App.settings.bottomLeftAction
+    val showHomeBottomLeftBall = App.settings.showHomeBottomLeftBall
     var previewOrder by remember(savedOrder) { mutableStateOf(savedOrder) }
     var draggingAny by remember { mutableStateOf(false) }
 
@@ -5311,6 +5327,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                     BottomBarOrderPreviewCard(
                         order = previewOrder,
                         leftAction = leftAction,
+                        showLeftBall = showHomeBottomLeftBall,
                     )
                 }
 
@@ -5412,12 +5429,20 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                         weight = CardDefaults.GroupWeight,
                     ) {
                         SwitchPreference(
+                            checked = showHomeBottomLeftBall,
+                            onCheckedChange = { App.settings.applyShowHomeBottomLeftBall(it) },
+                            title = "首页左下角融合球",
+                            summary = "关闭后隐藏左侧快捷圆钮",
+                            modifier = Modifier.testTag("settings_show_home_bottom_left_ball"),
+                            cardListPosition = cardListPositionOf(0, 3),
+                        )
+                        SwitchPreference(
                             checked = App.settings.alwaysShowBottomEndBall,
                             onCheckedChange = { App.settings.applyAlwaysShowBottomEndBall(it) },
                             title = "始终显示右下角融合球",
                             summary = "通知页与「我」页也保留发微博球",
                             modifier = Modifier.testTag("settings_always_show_bottom_end_ball"),
-                            cardListPosition = CardListPosition.Head,
+                            cardListPosition = cardListPositionOf(1, 3),
                         )
                         SwitchPreference(
                             checked = App.settings.profileBottomLeftSearch,
@@ -5425,7 +5450,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                             title = "「我」页左下角快捷搜索融合球",
                             summary = "点击快速搜索设置项",
                             modifier = Modifier.testTag("settings_profile_bottom_left_search"),
-                            cardListPosition = CardListPosition.Tail,
+                            cardListPosition = cardListPositionOf(2, 3),
                         )
                     }
                 }
@@ -5488,6 +5513,7 @@ private fun bottomLeftPreviewIcon(action: BottomLeftAction) = when (action) {
 private fun BottomBarOrderPreviewCard(
     order: List<BottomBarItem>,
     leftAction: BottomLeftAction,
+    showLeftBall: Boolean = true,
 ) {
     val normalized = BottomBarItem.normalize(order)
     val scheme = COUITheme.colorScheme
@@ -5501,21 +5527,25 @@ private fun BottomBarOrderPreviewCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 左下角融合球（固定不参与排序）
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(pillBg.copy(alpha = 0.65f))
-                    .border(1.dp, scheme.dividerLine.copy(alpha = 0.55f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = bottomLeftPreviewIcon(leftAction),
-                    contentDescription = leftAction.label,
-                    tint = scheme.onSurfaceSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
+            // 左下角融合球（不参与排序；隐藏时保留占位使主胶囊居中）
+            if (showLeftBall) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(CircleShape)
+                        .background(pillBg.copy(alpha = 0.65f))
+                        .border(1.dp, scheme.dividerLine.copy(alpha = 0.55f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = bottomLeftPreviewIcon(leftAction),
+                        contentDescription = leftAction.label,
+                        tint = scheme.onSurfaceSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            } else {
+                Spacer(Modifier.size(46.dp))
             }
 
             // 中间主胶囊（前 3 项）

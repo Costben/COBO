@@ -926,6 +926,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var profileBottomLeftSearch by mutableStateOf(sp.getBoolean("profile_bottom_left_search", false))
         private set
 
+    /** 首页左下角融合球：关闭后在首页隐藏左下角快捷操作圆钮，默认开。 */
+    var showHomeBottomLeftBall by mutableStateOf(sp.getBoolean("show_home_bottom_left_ball", true))
+        private set
+
     var anywhereEnabled by mutableStateOf(sp.getBoolean("anywhere_enabled", false))
         private set
 
@@ -1662,6 +1666,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("profile_bottom_left_search", value).apply()
     }
 
+    fun applyShowHomeBottomLeftBall(value: Boolean) {
+        showHomeBottomLeftBall = value
+        sp.edit().putBoolean("show_home_bottom_left_ball", value).apply()
+    }
+
     fun applyFeedWallpaperEnabled(value: Boolean) {
         feedWallpaperEnabled = value
         sp.edit().putBoolean("feed_wallpaper_enabled", value).apply()
@@ -1947,6 +1956,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         bottomBarOrderKeys = bottomBarOrder.map { it.key },
         alwaysShowBottomEndBall = alwaysShowBottomEndBall,
         profileBottomLeftSearch = profileBottomLeftSearch,
+        showHomeBottomLeftBall = showHomeBottomLeftBall,
         anywhereEnabled = anywhereEnabled,
         anywhereRulesJson = encodeAnywhereRules(anywhereRules),
         feedLeftTabKey = feedLeftTab.takeIf { !it.isGroup }?.item?.key,
@@ -2094,6 +2104,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.alwaysShowBottomEndBall?.let(::applyAlwaysShowBottomEndBall)
         backup.profileBottomLeftSearch?.let(::applyProfileBottomLeftSearch)
+        backup.showHomeBottomLeftBall?.let(::applyShowHomeBottomLeftBall)
         backup.anywhereEnabled?.let(::applyAnywhereEnabled)
         backup.anywhereRulesJson?.let { raw -> applyAnywhereRules(parseAnywhereRules(raw)) }
         backup.feedLeftTabKey?.let { key ->
