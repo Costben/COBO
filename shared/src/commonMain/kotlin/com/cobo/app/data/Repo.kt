@@ -291,6 +291,42 @@ enum class TopicChannel(val label: String, val type: Int) {
     Hot("热门", 60),
 }
 
+internal fun shouldFallbackSearchallToCardlist(
+    httpCode: Int,
+    path: String,
+    containerId: String?,
+): Boolean {
+    if (httpCode != 432 || path != "searchall") return false
+    val cid = containerId.orEmpty()
+    return cid.startsWith("100103type=1&") ||
+        cid.startsWith("100103type=61&") ||
+        cid.startsWith("100103type=60&")
+}
+
+internal fun buildSearchRequestParams(
+    page: Int,
+    sinceId: String?,
+): Pair<String?, Map<String, String>> {
+    val normalizedPage = page.coerceAtLeast(1)
+    val cleanCursor = sinceId?.trim()?.takeIf {
+        it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true)
+    }
+    val extra = LinkedHashMap<String, String>()
+    extra["page_type"] = "searchall"
+    return when {
+        cleanCursor != null && cleanCursor.startsWith("pg:") -> {
+            val cursorPage = cleanCursor.removePrefix("pg:").toIntOrNull()?.takeIf { it > 0 } ?: normalizedPage
+            if (cursorPage > 1) extra["page"] = cursorPage.toString()
+            null to extra
+        }
+        cleanCursor != null -> cleanCursor to extra
+        else -> {
+            if (normalizedPage > 1) extra["page"] = normalizedPage.toString()
+            null to extra
+        }
+    }
+}
+
 class Repo(private val context: PlatformContext, private val store: Store) {
 
     /** 续期要串行：冷启动和并发请求可能同时看到需要续签的 gsid。 */
@@ -1306,10 +1342,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             try {
                 ContainerApi.get(path, uid, gsid, aid, extra)
             } catch (e: ApiHttpException) {
-                // 部分置顶热搜在登录后仍无法加载，综合搜索返回 432 时先用当前会话请求 cardlist。
-                if (e.code != 432 || path != "searchall" ||
-                    extra["containerid"]?.startsWith("100103type=1&") != true
-                ) throw e
+                // 部分热搜在登录后仍会触发 searchall 432，综合/最新/最热搜索先用当前会话请求 cardlist。
+                if (!shouldFallbackSearchallToCardlist(e.code, path, extra["containerid"])) throw e
                 try {
                     ContainerApi.get("cardlist", uid, gsid, aid, extra)
                 } catch (fallback: Exception) {
@@ -1862,8 +1896,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 allowVisitorFallback = allowVisitorFallback,
             )
             val page = applyPageFallback(parseCards(root, preserveAuthorUid = preserveAuthorUid), root)
-            if (page.items.isEmpty() && root.optInt("ok", 1) != 1) {
-                val message = root.str("msg", "加载失败")
+            val ok = root.optInt("ok", 1)
+            if (page.items.isEmpty() && ok != 1) {
+                val message = root.str("msg").ifBlank { "加载失败" }
+                if (ok == -100) {
+                    throw ApiException(
+                        message.takeIf { it != "加载失败" } ?: "微博移动端登录凭证受限（ok:-100），请重试或重新登录",
+                        errno = "-100",
+                    )
+                }
                 if (message.contains("还没有内容") || message.contains("暂无")) {
                     FeedPage(emptyList(), null)
                 } else {
@@ -2739,12 +2780,17 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         page: Int = 1,
         force: Boolean = true,
         sort: SearchSort = SearchSort.Comprehensive,
+        sinceId: String? = null,
     ): FeedPage {
         val cid = "100103type=${sort.type}&q=$query"
+        val (requestSinceId, extra) = buildSearchRequestParams(page, sinceId)
+        val effectivePage = extra["page"]?.toIntOrNull() ?: page.coerceAtLeast(1)
         return container(
             cid,
-            extra = if (page > 1) mapOf("page" to page.toString()) else emptyMap(),
+            sinceId = requestSinceId,
+            extra = extra,
             force = force,
+            fallbackPage = effectivePage,
         )
     }
 

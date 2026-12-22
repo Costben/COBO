@@ -2747,15 +2747,29 @@ private fun HomeSearchOverlay(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(listState, resultsState.submitted, resultsState.tab, resultsState.stateFor(resultsState.tab).count) {
+    LaunchedEffect(
+        listState,
+        resultsState.submitted,
+        resultsState.tab,
+        resultsState.sort,
+        resultsState.stateFor(resultsState.tab).count,
+    ) {
         snapshotFlow {
             val info = listState.layoutInfo
-            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
-        }.collect { (last, total) ->
-            if (resultsState.submitted.isBlank()) return@collect
             val tabState = resultsState.stateFor(resultsState.tab)
-            if (!tabState.started || tabState.end || tabState.count == 0) return@collect
-            if (total > 0 && last >= total - 2) resultsState.load(resultsState.tab, reset = false, force = false)
+            val canLoadMore = resultsState.submitted.isNotBlank() &&
+                tabState.started &&
+                !tabState.end &&
+                !tabState.autoLoadMorePaused &&
+                tabState.count > 0 &&
+                !resultsState.loading &&
+                !resultsState.loadingMore &&
+                resultsState.error == null
+            Triple(info.visibleItemsInfo.lastOrNull()?.index ?: -1, info.totalItemsCount, canLoadMore)
+        }.collect { (last, total, canLoadMore) ->
+            if (canLoadMore && total > 0 && last >= total - 2) {
+                resultsState.load(resultsState.tab, reset = false, force = true)
+            }
         }
     }
 
@@ -2766,7 +2780,7 @@ private fun HomeSearchOverlay(
         }
     }
 
-    LaunchedEffect(transitionState.shownResults, resultsState.submitted, suggesting, resultsState.tab, discoverState.hotBoard) {
+    LaunchedEffect(transitionState.shownResults, resultsState.submitted, suggesting, resultsState.tab, resultsState.sort, discoverState.hotBoard) {
         // 淡出过程中旧内容还在画，先把滚动位置钉住；换完内容再回到顶部。
         // 二级子榜有独立的 page.scroll，从搜索结果或联想词退回子榜时保留原阅读位置。
         if (transitionState.shownResults != showingResults) return@LaunchedEffect

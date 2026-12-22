@@ -136,14 +136,31 @@ enum class SearchTab(val label: String) {
     Places("地点"),
 }
 
+private const val MAX_DUPLICATE_SEARCH_RETRIES = 2
+
+internal fun normalizeSearchCursor(raw: String?): String? =
+    raw?.trim()?.takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+
+internal fun resolveNextSearchRequest(currentPage: Int, currentCursor: String?): Pair<Int, String?> {
+    val page = currentPage.coerceAtLeast(1)
+    val cursor = normalizeSearchCursor(currentCursor) ?: return page to null
+    if (cursor.startsWith("pg:")) {
+        val nextPage = cursor.removePrefix("pg:").toIntOrNull()?.takeIf { it > 0 } ?: page
+        return nextPage to null
+    }
+    return page to cursor
+}
+
 /**
  * 一个分类自己的翻页状态。
  */
 interface SearchTabState {
     val count: Int
     var page: Int
+    var sinceId: String?
     var end: Boolean
     var started: Boolean
+    var autoLoadMorePaused: Boolean
     fun reset()
 }
 
@@ -152,14 +169,18 @@ class SearchTabItems<T> : SearchTabState {
     val items = mutableStateListOf<T>()
     override val count: Int get() = items.size
     override var page by mutableIntStateOf(1)
+    override var sinceId by mutableStateOf<String?>(null)
     override var end by mutableStateOf(false)
     override var started by mutableStateOf(false)
+    override var autoLoadMorePaused by mutableStateOf(false)
 
     override fun reset() {
         items.clear()
         page = 1
+        sinceId = null
         end = false
         started = false
+        autoLoadMorePaused = false
     }
 }
 
@@ -169,6 +190,24 @@ class SearchTabItems<T> : SearchTabState {
 @Stable
 class SearchResultsState(
     private val scope: CoroutineScope,
+    private val searchWeibo: suspend (keyword: String, page: Int, sinceId: String?, force: Boolean, sort: SearchSort) -> FeedPage =
+        { keyword, page, sinceId, force, sort ->
+            App.repo.search(keyword, page, force = force, sort = sort, sinceId = sinceId)
+        },
+    private val searchUsersApi: suspend (keyword: String, page: Int, force: Boolean) -> List<User> =
+        { keyword, page, force -> App.repo.searchUsers(keyword, page, force = force) },
+    private val searchTopicsApi: suspend (keyword: String, page: Int, force: Boolean) -> List<TopicItem> =
+        { keyword, page, force -> App.repo.searchTopics(keyword, page, force = force) },
+    private val searchPicturesApi: suspend (keyword: String, page: Int, sinceId: String?, force: Boolean) -> FeedPage =
+        { keyword, page, _, force -> App.repo.searchPictures(keyword, page, force = force) },
+    private val searchVideosApi: suspend (keyword: String, page: Int, sinceId: String?, force: Boolean) -> FeedPage =
+        { keyword, page, _, force -> App.repo.searchVideos(keyword, page, force = force) },
+    private val searchFollowingApi: suspend (keyword: String, page: Int, sinceId: String?, force: Boolean) -> FeedPage =
+        { keyword, page, _, force -> App.repo.searchFollowing(keyword, page, force = force) },
+    private val searchSuperTopicsApi: suspend (keyword: String, page: Int, force: Boolean) -> List<TopicItem> =
+        { keyword, page, force -> App.repo.searchSuperTopicCards(keyword, page, force = force) },
+    private val searchPlacesApi: suspend (keyword: String, page: Int, force: Boolean) -> List<TopicItem> =
+        { keyword, page, force -> App.repo.searchPlaces(keyword, page, force = force) },
 ) {
     var submitted by mutableStateOf("")
     var tab by mutableStateOf(SearchTab.Weibo)
@@ -206,20 +245,63 @@ class SearchResultsState(
         reset: Boolean,
         token: Int,
         onResetFeatured: ((List<SearchFeaturedUser>) -> Unit)? = null,
-        fetch: suspend (page: Int) -> FeedPage,
+        fetch: suspend (page: Int, sinceId: String?) -> FeedPage,
     ) {
-        val nextPage = if (reset) 1 else target.page
-        val pageResult = fetch(nextPage)
-        if (token != requestToken) return
         if (reset) {
+            val pageResult = fetch(1, null)
+            if (token != requestToken) return
             target.items.clear()
             onResetFeatured?.invoke(pageResult.featuredUsers)
+            val known = HashSet<String>()
+            pageResult.items.forEach { if (known.add(it.id)) target.items.add(it) }
+            target.page = 2
+            target.sinceId = normalizeSearchCursor(pageResult.sinceId)
+            target.started = true
+            target.autoLoadMorePaused = false
+            target.end = pageResult.items.isEmpty()
+            return
         }
         val known = target.items.mapTo(HashSet()) { it.id }
-        pageResult.items.forEach { if (known.add(it.id)) target.items.add(it) }
-        target.page = nextPage + 1
+        var requestPage = target.page.coerceAtLeast(1)
+        var requestCursor = normalizeSearchCursor(target.sinceId)
+        var added = 0
+        var lastPageEmpty = false
+        var cursorStuck = false
+        var prevPageIds: Set<String>? = null
+        var repeatedSamePage = false
+        var exhaustedAttempts = false
+        // 实时搜索新帖可能挤移页界导致整页重复，游标/页码仍在推进时最多顺延补拉 2 页避免停滞。
+        for (attempt in 0..MAX_DUPLICATE_SEARCH_RETRIES) {
+            val (actualPage, actualCursor) = resolveNextSearchRequest(requestPage, requestCursor)
+            val pageResult = fetch(actualPage, actualCursor)
+            if (token != requestToken) return
+            val pageIds = pageResult.items.mapTo(LinkedHashSet()) { it.id }
+            var pageAdded = 0
+            pageResult.items.forEach {
+                if (known.add(it.id)) {
+                    target.items.add(it)
+                    pageAdded++
+                }
+            }
+            added += pageAdded
+            lastPageEmpty = pageResult.items.isEmpty()
+            val rawNextCursor = normalizeSearchCursor(pageResult.sinceId)
+            cursorStuck = actualCursor != null && rawNextCursor == actualCursor
+            val nextCursor = rawNextCursor?.takeUnless { it == actualCursor }
+            repeatedSamePage = prevPageIds != null && pageIds == prevPageIds && nextCursor == null
+            prevPageIds = pageIds
+            requestPage = actualPage + 1
+            requestCursor = nextCursor
+            if (added > 0 || lastPageEmpty || cursorStuck || repeatedSamePage) break
+            if (attempt == MAX_DUPLICATE_SEARCH_RETRIES) exhaustedAttempts = true
+        }
+        target.page = requestPage
+        target.sinceId = requestCursor
         target.started = true
-        if (pageResult.items.isEmpty()) target.end = true
+        target.autoLoadMorePaused = exhaustedAttempts
+        if (lastPageEmpty || (added == 0 && (cursorStuck || repeatedSamePage))) {
+            target.end = true
+        }
     }
 
     private suspend fun loadTopicTab(
@@ -245,7 +327,7 @@ class SearchResultsState(
     suspend fun load(which: SearchTab, reset: Boolean, force: Boolean = true) {
         val keyword = submitted
         if (keyword.isBlank()) return
-        if (!reset && (loading || loadingMore)) return
+        if (!reset && (loading || loadingMore || stateFor(which).end)) return
         val token = if (reset) ++requestToken else requestToken
         if (reset) {
             loading = true
@@ -253,9 +335,11 @@ class SearchResultsState(
             loadingMore = false
         } else {
             loadingMore = true
+            error = null
         }
         try {
-            val f = if (reset) force else false
+            // 续页始终强制请求最新数据，避免无 TTL 的 HTTP 缓存永久冻结旧结果或空页。
+            val f = if (reset) force else true
             when (which) {
                 SearchTab.Weibo -> loadFeedTab(
                     target = weibo,
@@ -265,11 +349,11 @@ class SearchResultsState(
                         featuredUsers.clear()
                         if (sort == SearchSort.Comprehensive) featuredUsers.addAll(list)
                     },
-                ) { nextPage -> App.repo.search(keyword, nextPage, force = f, sort = sort) }
+                ) { nextPage, sinceId -> searchWeibo(keyword, nextPage, sinceId, f, sort) }
 
                 SearchTab.Users -> {
                     val nextPage = if (reset) 1 else users.page
-                    val pageItems = App.repo.searchUsers(keyword, nextPage, force = f)
+                    val pageItems = searchUsersApi(keyword, nextPage, f)
                     if (token != requestToken) return
                     if (reset) users.items.clear()
                     val known = users.items.mapTo(HashSet()) { it.id }
@@ -280,27 +364,27 @@ class SearchResultsState(
                 }
 
                 SearchTab.Topics -> loadTopicTab(topics, reset, token) { nextPage ->
-                    App.repo.searchTopics(keyword, nextPage, force = f)
+                    searchTopicsApi(keyword, nextPage, f)
                 }
 
-                SearchTab.Pictures -> loadFeedTab(pictures, reset, token) { nextPage ->
-                    App.repo.searchPictures(keyword, nextPage, force = f)
+                SearchTab.Pictures -> loadFeedTab(pictures, reset, token) { nextPage, sinceId ->
+                    searchPicturesApi(keyword, nextPage, sinceId, f)
                 }
 
-                SearchTab.Videos -> loadFeedTab(videos, reset, token) { nextPage ->
-                    App.repo.searchVideos(keyword, nextPage, force = f)
+                SearchTab.Videos -> loadFeedTab(videos, reset, token) { nextPage, sinceId ->
+                    searchVideosApi(keyword, nextPage, sinceId, f)
                 }
 
-                SearchTab.Following -> loadFeedTab(following, reset, token) { nextPage ->
-                    App.repo.searchFollowing(keyword, nextPage, force = f)
+                SearchTab.Following -> loadFeedTab(following, reset, token) { nextPage, sinceId ->
+                    searchFollowingApi(keyword, nextPage, sinceId, f)
                 }
 
                 SearchTab.SuperTopics -> loadTopicTab(superTopics, reset, token) { nextPage ->
-                    App.repo.searchSuperTopicCards(keyword, nextPage, force = f)
+                    searchSuperTopicsApi(keyword, nextPage, f)
                 }
 
                 SearchTab.Places -> loadTopicTab(places, reset, token) { nextPage ->
-                    App.repo.searchPlaces(keyword, nextPage, force = f)
+                    searchPlacesApi(keyword, nextPage, f)
                 }
             }
         } catch (c: CancellationException) {
@@ -916,6 +1000,15 @@ fun LazyListScope.searchResultsItems(
         val scheme = COUITheme.colorScheme
         when {
             state.loadingMore -> LoadingState()
+            state.error != null && tabState.count > 0 -> Box(Modifier.padding(horizontal = horizontalPadding)) {
+                ErrorState(
+                    message = state.error!!,
+                    onRetry = {
+                        tabState.autoLoadMorePaused = false
+                        scope.launch { state.load(state.tab, reset = false, force = true) }
+                    },
+                )
+            }
             tabState.end && (tabState.count > 0 || (state.tab == SearchTab.Weibo && state.featuredUsers.isNotEmpty())) -> Text(
                 "没有更多了",
                 fontSize = 12.sp,
@@ -924,6 +1017,19 @@ fun LazyListScope.searchResultsItems(
                     .fillMaxWidth()
                     .padding(horizontal = horizontalPadding, vertical = 16.dp),
             )
+            tabState.started && !tabState.end && tabState.count > 0 -> Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                TextButton(
+                    text = "轻点继续加载",
+                    onClick = {
+                        tabState.autoLoadMorePaused = false
+                        scope.launch { state.load(state.tab, reset = false, force = true) }
+                    },
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            }
         }
     }
 }
