@@ -845,6 +845,13 @@ fun ChatScreen(
         draft = TextFieldValue(next, TextRange((start + snippet.length).coerceIn(0, next.length)))
     }
 
+    fun insertMention(rawName: String) {
+        val mentionName = resolveGroupMentionName(rawName) ?: return
+        draft = insertChatMention(draft, mentionName)
+        emojiOpen = false
+        focusComposerRequestId++
+    }
+
     fun send() {
         val typed = draft.text.trim()
         if (typed.isEmpty() || sending) return
@@ -1166,6 +1173,16 @@ fun ChatScreen(
                                             val targetUid = item.senderId.ifBlank { if (!isGroup) uid else "" }
                                             if (targetUid.isNotBlank()) {
                                                 { nav.push(Route.Profile(targetUid)) }
+                                            } else {
+                                                null
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        onAvatarLongClick = if (isGroup && item.senderId != me) {
+                                            val mentionName = resolveGroupMentionName(sender?.name)
+                                            if (mentionName != null) {
+                                                { insertMention(mentionName) }
                                             } else {
                                                 null
                                             }
@@ -1989,6 +2006,7 @@ private fun ChatBubble(
     continued: Boolean,
     avatar: String?,
     onAvatarClick: (() -> Unit)? = null,
+    onAvatarLongClick: (() -> Unit)? = null,
     senderName: String? = null,
     highlighted: Boolean = false,
     likeBusy: Boolean = false,
@@ -2113,10 +2131,18 @@ private fun ChatBubble(
                 Avatar(
                     url = avatar,
                     size = 34.dp,
-                    modifier = if (onAvatarClick != null) {
+                    modifier = if (onAvatarClick != null || onAvatarLongClick != null) {
                         Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = onAvatarClick)
+                            .combinedClickable(
+                                onClick = { onAvatarClick?.invoke() },
+                                onLongClick = onAvatarLongClick?.let { action ->
+                                    {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        action()
+                                    }
+                                },
+                            )
                             .testTag("chat_sender_avatar")
                     } else {
                         Modifier
@@ -2791,4 +2817,36 @@ private fun chatDayLabel(raw: String?): String {
 private fun chatBubbleClock(raw: String?): String {
     val millis = parseTime(raw) ?: return ""
     return formatEpochMillis(millis, "HH:mm")
+}
+
+private const val GroupMemberFallbackName = "群成员"
+
+internal fun normalizeChatMentionName(rawName: String): String {
+    var cleaned = rawName.replace("\r", "").replace("\n", "").trim()
+    while (cleaned.startsWith('@')) {
+        cleaned = cleaned.removePrefix("@").trimStart()
+    }
+    return cleaned.trim()
+}
+
+internal fun resolveGroupMentionName(rawName: String?): String? =
+    rawName
+        ?.let(::normalizeChatMentionName)
+        ?.takeIf { it.isNotEmpty() && it != GroupMemberFallbackName }
+
+internal fun insertChatMention(draft: TextFieldValue, rawName: String): TextFieldValue {
+    val mentionName = normalizeChatMentionName(rawName)
+    if (mentionName.isEmpty()) return draft
+    val current = draft.text
+    val start = draft.selection.min.coerceIn(0, current.length)
+    val end = draft.selection.max.coerceIn(start, current.length)
+    val before = current.substring(0, start)
+    val after = current.substring(end)
+    val leadingSpace = if (before.isNotEmpty() && !before.last().isWhitespace()) " " else ""
+    val core = "$leadingSpace@$mentionName"
+    val reusesTrailingSpace = after.startsWith(' ')
+    val trailingSpace = if (reusesTrailingSpace) "" else " "
+    val next = before + core + trailingSpace + after
+    val cursor = (before.length + core.length + 1).coerceIn(0, next.length)
+    return TextFieldValue(next, TextRange(cursor))
 }
