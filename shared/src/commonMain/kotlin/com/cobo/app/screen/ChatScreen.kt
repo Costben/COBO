@@ -230,6 +230,12 @@ private val ChatComposerMaxHeight = 108.dp
 
 private val WeiboTimeFormat = "EEE MMM dd HH:mm:ss Z yyyy"
 
+private data class QuotedTargetResolution(
+    val index: Int,
+    val message: ChatMessage?,
+    val quote: ChatQuote,
+)
+
 @Composable
 fun ChatScreen(
     nav: NavState,
@@ -532,7 +538,8 @@ fun ChatScreen(
         quote: ChatQuote,
         fromIndex: Int,
         loadOlderPages: Boolean,
-    ): Pair<Int, ChatMessage?> {
+        loadOlderIfPreviewIncomplete: Boolean = false,
+    ): QuotedTargetResolution {
         var effectiveQuote = quote
         var detailMsg: ChatMessage? = null
         if (effectiveQuote.id.isBlank() && isGroup) {
@@ -548,7 +555,13 @@ fun ChatScreen(
             }
         }
         var target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, fromIndex)
-        if (target < 0 && loadOlderPages) {
+        var fetched: ChatMessage? = null
+        if (target < 0 && !loadOlderPages && loadOlderIfPreviewIncomplete && isGroup && effectiveQuote.id.isNotBlank()) {
+            fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
+        }
+        val shouldLoadOlder = loadOlderPages ||
+            (loadOlderIfPreviewIncomplete && shouldLoadOlderForQuotePreview(target, fetched, effectiveQuote))
+        if (target < 0 && shouldLoadOlder) {
             val targetIdNum = effectiveQuote.id.toLongOrNull()
             var pages = 0
             while (target < 0 && !end && pages < 15) {
@@ -560,12 +573,12 @@ fun ChatScreen(
                 target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, before.coerceAtMost(fromIndex))
             }
         }
-        if (target >= 0) return target to messages[target]
-        if (isGroup && effectiveQuote.id.isNotBlank()) {
-            val fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
-            if (fetched != null) return -1 to fetched
+        if (target >= 0) return QuotedTargetResolution(target, messages[target], effectiveQuote)
+        if (fetched == null && isGroup && effectiveQuote.id.isNotBlank() && loadOlderPages) {
+            fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
         }
-        return -1 to detailMsg?.takeIf { it.id == effectiveQuote.id }
+        if (fetched != null) return QuotedTargetResolution(-1, fetched, effectiveQuote)
+        return QuotedTargetResolution(-1, detailMsg?.takeIf { it.id == effectiveQuote.id }, effectiveQuote)
     }
 
     fun openQuotePreviewDialog(
@@ -593,15 +606,18 @@ fun ChatScreen(
         locating = true
         scope.launch {
             try {
-                val (target, fetched) = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = true)
+                val resolved = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = true)
+                val target = resolved.index
+                val fetched = resolved.message
+                val effectiveQuote = resolved.quote
                 if (target >= 0) {
                     revealMessage(target, alignTop = false)
                 } else {
-                    val src = quote.source
+                    val src = effectiveQuote.source
                     val fallbackPlain = when {
                         fetched != null -> chatPlainText(fetched.text).ifBlank { chatQuoteSnippet(fetched) }
-                        src != null -> chatPlainText(src.text).ifBlank { quote.snippet }
-                        else -> quote.snippet
+                        src != null -> chatPlainText(src.text).ifBlank { effectiveQuote.snippet }
+                        else -> effectiveQuote.snippet
                     }
                     if (fetched != null || src != null) {
                         val fallbackHtml = fetched?.text.orEmpty().ifBlank { src?.text.orEmpty() }
@@ -609,9 +625,9 @@ fun ChatScreen(
                         val fallbackCards = fetched?.linkCards?.ifEmpty { src?.linkCards.orEmpty() }
                             ?: src?.linkCards.orEmpty()
                         openQuotePreviewDialog(
-                            quote = quote,
+                            quote = effectiveQuote,
                             fromIndex = fromIndex,
-                            sender = quote.name.ifBlank { src?.sender.orEmpty() },
+                            sender = effectiveQuote.name.ifBlank { src?.sender.orEmpty() },
                             timeLabel = chatBubbleClock(fetched?.createdAt ?: src?.createdAt),
                             rawHtml = fallbackHtml,
                             plain = fallbackPlain,
@@ -661,9 +677,18 @@ fun ChatScreen(
         locating = true
         scope.launch {
             try {
-                val (target, fetched) = resolveQuotedTarget(replyMessage, quote, fromIndex, loadOlderPages = false)
+                val resolved = resolveQuotedTarget(
+                    replyMessage = replyMessage,
+                    quote = quote,
+                    fromIndex = fromIndex,
+                    loadOlderPages = false,
+                    loadOlderIfPreviewIncomplete = true,
+                )
+                val target = resolved.index
+                val fetched = resolved.message
+                val effectiveQuote = resolved.quote
                 val resolvedMsg = if (target >= 0) messages[target] else fetched
-                val src = quote.source
+                val src = effectiveQuote.source
 
                 val collectionPid = resolvedMsg?.collectionPid.orEmpty().ifBlank { src?.collectionPid.orEmpty() }
                 val cachedCollectionUrl = collectionPid.takeIf { it.isNotBlank() }?.let {
@@ -714,7 +739,7 @@ fun ChatScreen(
                         nav.push(
                             Route.Video(
                                 url = vUrl,
-                                title = quote.name.ifBlank { peerName },
+                                title = effectiveQuote.name.ifBlank { peerName },
                                 fid = vFid,
                                 cover = vCover,
                             ),
@@ -725,14 +750,14 @@ fun ChatScreen(
 
                 val cards = resolvedMsg?.linkCards?.ifEmpty { src?.linkCards.orEmpty() } ?: src?.linkCards.orEmpty()
                 val rawBody = resolvedMsg?.text.orEmpty().ifBlank { src?.text.orEmpty() }
-                val plainBody = chatPlainText(rawBody).trim().ifBlank { quote.snippet }
+                val plainBody = chatPlainText(rawBody).trim().ifBlank { effectiveQuote.snippet }
                 val trimmedPlain = plainBody.trim()
                 if (cards.isNotEmpty() &&
                     (trimmedPlain.isBlank() ||
                         trimmedPlain == cards[0].sourceText ||
                         SingleUrlOnlyRegex.matches(trimmedPlain) ||
                         trimmedPlain == cards[0].title ||
-                        trimmedPlain == quote.snippet)
+                        trimmedPlain == effectiveQuote.snippet)
                 ) {
                     openChatLink(cards[0].url, quoteOrigin)
                     return@launch
@@ -742,9 +767,9 @@ fun ChatScreen(
                     return@launch
                 }
                 openQuotePreviewDialog(
-                    quote = quote,
+                    quote = effectiveQuote,
                     fromIndex = fromIndex,
-                    sender = if (resolvedMsg != null) nameOf(resolvedMsg) else quote.name.ifBlank { src?.sender.orEmpty() },
+                    sender = if (resolvedMsg != null) nameOf(resolvedMsg) else effectiveQuote.name.ifBlank { src?.sender.orEmpty() },
                     timeLabel = chatBubbleClock(resolvedMsg?.createdAt ?: src?.createdAt),
                     rawHtml = rawBody.ifBlank { toChatHtml(trimmedPlain) },
                     plain = trimmedPlain,
@@ -2016,7 +2041,7 @@ private fun ChatBubble(
         }
     }
     val rawPlainText = remember(message.text) { chatPlainText(message.text).trim() }
-    val quote = remember(message.id, message.quoteId, message.quoteSender, message.quoteText, rawPlainText) {
+    val quote = remember(message.id, message.quoteId, message.quoteSender, message.quoteText, message.quoteSource, rawPlainText) {
         resolveChatQuote(
             message = message,
             rawPlainText = rawPlainText,

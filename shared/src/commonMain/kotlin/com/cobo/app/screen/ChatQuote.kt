@@ -137,7 +137,8 @@ internal fun resolveChatQuote(
     if (message.isImage || message.isCenteredNotice) return null
     val parsed = parseChatQuote(rawPlainText)
     if (message.quoteId.isNotBlank() || message.quoteText.isNotBlank() || message.quoteSource != null) {
-        val original = if (message.quoteId.isNotBlank()) lookupMessageById?.invoke(message.quoteId) else null
+        val resolvedId = message.quoteId.ifBlank { message.quoteSource?.id.orEmpty() }
+        val original = if (resolvedId.isNotBlank()) lookupMessageById?.invoke(resolvedId) else null
         val resolvedName = message.quoteSender
             .ifBlank { message.quoteSource?.sender.orEmpty() }
             .ifBlank { parsed?.name.orEmpty() }
@@ -154,7 +155,7 @@ internal fun resolveChatQuote(
             name = resolvedName,
             snippet = resolvedSnippet.ifBlank { "原消息" },
             reply = parsed?.reply ?: rawPlainText,
-            id = message.quoteId,
+            id = resolvedId,
             source = message.quoteSource,
         )
     }
@@ -210,8 +211,8 @@ internal fun chatQuoteTargetIndex(
     fromIndex: Int,
 ): Int {
     if (quote.id.isNotBlank()) {
-        val exact = messages.indexOfFirst { it.id == quote.id }
-        if (exact >= 0) return exact
+        // 有明确引用 ID 时只做精确匹配，避免原消息尚未加载时误命中离当前消息最近的同类消息（例如图片）。
+        return messages.indexOfFirst { it.id == quote.id }
     }
     val start = fromIndex.coerceIn(0, messages.size)
     for (i in start until messages.size) {
@@ -229,6 +230,25 @@ internal fun chatQuoteTargetIndex(
         if (candidateMatchesQuote(candidate, quote)) return i
     }
     return -1
+}
+
+internal fun shouldLoadOlderForQuotePreview(
+    targetIndex: Int,
+    fetched: ChatMessage?,
+    quote: ChatQuote,
+): Boolean {
+    if (targetIndex >= 0 || fetched != null || quote.id.isBlank()) return false
+    val src = quote.source ?: return true
+    if (src.isImage || src.isVideo || src.collectionPid.isNotBlank() || src.linkCards.isNotEmpty()) return false
+    val srcPlain = chatPlainText(src.text).trim()
+    if (srcPlain.isBlank()) return true
+    val token = normalizeQuoteToken(srcPlain)
+    return src.mediaType == 1 ||
+        src.mediaType == 15 ||
+        src.mediaType == 4 ||
+        src.mediaType == 10 ||
+        token in ImageQuoteLabels ||
+        token in VideoQuoteLabels
 }
 
 internal object ChatReadMarks {

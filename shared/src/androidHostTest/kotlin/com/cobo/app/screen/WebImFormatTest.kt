@@ -595,6 +595,117 @@ class WebImFormatTest {
     }
 
     @Test
+    fun quoteWithExactIdDoesNotFallbackToNearestImageWhenNotLoaded() {
+        val nearImageSameSender = ChatMessage(
+            id = "m_img_near",
+            text = "分享图片",
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+            mediaType = 1,
+            imageUrl = "https://wx1.sinaimg.cn/large/near.jpg",
+        )
+        val nearImageOtherSender = ChatMessage(
+            id = "m_img_other",
+            text = "分享图片",
+            senderId = "u3",
+            recipientId = "g1",
+            createdAt = "",
+            mediaType = 1,
+            imageUrl = "https://wx1.sinaimg.cn/large/other.jpg",
+        )
+        val farImage = ChatMessage(
+            id = "m_img_far",
+            text = "分享图片",
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+            mediaType = 1,
+            imageUrl = "https://wx1.sinaimg.cn/large/far.jpg",
+        )
+        val reply = ChatMessage(id = "m_reply", text = "赞", senderId = "u1", recipientId = "g1", createdAt = "")
+        val nameOf: (ChatMessage) -> String = { if (it.senderId == "u2") "阿夏" else "小林" }
+        val imageQuote = ChatQuote(name = "阿夏", snippet = "[图片]", reply = "赞", id = "m_img_far")
+
+        // 只加载了较近的图片时必须返回 -1，触发继续翻页/详情查询，不能误命中最近一张图片。
+        assertEquals(
+            -1,
+            chatQuoteTargetIndex(
+                quote = imageQuote,
+                messages = listOf(reply, nearImageSameSender, nearImageOtherSender),
+                nameOf = nameOf,
+                fromIndex = 1,
+            ),
+        )
+        // 加载到更早的历史消息后应精确命中被引用的远端图片。
+        assertEquals(
+            3,
+            chatQuoteTargetIndex(
+                quote = imageQuote,
+                messages = listOf(reply, nearImageSameSender, nearImageOtherSender, farImage),
+                nameOf = nameOf,
+                fromIndex = 1,
+            ),
+        )
+        // quoteId 缺失但 quoteSource 携带 id 时仍保留精确引用 ID。
+        val resolvedFromSource = resolveChatQuote(
+            message = ChatMessage(
+                id = "m_reply_src",
+                text = "好看",
+                senderId = "u1",
+                recipientId = "g1",
+                createdAt = "",
+                quoteSource = com.cobo.app.data.ChatQuoteSource(
+                    id = "m_img_far",
+                    sender = "阿夏",
+                    mediaType = 1,
+                ),
+            ),
+            rawPlainText = "好看",
+        )
+        assertEquals("m_img_far", resolvedFromSource?.id)
+
+        // 预览在未命中且缺少可预览媒体数据时应继续按精确 ID 加载更早消息。
+        assertTrue(shouldLoadOlderForQuotePreview(targetIndex = -1, fetched = null, quote = imageQuote))
+        assertTrue(
+            shouldLoadOlderForQuotePreview(
+                targetIndex = -1,
+                fetched = null,
+                quote = imageQuote.copy(source = com.cobo.app.data.ChatQuoteSource(id = "m_img_far", mediaType = 1, text = "[图片]")),
+            ),
+        )
+        assertFalse(
+            shouldLoadOlderForQuotePreview(
+                targetIndex = -1,
+                fetched = null,
+                quote = imageQuote.copy(
+                    source = com.cobo.app.data.ChatQuoteSource(
+                        id = "m_img_far",
+                        mediaType = 1,
+                        imageUrl = "https://wx1.sinaimg.cn/large/far.jpg",
+                    ),
+                ),
+            ),
+        )
+        assertFalse(shouldLoadOlderForQuotePreview(targetIndex = -1, fetched = farImage, quote = imageQuote))
+        assertFalse(shouldLoadOlderForQuotePreview(targetIndex = 3, fetched = null, quote = imageQuote))
+        assertFalse(shouldLoadOlderForQuotePreview(targetIndex = -1, fetched = null, quote = imageQuote.copy(id = "")))
+        assertFalse(
+            shouldLoadOlderForQuotePreview(
+                targetIndex = -1,
+                fetched = null,
+                quote = ChatQuote(
+                    name = "阿夏",
+                    snippet = "你好",
+                    reply = "嗯嗯",
+                    id = "m_txt",
+                    source = com.cobo.app.data.ChatQuoteSource(id = "m_txt", text = "你好"),
+                ),
+            ),
+        )
+    }
+
+    @Test
     fun controlsChatScrollToBottomVisibility() {
         assertFalse(shouldShowChatScrollToBottom(firstVisibleItemIndex = 10, messageCount = 0))
         assertFalse(shouldShowChatScrollToBottom(firstVisibleItemIndex = 0, messageCount = 40))
