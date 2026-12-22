@@ -434,6 +434,162 @@ class FeedStoreRefreshTest {
         )
     }
 
+    @Test
+    fun countNewStatusIdsAndBannerHelpersWorkAsExpected() {
+        assertEquals(0, countNewStatusIds(emptySet(), listOf(sampleStatus("1"), sampleStatus("2"))))
+        assertEquals(0, countNewStatusIds(setOf("1"), emptyList()))
+        assertEquals(
+            0,
+            countNewStatusIds(setOf("1", "2"), listOf(sampleStatus("1"), sampleStatus("2"))),
+        )
+        assertEquals(
+            2,
+            countNewStatusIds(
+                previousIds = setOf("1", "2"),
+                incoming = listOf(
+                    sampleStatus("2"),
+                    sampleStatus("3"),
+                    sampleStatus("3"),
+                    sampleStatus(""),
+                    sampleStatus("4"),
+                ),
+            ),
+        )
+        assertEquals("刷新成功，新增 5 条", formatFeedRefreshCountText(5))
+        assertTrue(shouldShowFeedRefreshBanner(enabled = true, newCount = 3, isActivePage = true, isMessagesPage = false))
+        assertFalse(shouldShowFeedRefreshBanner(enabled = false, newCount = 3, isActivePage = true, isMessagesPage = false))
+        assertFalse(shouldShowFeedRefreshBanner(enabled = true, newCount = 0, isActivePage = true, isMessagesPage = false))
+        assertFalse(shouldShowFeedRefreshBanner(enabled = true, newCount = 3, isActivePage = false, isMessagesPage = false))
+        assertFalse(shouldShowFeedRefreshBanner(enabled = true, newCount = 3, isActivePage = true, isMessagesPage = true))
+    }
+
+    @Test
+    fun refreshNoticeCountsDeduplicatedNewIdsAndSkipsInitialEmptyOrFailedLoads() = runBlocking {
+        var round = 0
+        val store = FeedStore(
+            key = "friends",
+            supportsReverseBrowse = false,
+            isStatusDeleted = { it == "deleted" },
+        ) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(emptyList(), sinceId = null)
+                1 -> FeedPage(listOf(sampleStatus("1"), sampleStatus("2")), sinceId = "c1")
+                2 -> FeedPage(
+                    listOf(
+                        sampleStatus("1"),
+                        sampleStatus("2"),
+                        sampleStatus("3"),
+                        sampleStatus("3"),
+                        sampleStatus("4"),
+                        sampleStatus("deleted"),
+                    ),
+                    sinceId = "c2",
+                )
+                3 -> FeedPage(listOf(sampleStatus("1"), sampleStatus("3"), sampleStatus("4")), sinceId = "c2")
+                else -> throw IllegalStateException("network down")
+            }
+        }
+
+        // 首次空列表加载不触发。
+        store.loadInitial()
+        assertEquals(0, store.lastRefreshNewCount)
+        assertNull(store.refreshNotice)
+
+        // 从空列表刷新出内容同样不触发，避免首次拉取刷屏。
+        store.refresh()
+        assertEquals(listOf("1", "2"), store.items.map { it.id })
+        assertEquals(0, store.lastRefreshNewCount)
+        assertNull(store.refreshNotice)
+
+        // 刷新含重复项、旧项与已删除项时，仅统计真实去重后的新增 ID（3、4）。
+        store.refresh()
+        assertEquals(2, store.lastRefreshNewCount)
+        assertEquals(RefreshNewCountNotice(seq = 1L, count = 2), store.refreshNotice)
+
+        // 无新增时不递增提示序号，并清零 lastRefreshNewCount。
+        store.refresh()
+        assertEquals(0, store.lastRefreshNewCount)
+        assertEquals(RefreshNewCountNotice(seq = 1L, count = 2), store.refreshNotice)
+
+        // 刷新失败时不递增提示序号，并清零 lastRefreshNewCount。
+        store.refresh()
+        assertEquals(0, store.lastRefreshNewCount)
+        assertEquals(RefreshNewCountNotice(seq = 1L, count = 2), store.refreshNotice)
+    }
+
+    @Test
+    fun reverseBrowseRefreshNoticeDeduplicatesAcrossPagesAndSkipsNoNewItems() = runBlocking {
+        var round = 0
+        val store = FeedStore(
+            key = "friends",
+            supportsReverseBrowse = true,
+            reverseBrowseEnabled = { true },
+            isStatusDeleted = { false },
+        ) { cursor, _ ->
+            when {
+                round == 0 -> {
+                    round++
+                    FeedPage(listOf(sampleStatus("10"), sampleStatus("9")), sinceId = "c8")
+                }
+                cursor == null && round == 1 -> {
+                    round++
+                    FeedPage(listOf(sampleStatus("12"), sampleStatus("12"), sampleStatus("11")), sinceId = "gap1")
+                }
+                cursor == "gap1" -> {
+                    FeedPage(listOf(sampleStatus("11"), sampleStatus("10")), sinceId = "c8")
+                }
+                else -> {
+                    FeedPage(listOf(sampleStatus("12"), sampleStatus("11")), sinceId = "gap1")
+                }
+            }
+        }
+
+        store.loadInitial()
+        assertNull(store.refreshNotice)
+
+        store.refresh()
+        assertEquals(2, store.lastRefreshNewCount)
+        assertEquals(RefreshNewCountNotice(seq = 1L, count = 2), store.refreshNotice)
+
+        store.refresh()
+        assertEquals(0, store.lastRefreshNewCount)
+        assertEquals(RefreshNewCountNotice(seq = 1L, count = 2), store.refreshNotice)
+    }
+
+    @Test
+    fun filterSeenRefreshNoticeIgnoresAllFilteredAndCountsOnlyFreshIds() = runBlocking {
+        var round = 0
+        val seen = setOf("s1", "s2")
+        val store = FeedStore(
+            key = "102803",
+            supportsReverseBrowse = false,
+            snapshotOwner = { "u1" },
+            isStatusDeleted = { false },
+            filterSeenEnabled = { true },
+            isStatusSeen = { _, id -> id in seen },
+        ) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(listOf(sampleStatus("10"), sampleStatus("11")), sinceId = null)
+                1 -> FeedPage(listOf(sampleStatus("s1"), sampleStatus("s2")), sinceId = null)
+                else -> FeedPage(
+                    listOf(sampleStatus("10"), sampleStatus("s1"), sampleStatus("12"), sampleStatus("12"), sampleStatus("13")),
+                    sinceId = null,
+                )
+            }
+        }
+
+        store.loadInitial()
+        assertNull(store.refreshNotice)
+
+        store.refresh()
+        assertEquals(0, store.lastRefreshNewCount)
+        assertNull(store.refreshNotice)
+
+        store.refresh()
+        assertEquals(2, store.lastRefreshNewCount)
+        assertEquals(RefreshNewCountNotice(seq = 1L, count = 2), store.refreshNotice)
+    }
+
     private fun sampleStatus(id: String) = Status(
         id = id,
         mid = id,

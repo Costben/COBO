@@ -989,6 +989,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var autoRefreshOnLaunch by mutableStateOf(sp.getBoolean("auto_refresh_on_launch", false))
         private set
 
+    /** 刷新微博信息流且有新增时，在顶栏下方弹出新增条数胶囊浮条。默认关（C27）。 */
+    var showFeedRefreshCountBanner by mutableStateOf(sp.getBoolean("show_feed_refresh_count_banner", false))
+        private set
+
     /** 切换分组自动刷新：开启后从首页中间栏菜单切换分组或分类时自动刷新最新内容；关闭时仅在当前没有内容时加载。默认关。 */
     var autoRefreshOnGroupSwitch by mutableStateOf(sp.getBoolean("auto_refresh_on_group_switch", false))
         private set
@@ -1751,6 +1755,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("auto_refresh_on_launch", value).apply()
     }
 
+    fun applyShowFeedRefreshCountBanner(value: Boolean) {
+        showFeedRefreshCountBanner = value
+        sp.edit().putBoolean("show_feed_refresh_count_banner", value).apply()
+    }
+
     fun applyAutoRefreshOnGroupSwitch(value: Boolean) {
         autoRefreshOnGroupSwitch = value
         sp.edit().putBoolean("auto_refresh_on_group_switch", value).apply()
@@ -2116,6 +2125,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         centerMenuItemKeys = centerMenuItems.map { it.key },
         collapseFollowGroups = collapseFollowGroups,
         autoRefreshOnLaunch = autoRefreshOnLaunch,
+        showFeedRefreshCountBanner = showFeedRefreshCountBanner,
         autoRefreshOnGroupSwitch = autoRefreshOnGroupSwitch,
         showFeedCenterArrow = showFeedCenterArrow,
         minimalTopBar = minimalTopBar,
@@ -2285,6 +2295,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.collapseFollowGroups?.let(::applyCollapseFollowGroups)
         backup.autoRefreshOnLaunch?.let(::applyAutoRefreshOnLaunch)
+        backup.showFeedRefreshCountBanner?.let(::applyShowFeedRefreshCountBanner)
         backup.autoRefreshOnGroupSwitch?.let(::applyAutoRefreshOnGroupSwitch)
         backup.showFeedCenterArrow?.let(::applyShowFeedCenterArrow)
         when {

@@ -57,6 +57,7 @@ class LocalBackupTest {
             centerMenuItemKeys = listOf(FeedTabItem.Follow.key, FeedTabItem.Recommend.key),
             collapseFollowGroups = false,
             autoRefreshOnLaunch = true,
+            showFeedRefreshCountBanner = true,
             autoRefreshOnGroupSwitch = true,
             showFeedCenterArrow = false,
             minimalTopBar = true,
@@ -173,6 +174,7 @@ class LocalBackupTest {
         assertEquals(2, decoded.settings?.darkMode)
         assertEquals(emptyList<String>(), decoded.settings?.hotBoardKeys)
         assertNull(decoded.settings?.blurEffects)
+        assertNull(decoded.settings?.showFeedRefreshCountBanner)
         assertNull(decoded.settings?.showHomeBottomLeftBall)
         assertNull(decoded.settings?.predictiveBackBackdropStyleKey)
         assertNull(decoded.favorites)
@@ -241,5 +243,37 @@ class LocalBackupTest {
     fun defaultBackupFileNameUsesExpectedPattern() {
         val name = defaultBackupFileName(1_795_660_000_000L)
         assertTrue("Unexpected backup filename: $name", name.matches(Regex("""cobo-backup-\d{8}-\d{4}\.json""")))
+    }
+
+    @Test
+    fun feedRefreshCountBannerDefaultsFalseAndRoundTripsViaSettingsBackup() {
+        val prefs = com.cobo.app.platform.PlatformPrefs("app")
+        prefs.edit().remove("show_feed_refresh_count_banner").apply()
+        try {
+            val settings = Settings()
+            assertFalse(settings.showFeedRefreshCountBanner)
+
+            settings.applyShowFeedRefreshCountBanner(true)
+            assertTrue(settings.showFeedRefreshCountBanner)
+
+            val encoded = encodeLocalBackupJson(
+                LocalBackupBundle(
+                    version = LocalBackupSchemaVersion,
+                    exportedAt = 1_795_660_000_000L,
+                    appVersion = "1.2.10-pre",
+                    settings = settings.exportBackup(),
+                ),
+            )
+            val decoded = decodeLocalBackupJson(encoded)
+            assertEquals(true, decoded.settings?.showFeedRefreshCountBanner)
+
+            settings.applyShowFeedRefreshCountBanner(false)
+            assertFalse(settings.showFeedRefreshCountBanner)
+
+            settings.applyBackup(decoded.settings!!)
+            assertTrue(settings.showFeedRefreshCountBanner)
+        } finally {
+            prefs.edit().remove("show_feed_refresh_count_banner").apply()
+        }
     }
 }
