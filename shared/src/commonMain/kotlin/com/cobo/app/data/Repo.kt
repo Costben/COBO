@@ -5985,6 +5985,28 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /**
+     * 撤回自己发送的消息（双边撤回，服务端限制 3 分钟内）。
+     *
+     * 走微博官方 WebIM 接口：群聊 `webim/groupchat/recall.json`（`gid` + `mid`），
+     * 一对一私信 `webim/2/direct_messages/recall.json`（`id`）。
+     */
+    suspend fun recallChatMessage(messageId: String, gid: String = ""): String {
+        val mid = messageId.trim()
+        if (mid.isBlank()) throw ApiException("缺少私信标识")
+        val (endpoint, form) = buildWebImRecallMessageRequest(messageId = mid, gid = gid)
+        val root = try {
+            webImRequest { Api.postWebIm(endpoint, form, it) }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (t: Throwable) {
+            throw normalizeWebImRecallError(t)
+        }
+        val recallText = parseWebImRecallResponse(root)
+        App.cache.clear()
+        return recallText
+    }
+
+    /**
      * 发图片私信。
      *
      * 优先走 WebIM（`api.weibo.com/webim/groupchat/send_message.json` 或 `2/direct_messages/new.json`，
@@ -9365,6 +9387,69 @@ internal fun buildWebImDeleteMessageRequest(
             "source" to WEBIM_SOURCE,
         )
     }
+}
+
+internal fun buildWebImRecallMessageRequest(
+    messageId: String,
+    gid: String,
+): Pair<String, Map<String, String>> {
+    val cleanMid = messageId.trim()
+    val cleanGid = gid.trim()
+    return if (cleanGid.isNotBlank()) {
+        "https://api.weibo.com/webim/groupchat/recall.json" to linkedMapOf(
+            "gid" to cleanGid,
+            "mid" to cleanMid,
+            "source" to WEBIM_SOURCE,
+        )
+    } else {
+        "https://api.weibo.com/webim/2/direct_messages/recall.json" to linkedMapOf(
+            "id" to cleanMid,
+            "source" to WEBIM_SOURCE,
+        )
+    }
+}
+
+internal fun isWebImRecallExpiredError(message: String?): Boolean {
+    val normalized = message?.trim().orEmpty()
+    return normalized == "只能撤销三分钟之内的消息" ||
+        normalized.equals("recall msg not allowed, over 3 mins!", ignoreCase = true)
+}
+
+internal fun normalizeWebImRecallError(error: Throwable): Throwable {
+    if (error is ApiException && isWebImRecallExpiredError(error.message)) {
+        return ApiException("无法撤回超过 3 分钟的消息", error.errno)
+    }
+    return error
+}
+
+internal fun parseWebImRecallResponse(
+    root: JSONObject,
+    defaultMessage: String = "撤回失败",
+): String {
+    val errCode = root.int("error_code", 0)
+    val errMsg = root.str("error").trim()
+    if (errCode != 0 || errMsg.isNotBlank()) {
+        val friendly = if (isWebImRecallExpiredError(errMsg)) {
+            "无法撤回超过 3 分钟的消息"
+        } else {
+            errMsg.ifBlank { "$defaultMessage（$errCode）" }
+        }
+        throw ApiException(friendly, errCode.takeIf { it != 0 }?.toString())
+    }
+    if (!root.keys().hasNext()) {
+        throw ApiException(defaultMessage)
+    }
+    if (root.has("ok") && root.optInt("ok", 1) != 1) {
+        throw ApiException(root.str("msg").ifBlank { defaultMessage })
+    }
+    if (root.has("result") && !root.optBoolean("result", true)) {
+        throw ApiException(root.str("msg").ifBlank { defaultMessage })
+    }
+    val rawRecallText = root.optJSONObject("info")?.str("recall_text").orEmpty()
+        .ifBlank { root.str("recall_text") }
+        .trim()
+        .removeSuffix("。")
+    return rawRecallText.ifBlank { "你撤回了一条消息" }
 }
 
 internal fun shouldFallbackFromContainerDelete(
