@@ -2,7 +2,8 @@ name: Build Android & iOS
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
+    tags: ["v*"]
     paths-ignore:
       - "README.md"
       - "AGENTS.md"
@@ -18,10 +19,15 @@ on:
         required: false
         default: ""
         type: string
+      build_ios_release:
+        description: "Build full iOS Release IPA (ignored when backfill_tags is set)"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: build-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && !(github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) }}
 
 env:
   COUI_REPO: Costben/coui17
@@ -151,9 +157,98 @@ jobs:
           path: COBO/dist/Cobo-android-release.apk
           if-no-files-found: error
 
+  ios-check:
+    name: iOS Compile Check
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.backfill_tags == '' && !inputs.build_ios_release) }}
+    runs-on: xcode-27
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout COBO
+        uses: actions/checkout@v7
+        with:
+          path: COBO
+
+      - name: Checkout COUI 17
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.COUI_REPO }}
+          ref: ${{ env.COUI_REF }}
+          path: coui
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: zulu
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Select Xcode 27.3
+        run: |
+          if [ -d /Applications/Xcode_27.3.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          elif [ -d /Applications/Xcode_27.3_Release_Candidate.app ]; then
+            sudo xcode-select -s /Applications/Xcode_27.3_Release_Candidate.app/Contents/Developer
+          else
+            echo "::error::Xcode 27.3 not found in /Applications"
+            ls -la /Applications | grep -i xcode || true
+            exit 1
+          fi
+
+      - name: Show Xcode environment
+        run: |
+          sysctl hw.ncpu hw.memsize
+          xcodebuild -version
+
+      - name: Build & stage local COUI 17 (iOS arm64)
+        working-directory: coui
+        run: |
+          sed -i '' 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|g' gradle/wrapper/gradle-wrapper.properties
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace --no-configuration-cache \
+            -ProllingSnapshot -x dokkaGenerate \
+            :coui-core:publishKotlinMultiplatformPublicationToLocalRepository \
+            :coui-core:publishIosArm64PublicationToLocalRepository \
+            :coui-shader:publishKotlinMultiplatformPublicationToLocalRepository \
+            :coui-shader:publishIosArm64PublicationToLocalRepository \
+            :coui-blur:publishKotlinMultiplatformPublicationToLocalRepository \
+            :coui-blur:publishIosArm64PublicationToLocalRepository \
+            :coui-squircle:publishKotlinMultiplatformPublicationToLocalRepository \
+            :coui-squircle:publishIosArm64PublicationToLocalRepository \
+            :coui-ui:publishKotlinMultiplatformPublicationToLocalRepository \
+            :coui-ui:publishIosArm64PublicationToLocalRepository \
+            :coui-icons:publishKotlinMultiplatformPublicationToLocalRepository \
+            :coui-icons:publishIosArm64PublicationToLocalRepository \
+            :coui-preference:publishKotlinMultiplatformPublicationToLocalRepository \
+            :coui-preference:publishIosArm64PublicationToLocalRepository
+
+      - name: Configure Gradle memory for CI
+        working-directory: COBO
+        run: |
+          sed -i '' 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|g' gradle/wrapper/gradle-wrapper.properties
+          {
+            echo ""
+            echo "org.gradle.daemon=false"
+            echo "org.gradle.console=plain"
+            echo "org.gradle.configuration-cache=false"
+            echo "org.gradle.workers.max=2"
+            echo "org.gradle.jvmargs=-Xmx6g -XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -Dfile.encoding=UTF-8"
+            echo "kotlin.daemon.jvmargs=-Xmx1536m -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            echo "kotlin.native.jvmArgs=-Xmx6g -XX:+UseG1GC"
+          } >> gradle.properties
+
+      - name: Compile Kotlin iOS (arm64)
+        working-directory: COBO
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :shared:compileKotlinIosArm64
+
   ios:
     name: iOS IPA
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.backfill_tags == '' }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.backfill_tags == '' && inputs.build_ios_release == true) }}
     runs-on: xcode-27
     timeout-minutes: 60
     permissions:
@@ -296,7 +391,7 @@ jobs:
 
       - name: Attach IPA to matching GitHub Release
         id: attach_ipa
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        if: github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main')
         working-directory: COBO
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
