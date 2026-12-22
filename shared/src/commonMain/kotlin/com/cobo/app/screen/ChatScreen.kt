@@ -97,6 +97,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -200,7 +202,6 @@ import io.github.suqi8.coui.kmp.icon.extended.Info
 import io.github.suqi8.coui.kmp.icon.extended.Location
 import io.github.suqi8.coui.kmp.icon.extended.Notes
 import io.github.suqi8.coui.kmp.icon.extended.Photos
-import io.github.suqi8.coui.kmp.icon.extended.Search
 import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.line.TopBarMore
 import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
@@ -2395,35 +2396,63 @@ private fun ChatBubble(
                 }
             }
             if (quote != null) {
-                var quoteMenuMounted by remember(message.id) { mutableStateOf(false) }
-                var quoteMenuExpanded by remember(message.id) { mutableStateOf(false) }
                 var quoteCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
                 val quoteShape = remember(squircle) { SquircleShape(8.dp, squircleEnabled = squircle) }
+                val quoteColor = if (isDark) {
+                    scheme.surfaceContainer
+                } else {
+                    scheme.surfaceContainerHigh.copy(alpha = scheme.surfaceContainerHigh.alpha * 0.78f)
+                }
                 val quoteExpandOrigin = rememberExpandOrigin(
                     cornerRadius = 8.dp,
                     squircle = squircle,
                 ).apply { originKey = "chat_quote:${message.id}" }
-                Box(modifier = Modifier.padding(top = 4.dp)) {
+                val quoteLocateButton = @Composable {
                     Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLocateQuote(quote)
+                        },
                         shape = quoteShape,
-                        color = if (isDark) scheme.surfaceContainer else scheme.surfaceContainerHigh.copy(alpha = scheme.surfaceContainerHigh.alpha * 0.78f),
+                        color = quoteColor,
+                        contentColor = scheme.onSurfaceSecondary,
                         modifier = Modifier
-                            .widthIn(max = 264.dp)
+                            .size(28.dp)
+                            .semantics { role = Role.Button }
+                            .testTag("chat_quote_locate_${message.id}"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = COUIIcons.Location,
+                                contentDescription = "定位到原消息",
+                                tint = scheme.onSurfaceSecondary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (mine) {
+                        quoteLocateButton()
+                    }
+                    Surface(
+                        onClick = { onPreviewQuote(quote, quoteCoords, quoteExpandOrigin) },
+                        shape = quoteShape,
+                        color = quoteColor,
+                        contentColor = scheme.onSurfaceSecondary,
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .widthIn(max = 244.dp)
                             .onPlaced { quoteCoords = it }
                             .expandOrigin(quoteExpandOrigin)
                             .testTag("chat_quote_${message.id}"),
                     ) {
                         Row(
-                            modifier = Modifier
-                                .combinedClickable(
-                                    onClick = { onLocateQuote(quote) },
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        quoteMenuMounted = true
-                                        quoteMenuExpanded = true
-                                    },
-                                )
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
@@ -2446,50 +2475,8 @@ private fun ChatBubble(
                             )
                         }
                     }
-                    if (quoteMenuMounted) {
-                        OverlayListPopup(
-                            show = quoteMenuExpanded,
-                            popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                            onDismissRequest = { quoteMenuExpanded = false },
-                        ) {
-                            val dismiss = LocalDismissState.current
-                            val quoteEntries = listOf(
-                                Triple("预览", COUIIcons.Search, 0),
-                                Triple("定位", COUIIcons.Location, 1),
-                            )
-                            ListPopupColumn {
-                                quoteEntries.forEachIndexed { index, (label, icon, kind) ->
-                                    DropdownImpl(
-                                        item = DropdownItem(
-                                            text = label,
-                                            icon = { iconModifier ->
-                                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                    Icon(
-                                                        imageVector = icon,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp),
-                                                        tint = scheme.onSurfaceContainer,
-                                                    )
-                                                }
-                                            },
-                                        ),
-                                        optionSize = quoteEntries.size,
-                                        isSelected = false,
-                                        index = index,
-                                        groupKey = "chat_quote_menu_${message.id}",
-                                        onSelectedIndexChange = {
-                                            dismiss?.invoke()
-                                            quoteMenuExpanded = false
-                                            if (kind == 0) {
-                                                onPreviewQuote(quote, quoteCoords, quoteExpandOrigin)
-                                            } else {
-                                                onLocateQuote(quote)
-                                            }
-                                        },
-                                    )
-                                }
-                            }
-                        }
+                    if (!mine) {
+                        quoteLocateButton()
                     }
                 }
             }
