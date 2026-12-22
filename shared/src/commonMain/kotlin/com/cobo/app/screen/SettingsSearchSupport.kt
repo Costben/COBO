@@ -1,9 +1,14 @@
 package com.cobo.app.screen
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -109,6 +114,7 @@ internal class SettingsEntry(
     val title: String,
     val summary: String = "",
     val keywords: String = "",
+    val visible: Boolean = true,
     val content: @Composable (CardListPosition) -> Unit,
 ) {
     fun matchScore(groupTitle: String, terms: List<String>): Int = SearchTextMatcher.scoreItem(
@@ -172,6 +178,7 @@ internal fun filterSettingsGroups(
     val buckets = LinkedHashMap<String, GroupBucket>()
     for (section in groups) {
         for (entry in section.entries) {
+            if (!entry.visible) continue
             val score = entry.matchScore(section.title, terms)
             if (score > 0) {
                 val bucket = buckets.getOrPut(section.headerGroupKey) {
@@ -195,6 +202,11 @@ internal fun filterSettingsGroups(
 internal fun SettingsGroupCard(
     entries: List<SettingsEntry>,
 ) {
+    val visibleIndices = entries.indices.filter { entries[it].visible }
+    val positionByIndex = HashMap<Int, CardListPosition>(visibleIndices.size)
+    visibleIndices.forEachIndexed { posIdx, entryIdx ->
+        positionByIndex[entryIdx] = cardPositionFor(posIdx, visibleIndices.size)
+    }
     Card(
         modifier = Modifier.fillMaxWidth(),
         cornerRadius = CardDefaults.GroupCornerRadius,
@@ -203,7 +215,20 @@ internal fun SettingsGroupCard(
         weight = CardDefaults.GroupWeight,
     ) {
         entries.forEachIndexed { index, entry ->
-            entry.content(cardPositionFor(index, entries.size))
+            val currentPos = positionByIndex[index]
+            var lastPos by remember(entry.id) {
+                mutableStateOf(currentPos ?: cardPositionFor(index, entries.size))
+            }
+            if (currentPos != null) {
+                lastPos = currentPos
+            }
+            AnimatedVisibility(
+                visible = entry.visible,
+                enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150)),
+            ) {
+                entry.content(currentPos ?: lastPos)
+            }
         }
     }
 }

@@ -1280,154 +1280,151 @@ private fun displayCoreEntries(
 @Composable
 private fun displayAppearanceSubEntries(
     state: SettingsUiState,
-): List<SettingsEntry> = listOf(
-    SettingsEntry(
-        id = "allow_landscape",
-        title = "宽屏布局",
-        summary = "开启后支持横屏与宽屏排版",
-        keywords = "宽屏 横屏 允许横屏 旋转 竖屏 双页 分栏 瀑布流 平板 landscape wide rotate",
-    ) { pos ->
-        SettingsSwitchRow(
-            checked = state.allowLandscape,
-            onCheckedChange = {
-                state.allowLandscape = it
-                App.settings.applyAllowLandscape(it)
-            },
+): List<SettingsEntry> = buildList {
+    add(
+        SettingsEntry(
+            id = "allow_landscape",
             title = "宽屏布局",
             summary = "开启后支持横屏与宽屏排版",
-            modifier = Modifier.testTag("settings_allow_landscape"),
-            cardListPosition = pos,
-        )
-    },
-    SettingsEntry(
-        id = "foldable_mode",
-        title = "折叠屏模式",
-        summary = "外屏竖屏禁用横屏，展开恢复宽屏",
-        keywords = "折叠屏 外屏 内屏 展开 宽屏 竖屏 禁用横屏 双屏 foldable fold",
-    ) { pos ->
-        SettingsSwitchRow(
-            checked = state.foldableMode,
-            onCheckedChange = {
-                state.foldableMode = it
-                App.settings.applyFoldableMode(it)
-            },
+            keywords = "宽屏 横屏 允许横屏 旋转 竖屏 双页 分栏 瀑布流 平板 landscape wide rotate",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.allowLandscape,
+                onCheckedChange = {
+                    state.allowLandscape = it
+                    App.settings.applyAllowLandscape(it)
+                },
+                title = "宽屏布局",
+                summary = "开启后支持横屏与宽屏排版",
+                modifier = Modifier.testTag("settings_allow_landscape"),
+                cardListPosition = pos,
+            )
+        },
+    )
+    add(
+        SettingsEntry(
+            id = "foldable_mode",
             title = "折叠屏模式",
             summary = "外屏竖屏禁用横屏，展开恢复宽屏",
-            enabled = state.allowLandscape,
-            modifier = Modifier.testTag("settings_foldable_mode"),
-            cardListPosition = pos,
-        )
-    },
-    SettingsEntry(
-        id = "landscape_layout_mode",
-        title = "宽屏微博页布局",
-        summary = when (state.landscapeLayoutMode) {
-            LandscapeLayoutMode.Waterfall -> "多列瀑布流，详情左右分栏"
-            LandscapeLayoutMode.DualPane -> "左侧列表、右侧正文"
+            keywords = "折叠屏 外屏 内屏 展开 宽屏 竖屏 禁用横屏 双屏 foldable fold",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.foldableMode,
+                onCheckedChange = {
+                    state.foldableMode = it
+                    App.settings.applyFoldableMode(it)
+                },
+                title = "折叠屏模式",
+                summary = "外屏竖屏禁用横屏，展开恢复宽屏",
+                enabled = state.allowLandscape,
+                modifier = Modifier.testTag("settings_foldable_mode"),
+                cardListPosition = pos,
+            )
         },
-        keywords = "宽屏 横屏 布局 瀑布流 双栏 分栏 平板 landscape wide waterfall dual pane split",
-    ) { pos ->
-        val modeSummary = when (state.landscapeLayoutMode) {
-            LandscapeLayoutMode.Waterfall -> "多列瀑布流，详情左右分栏"
-            LandscapeLayoutMode.DualPane -> "左侧列表、右侧正文"
-        }
-        SettingsDropdownRow(
-            items = LandscapeLayoutMode.entries.map { it.label },
-            selectedIndex = state.landscapeLayoutMode.ordinal,
+    )
+    add(
+        SettingsEntry(
+            id = "landscape_layout_mode",
             title = "宽屏微博页布局",
-            summary = modeSummary,
-            enabled = state.allowLandscape,
-            modifier = Modifier.testTag("settings_landscape_layout_mode"),
-            cardListPosition = pos,
-            onSelectedIndexChange = { index ->
-                val picked = LandscapeLayoutMode.entries.getOrElse(index) { LandscapeLayoutMode.Waterfall }
-                state.landscapeLayoutMode = picked
-                App.settings.applyLandscapeLayoutMode(picked)
+            summary = when (state.landscapeLayoutMode) {
+                LandscapeLayoutMode.Waterfall -> "多列瀑布流，详情左右分栏"
+                LandscapeLayoutMode.DualPane -> "左侧列表、右侧正文"
             },
-        )
-    },
-    SettingsEntry(
-        id = "landscape_feed_columns",
-        title = "宽屏微博页列数",
-        summary = if (state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall) {
-            ""
-        } else {
-            "仅瀑布流模式生效"
+            keywords = "宽屏 横屏 布局 瀑布流 双栏 分栏 平板 landscape wide waterfall dual pane split",
+        ) { pos ->
+            val modeSummary = when (state.landscapeLayoutMode) {
+                LandscapeLayoutMode.Waterfall -> "多列瀑布流，详情左右分栏"
+                LandscapeLayoutMode.DualPane -> "左侧列表、右侧正文"
+            }
+            SettingsDropdownRow(
+                items = LandscapeLayoutMode.entries.map { it.label },
+                selectedIndex = state.landscapeLayoutMode.ordinal,
+                title = "宽屏微博页布局",
+                summary = modeSummary,
+                enabled = state.allowLandscape,
+                modifier = Modifier.testTag("settings_landscape_layout_mode"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    val picked = LandscapeLayoutMode.entries.getOrElse(index) { LandscapeLayoutMode.Waterfall }
+                    state.landscapeLayoutMode = picked
+                    App.settings.applyLandscapeLayoutMode(picked)
+                },
+            )
         },
-        keywords = "宽屏 横屏 瀑布流 列数 双列 三列 四列 排版 网格 columns waterfall grid",
-    ) { pos ->
-        val columnOptions = remember {
-            (MinLandscapeFeedColumns..MaxLandscapeFeedColumns).map { "${it} 列" }
-        }
-        val waterfallActive = state.allowLandscape && state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall
-        SettingsDropdownRow(
-            items = columnOptions,
-            selectedIndex = (state.landscapeFeedColumns - MinLandscapeFeedColumns)
-                .coerceIn(0, columnOptions.lastIndex),
+    )
+    val showWaterfallOptions = state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall
+    add(
+        SettingsEntry(
+            id = "landscape_feed_columns",
             title = "宽屏微博页列数",
-            summary = if (!state.allowLandscape || state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall) {
-                null
-            } else {
-                "仅瀑布流模式生效"
-            },
-            enabled = waterfallActive,
-            modifier = Modifier.testTag("settings_landscape_feed_columns"),
-            cardListPosition = pos,
-            onSelectedIndexChange = { index ->
-                val cols = MinLandscapeFeedColumns + index
-                state.landscapeFeedColumns = cols
-                App.settings.applyLandscapeFeedColumns(cols)
-            },
-        )
-    },
-    SettingsEntry(
-        id = "waterfall_single_pane_other_tabs",
-        title = "瀑布流模式「消息」与「我」单栏显示",
-        summary = if (state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall) {
-            "开启后「消息」与「我」取消双栏，改用全宽单栏"
-        } else {
-            "仅瀑布流模式生效"
+            summary = "",
+            keywords = "宽屏 横屏 瀑布流 列数 双列 三列 四列 排版 网格 columns waterfall grid",
+            visible = showWaterfallOptions,
+        ) { pos ->
+            val columnOptions = remember {
+                (MinLandscapeFeedColumns..MaxLandscapeFeedColumns).map { "${it} 列" }
+            }
+            SettingsDropdownRow(
+                items = columnOptions,
+                selectedIndex = (state.landscapeFeedColumns - MinLandscapeFeedColumns)
+                    .coerceIn(0, columnOptions.lastIndex),
+                title = "宽屏微博页列数",
+                summary = null,
+                enabled = state.allowLandscape,
+                modifier = Modifier.testTag("settings_landscape_feed_columns"),
+                cardListPosition = pos,
+                onSelectedIndexChange = { index ->
+                    val cols = MinLandscapeFeedColumns + index
+                    state.landscapeFeedColumns = cols
+                    App.settings.applyLandscapeFeedColumns(cols)
+                },
+            )
         },
-        keywords = "宽屏 横屏 瀑布流 消息 我 双栏 单栏 分栏 平板 折叠屏 waterfall dual pane single pane messages profile",
-    ) { pos ->
-        val waterfallActive = state.allowLandscape && state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall
-        SettingsSwitchRow(
-            checked = state.waterfallSinglePaneOtherTabs,
-            onCheckedChange = {
-                state.waterfallSinglePaneOtherTabs = it
-                App.settings.applyWaterfallSinglePaneOtherTabs(it)
-            },
+    )
+    add(
+        SettingsEntry(
+            id = "waterfall_single_pane_other_tabs",
             title = "瀑布流模式「消息」与「我」单栏显示",
-            summary = if (state.landscapeLayoutMode == LandscapeLayoutMode.Waterfall) {
-                "开启后「消息」与「我」取消双栏，改用全宽单栏"
-            } else {
-                "仅瀑布流模式生效"
-            },
-            enabled = waterfallActive,
-            modifier = Modifier.testTag("settings_waterfall_single_pane_other_tabs"),
-            cardListPosition = pos,
-        )
-    },
-    SettingsEntry(
-        id = "wide_bottom_bar_always_centered",
-        title = "宽屏底栏始终居中",
-        summary = "双栏模式下底栏保持全窗居中（聊天与正文页自动避让）",
-        keywords = "宽屏 横屏 双栏 底栏 居中 导航栏 平板 折叠屏 wide bottom bar center",
-    ) { pos ->
-        SettingsSwitchRow(
-            checked = state.wideBottomBarAlwaysCentered,
-            onCheckedChange = {
-                state.wideBottomBarAlwaysCentered = it
-                App.settings.applyWideBottomBarAlwaysCentered(it)
-            },
+            summary = "开启后「消息」与「我」取消双栏，改用全宽单栏",
+            keywords = "宽屏 横屏 瀑布流 消息 我 双栏 单栏 分栏 平板 折叠屏 waterfall dual pane single pane messages profile",
+            visible = showWaterfallOptions,
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.waterfallSinglePaneOtherTabs,
+                onCheckedChange = {
+                    state.waterfallSinglePaneOtherTabs = it
+                    App.settings.applyWaterfallSinglePaneOtherTabs(it)
+                },
+                title = "瀑布流模式「消息」与「我」单栏显示",
+                summary = "开启后「消息」与「我」取消双栏，改用全宽单栏",
+                enabled = state.allowLandscape,
+                modifier = Modifier.testTag("settings_waterfall_single_pane_other_tabs"),
+                cardListPosition = pos,
+            )
+        },
+    )
+    add(
+        SettingsEntry(
+            id = "wide_bottom_bar_always_centered",
             title = "宽屏底栏始终居中",
             summary = "双栏模式下底栏保持全窗居中（聊天与正文页自动避让）",
-            enabled = state.allowLandscape,
-            modifier = Modifier.testTag("settings_wide_bottom_bar_always_centered"),
-            cardListPosition = pos,
-        )
-    },
-)
+            keywords = "宽屏 横屏 双栏 底栏 居中 导航栏 平板 折叠屏 wide bottom bar center",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.wideBottomBarAlwaysCentered,
+                onCheckedChange = {
+                    state.wideBottomBarAlwaysCentered = it
+                    App.settings.applyWideBottomBarAlwaysCentered(it)
+                },
+                title = "宽屏底栏始终居中",
+                summary = "双栏模式下底栏保持全窗居中（聊天与正文页自动避让）",
+                enabled = state.allowLandscape,
+                modifier = Modifier.testTag("settings_wide_bottom_bar_always_centered"),
+                cardListPosition = pos,
+            )
+        },
+    )
+}
 
 @Composable
 private fun displayTopBarSubEntries(
