@@ -455,6 +455,19 @@ const val MinPinchZoomSensitivity = 20
 const val MaxPinchZoomSensitivity = 150
 const val DefaultPinchZoomSensitivity = 65
 
+const val MinChatUnreadPromptThreshold = 1
+const val MaxChatUnreadPromptThreshold = 999
+const val DefaultChatUnreadPromptThreshold = 1
+val ChatUnreadPromptThresholdPresets: List<Int> = listOf(1, 5, 10, 20)
+
+fun clampChatUnreadPromptThreshold(value: Int): Int =
+    value.coerceIn(MinChatUnreadPromptThreshold, MaxChatUnreadPromptThreshold)
+
+fun parseChatUnreadPromptThresholdInput(raw: String): Int? {
+    val parsed = raw.trim().toIntOrNull() ?: return null
+    return parsed.takeIf { it in MinChatUnreadPromptThreshold..MaxChatUnreadPromptThreshold }
+}
+
 /** 宽屏双指缩放切换列数时的步进模式。 */
 enum class PinchStepMode(
     val code: Int,
@@ -851,6 +864,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     /** 前台轮询未读间隔（秒），默认 30 秒。 */
     var unreadForegroundIntervalSec by mutableIntStateOf(
         ForegroundUnreadInterval.fromSeconds(sp.getInt("unread_foreground_interval_sec", 30)).seconds,
+    )
+        private set
+
+    /** 聊天页未读分割线与右上角定位提示胶囊共用的最小未读条数阈值，默认 1 条（保持既有默认行为）。 */
+    var chatUnreadPromptThreshold by mutableIntStateOf(
+        clampChatUnreadPromptThreshold(
+            sp.getInt("chat_unread_prompt_threshold", DefaultChatUnreadPromptThreshold),
+        ),
     )
         private set
 
@@ -1583,6 +1604,12 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putInt("unread_foreground_interval_sec", resolved).apply()
     }
 
+    fun applyChatUnreadPromptThreshold(value: Int) {
+        val resolved = clampChatUnreadPromptThreshold(value)
+        chatUnreadPromptThreshold = resolved
+        sp.edit().putInt("chat_unread_prompt_threshold", resolved).apply()
+    }
+
     fun applyBackgroundNotifications(value: Boolean) {
         val wasEnabled = backgroundNotifications
         backgroundNotifications = value
@@ -2192,6 +2219,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         autoRefreshOnMessagesSwitch = autoRefreshOnMessagesSwitch,
         foregroundUnreadPolling = foregroundUnreadPolling,
         unreadForegroundIntervalSec = unreadForegroundIntervalSec,
+        chatUnreadPromptThreshold = chatUnreadPromptThreshold,
         backgroundNotifications = backgroundNotifications,
         notifyOnScreenOn = notifyOnScreenOn,
         backgroundKeepAlive = backgroundKeepAlive,
@@ -2375,6 +2403,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.autoRefreshOnMessagesSwitch?.let(::applyAutoRefreshOnMessagesSwitch)
         backup.foregroundUnreadPolling?.let(::applyForegroundUnreadPolling)
         backup.unreadForegroundIntervalSec?.let(::applyUnreadForegroundIntervalSec)
+        backup.chatUnreadPromptThreshold?.let(::applyChatUnreadPromptThreshold)
         backup.backgroundNotifications?.let(::applyBackgroundNotifications)
         backup.notifyOnScreenOn?.let(::applyNotifyOnScreenOn)
         backup.backgroundKeepAlive?.let(::applyBackgroundKeepAlive)

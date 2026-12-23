@@ -2,6 +2,7 @@ package com.cobo.app.screen
 
 import com.cobo.app.data.ChatMessage
 import com.cobo.app.data.ChatQuoteSource
+import com.cobo.app.data.DefaultChatUnreadPromptThreshold
 import com.cobo.app.data.chatPlainText
 import com.cobo.app.platform.KeyValueStore
 
@@ -418,7 +419,8 @@ internal fun shouldShowChatJumpNewMessages(
     messageCount: Int,
     topVisibleIndex: Int,
     targetIndex: Int?,
-): Boolean = unreadCount > 0 &&
+    threshold: Int = DefaultChatUnreadPromptThreshold,
+): Boolean = shouldShowChatUnreadHint(unreadCount, threshold) &&
     !dismissed &&
     messageCount > 0 &&
     topVisibleIndex >= 0 &&
