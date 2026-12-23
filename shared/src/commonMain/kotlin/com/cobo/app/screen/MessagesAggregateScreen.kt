@@ -1,5 +1,6 @@
 package com.cobo.app.screen
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -84,6 +86,7 @@ import com.cobo.app.ui.pinnedRowsHeight
 import com.cobo.app.ui.PublishVerticalRailTopButtons
 import com.cobo.app.ui.wallpaperCardColors
 import io.github.suqi8.coui.kmp.basic.Badge
+import io.github.suqi8.coui.kmp.basic.BasicComponent
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
@@ -102,9 +105,9 @@ import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
+import io.github.suqi8.coui.kmp.icon.basic.ArrowRight
 import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
-import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
@@ -120,26 +123,45 @@ private data class AggregatePreviews(
     val notice: String = "",
 )
 
-private fun previewFromNotification(item: NotificationItem): String {
-    val name = item.user?.name?.trim().orEmpty()
-    val body = chatPlainText(item.textHtml)
-        .ifBlank { item.actionLabel }
-        .trim()
+internal fun collapseAggregatePreviewText(raw: String): String {
+    if (raw.isEmpty()) return ""
+    val out = StringBuilder(raw.length)
+    var pendingSpace = false
+    for (ch in raw) {
+        if (ch.isWhitespace() || ch == '\u00A0' || ch == '\u3000') {
+            if (out.isNotEmpty()) pendingSpace = true
+        } else {
+            if (pendingSpace) {
+                out.append(' ')
+                pendingSpace = false
+            }
+            out.append(ch)
+        }
+    }
+    return out.toString()
+}
+
+private fun formatAggregatePreview(name: String, body: String): String {
+    val cleanName = collapseAggregatePreviewText(name)
+    val cleanBody = collapseAggregatePreviewText(body)
     return when {
-        name.isNotBlank() && body.isNotBlank() -> "$name：$body"
-        body.isNotBlank() -> body
-        else -> name
+        cleanName.isNotEmpty() && cleanBody.isNotEmpty() -> "$cleanName：$cleanBody"
+        cleanBody.isNotEmpty() -> cleanBody
+        else -> cleanName
     }
 }
 
-private fun previewFromStatus(status: Status): String {
-    val name = status.user?.name?.trim().orEmpty()
-    val body = stripHtml(status.textHtml).trim()
-    return when {
-        name.isNotBlank() && body.isNotBlank() -> "$name：$body"
-        body.isNotBlank() -> body
-        else -> name
-    }
+internal fun previewFromNotification(item: NotificationItem): String {
+    val name = item.user?.name.orEmpty()
+    val body = collapseAggregatePreviewText(chatPlainText(item.textHtml))
+        .ifEmpty { collapseAggregatePreviewText(item.actionLabel) }
+    return formatAggregatePreview(name, body)
+}
+
+internal fun previewFromStatus(status: Status): String {
+    val name = status.user?.name.orEmpty()
+    val body = stripHtml(status.textHtml)
+    return formatAggregatePreview(name, body)
 }
 
 private fun readCachedAggregatePreviews(owner: String): AggregatePreviews {
@@ -695,9 +717,9 @@ private fun AggregateEntryRow(
     onClick: () -> Unit,
 ) {
     val resolvedTint = tint.resolve(isDarkTheme())
-    ArrowPreference(
-        title = title,
-        summary = summary,
+    val arrowColor = COUITheme.colorScheme.onSurfaceVariantActions
+    val arrowTintFilter = remember(arrowColor) { ColorFilter.tint(arrowColor) }
+    BasicComponent(
         startAction = {
             Box(
                 modifier = Modifier
@@ -714,14 +736,46 @@ private fun AggregateEntryRow(
                 )
             }
         },
-        endActions = {
-            if (badgeCount > 0) {
-                Badge(count = badgeCount.coerceAtMost(99))
-            }
-        },
         centerStartAction = true,
+        endActions = {
+            Row(
+                modifier = Modifier
+                    .padding(end = 4.dp)
+                    .align(Alignment.CenterVertically)
+                    .weight(1f, fill = false),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (badgeCount > 0) {
+                    Badge(count = badgeCount.coerceAtMost(99))
+                }
+            }
+            Image(
+                modifier = Modifier
+                    .size(width = 12.dp, height = 24.dp)
+                    .align(Alignment.CenterVertically),
+                imageVector = COUIIcons.Basic.ArrowRight,
+                contentDescription = null,
+                colorFilter = arrowTintFilter,
+            )
+        },
         cardListPosition = position,
         modifier = modifier,
         onClick = onClick,
-    )
+    ) {
+        Text(
+            text = title,
+            style = COUITheme.textStyles.headline1,
+            fontWeight = FontWeight.Medium,
+            color = COUITheme.colorScheme.onBackground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = summary,
+            style = COUITheme.textStyles.footnote1,
+            color = COUITheme.colorScheme.onSurfaceSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
