@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.cobo.app.App
+import com.cobo.app.data.SpecialFollowNotifyMode
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformContext
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ class UnreadAlarmReceiver : BroadcastReceiver() {
                     enabled = App.settings.backgroundNotifications,
                     screenOnEnabled = App.settings.notifyOnScreenOn,
                     keepAliveEnabled = App.settings.backgroundKeepAlive,
+                    specialFollowHighFreq = App.settings.specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
                     forceAlarmReschedule = true,
                 )
             }

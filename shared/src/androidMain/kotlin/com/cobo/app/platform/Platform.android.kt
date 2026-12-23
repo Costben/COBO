@@ -54,7 +54,13 @@ object AndroidPlatformHolder {
     var onRequestSystemPip: ((Float) -> Boolean)? = null
 
     @Volatile
-    var onSyncNotificationSchedule: ((enabled: Boolean, screenOnEnabled: Boolean, keepAliveEnabled: Boolean) -> Unit)? = null
+    var onSyncNotificationSchedule: ((
+        enabled: Boolean,
+        screenOnEnabled: Boolean,
+        keepAliveEnabled: Boolean,
+        specialFollowHighFreq: Boolean,
+        clearSpecialFollowBaseline: Boolean,
+    ) -> Unit)? = null
 
     @Volatile
     var onCancelSystemNotification: ((tagKey: String) -> Unit)? = null

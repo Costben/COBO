@@ -274,6 +274,8 @@ object App {
     val messagesTopEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     private var pendingMessagesNotificationTab: NotificationTab? = null
     val messagesNotificationTabEvents = MutableSharedFlow<NotificationTab>(extraBufferCapacity = 1)
+    private var pendingSpecialFeed: Boolean = false
+    val specialFeedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val detailRefreshEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val detailComposerEvents = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 4)
     val followEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -326,6 +328,17 @@ object App {
 
     fun consumePendingMessagesNotificationTab(): NotificationTab? =
         pendingMessagesNotificationTab?.also { pendingMessagesNotificationTab = null }
+
+    fun requestSpecialFeed() {
+        pendingSpecialFeed = true
+        specialFeedEvents.tryEmit(Unit)
+    }
+
+    fun consumePendingSpecialFeed(): Boolean {
+        val pending = pendingSpecialFeed
+        pendingSpecialFeed = false
+        return pending
+    }
 
     fun requestDetailRefresh(statusId: String) {
         if (statusId.isNotBlank()) detailRefreshEvents.tryEmit(statusId)

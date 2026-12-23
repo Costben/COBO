@@ -8,6 +8,8 @@ expect fun syncNotificationSchedule(
     enabled: Boolean,
     screenOnEnabled: Boolean,
     keepAliveEnabled: Boolean,
+    specialFollowHighFreq: Boolean = false,
+    clearSpecialFollowBaseline: Boolean = false,
 )
 expect fun cancelSystemNotification(tagKey: String)
 expect suspend fun triggerImmediateBackgroundNotificationCheck(): Int

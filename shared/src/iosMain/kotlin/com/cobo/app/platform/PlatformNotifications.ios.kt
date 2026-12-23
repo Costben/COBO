@@ -8,6 +8,8 @@ actual fun syncNotificationSchedule(
     enabled: Boolean,
     screenOnEnabled: Boolean,
     keepAliveEnabled: Boolean,
+    specialFollowHighFreq: Boolean,
+    clearSpecialFollowBaseline: Boolean,
 ) = Unit
 actual fun cancelSystemNotification(tagKey: String) = Unit
 actual suspend fun triggerImmediateBackgroundNotificationCheck(): Int = 0

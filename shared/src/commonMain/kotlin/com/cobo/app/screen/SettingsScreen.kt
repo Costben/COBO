@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -67,6 +68,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -98,6 +100,7 @@ import com.cobo.app.data.MaxPinchZoomSensitivity
 import com.cobo.app.data.MinLandscapeFeedColumns
 import com.cobo.app.data.MinPinchZoomSensitivity
 import com.cobo.app.data.PinchStepMode
+import com.cobo.app.data.SpecialFollowNotifyMode
 import com.cobo.app.data.OverNineImageDisplayMode
 import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.ProfileHeaderStyle
@@ -188,6 +191,8 @@ import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
+import io.github.suqi8.coui.kmp.basic.HorizontalDivider
+import io.github.suqi8.coui.kmp.basic.RadioButton
 import io.github.suqi8.coui.kmp.basic.Checkbox
 import io.github.suqi8.coui.kmp.basic.cardListPositionOf
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
@@ -226,6 +231,7 @@ import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.layout.DialogButtonBar
 import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.layout.DialogDefaults
+import io.github.suqi8.coui.kmp.overlay.OverlayBottomSheet
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.SliderPreference
@@ -316,6 +322,7 @@ private class SettingsUiState(context: PlatformContext) {
     var notifyMention by mutableStateOf(App.settings.notifyMention)
     var notifyLike by mutableStateOf(App.settings.notifyLike)
     var notifyDm by mutableStateOf(App.settings.notifyDm)
+    var specialFollowNotifyMode by mutableStateOf(App.settings.specialFollowNotifyMode)
     var quickSwitchAccount by mutableStateOf(App.settings.quickSwitchAccount)
     var profileTabAvatar by mutableStateOf(App.settings.profileTabAvatar)
     var profileShowStatuses by mutableStateOf(App.settings.profileShowStatuses)
@@ -363,6 +370,7 @@ private class SettingsUiState(context: PlatformContext) {
     var checkingNotificationsNow by mutableStateOf(false)
     var pickHotBoards by mutableStateOf(false)
     var pickAccentColor by mutableStateOf(false)
+    var pickSpecialFollowNotifyMode by mutableStateOf(false)
     var syncingLocalFavorites by mutableStateOf(false)
     var backupBusy by mutableStateOf(false)
     var pendingImportBackup by mutableStateOf<LocalBackupBundle?>(null)
@@ -413,6 +421,7 @@ private class SettingsUiState(context: PlatformContext) {
         notifyMention = App.settings.notifyMention
         notifyLike = App.settings.notifyLike
         notifyDm = App.settings.notifyDm
+        specialFollowNotifyMode = App.settings.specialFollowNotifyMode
         quickSwitchAccount = App.settings.quickSwitchAccount
         profileTabAvatar = App.settings.profileTabAvatar
         profileShowStatuses = App.settings.profileShowStatuses
@@ -3504,6 +3513,30 @@ private fun notificationsBackgroundSubEntries(
                     )
                 },
             )
+            add(
+                SettingsEntry(
+                    id = "special_follow_notify_mode",
+                    title = "特别关注新微博",
+                    summary = "无官方推送，后台轮询检查",
+                    keywords = "特别关注 新微博 轮询 推送 通知 高频 省电 special follow notify",
+                ) { pos ->
+                    SettingsArrowRow(
+                        title = "特别关注新微博",
+                        summary = "无官方推送，后台轮询检查",
+                        endActions = {
+                            Text(
+                                text = state.specialFollowNotifyMode.shortLabel,
+                                fontSize = 13.sp,
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                                modifier = Modifier.padding(end = 4.dp),
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_special_follow_notify_mode"),
+                        cardListPosition = pos,
+                        onClick = { state.pickSpecialFollowNotifyMode = true },
+                    )
+                },
+            )
             val checkSummary = if (state.checkingNotificationsNow) "正在检查…" else null
             add(
                 SettingsEntry(
@@ -4359,6 +4392,115 @@ private fun SettingsDialogs(
                 state.pickAccentColor = false
             },
         )
+    }
+
+    if (state.pickSpecialFollowNotifyMode) {
+        SpecialFollowNotifyModePickerSheet(
+            selected = state.specialFollowNotifyMode,
+            onDismiss = { state.pickSpecialFollowNotifyMode = false },
+            onPick = { mode ->
+                state.specialFollowNotifyMode = mode
+                App.settings.applySpecialFollowNotifyMode(mode)
+                state.pickSpecialFollowNotifyMode = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun SpecialFollowNotifyModePickerSheet(
+    selected: SpecialFollowNotifyMode,
+    onDismiss: () -> Unit,
+    onPick: (SpecialFollowNotifyMode) -> Unit,
+) {
+    var show by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<SpecialFollowNotifyMode?>(null) }
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { show = true }
+
+    val scheme = COUITheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+    val sheetBgColor = if (isDark) scheme.background else scheme.surfaceContainer
+    val cardColor = if (isDark) scheme.surfaceContainer else scheme.surface
+
+    OverlayBottomSheet(
+        show = show,
+        title = "特别关注新微博",
+        backgroundColor = sheetBgColor,
+        showDragHandle = true,
+        insideMargin = DpSize(16.dp, 0.dp),
+        onDismissRequest = { show = false },
+        onDismissFinished = {
+            if (!settled) {
+                settled = true
+                val picked = result
+                if (picked != null) onPick(picked) else onDismiss()
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(top = 4.dp, bottom = 16.dp)
+                .testTag("special_follow_notify_sheet"),
+        ) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = CardDefaults.GroupCornerRadius,
+                insideMargin = PaddingValues(0.dp),
+                colors = CardDefaults.defaultColors(
+                    color = cardColor,
+                    contentColor = scheme.onSurface,
+                    pressedColor = scheme.surfaceContainerHigh,
+                ),
+                weight = CardDefaults.GroupWeight,
+            ) {
+                SpecialFollowNotifyMode.entries.forEachIndexed { index, mode ->
+                    val isSelected = mode == selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.RadioButton) {
+                                result = mode
+                                show = false
+                            }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("special_follow_notify_option_${mode.key}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = mode.label,
+                                fontSize = 15.sp,
+                                fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                color = if (isSelected) scheme.primary else scheme.onSurface,
+                            )
+                            Text(
+                                text = mode.summary,
+                                fontSize = 12.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                        )
+                    }
+                    if (index < SpecialFollowNotifyMode.entries.lastIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                            color = scheme.dividerLine,
+                            thickness = 0.5.dp,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
