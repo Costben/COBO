@@ -176,4 +176,108 @@ class SearchAndSubReplyTest {
         assertEquals("4185365567283109", sorted[1].id)
         assertEquals("数码交流2群", sorted[1].name)
     }
+
+    @Test
+    fun extractsNestedFanGroupsAndSubContainerIds() {
+        val nestedPayload = com.cobo.app.json.JSONObject(
+            """
+            {
+              "header": {
+                "data": {
+                  "buttons": [
+                    {
+                      "name": "TA的粉丝群",
+                      "params": {
+                        "scheme": "sinaweibo://cardlist?containerid=231093006048569942_-_FANSGROUP"
+                      }
+                    }
+                  ]
+                }
+              },
+              "data": {
+                "cards": [
+                  {
+                    "card_type": 11,
+                    "items": [
+                      {
+                        "name": "足球推荐分析4群",
+                        "member_count": 784,
+                        "buttons": [
+                          {
+                            "params": {
+                              "scheme": "sinaweibo://groupchat?gid=4671234567890123"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val extracted = extractFanGroupsFromProfilePayload(nestedPayload, ownerUid = "6048569942")
+        assertEquals(1, extracted.size)
+        assertEquals("4671234567890123", extracted[0].id)
+        assertEquals("足球推荐分析4群", extracted[0].name)
+
+        val subCids = extractFanGroupListContainerIds(nestedPayload)
+        assertEquals(listOf("231093006048569942_-_FANSGROUP"), subCids)
+    }
+
+    @Test
+    fun extractsAffiliatedGroupsFromDesktopSideDetailPayload() {
+        val sideDetail = com.cobo.app.json.JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "fansgroup": {
+                  "total": 2,
+                  "total_member": 1294,
+                  "affiliated_groups": [
+                    {
+                      "id": 5301138383703942,
+                      "name": "足球分析推荐3群",
+                      "group_type": 1,
+                      "super_group_type": 1,
+                      "summary": "跟紧小张带你一路狂飙！！",
+                      "max_member": 1000,
+                      "owner": 5214464656,
+                      "member_count": 992,
+                      "validate_type": 0,
+                      "affi_join_type": 1,
+                      "affiliation": [5214464656],
+                      "group_url": "https://weibo.com/p/2304915301138383703942"
+                    },
+                    {
+                      "id": 5184756689932961,
+                      "name": "铁粉专属群",
+                      "group_type": 5,
+                      "super_group_type": 1,
+                      "summary": "大神带飞，诚信赢天下",
+                      "max_member": 1000,
+                      "owner": 5214464656,
+                      "member_count": 302,
+                      "validate_type": 0,
+                      "affi_join_type": 2,
+                      "affiliation": [5214464656],
+                      "group_url": "https://weibo.com/p/2304915184756689932961"
+                    }
+                  ]
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val extracted = extractFanGroupsFromProfilePayload(sideDetail, ownerUid = "5214464656")
+        assertEquals(2, extracted.size)
+        assertEquals("5301138383703942", extracted[0].id)
+        assertEquals("足球分析推荐3群", extracted[0].name)
+        assertEquals(992, extracted[0].memberCount)
+        assertEquals("5184756689932961", extracted[1].id)
+        assertEquals("铁粉专属群", extracted[1].name)
+        assertEquals(302, extracted[1].memberCount)
+    }
 }

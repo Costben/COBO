@@ -3,6 +3,7 @@ package com.cobo.app.data
 import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -74,5 +75,65 @@ class ChatGroupParseTest {
             gid = chatGidOf("/message/chat?gid=4891234567"),
         )
         assertEquals("4891234567", item.gid)
+    }
+
+    @Test
+    fun detectsApprovalFlagsAcrossAlternateGroupFields() {
+        val g1 = parseFanGroupObject(
+            JSONObject()
+                .put("idstr", "4671234567890123")
+                .put("name", "测试群")
+                .put("need_validate", 1),
+        )
+        assertTrue(g1!!.needsApproval)
+
+        val g2 = parseFanGroupObject(
+            JSONObject()
+                .put("idstr", "4671234567890124")
+                .put("name", "测试群2")
+                .put("settings", JSONObject().put("validate_type", 2)),
+        )
+        assertTrue(g2!!.needsApproval)
+        assertEquals(2, g2.validateType)
+    }
+
+    @Test
+    fun requiresVerifiedMembershipBeforeReportingJoined() {
+        val emptyOk = JSONObject().put("result", true)
+        val notMember = resolveJoinGroupOutcome(
+            root = emptyOk,
+            gid = "4671234567890123",
+            needsApply = false,
+            cleanMsg = "",
+            confirmedMember = false,
+        )
+        assertTrue(notMember is JoinGroupOutcome.Applied)
+
+        val unknownMember = resolveJoinGroupOutcome(
+            root = emptyOk,
+            gid = "4671234567890123",
+            needsApply = false,
+            cleanMsg = "",
+            confirmedMember = null,
+        )
+        assertTrue(unknownMember is JoinGroupOutcome.Applied)
+
+        val verified = resolveJoinGroupOutcome(
+            root = emptyOk,
+            gid = "4671234567890123",
+            needsApply = false,
+            cleanMsg = "",
+            confirmedMember = true,
+        )
+        assertTrue(verified is JoinGroupOutcome.Joined)
+
+        val pendingHint = resolveJoinGroupOutcome(
+            root = JSONObject().put("tip", "申请已提交，请等待管理员审核"),
+            gid = "4671234567890123",
+            needsApply = false,
+            cleanMsg = "",
+            confirmedMember = true,
+        )
+        assertTrue(pendingHint is JoinGroupOutcome.Applied)
     }
 }

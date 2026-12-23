@@ -6,6 +6,7 @@ import com.cobo.app.platform.PickedMedia
 import com.cobo.app.platform.PickedMediaRegistry
 import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.PlatformUri
+import com.cobo.app.platform.SavedChatFile
 import com.cobo.app.platform.copyToClipboard
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.decodeImageDimensions
@@ -13,6 +14,7 @@ import com.cobo.app.platform.epochDayOfYear
 import com.cobo.app.platform.epochYear
 import com.cobo.app.platform.formatEpochMillis
 import com.cobo.app.platform.logWarn
+import com.cobo.app.platform.openSavedChatFile
 import com.cobo.app.platform.parseWeiboDateMillis
 import com.cobo.app.platform.rememberPhotoPicker
 import androidx.compose.runtime.withFrameNanos
@@ -110,12 +112,14 @@ import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import com.cobo.app.App
 import com.cobo.app.data.ApiException
+import com.cobo.app.data.ChatFileAttachment
 import com.cobo.app.data.ChatLinkCard
 import com.cobo.app.data.ChatMessage
 import com.cobo.app.data.ChatReaction
 import com.cobo.app.data.GroupDetailInfo
 import com.cobo.app.data.Pic
 import com.cobo.app.data.chatPlainText
+import com.cobo.app.data.formatChatFileSize
 import com.cobo.app.data.User
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.AppBarSurface
@@ -198,9 +202,11 @@ import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Reply
 import io.github.suqi8.coui.kmp.icon.extended.Copy
 import io.github.suqi8.coui.kmp.icon.extended.Delete
+import io.github.suqi8.coui.kmp.icon.extended.Download
 import io.github.suqi8.coui.kmp.icon.extended.Info
 import io.github.suqi8.coui.kmp.icon.extended.Location
 import io.github.suqi8.coui.kmp.icon.extended.Notes
+import io.github.suqi8.coui.kmp.icon.extended.Ok
 import io.github.suqi8.coui.kmp.icon.extended.Photos
 import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.extended.Undo
@@ -293,6 +299,11 @@ fun ChatScreen(
     var groupDetailLoading by remember(gid) { mutableStateOf(false) }
     var groupDetailError by remember(gid) { mutableStateOf<String?>(null) }
     val resolvedCollectionUrls = remember(uid, gid) { mutableStateMapOf<String, String>() }
+    val resolvedFileMetas = remember(uid, gid) { mutableStateMapOf<String, ChatFileAttachment>() }
+    val downloadedFiles = remember(uid, gid) { mutableStateMapOf<String, SavedChatFile>() }
+    val fileDownloadProgress = remember(uid, gid) { mutableStateMapOf<String, Float>() }
+    val fileDownloadErrors = remember(uid, gid) { mutableStateMapOf<String, String>() }
+    val downloadingFileKeys = remember(uid, gid) { mutableStateMapOf<String, Boolean>() }
     val linkHandler = LocalLinkHandler.current
     val imageOrigins = LocalImageOrigins.current
     var likingMessageIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -359,6 +370,7 @@ fun ChatScreen(
         try {
             val detail = App.repo.fetchGroupDetail(gid)
             groupDetail = detail
+            App.cacheGroupDetail(gid, detail)
             detail.members.forEach { member ->
                 if (member.id.isNotBlank() && member.name.isNotBlank()) {
                     users[member.id] = User(
@@ -403,6 +415,7 @@ fun ChatScreen(
             if (reset) messages.clear()
             // 服务端最新在前：首屏直接替换；翻页的整页都比现有更旧，接在尾部。
             messages.addAll(fresh)
+            if (isGroup) App.cacheGroupMessages(gid, messages.toList(), users.toMap())
             if (page.messages.isEmpty() || !page.hasMore) end = true
             if (reset && messages.isNotEmpty()) listState.scrollToItem(0)
         } catch (t: Throwable) {
@@ -460,6 +473,28 @@ fun ChatScreen(
         highlightId = messages[index].id
         delay(1600)
         if (highlightId == messages.getOrNull(index)?.id) highlightId = null
+    }
+
+    LaunchedEffect(App.pendingChatJump, gid, messages.size) {
+        if (!isGroup || messages.isEmpty() || locating) return@LaunchedEffect
+        val targetMid = App.consumeChatJump(gid) ?: return@LaunchedEffect
+        locating = true
+        try {
+            var idx = messages.indexOfFirst { it.id == targetMid }
+            var pages = 0
+            while (idx < 0 && !end && pages < 12) {
+                load(reset = false, force = false)
+                pages++
+                idx = messages.indexOfFirst { it.id == targetMid }
+            }
+            if (idx >= 0) {
+                revealMessage(idx, alignTop = false)
+            } else {
+                App.toast("未在近期记录中定位到该消息")
+            }
+        } finally {
+            locating = false
+        }
     }
 
     fun markCurrentRead() {
@@ -1128,6 +1163,32 @@ fun ChatScreen(
                                     val resolvedCollectionUrl = item.collectionPid
                                         .takeIf { it.isNotBlank() }
                                         ?.let { resolvedCollectionUrls[it] }
+                                    val baseFile = item.fileAttachment
+                                    val resolvedFile = baseFile?.let { f ->
+                                        val meta = f.fid.takeIf { it.isNotBlank() }?.let { resolvedFileMetas[it] }
+                                        if (meta != null) {
+                                            f.copy(
+                                                name = meta.name.ifBlank { f.name },
+                                                sizeBytes = if (meta.sizeBytes > 0L) meta.sizeBytes else f.sizeBytes,
+                                                mimeType = meta.mimeType.ifBlank { f.mimeType },
+                                                downloadUrl = f.downloadUrl.ifBlank { meta.downloadUrl },
+                                            )
+                                        } else {
+                                            f
+                                        }
+                                    }
+                                    val fileKey = resolvedFile?.let { it.fid.ifBlank { it.downloadUrl } }.orEmpty()
+                                    LaunchedEffect(baseFile?.fid) {
+                                        val f = baseFile ?: return@LaunchedEffect
+                                        val fid = f.fid
+                                        if (fid.isNotBlank() &&
+                                            (f.name.isBlank() || f.sizeBytes <= 0L) &&
+                                            !resolvedFileMetas.containsKey(fid)
+                                        ) {
+                                            val meta = runCatching { App.repo.fetchChatFileMeta(fid) }.getOrNull()
+                                            if (meta != null) resolvedFileMetas[fid] = meta
+                                        }
+                                    }
                                     LaunchedEffect(item.collectionPid) {
                                         val pid = item.collectionPid
                                         if (pid.isNotBlank() && !item.isImage && !resolvedCollectionUrls.containsKey(pid)) {
@@ -1144,6 +1205,52 @@ fun ChatScreen(
                                         likeBusy = item.id in likingMessageIds,
                                         knownUsers = users,
                                         resolvedCollectionUrl = resolvedCollectionUrl,
+                                        resolvedFile = resolvedFile,
+                                        savedFile = fileKey.takeIf { it.isNotBlank() }?.let { downloadedFiles[it] },
+                                        fileDownloading = fileKey.isNotBlank() && downloadingFileKeys[fileKey] == true,
+                                        fileDownloadProgress = fileKey.takeIf { it.isNotBlank() }?.let { fileDownloadProgress[it] },
+                                        fileDownloadError = fileKey.takeIf { it.isNotBlank() }?.let { fileDownloadErrors[it] },
+                                        onOpenFile = { targetFile ->
+                                            val key = targetFile.fid.ifBlank { targetFile.downloadUrl }
+                                            if (key.isBlank()) return@ChatBubble
+                                            val existing = downloadedFiles[key]
+                                            if (existing != null) {
+                                                openSavedChatFile(existing).onFailure {
+                                                    App.toast(it.message ?: "无法打开文件，已保存至下载目录")
+                                                }
+                                            } else if (downloadingFileKeys[key] != true) {
+                                                downloadingFileKeys[key] = true
+                                                fileDownloadErrors.remove(key)
+                                                fileDownloadProgress[key] = 0f
+                                                scope.launch {
+                                                    var lastPct = -1
+                                                    try {
+                                                        App.repo.downloadChatFile(targetFile) { done, total ->
+                                                            if (total > 0L) {
+                                                                val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
+                                                                if (pct != lastPct) {
+                                                                    lastPct = pct
+                                                                    scope.launch { fileDownloadProgress[key] = pct / 100f }
+                                                                }
+                                                            }
+                                                        }.onSuccess { saved ->
+                                                            downloadedFiles[key] = saved
+                                                            App.toast("已保存：${saved.displayName}")
+                                                            openSavedChatFile(saved).onFailure {
+                                                                App.toast("已保存到下载目录：${saved.displayName}")
+                                                            }
+                                                        }.onFailure { err ->
+                                                            val msg = err.message ?: "下载失败"
+                                                            fileDownloadErrors[key] = msg
+                                                            App.toast(msg)
+                                                        }
+                                                    } finally {
+                                                        downloadingFileKeys.remove(key)
+                                                        fileDownloadProgress.remove(key)
+                                                    }
+                                                }
+                                            }
+                                        },
                                         lookupMessageById = { targetId -> messages.firstOrNull { it.id == targetId } },
                                         nameOf = ::nameOf,
                                         onOpenLink = linkHandler,
@@ -1544,6 +1651,20 @@ fun ChatScreen(
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = if (isGroup) {
+                                            Modifier.clickable {
+                                                nav.push(
+                                                    Route.GroupInfo(
+                                                        gid = gid,
+                                                        name = peerName,
+                                                        bulletin = activeBulletin,
+                                                        memberCount = shownMemberCount,
+                                                    ),
+                                                )
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
                                     )
                                 }
                             },
@@ -1616,8 +1737,14 @@ fun ChatScreen(
                                                                 headerMenuExpanded = false
                                                                 when (kind) {
                                                                     0 -> {
-                                                                        groupInfoDialogOpen = true
-                                                                        scope.launch { loadGroupDetail(force = false) }
+                                                                        nav.push(
+                                                                            Route.GroupInfo(
+                                                                                gid = gid,
+                                                                                name = peerName,
+                                                                                bulletin = activeBulletin,
+                                                                                memberCount = shownMemberCount,
+                                                                            ),
+                                                                        )
                                                                     }
                                                                     1 -> {
                                                                         groupSettingsDialogOpen = true
@@ -2034,6 +2161,7 @@ private fun ChatQuoteBar(name: String, snippet: String, onClear: () -> Unit) {
 
 private val SingleUrlOnlyRegex = Regex("""^https?://\S+$""", RegexOption.IGNORE_CASE)
 private val ImagePlaceholderLabels = setOf("分享图片", "[图片]", "「图片」", "[动画表情]")
+private val FilePlaceholderLabels = setOf("[文件]", "「文件」", "文件", "[分享文件]", "分享文件")
 
 @Composable
 private fun ChatBubble(
@@ -2049,6 +2177,12 @@ private fun ChatBubble(
     likeBusy: Boolean = false,
     knownUsers: Map<String, User> = emptyMap(),
     resolvedCollectionUrl: String? = null,
+    resolvedFile: ChatFileAttachment? = null,
+    savedFile: SavedChatFile? = null,
+    fileDownloading: Boolean = false,
+    fileDownloadProgress: Float? = null,
+    fileDownloadError: String? = null,
+    onOpenFile: (ChatFileAttachment) -> Unit = {},
     lookupMessageById: ((String) -> ChatMessage?)? = null,
     nameOf: ((ChatMessage) -> String)? = null,
     onOpenLink: (String) -> Unit = {},
@@ -2148,8 +2282,12 @@ private fun ChatBubble(
         message.linkCards[0].sourceText.isNotBlank() &&
         message.linkCards[0].sourceText == plainText
     val rawBodyHtml = if (quote != null) toChatHtml(quote.reply) else message.text
+    val effectiveFile = resolvedFile ?: message.fileAttachment
+    val hideBodyForFile = effectiveFile != null &&
+        (plainText.isEmpty() || plainText in FilePlaceholderLabels || (effectiveFile.name.isNotBlank() && plainText == effectiveFile.name))
     val showBodyText = !hideBodyForCollectionImage &&
         !hideBodyForLinkCard &&
+        !hideBodyForFile &&
         rawBodyHtml.isNotBlank() &&
         !(message.isImage && message.collectionPid.isBlank() && plainText in ImagePlaceholderLabels)
     val richBodyHtml = remember(rawBodyHtml, knownUsers.size) {
@@ -2435,6 +2573,16 @@ private fun ChatBubble(
                                         )
                                     }
                                 }
+                            } else if (effectiveFile != null) {
+                                ChatFileCardView(
+                                    file = effectiveFile,
+                                    mine = mine && !highlighted,
+                                    savedFile = savedFile,
+                                    downloading = fileDownloading,
+                                    progress = fileDownloadProgress,
+                                    errorText = fileDownloadError,
+                                    onClick = { onOpenFile(effectiveFile) },
+                                )
                             }
                             if (showBodyText && richBodyHtml.isNotBlank()) {
                                 WeiboText(
@@ -2660,6 +2808,126 @@ private fun ChatBubble(
                     color = scheme.error,
                     modifier = Modifier.padding(top = 2.dp),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChatFileCardView(
+    file: ChatFileAttachment,
+    mine: Boolean,
+    savedFile: SavedChatFile?,
+    downloading: Boolean,
+    progress: Float?,
+    errorText: String?,
+    onClick: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    val squircle = isSquircleEnabled()
+    val container = if (mine) scheme.onPrimary.copy(alpha = 0.14f) else scheme.surfaceContainer
+    val titleColor = if (mine) scheme.onPrimary else scheme.onSurface
+    val subColor = if (mine) scheme.onPrimary.copy(alpha = 0.78f) else scheme.onSurfaceSecondary
+    val displayName = savedFile?.displayName?.ifBlank { file.name } ?: file.name.ifBlank { "群文件" }
+    val extLabel = displayName.substringAfterLast('.', "").uppercase().take(4).ifBlank { "FILE" }
+    val sizeText = formatChatFileSize(savedFile?.sizeBytes?.takeIf { it > 0L } ?: file.sizeBytes)
+    val badgeBg = when (extLabel) {
+        "PDF" -> Color(0xFFDC2626)
+        "DOC", "DOCX" -> Color(0xFF2563EB)
+        "XLS", "XLSX", "CSV" -> Color(0xFF16A34A)
+        "PPT", "PPTX" -> Color(0xFFEA580C)
+        "ZIP", "RAR", "7Z" -> Color(0xFF7C3AED)
+        "MP3", "M4A", "WAV", "FLAC" -> Color(0xFF0891B2)
+        else -> if (mine) scheme.onPrimary.copy(alpha = 0.25f) else scheme.primary
+    }
+    val statusText = when {
+        downloading -> {
+            val pct = progress?.let { (it * 100f).toInt().coerceIn(0, 100) } ?: 0
+            if (pct > 0) "下载中 $pct%" else "下载中…"
+        }
+        errorText != null -> "$errorText · 点击重试"
+        savedFile != null -> listOfNotNull(sizeText.takeIf { it.isNotBlank() }, "已保存，点击打开").joinToString(" · ")
+        else -> listOfNotNull(sizeText.takeIf { it.isNotBlank() }, "点击下载").joinToString(" · ")
+    }
+    Surface(
+        onClick = onClick,
+        shape = SquircleShape(10.dp, squircleEnabled = squircle),
+        color = container,
+        modifier = Modifier
+            .widthIn(min = 196.dp, max = 252.dp)
+            .testTag("chat_file_card_${file.fid}"),
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(SquircleShape(9.dp, squircleEnabled = squircle))
+                        .background(badgeBg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = extLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = displayName,
+                        fontSize = 13.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = titleColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = statusText,
+                        fontSize = 11.sp,
+                        color = if (errorText != null && !mine) scheme.error else subColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (mine) scheme.onPrimary.copy(alpha = 0.16f) else scheme.surfaceContainerHigh),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (savedFile != null) COUIIcons.Ok else COUIIcons.Download,
+                        contentDescription = if (savedFile != null) "打开文件" else "下载文件",
+                        tint = titleColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            if (downloading && progress != null && progress > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .background(subColor.copy(alpha = 0.2f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress.coerceIn(0f, 1f))
+                            .height(2.5.dp)
+                            .background(if (mine) scheme.onPrimary else scheme.primary),
+                    )
+                }
             }
         }
     }

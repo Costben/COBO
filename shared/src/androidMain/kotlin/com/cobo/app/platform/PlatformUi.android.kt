@@ -449,6 +449,150 @@ actual suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: Byt
         }
     }
 
+actual suspend fun saveChatFileToDownloads(
+    url: String,
+    headers: Map<String, String>,
+    suggestedFileName: String,
+    mimeType: String,
+    onProgress: (downloaded: Long, total: Long) -> Unit,
+): Result<SavedChatFile> = withContext(ioDispatcher) {
+    runCatching {
+        val ctx = AndroidPlatformHolder.requireContext()
+        val noRedirect = PlatformHttp.sharedOkHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        var currentUrl = url
+        var currentHeaders = headers
+        var response: okhttp3.Response? = null
+        try {
+            repeat(6) { hop ->
+                val reqBuilder = okhttp3.Request.Builder().url(currentUrl).get()
+                currentHeaders.forEach { (k, v) -> if (v.isNotBlank()) reqBuilder.header(k, v) }
+                val resp = noRedirect.newCall(reqBuilder.build()).execute()
+                if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = resp.header("Location")?.trim().orEmpty()
+                    resp.close()
+                    if (loc.isBlank() || hop == 5) {
+                        throw IllegalStateException("文件重定向异常（HTTP ${resp.code}）")
+                    }
+                    val nextHttpUrl = resp.request.url.resolve(loc)
+                        ?: throw IllegalStateException("无法解析文件重定向地址")
+                    currentUrl = nextHttpUrl.toString()
+                    if (!com.cobo.app.data.CookieVault.isWeibo(nextHttpUrl.host)) {
+                        currentHeaders = currentHeaders.filterKeys {
+                            !it.equals("Cookie", true) && !it.equals("Origin", true) && !it.equals("Referer", true)
+                        }
+                    }
+                } else {
+                    response = resp
+                    return@repeat
+                }
+            }
+            val resp = response ?: throw IllegalStateException("未收到文件响应")
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("下载失败（HTTP ${resp.code}）")
+            }
+            val headerMime = resp.header("Content-Type")?.substringBefore(';')?.trim().orEmpty()
+            val dispName = com.cobo.app.data.extractContentDispositionFileName(resp.header("Content-Disposition"))
+            val rawName = dispName?.ifBlank { suggestedFileName } ?: suggestedFileName
+            val finalMime = when {
+                headerMime.isNotBlank() && !headerMime.equals("application/octet-stream", true) -> headerMime
+                mimeType.isNotBlank() && !mimeType.equals("application/octet-stream", true) -> mimeType
+                else -> com.cobo.app.data.guessChatFileMimeType(rawName)
+            }
+            val fidHint = currentUrl.substringAfter("fid=", "").substringBefore('&')
+            val displayName = com.cobo.app.data.sanitizeChatFileName(rawName, fidHint, finalMime)
+            if (headerMime.equals("application/json", true) && !displayName.endsWith(".json", true)) {
+                val errBody = resp.body?.string().orEmpty()
+                val msg = runCatching {
+                    com.cobo.app.json.JSONObject(errBody).optString("error").ifBlank { "文件鉴权失败或已失效" }
+                }.getOrDefault("文件鉴权失败或已失效")
+                throw IllegalStateException(msg)
+            }
+            val body = resp.body ?: throw IllegalStateException("文件响应为空")
+            val total = body.contentLength()
+            val buffer = ByteArray(16 * 1024)
+            var downloaded = 0L
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = ctx.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, finalMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Cobo")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("无法创建下载文件")
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                out.write(buffer, 0, read)
+                                downloaded += read
+                                onProgress(downloaded, total)
+                            }
+                        }
+                    } ?: throw IllegalStateException("无法打开下载输出流")
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
+                SavedChatFile(
+                    localRef = uri.toString(),
+                    displayName = displayName,
+                    mimeType = finalMime,
+                    sizeBytes = downloaded,
+                )
+            } else {
+                val dir = java.io.File(ctx.filesDir, "downloads").apply { mkdirs() }
+                val target = java.io.File(dir, displayName)
+                target.outputStream().use { out ->
+                    body.byteStream().use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            downloaded += read
+                            onProgress(downloaded, total)
+                        }
+                    }
+                }
+                SavedChatFile(
+                    localRef = target.absolutePath,
+                    displayName = displayName,
+                    mimeType = finalMime,
+                    sizeBytes = downloaded,
+                )
+            }
+        } finally {
+            response?.close()
+        }
+    }
+}
+
+actual fun openSavedChatFile(file: SavedChatFile): Result<Unit> = runCatching {
+    val ctx = AndroidPlatformHolder.requireContext()
+    val uri = if (file.localRef.startsWith("content://")) {
+        Uri.parse(file.localRef)
+    } else {
+        FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", java.io.File(file.localRef))
+    }
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, file.mimeType.ifBlank { "*/*" })
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    ctx.startActivity(Intent.createChooser(intent, "打开 ${file.displayName}").apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    })
+}
+
 @Composable
 actual fun rememberPhotoPicker(
     maxSelection: Int,

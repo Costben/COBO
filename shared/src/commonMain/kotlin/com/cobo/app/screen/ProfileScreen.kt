@@ -326,6 +326,8 @@ import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.RegisterScrollToTopHeaderReset
 import androidx.compose.ui.layout.onSizeChanged
+import io.github.suqi8.coui.kmp.basic.InputView
+import io.github.suqi8.coui.kmp.basic.InputViewDefaults
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
@@ -5416,7 +5418,7 @@ private fun ProfileFanGroupsRow(
 }
 
 @Composable
-private fun FanGroupJoinDialog(
+internal fun FanGroupJoinDialog(
     group: FanGroup,
     onDismiss: () -> Unit,
     onJoined: (FanGroup) -> Unit,
@@ -5425,6 +5427,7 @@ private fun FanGroupJoinDialog(
     val scope = rememberCoroutineScope()
     var detail by remember(group.id) { mutableStateOf(group) }
     var loadingInfo by remember(group.id) { mutableStateOf(true) }
+    var infoLoadFailed by remember(group.id) { mutableStateOf(false) }
     var joining by remember(group.id) { mutableStateOf(false) }
     var errorText by remember(group.id) { mutableStateOf<String?>(null) }
     var applyMsg by remember(group.id) { mutableStateOf("") }
@@ -5436,18 +5439,32 @@ private fun FanGroupJoinDialog(
 
     LaunchedEffect(group.id) {
         loadingInfo = true
+        infoLoadFailed = false
         val fetched = runCatching { App.repo.fetchFanGroupInfo(group.id) }.getOrNull()
+        val isMemberFallback = if (fetched == null || !fetched.joined) {
+            runCatching { App.repo.checkGroupMembership(listOf(group.id))[group.id] }.getOrNull() == true
+        } else {
+            true
+        }
         if (fetched != null) {
             detail = fetched.copy(
                 name = fetched.name.ifBlank { group.name },
                 avatar = fetched.avatar.ifBlank { group.avatar },
                 summary = fetched.summary.ifBlank { group.summary },
+                joined = fetched.joined || isMemberFallback,
             )
             if (detail.joined) {
                 pendingJoined = detail
                 show = false
                 return@LaunchedEffect
             }
+        } else if (isMemberFallback) {
+            detail = detail.copy(joined = true)
+            pendingJoined = detail
+            show = false
+            return@LaunchedEffect
+        } else {
+            infoLoadFailed = true
         }
         loadingInfo = false
     }
@@ -5456,6 +5473,7 @@ private fun FanGroupJoinDialog(
         joining -> "处理中…"
         detail.joined -> "进入群聊"
         detail.needsApproval -> "提交申请"
+        infoLoadFailed -> "申请加入"
         else -> "加入群聊"
     }
 
@@ -5498,7 +5516,8 @@ private fun FanGroupJoinDialog(
                             detail.validateType == 4 -> "该群为专属/V+ 群聊，可能需要对应资格"
                             detail.isFull -> "群人数已满，可能无法加入"
                             detail.needsApproval -> "需群主/管理员审核通过后入群"
-                            else -> "点击即可申请加入并进入群聊"
+                            infoLoadFailed -> "暂未获取到入群校验方式，可直接填写备注后提交申请"
+                            else -> "可先填写备注后加入（免审群将直接进群，需审群将提交申请）"
                         }
                         Text(modeHint, fontSize = 12.sp, color = scheme.onSurfaceSecondary)
                     }
@@ -5513,16 +5532,20 @@ private fun FanGroupJoinDialog(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (detail.needsApproval) {
-                    TextField(
+                if (detail.validateQuestion.isNotBlank()) {
+                    Text(
+                        text = "验证问题：${detail.validateQuestion}",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurface,
+                    )
+                }
+                if (!detail.joined) {
+                    InputView(
                         value = applyMsg,
                         onValueChange = { applyMsg = it },
-                        label = "入群申请备注（可选）",
-                        backgroundMode = TextFieldMode.Line,
-                        insideMargin = DpSize(0.dp, 8.dp),
-                        colors = TextFieldDefaults.textFieldColors(
-                            unfocusedBorderColor = scheme.onSurfaceSecondary.copy(alpha = 0.45f),
-                        ),
+                        label = if (detail.needsApproval) "入群申请说明（审核时可见）" else "入群申请备注（可选）",
+                        colors = InputViewDefaults.inputViewColors(cardColor = scheme.surfaceContainerHigh),
                         singleLine = true,
                         showClearButton = true,
                         modifier = Modifier.fillMaxWidth(),

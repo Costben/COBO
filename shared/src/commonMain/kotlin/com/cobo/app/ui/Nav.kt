@@ -330,6 +330,23 @@ sealed interface Route {
         val memberCount: Int = 0,
         val bulletin: String = "",
     ) : Route
+    data class GroupInfo(
+        val gid: String,
+        val name: String = "",
+        val bulletin: String = "",
+        val memberCount: Int = 0,
+    ) : Route
+    data class GroupMembers(
+        val gid: String,
+        val name: String = "",
+        val initialFilter: String = "all",
+    ) : Route
+    data class GroupHistorySearch(
+        val gid: String,
+        val name: String = "",
+        val initialTab: Int = 0,
+        val initialMemberUid: String = "",
+    ) : Route
     data class Messages(val initialTab: NotificationTab = NotificationTab.AtWeibo) : Route
     data class Notifications(val initialTab: NotificationTab = NotificationTab.AtWeibo) : Route
     data class Web(val url: String, val title: String) : Route

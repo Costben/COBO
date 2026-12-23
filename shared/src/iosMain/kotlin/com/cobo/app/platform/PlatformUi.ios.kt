@@ -63,6 +63,9 @@ import platform.CoreLocation.kCLAuthorizationStatusAuthorizedWhenInUse
 import platform.CoreLocation.kCLLocationAccuracyHundredMeters
 import platform.Foundation.NSBundle
 import platform.Foundation.NSData
+import platform.Foundation.NSDocumentDirectory
+import platform.Foundation.NSSearchPathForDirectoriesInDomains
+import platform.Foundation.NSUserDomainMask
 import platform.Foundation.NSMutableData
 import platform.Foundation.NSItemProviderReadingProtocol
 import platform.Foundation.appendData
@@ -424,6 +427,30 @@ actual suspend fun saveVideoBytesToGallery(bytes: ByteArray, fileName: String): 
             tmpFile.delete()
         }
     }
+
+actual suspend fun saveChatFileToDownloads(
+    url: String,
+    headers: Map<String, String>,
+    suggestedFileName: String,
+    mimeType: String,
+    onProgress: (downloaded: Long, total: Long) -> Unit,
+): Result<SavedChatFile> = runCatching {
+    val docsPath = (NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, true).firstOrNull() as? String)
+        ?: appCacheDir().path
+    PlatformHttp.downloadToLocalFile(
+        url = url,
+        headers = headers,
+        suggestedFileName = suggestedFileName,
+        mimeType = mimeType,
+        destDirPath = "$docsPath/Downloads",
+        onProgress = onProgress,
+    )
+}
+
+actual fun openSavedChatFile(file: SavedChatFile): Result<Unit> = runCatching {
+    val url = NSURL.fileURLWithPath(file.localRef)
+    presentShareItems(listOf(url))
+}
 
 actual suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: ByteArray): Result<Unit> =
     runCatching {

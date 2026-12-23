@@ -227,6 +227,109 @@ actual object PlatformHttp {
         }.getOrNull()
     }
 
+    internal suspend fun downloadToLocalFile(
+        url: String,
+        headers: Map<String, String>,
+        suggestedFileName: String,
+        mimeType: String,
+        destDirPath: String,
+        onProgress: (Long, Long) -> Unit,
+    ): SavedChatFile = withContext(ioDispatcher) {
+        var currentUrl = url
+        var currentHeaders = headers
+        repeat(6) { hop ->
+            val result = noRedirectClient.prepareGet(currentUrl) {
+                currentHeaders.forEach { (k, v) -> if (v.isNotBlank()) header(k, v) }
+            }.execute { resp ->
+                if (resp.status.value in listOf(301, 302, 303, 307, 308)) {
+                    val loc = resp.headers[HttpHeaders.Location]?.trim().orEmpty()
+                    if (loc.isBlank() || hop == 5) {
+                        throw IllegalStateException("文件重定向异常（HTTP ${resp.status.value}）")
+                    }
+                    val nextUrl = when {
+                        loc.startsWith("http://", true) || loc.startsWith("https://", true) -> loc
+                        loc.startsWith("//") -> "https:$loc"
+                        loc.startsWith("/") -> {
+                            val scheme = currentUrl.substringBefore("://", "https")
+                            val host = parseUrlHost(currentUrl)
+                            "$scheme://$host$loc"
+                        }
+                        else -> loc
+                    }
+                    val nextHost = parseUrlHost(nextUrl)
+                    currentUrl = nextUrl
+                    if (!com.cobo.app.data.CookieVault.isWeibo(nextHost)) {
+                        currentHeaders = currentHeaders.filterKeys {
+                            !it.equals("Cookie", true) && !it.equals("Origin", true) && !it.equals("Referer", true)
+                        }
+                    }
+                    null
+                } else {
+                    if (resp.status.value !in 200..299) {
+                        throw IllegalStateException("下载失败（HTTP ${resp.status.value}）")
+                    }
+                    val headerMime = resp.headers[HttpHeaders.ContentType]?.substringBefore(';')?.trim().orEmpty()
+                    val dispName = com.cobo.app.data.extractContentDispositionFileName(
+                        resp.headers[HttpHeaders.ContentDisposition],
+                    )
+                    val rawName = dispName?.ifBlank { suggestedFileName } ?: suggestedFileName
+                    val finalMime = when {
+                        headerMime.isNotBlank() && !headerMime.equals("application/octet-stream", true) -> headerMime
+                        mimeType.isNotBlank() && !mimeType.equals("application/octet-stream", true) -> mimeType
+                        else -> com.cobo.app.data.guessChatFileMimeType(rawName)
+                    }
+                    val fidHint = currentUrl.substringAfter("fid=", "").substringBefore('&')
+                    val displayName = com.cobo.app.data.sanitizeChatFileName(rawName, fidHint, finalMime)
+                    if (headerMime.equals("application/json", true) && !displayName.endsWith(".json", true)) {
+                        val errBody = resp.readRawBytes().decodeToString()
+                        val msg = runCatching {
+                            com.cobo.app.json.JSONObject(errBody).optString("error").ifBlank { "文件鉴权失败或已失效" }
+                        }.getOrDefault("文件鉴权失败或已失效")
+                        throw IllegalStateException(msg)
+                    }
+                    val dir = PlatformFile(destDirPath)
+                    dir.mkdirs()
+                    val destFile = dir.child(displayName)
+                    val fm = platform.Foundation.NSFileManager.defaultManager
+                    if (fm.fileExistsAtPath(destFile.path)) {
+                        fm.removeItemAtPath(destFile.path, error = null)
+                    }
+                    fm.createFileAtPath(destFile.path, contents = null, attributes = null)
+                    val handle = platform.Foundation.NSFileHandle.fileHandleForWritingAtPath(destFile.path)
+                        ?: throw IllegalStateException("无法创建下载文件")
+                    val total = resp.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: -1L
+                    val channel = resp.bodyAsChannel()
+                    val buffer = ByteArray(16 * 1024)
+                    var downloaded = 0L
+                    try {
+                        while (true) {
+                            val read = channel.readAvailable(buffer, 0, buffer.size)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            val chunk = if (read == buffer.size) buffer else buffer.copyOf(read)
+                            handle.writeData(chunk.toNSData())
+                            downloaded += read
+                            onProgress(downloaded, total)
+                        }
+                    } catch (t: Throwable) {
+                        handle.closeFile()
+                        fm.removeItemAtPath(destFile.path, error = null)
+                        throw t
+                    }
+                    handle.closeFile()
+                    SavedChatFile(
+                        localRef = destFile.path,
+                        displayName = displayName,
+                        mimeType = finalMime,
+                        sizeBytes = downloaded,
+                    )
+                }
+            }
+            if (result != null) return@withContext result
+        }
+        throw IllegalStateException("文件重定向次数过多")
+    }
+
     @OptIn(ExperimentalCoilApi::class)
     actual fun installCoilImageLoader(
         weiboHeadersProvider: (host: String) -> Map<String, String>,

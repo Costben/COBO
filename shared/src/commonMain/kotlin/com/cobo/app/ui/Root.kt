@@ -138,6 +138,9 @@ import com.cobo.app.screen.AnywhereSettingsScreen
 import com.cobo.app.screen.AnywhereSuperTopicSelectScreen
 import com.cobo.app.screen.ChangelogScreen
 import com.cobo.app.screen.ChatScreen
+import com.cobo.app.screen.GroupHistorySearchScreen
+import com.cobo.app.screen.GroupInfoScreen
+import com.cobo.app.screen.GroupMembersScreen
 import com.cobo.app.screen.ContainerScreen
 import com.cobo.app.mcp.McpAppBridge
 import com.cobo.app.screen.ContentFilterSettingsScreen
@@ -1219,6 +1222,8 @@ fun CoboRoot(
                     LikeConfirmPrompt()
                     // 关注博主后按设置开关自动弹出关注分组编辑框，统一挂在根节点以覆盖主页、卡片与搜索。
                     FollowGroupPrompt()
+                    // 正文或卡片里的加群链接统一唤起原生入群弹窗，避免落入内置网页。
+                    FanGroupJoinPrompt(nav)
                     // anywhere 多条融合球规则匹配时在根节点弹出原生选择器。
                     AnywhereQuickPickerDialog()
                     // 混合分享（含文案与微博链接）在此询问是打开链接还是作为发微博草稿。
@@ -1522,6 +1527,28 @@ private fun FollowGroupPrompt() {
             uid = prompt.first,
             selection = prompt.second,
             onClose = { activePrompt = null },
+        )
+    }
+}
+
+@Composable
+private fun FanGroupJoinPrompt(nav: NavState) {
+    val targetGroup = App.pendingFanGroupJoin ?: return
+    key(targetGroup.id) {
+        com.cobo.app.screen.FanGroupJoinDialog(
+            group = targetGroup,
+            onDismiss = { App.dismissFanGroupJoin() },
+            onJoined = { joinedGroup ->
+                App.dismissFanGroupJoin()
+                nav.push(
+                    Route.Chat(
+                        name = joinedGroup.name,
+                        gid = joinedGroup.id,
+                        memberCount = joinedGroup.memberCount,
+                        bulletin = joinedGroup.summary,
+                    ),
+                )
+            },
         )
     }
 }
@@ -2389,6 +2416,9 @@ private fun RouteContent(route: Route, nav: NavState) {
         is Route.Notifications,
         is Route.Messages,
         is Route.Chat,
+        is Route.GroupInfo,
+        is Route.GroupMembers,
+        is Route.GroupHistorySearch,
         is Route.Container,
         is Route.SuperTopic,
         is Route.Topic,
@@ -2468,6 +2498,26 @@ private fun RouteContentBody(route: Route, nav: NavState) {
             unreadHint = route.unread,
             memberCount = route.memberCount,
             bulletin = route.bulletin,
+        )
+        is Route.GroupInfo -> GroupInfoScreen(
+            nav = nav,
+            gid = route.gid,
+            fallbackName = route.name,
+            fallbackBulletin = route.bulletin,
+            memberCountHint = route.memberCount,
+        )
+        is Route.GroupMembers -> GroupMembersScreen(
+            nav = nav,
+            gid = route.gid,
+            fallbackName = route.name,
+            initialFilter = route.initialFilter,
+        )
+        is Route.GroupHistorySearch -> GroupHistorySearchScreen(
+            nav = nav,
+            gid = route.gid,
+            fallbackName = route.name,
+            initialTab = route.initialTab,
+            initialMemberUid = route.initialMemberUid,
         )
         is Route.Messages -> MessagesRouteScreen(nav, route.initialTab)
         is Route.Notifications -> NotificationsScreen(nav, route.initialTab)
@@ -3107,6 +3157,14 @@ private fun rememberLinkHandler(
                 }
                 isWeiboLiveLink(url) -> nav.push(Route.Video(resolveWeiboLink(url) ?: url, "直播", isLive = true))
                 isVideoLink(url) -> nav.push(Route.Video(resolveWeiboLink(url) ?: url, "视频"))
+                extractWeiboGroupId(url) != null -> {
+                    val gid = extractWeiboGroupId(url).orEmpty()
+                    if (readOnly) {
+                        App.toast("登录后可查看或加入微博群")
+                    } else {
+                        App.requestFanGroupJoin(gid)
+                    }
+                }
                 isWeiboWboxLink(url) ->
                     App.toast("微博小程序（wbox）依赖官方客户端内核，第三方客户端暂不支持打开")
                 url.contains("containerid=231601_", ignoreCase = true) ->

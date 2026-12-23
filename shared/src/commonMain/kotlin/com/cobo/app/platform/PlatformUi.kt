@@ -106,9 +106,24 @@ expect fun cropAndEncodeJpeg(
     quality: Int = 92,
 ): ByteArray?
 
+data class SavedChatFile(
+    val localRef: String,
+    val displayName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+)
+
 expect suspend fun saveImageBytesToGallery(bytes: ByteArray, fileName: String, mime: String = "image/jpeg"): Result<Unit>
 expect suspend fun saveVideoBytesToGallery(bytes: ByteArray, fileName: String): Result<Unit>
 expect suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: ByteArray): Result<Unit>
+expect suspend fun saveChatFileToDownloads(
+    url: String,
+    headers: Map<String, String> = emptyMap(),
+    suggestedFileName: String = "",
+    mimeType: String = "application/octet-stream",
+    onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+): Result<SavedChatFile>
+expect fun openSavedChatFile(file: SavedChatFile): Result<Unit>
 
 @Composable
 expect fun rememberPhotoPicker(

@@ -193,4 +193,34 @@ class LinkHandlerTest {
             extractSinaImageUrlsFromHtml("""<script>var cfg={"pid":1}; var d={"pid":"006ABCdefgy1fallbackpid"};</script>"""),
         )
     }
+
+    @Test
+    fun extractsWeiboGroupIdsAndExcludesLiveChatrooms() {
+        val gid = "4671234567890123"
+        assertEquals(gid, extractWeiboGroupId("https://m.weibo.cn/p/index?containerid=230491$gid"))
+        assertEquals(gid, extractWeiboGroupId("sinaweibo://pageinfo?containerid=230491$gid"))
+        assertEquals(gid, extractWeiboGroupId("sinaweibo://groupchat?gid=$gid"))
+        assertEquals(gid, extractWeiboGroupId("https://api.weibo.com/chat/#/group?gid=$gid"))
+        assertEquals(gid, extractWeiboGroupId("https://m.weibo.cn/group/info?id=$gid"))
+        assertEquals(gid, extractWeiboGroupId("sinaweibo://groupinfo?id=$gid"))
+        assertEquals(
+            gid,
+            extractWeiboGroupId(
+                "https://m.weibo.cn/feature/openapp?scheme=sinaweibo%3A%2F%2Fgroupchat%3Fgid%3D$gid",
+            ),
+        )
+        assertEquals(
+            gid,
+            extractWeiboGroupId(
+                "https://weibo.cn/sinaurl?u=https%3A%2F%2Fm.weibo.cn%2Fp%2Findex%3Fcontainerid%3D230491$gid",
+            ),
+        )
+        assertEquals(
+            gid,
+            extractWeiboGroupId("https://m.weibo.cn/feature/openapp?scheme=sinaweibo%3A%2F%2Fgroupinfo%26id%3D$gid"),
+        )
+        assertNull(extractWeiboGroupId("sinaweibo://chatroom?container_id=2321325160873118269706&live_id=1022:2321325160873118269706&livetype=wblive"))
+        assertNull(extractWeiboGroupId("https://m.weibo.cn/p/index?containerid=100808abcdef"))
+        assertNull(extractWeiboGroupId("https://m.weibo.cn/detail/5012345678901234"))
+    }
 }

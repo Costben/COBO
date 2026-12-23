@@ -12,10 +12,13 @@ import com.cobo.app.data.AnywhereContext
 import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.Api
 import com.cobo.app.data.CacheStore
+import com.cobo.app.data.ChatMessage
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.DetectedWeiboLink
+import com.cobo.app.data.FanGroup
 import com.cobo.app.data.FeedSnapshotStore
 import com.cobo.app.data.FollowTags
+import com.cobo.app.data.GroupDetailInfo
 import com.cobo.app.data.IncomingShare
 import com.cobo.app.data.NotificationCacheStore
 import com.cobo.app.data.NotificationTab
@@ -357,6 +360,55 @@ object App {
 
     var pendingRiskVerify by mutableStateOf<RiskVerifyRequest?>(null)
         private set
+
+    var pendingFanGroupJoin by mutableStateOf<FanGroup?>(null)
+        private set
+
+    fun requestFanGroupJoin(gid: String, name: String = "") {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) return
+        if (repo.guest || !repo.hasSession()) {
+            toast("登录后可查看或加入微博群")
+            return
+        }
+        pendingFanGroupJoin = FanGroup(id = cleanGid, name = name.trim())
+    }
+
+    fun dismissFanGroupJoin() {
+        pendingFanGroupJoin = null
+    }
+
+    private val groupDetailCache = mutableMapOf<String, GroupDetailInfo>()
+    private val groupMessagesCache = mutableMapOf<String, Pair<List<ChatMessage>, Map<String, User>>>()
+    var pendingChatJump by mutableStateOf<Pair<String, String>?>(null)
+        private set
+
+    fun cacheGroupDetail(gid: String, info: GroupDetailInfo) {
+        if (gid.isNotBlank()) groupDetailCache[gid] = info
+    }
+
+    fun cachedGroupDetail(gid: String): GroupDetailInfo? =
+        if (gid.isBlank()) null else groupDetailCache[gid]
+
+    fun cacheGroupMessages(gid: String, messages: List<ChatMessage>, users: Map<String, User>) {
+        if (gid.isBlank()) return
+        groupMessagesCache[gid] = messages.take(300) to users.toMap()
+    }
+
+    fun cachedGroupMessages(gid: String): Pair<List<ChatMessage>, Map<String, User>>? =
+        if (gid.isBlank()) null else groupMessagesCache[gid]
+
+    fun requestChatJump(gid: String, messageId: String) {
+        if (gid.isBlank() || messageId.isBlank()) return
+        pendingChatJump = gid to messageId
+    }
+
+    fun consumeChatJump(gid: String): String? {
+        val current = pendingChatJump ?: return null
+        if (current.first != gid) return null
+        pendingChatJump = null
+        return current.second
+    }
 
     private var riskVerifySeq: Long = 0L
 

@@ -551,6 +551,28 @@ object Api {
             parseWebImResponse(PlatformHttp.get(url, headers = headers), url)
         }
 
+    suspend fun getWebImText(url: String, cookie: String?): String =
+        withContext(ioDispatcher) {
+            val headers = buildMap {
+                put("User-Agent", DESKTOP_UA)
+                put("Accept", "application/json, text/plain, */*")
+                put("Referer", "https://api.weibo.com/chat/")
+                put("Origin", "https://api.weibo.com")
+                if (!cookie.isNullOrBlank()) put("Cookie", cookie)
+            }
+            val resp = PlatformHttp.get(url, headers = headers)
+            if (!resp.isSuccessful) {
+                throw ApiHttpException(
+                    code = resp.code,
+                    body = resp.bodyText,
+                    url = url,
+                    channel = "私信",
+                    location = resp.location,
+                )
+            }
+            resp.bodyText
+        }
+
     suspend fun postWebIm(url: String, form: Map<String, String>, cookie: String?): JSONObject =
         withContext(ioDispatcher) {
             val headers = buildMap {

@@ -5,6 +5,7 @@ import com.cobo.app.platform.putIfAbsent
 import com.cobo.app.platform.PickedMediaRegistry
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformUri
+import com.cobo.app.platform.SavedChatFile
 import com.cobo.app.platform.SynchronizedMap
 import com.cobo.app.platform.SynchronizedSet
 import com.cobo.app.platform.currentTimeMillis
@@ -16,6 +17,7 @@ import com.cobo.app.platform.logWarn
 import com.cobo.app.platform.md5Hex
 import com.cobo.app.platform.parseUrlHost
 import com.cobo.app.platform.parseWeiboDateMillis
+import com.cobo.app.platform.saveChatFileToDownloads
 import com.cobo.app.platform.syncNotificationSchedule
 import com.cobo.app.platform.urlDecode
 import com.cobo.app.platform.urlEncode
@@ -6054,7 +6056,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     ),
                 )
                 val root = webImRequest { Api.getWebIm(url, it) }
-                parseFanGroupObject(root.optJSONObject("group") ?: root)
+                val groupObj = root.optJSONObject("group")
+                    ?: root.optJSONObject("data")?.optJSONObject("group")
+                    ?: root
+                parseFanGroupObject(groupObj)
             }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         } else {
             null
@@ -6069,35 +6074,91 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     /**
      * 拉取博主个人主页关联的微博群（真爱粉群 / 粉丝群）：
-     * 汇总客户端资料卡片、移动容器 `230283<uid>`、桌面资料详情，并融合当前账号已加入的群聊状态。
+     * 优先走桌面端 `ajax/profile/sidedetail`（返回 `data.fansgroup.affiliated_groups`），
+     * 若未命中再补查客户端资料卡片、移动容器 `230283<uid>` / `100505<uid>` 与关联子容器，
+     * 并融合当前账号已加入的群聊状态。
      */
     suspend fun fetchProfileFanGroups(uid: String, force: Boolean = false): List<FanGroup> {
         val cleanUid = uid.trim()
         if (cleanUid.isBlank() || !hasSession()) return emptyList()
         val collected = mutableListOf<FanGroup>()
-        if (isClientChannel()) {
+        val subContainerIds = LinkedHashSet<String>()
+        val queriedContainers = mutableSetOf(
+            "230283${cleanUid}_-_INFO",
+            "230283$cleanUid",
+            "100505$cleanUid",
+        )
+
+        fun collectPayload(root: JSONObject?) {
+            if (root == null) return
+            collected.addAll(extractFanGroupsFromProfilePayload(root, cleanUid))
+            extractFanGroupListContainerIds(root).forEach { cid ->
+                if (cid !in queriedContainers && subContainerIds.size < 4) {
+                    subContainerIds.add(cid)
+                }
+            }
+        }
+
+        runCatching {
+            val sideUrl = Api.url("https://weibo.com/ajax/profile/sidedetail", mapOf("uid" to cleanUid))
+            val sideRoot = desktopGetWithFallback(
+                url = sideUrl,
+                allowVisitorFallback = false,
+                treatNonOkAsRetryable = true,
+            )
+            collectPayload(sideRoot)
+        }.onFailure { if (it is CancellationException) throw it }
+
+        if (collected.isEmpty() && isClientChannel()) {
             runCatching {
-                val root = containerGet("profile", mapOf("uid" to cleanUid))
-                collected.addAll(extractFanGroupsFromProfilePayload(root, cleanUid))
+                collectPayload(containerGet("profile", mapOf("uid" to cleanUid)))
             }.onFailure { if (it is CancellationException) throw it }
         }
-        runCatching {
-            val infoUrl = Api.url(
-                "https://m.weibo.cn/api/container/getIndex",
-                mapOf("containerid" to "230283${cleanUid}_-_INFO"),
-            )
-            val root = get(infoUrl, cookie(), force)
-            collected.addAll(extractFanGroupsFromProfilePayload(root, cleanUid))
-        }.onFailure { if (it is CancellationException) throw it }
+        if (collected.isEmpty()) {
+            runCatching {
+                val infoUrl = Api.url(
+                    "https://m.weibo.cn/api/container/getIndex",
+                    mapOf("containerid" to "230283${cleanUid}_-_INFO"),
+                )
+                collectPayload(get(infoUrl, cookie(), force))
+            }.onFailure { if (it is CancellationException) throw it }
+        }
         if (collected.isEmpty()) {
             runCatching {
                 val altUrl = Api.url(
                     "https://m.weibo.cn/api/container/getIndex",
                     mapOf("containerid" to "230283$cleanUid"),
                 )
-                val root = get(altUrl, cookie(), force)
-                collected.addAll(extractFanGroupsFromProfilePayload(root, cleanUid))
+                collectPayload(get(altUrl, cookie(), force))
             }.onFailure { if (it is CancellationException) throw it }
+        }
+        if (collected.isEmpty()) {
+            runCatching {
+                val baseUrl = Api.url(
+                    "https://m.weibo.cn/api/container/getIndex",
+                    mapOf("containerid" to "100505$cleanUid"),
+                )
+                collectPayload(get(baseUrl, cookie(), force))
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+        if (collected.isEmpty()) {
+            for (cid in subContainerIds.take(3)) {
+                queriedContainers.add(cid)
+                if (isClientChannel()) {
+                    runCatching {
+                        collectPayload(containerGet("cardlist", mapOf("containerid" to cid)))
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+                if (collected.isEmpty()) {
+                    runCatching {
+                        val subUrl = Api.url(
+                            "https://m.weibo.cn/api/container/getIndex",
+                            mapOf("containerid" to cid),
+                        )
+                        collectPayload(get(subUrl, cookie(), force))
+                    }.onFailure { if (it is CancellationException) throw it }
+                }
+            }
         }
         runCatching {
             val joined = fetchJoinedGroups(force = force)
@@ -6167,18 +6228,36 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val errText = root.str("error").trim()
         if (errText.isNotBlank()) throw ApiException(errText, root.str("error_code"))
-        val hint = root.str("msg").ifBlank { root.str("message") }.trim()
-        val pendingApproval = needsApply ||
-            cleanMsg.isNotBlank() ||
-            hint.contains("审核") ||
-            hint.contains("申请已发送")
-        return if (pendingApproval) {
-            JoinGroupOutcome.Applied(hint.ifBlank { "申请已发送，请耐心等待群组审核" })
+        val responsePending = joinGroupResponseLooksPending(root)
+        var confirmedMember: Boolean? = if (root.bool("is_member", false) || root.int("is_member", 0) == 1) {
+            true
         } else {
+            null
+        }
+        // apply_join 返回成功并不代表已直接入群（部分群需管理员审核），先通过成员接口复核再决定是否进群聊。
+        if (!responsePending && confirmedMember != true) {
+            confirmedMember = runCatching { checkGroupMembership(listOf(cleanGid))[cleanGid] }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (confirmedMember == false && !needsApply && cleanMsg.isBlank()) {
+                delay(350)
+                confirmedMember = runCatching { checkGroupMembership(listOf(cleanGid))[cleanGid] }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull() ?: false
+            }
+        }
+        val outcome = resolveJoinGroupOutcome(
+            root = root,
+            gid = cleanGid,
+            needsApply = needsApply,
+            cleanMsg = cleanMsg,
+            confirmedMember = confirmedMember,
+        )
+        if (outcome is JoinGroupOutcome.Joined) {
             joinedGroupsCache = null
             joinedGroupsAtMs = 0L
-            JoinGroupOutcome.Joined(cleanGid)
         }
+        return outcome
     }
 
     /** 拉取 WebIM 群资料、通知设置与全量群成员（含男女分布统计）。 */
@@ -6212,8 +6291,83 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             "user_custom_msg_setting" to cleanSetting,
             "source" to WEBIM_SOURCE,
         )
-        webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/update_user_settings.json", form, it) }
+        val root = webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/update_user_settings.json", form, it) }
         return fetchGroupDetail(cleanGid)
+    }
+
+    /** 查询当前账号在群内的昵称（WebIM `groupchat/query_nick.json`）。 */
+    suspend fun fetchGroupMyNickname(gid: String): String {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank() || !canTryWebIm()) return ""
+        val url = Api.url(
+            "https://api.weibo.com/webim/groupchat/query_nick.json",
+            linkedMapOf(
+                "id" to cleanGid,
+                "source" to WEBIM_SOURCE,
+                "t" to currentTimeMillis().toString(),
+            ),
+        )
+        val root = runCatching { webImRequest { Api.getWebIm(url, it) } }.getOrNull() ?: return ""
+        return root.str("nick")
+            .ifBlank { root.str("group_nick") }
+            .ifBlank { root.str("name") }
+            .ifBlank { root.optJSONObject("data")?.str("nick").orEmpty() }
+            .takeUnless { it == "null" }
+            .orEmpty()
+            .trim()
+    }
+
+    /** 更新当前账号在本群内的昵称（如微博 WebIM 限制访问则返回真实错误）。 */
+    suspend fun updateGroupMyNickname(gid: String, nick: String) {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) throw ApiException("缺少群聊标识")
+        val form = linkedMapOf(
+            "id" to cleanGid,
+            "nick" to nick.trim(),
+            "source" to WEBIM_SOURCE,
+        )
+        webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/update_nick.json", form, it) }
+    }
+
+    /** 发布或更新群公告（群主 / 管理员可用）。 */
+    suspend fun updateGroupBulletin(gid: String, content: String): GroupDetailInfo {
+        val cleanGid = gid.trim()
+        val cleanContent = content.trim()
+        if (cleanGid.isBlank()) throw ApiException("缺少群聊标识")
+        if (cleanContent.isBlank()) throw ApiException("请输入群公告内容")
+        val form = linkedMapOf(
+            "id" to cleanGid,
+            "content" to cleanContent,
+            "source" to WEBIM_SOURCE,
+        )
+        webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/send_bulletin.json", form, it) }
+        return fetchGroupDetail(cleanGid)
+    }
+
+    /** 清空群公告（群主 / 管理员可用）。 */
+    suspend fun deleteGroupBulletin(gid: String): GroupDetailInfo {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) throw ApiException("缺少群聊标识")
+        val form = linkedMapOf(
+            "id" to cleanGid,
+            "source" to WEBIM_SOURCE,
+        )
+        webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/delete_bulletin.json", form, it) }
+        return fetchGroupDetail(cleanGid)
+    }
+
+    /** 退出群聊并清理已加入群聊缓存。 */
+    suspend fun exitGroup(gid: String) {
+        val cleanGid = gid.trim()
+        if (cleanGid.isBlank()) throw ApiException("缺少群聊标识")
+        val form = linkedMapOf(
+            "id" to cleanGid,
+            "source" to WEBIM_SOURCE,
+        )
+        webImRequest { Api.postWebIm("https://api.weibo.com/webim/groupchat/exit.json", form, it) }
+        joinedGroupsCache = null
+        joinedGroupsAtMs = 0L
+        App.notifyMessagesChanged()
     }
 
     /** 查询单条群聊消息详情（用于补全引用原消息内容）。 */
@@ -6284,6 +6438,65 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     private var clientMessagesUsingWebIm: Boolean = false
+
+    private val chatFileMetaCache = SynchronizedMap<String, ChatFileAttachment>()
+
+    /** 查询群文件/私信附件元数据（`upload.api.weibo.com/2/mss/meta_query.json`），兼容 JSON 与 JSONP 响应。 */
+    suspend fun fetchChatFileMeta(fid: String): ChatFileAttachment? {
+        val cleanFid = fid.trim()
+        if (cleanFid.isBlank() || !hasSession()) return null
+        chatFileMetaCache[cleanFid]?.let { return it }
+        if (session?.let { it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() } == true &&
+            (session?.loggedIn != true || !desktopCookieOrNull().orEmpty().contains("SUB="))
+        ) {
+            ensureClientSession()
+        }
+        val url = Api.url(
+            "https://upload.api.weibo.com/2/mss/meta_query.json",
+            linkedMapOf(
+                "source" to WEBIM_SOURCE,
+                "fid" to cleanFid,
+                "replace" to "false",
+            ),
+        )
+        val raw = runCatching { Api.getWebImText(url, desktopCookie()) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return null
+        val parsed = parseChatFileMetaJson(raw, cleanFid) ?: return null
+        chatFileMetaCache[cleanFid] = parsed
+        return parsed
+    }
+
+    /** 带 WebIM Cookie 流式下载群文件并保存到系统下载目录（Android）或应用 Documents/Downloads（iOS）。 */
+    suspend fun downloadChatFile(
+        file: ChatFileAttachment,
+        onProgress: (Long, Long) -> Unit = { _, _ -> },
+    ): Result<SavedChatFile> {
+        val targetUrl = file.downloadUrl.trim().ifBlank {
+            if (file.fid.isNotBlank()) "https://upload.api.weibo.com/2/mss/msget?source=$WEBIM_SOURCE&fid=${file.fid.trim()}" else ""
+        }
+        if (targetUrl.isBlank()) return Result.failure(ApiException("缺少文件下载地址"))
+        if (!hasSession()) return Result.failure(ApiException(LOGIN_REQUIRED))
+        if (session?.let { it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() } == true &&
+            (session?.loggedIn != true || !desktopCookieOrNull().orEmpty().contains("SUB="))
+        ) {
+            ensureClientSession()
+        }
+        val headers = buildMap {
+            put("User-Agent", Api.DESKTOP_UA)
+            put("Referer", "https://api.weibo.com/chat/")
+            put("Origin", "https://api.weibo.com")
+            val c = desktopCookie()
+            if (c.isNotBlank()) put("Cookie", c)
+        }
+        return saveChatFileToDownloads(
+            url = targetUrl,
+            headers = headers,
+            suggestedFileName = file.name,
+            mimeType = file.mimeType,
+            onProgress = onProgress,
+        )
+    }
 
     private suspend fun clientMessages(page: Int): List<MessageItem> {
         val cursor = if (page <= 1) {
@@ -9631,12 +9844,50 @@ internal fun parseGroupDetailInfo(
     var maleCount = 0
     var femaleCount = 0
     var unknownGenderCount = 0
+    val titleCounts = LinkedHashMap<String, Int>()
+    var selfNickFromMembers = ""
     val seenMemberIds = HashSet<String>()
     for (i in 0 until memberArr.length()) {
         val m = memberArr.optJSONObject(i) ?: continue
         val uid = m.str("uid").ifBlank { m.str("idstr") }.ifBlank { m.str("id") }.trim()
         if (uid.isBlank() || uid == "0" || !seenMemberIds.add(uid)) continue
         val name = m.str("screen_name").ifBlank { m.str("name") }.trim().ifBlank { "群成员" }
+        val groupNick = sequenceOf(
+            m.str("group_nick"),
+            m.str("nick"),
+            m.str("nickname"),
+            m.str("card"),
+            m.str("group_nickname"),
+        ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty().trim()
+        if (uid == ownUid && groupNick.isNotBlank()) selfNickFromMembers = groupNick
+        val customTitle = sequenceOf(
+            m.str("custom_title"),
+            m.str("special_title"),
+            m.str("member_title"),
+            m.str("group_title"),
+        ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty().trim()
+        val activeTitle = sequenceOf(
+            m.str("active_title"),
+            m.str("title"),
+            m.optJSONObject("title_info")?.str("title").orEmpty(),
+            m.optJSONObject("member_title")?.str("title").orEmpty(),
+            m.optJSONObject("badge")?.str("title").orEmpty(),
+        ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty().trim()
+        val resolvedTitle = customTitle.ifBlank { activeTitle }
+        val titleKind = when {
+            customTitle.isNotBlank() -> "custom"
+            activeTitle.isNotBlank() -> "active"
+            else -> ""
+        }
+        if (resolvedTitle.isNotBlank()) {
+            titleCounts[resolvedTitle] = (titleCounts[resolvedTitle] ?: 0) + 1
+        }
+        val level = sequenceOf(
+            m.int("level", 0),
+            m.int("active_level", 0),
+            m.int("group_level", 0),
+        ).firstOrNull { it > 0 } ?: 0
+        val joinTime = m.str("join_time").takeUnless { it == "null" || it == "0" }.orEmpty().trim()
         val avatar = normalizeSinaPictureUrl(
             m.str("avatar_large").ifBlank { m.str("profile_image_url") },
         ).ifBlank { m.str("profile_image_url") }
@@ -9669,27 +9920,63 @@ internal fun parseGroupDetailInfo(
                 verified = m.bool("verified"),
                 verifiedType = m.int("verified_type", -1),
                 role = role,
+                groupNick = groupNick.takeUnless { it == name }.orEmpty(),
+                title = resolvedTitle,
+                titleKind = titleKind,
+                level = level,
+                joinTime = joinTime,
             ),
         )
     }
-    members.sortByDescending { it.role }
+    members.sortWith(compareByDescending<GroupMemberInfo> { it.role }.thenByDescending { it.title.isNotBlank() }.thenByDescending { it.level })
     val memberCount = root.int("member_count", members.size).coerceAtLeast(members.size)
     val maxMemberCount = root.int("max_member", 0).let { if (it > 0) it else root.int("max_member_count", 0) }
     val shortNo = root.str("no").takeUnless { it == "null" || it == "0" }.orEmpty().trim()
-    val linkedTopic = root.optJSONObject("affi_topic")?.let { obj ->
+    val affiTopicObj = root.optJSONObject("affi_topic")
+    val linkedTopic = affiTopicObj?.let { obj ->
         obj.str("title").ifBlank { obj.str("name") }.ifBlank { obj.str("topic") }
     } ?: root.str("affi_topic").takeUnless { it == "null" || it.startsWith("{") || it.startsWith("[") }.orEmpty().trim()
-    val bulletin = root.optJSONObject("bulletin")?.let { b ->
+    val linkedTopicContainerId = affiTopicObj?.let { obj ->
+        obj.str("containerid")
+            .ifBlank { obj.str("container_id") }
+            .ifBlank { obj.str("page_id") }
+            .ifBlank { obj.str("object_id") }
+            .ifBlank { obj.str("id") }
+    }.orEmpty().trim()
+    val linkedTopicUrl = affiTopicObj?.let { obj ->
+        obj.str("scheme").ifBlank { obj.str("url") }.ifBlank { obj.str("page_url") }
+    }.orEmpty().trim()
+    val bulletinObj = root.optJSONObject("bulletin")
+    val bulletin = bulletinObj?.let { b ->
         b.str("content").ifBlank { b.str("text") }.ifBlank { b.str("title") }
     } ?: root.str("bulletin").takeUnless { it == "null" }.orEmpty()
+    val bulletinAuthor = bulletinObj?.let { b ->
+        b.str("author").ifBlank { b.str("screen_name") }.ifBlank { b.optJSONObject("user")?.str("screen_name").orEmpty() }
+    }.orEmpty().trim()
+    val bulletinTime = bulletinObj?.let { b ->
+        b.str("create_time").ifBlank { b.str("time") }.ifBlank { b.str("updated_at") }
+    }.orEmpty().trim()
     val firstAffiliation = root.optJSONArray("affiliation")?.opt(0)
     val affiliationFirstId = when (firstAffiliation) {
         is JSONObject -> firstAffiliation.str("id").ifBlank { firstAffiliation.str("uid") }
         null, JSONObject.NULL -> ""
         else -> firstAffiliation.toString()
     }.trim().takeUnless { it == "0" || it == "null" }.orEmpty()
-    val affiliationName = members.firstOrNull { it.id == affiliationFirstId }?.name.orEmpty()
+    val affiliationName = (firstAffiliation as? JSONObject)?.str("screen_name")
+        ?.ifBlank { firstAffiliation.str("name") }.orEmpty()
+        .ifBlank { members.firstOrNull { it.id == affiliationFirstId }?.name.orEmpty() }
     val createTime = root.str("create_time").takeUnless { it == "null" || it == "0" }.orEmpty().trim()
+    val groupUrl = root.str("group_url").takeUnless { it == "null" }.orEmpty().trim()
+        .ifBlank { if (resolvedId.isNotBlank()) "https://weibo.com/p/230491$resolvedId" else "" }
+    val myGroupNick = sequenceOf(
+        root.str("self_nick"),
+        root.str("my_nick"),
+        root.str("user_nick"),
+        selfNickFromMembers,
+    ).firstOrNull { it.isNotBlank() && it != "null" }.orEmpty().trim()
+    val allowEarlyMsg = if (root.has("allow_early_msg")) {
+        root.int("allow_early_msg", 0) != 0 || root.bool("allow_early_msg", false)
+    } else null
     val availableTypes = computeAvailableGroupSettingTypes(
         validateType = root.int("validate_type", 0),
         ownerId = ownerId,
@@ -9718,9 +10005,25 @@ internal fun parseGroupDetailInfo(
         membersTruncated = memberCount > members.size && members.isNotEmpty(),
         shortNo = shortNo,
         linkedTopic = linkedTopic,
+        linkedTopicContainerId = linkedTopicContainerId,
+        linkedTopicUrl = linkedTopicUrl,
         affiliationUid = affiliationFirstId,
         affiliationName = affiliationName,
         createTime = createTime,
+        groupUrl = groupUrl,
+        publicity = root.int("publicity", 0),
+        validateType = root.int("validate_type", 0),
+        groupType = root.int("group_type", 0),
+        superGroupType = root.int("super_group_type", 0),
+        affiJoinType = root.int("affi_join_type", 0),
+        allowEarlyMsg = allowEarlyMsg,
+        activeCount = root.int("active_count", 0),
+        myGroupNick = myGroupNick,
+        bulletinAuthor = bulletinAuthor,
+        bulletinTime = bulletinTime,
+        groupAdminScheme = root.str("groupadmin_scheme").takeUnless { it == "null" }.orEmpty().trim(),
+        totalMemberTitles = titleCounts.values.sum(),
+        titleStats = titleCounts.entries.sortedByDescending { it.value }.associate { it.key to it.value },
     )
 }
 

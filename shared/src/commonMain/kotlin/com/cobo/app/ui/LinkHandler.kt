@@ -639,6 +639,14 @@ fun isWeiboHomeLink(raw: String): Boolean {
         lower == "weibo://home"
 }
 
+/** 从微博群聊链接、粉丝群卡片容器地址或私有 scheme 中提取群 `gid`（排除直播间 `chatroom`）。 */
+fun extractWeiboGroupId(raw: String): String? {
+    val unwrapped = unwrapWeiboLink(raw)
+    if (unwrapped.isEmpty() || isWeiboLiveLink(unwrapped)) return null
+    val gid = com.cobo.app.data.extractGroupIdFromScheme(unwrapped)
+    return gid.takeIf { it.isNotBlank() }
+}
+
 /** 投票直链（vote.weibo.com 或带有 vote_id 参数的页面）。 */
 fun weiboVoteId(raw: String): String? = com.cobo.app.data.extractVoteId(raw)
 

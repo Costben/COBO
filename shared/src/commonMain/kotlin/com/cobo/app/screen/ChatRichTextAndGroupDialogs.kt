@@ -187,6 +187,7 @@ private fun trimTrailingUrlPunctuation(raw: String): String {
 @Composable
 internal fun GroupBulletinDialog(
     bulletin: String,
+    onOpenAllBulletins: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     var show by remember { mutableStateOf(false) }
@@ -206,7 +207,15 @@ internal fun GroupBulletinDialog(
         },
     ) {
         DialogButtonBar(
-            negative = null,
+            negative = onOpenAllBulletins?.let { openAll ->
+                DialogButtonBarAction(
+                    text = "查看全部公告",
+                    onClick = {
+                        show = false
+                        openAll()
+                    },
+                )
+            },
             positive = DialogButtonBarAction(text = "知道了", recommended = true, onClick = { show = false }),
         )
     }

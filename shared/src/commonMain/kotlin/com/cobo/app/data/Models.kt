@@ -2857,17 +2857,29 @@ internal fun extractBigPicInfo(
 
     val pagePic = page.optJSONObject("page_pic")
     val cardInfo = page.optJSONObject("card_info")
+    val buttonScheme = page.optJSONArray("buttons")
+        ?.optJSONObject(0)
+        ?.let { btn ->
+            btn.optJSONObject("params")?.str("scheme").orEmpty()
+                .ifBlank { btn.str("scheme") }
+        }
+        .orEmpty()
     val rawScheme = pagePic?.str("scheme").orEmpty()
         .ifBlank { page.str("page_url") }
         .ifBlank { page.str("scheme") }
         .ifBlank { cardInfo?.str("scheme").orEmpty() }
+        .ifBlank { buttonScheme }
     val wboxFromStruct = firstWboxUrlFromStruct(urlStructOverride ?: o.optJSONArray("url_struct"))
-    val schemeUrl = if (com.cobo.app.ui.isWeiboWboxLink(rawScheme)) {
-        rawScheme
-    } else if (wboxFromStruct.isNotBlank() && (rawScheme.isBlank() || com.cobo.app.ui.isWeiboShortLink(rawScheme))) {
-        wboxFromStruct
-    } else {
-        rawScheme
+    val groupIdFallback = extractGroupIdFromScheme(rawScheme)
+        .ifBlank { extractGroupIdFromScheme(buttonScheme) }
+        .ifBlank { extractGroupIdFromScheme(page.str("page_id")) }
+        .ifBlank { extractGroupIdFromScheme(page.str("object_id")) }
+    val schemeUrl = when {
+        com.cobo.app.ui.isWeiboWboxLink(rawScheme) -> rawScheme
+        wboxFromStruct.isNotBlank() && (rawScheme.isBlank() || com.cobo.app.ui.isWeiboShortLink(rawScheme)) -> wboxFromStruct
+        groupIdFallback.isNotBlank() && (rawScheme.isBlank() || extractGroupIdFromScheme(rawScheme).isBlank()) ->
+            "https://m.weibo.cn/p/index?containerid=230491$groupIdFallback"
+        else -> rawScheme
     }
 
     val pageId = page.str("page_id").trim()
@@ -3526,7 +3538,14 @@ data class GroupMemberInfo(
     val verified: Boolean = false,
     val verifiedType: Int = -1,
     val role: Int = 0, // 0 member, 1 admin, 2 owner
-)
+    val groupNick: String = "",
+    val title: String = "",
+    val titleKind: String = "", // "custom" | "active" | ""
+    val level: Int = 0,
+    val joinTime: String = "",
+) {
+    val displayName: String get() = groupNick.ifBlank { name }
+}
 
 data class GroupDetailInfo(
     val id: String,
@@ -3547,14 +3566,124 @@ data class GroupDetailInfo(
     val membersTruncated: Boolean,
     val shortNo: String = "",
     val linkedTopic: String = "",
+    val linkedTopicContainerId: String = "",
+    val linkedTopicUrl: String = "",
     val affiliationUid: String = "",
     val affiliationName: String = "",
     val createTime: String = "",
+    val groupUrl: String = "",
+    val publicity: Int = 0,
+    val validateType: Int = 0,
+    val groupType: Int = 0,
+    val superGroupType: Int = 0,
+    val affiJoinType: Int = 0,
+    val allowEarlyMsg: Boolean? = null,
+    val activeCount: Int = 0,
+    val myGroupNick: String = "",
+    val bulletinAuthor: String = "",
+    val bulletinTime: String = "",
+    val groupAdminScheme: String = "",
+    val totalMemberTitles: Int = 0,
+    val titleStats: Map<String, Int> = emptyMap(),
     val femaleRatioPercent: Int? = null,
     val femaleStatCount: Int? = null,
     val ironFanPercent: Int? = null,
     val ironFanCount: Int? = null,
 )
+
+enum class GroupHistoryFilter(val label: String) {
+    All("全部"),
+    Media("图片与视频"),
+    Links("微博链接"),
+    Files("文件"),
+}
+
+private val ChatWeiboLinkExtractRegex = Regex(
+    """https?://(?:(?:www|m|s|video|h5)\.)?(?:weibo\.com|weibo\.cn|t\.cn)/[^\s<>"]+""",
+    RegexOption.IGNORE_CASE,
+)
+
+internal fun formatGroupUnixDate(raw: String, pattern: String = "yyyy-MM-dd"): String {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank() || trimmed == "0" || trimmed == "null") return ""
+    val numeric = trimmed.toLongOrNull()
+    if (numeric != null && numeric > 0L) {
+        val millis = if (numeric < 10_000_000_000L) numeric * 1000L else numeric
+        return runCatching { com.cobo.app.platform.formatEpochMillis(millis, pattern) }.getOrDefault(trimmed)
+    }
+    val parsed = parseWeiboTimeMillis(trimmed)
+    if (parsed > 0L) {
+        return runCatching { com.cobo.app.platform.formatEpochMillis(parsed, pattern) }.getOrDefault(trimmed)
+    }
+    return trimmed
+}
+
+internal fun extractWeiboLinksFromMessage(msg: ChatMessage): List<ChatLinkCard> {
+    if (msg.isCenteredNotice) return emptyList()
+    val seen = LinkedHashSet<String>()
+    val out = ArrayList<ChatLinkCard>(msg.linkCards.size + 1)
+    for (card in msg.linkCards) {
+        val key = card.url.trim().trimEnd('/', ')', ']', '，', '。')
+        if (key.isNotBlank() && seen.add(key)) {
+            out.add(card)
+        }
+    }
+    val plain = msg.text
+    if (plain.contains("http", ignoreCase = true)) {
+        for (match in ChatWeiboLinkExtractRegex.findAll(plain)) {
+            val url = match.value.trim().trimEnd('.', ',', ';', ')', ']', '，', '。', '！', '？')
+            if (url.isBlank() || !seen.add(url.trimEnd('/'))) continue
+            val isWeiboPost = url.contains("weibo.com/", ignoreCase = true) ||
+                url.contains("m.weibo.cn/status/", ignoreCase = true) ||
+                url.contains("m.weibo.cn/detail/", ignoreCase = true)
+            val label = when {
+                isWeiboPost -> "微博链接"
+                url.contains("t.cn/", ignoreCase = true) -> "微博短链"
+                else -> "链接"
+            }
+            out.add(
+                ChatLinkCard(
+                    url = url,
+                    title = url.removePrefix("https://").removePrefix("http://"),
+                    sourceText = label,
+                ),
+            )
+        }
+    }
+    return out
+}
+
+internal fun filterGroupHistoryMessages(
+    messages: List<ChatMessage>,
+    filter: GroupHistoryFilter,
+    query: String = "",
+    memberUid: String = "",
+    users: Map<String, User> = emptyMap(),
+    memberNames: Map<String, String> = emptyMap(),
+): List<ChatMessage> {
+    val cleanQuery = query.trim().lowercase()
+    val cleanUid = memberUid.trim()
+    return messages.filter { msg ->
+        if (msg.isCenteredNotice) return@filter false
+        if (cleanUid.isNotBlank() && msg.senderId != cleanUid) return@filter false
+        val typeMatch = when (filter) {
+            GroupHistoryFilter.All -> true
+            GroupHistoryFilter.Media -> msg.isImage || msg.isVideo
+            GroupHistoryFilter.Links -> extractWeiboLinksFromMessage(msg).isNotEmpty()
+            GroupHistoryFilter.Files -> msg.isFile
+        }
+        if (!typeMatch) return@filter false
+        if (cleanQuery.isBlank()) return@filter true
+        val senderName = memberNames[msg.senderId].orEmpty()
+            .ifBlank { users[msg.senderId]?.name.orEmpty() }
+        val fileName = msg.fileAttachment?.name.orEmpty()
+        val linkText = msg.linkCards.joinToString(" ") { "${it.title} ${it.url} ${it.sourceText}" }
+        msg.text.contains(cleanQuery, ignoreCase = true) ||
+            senderName.contains(cleanQuery, ignoreCase = true) ||
+            fileName.contains(cleanQuery, ignoreCase = true) ||
+            linkText.contains(cleanQuery, ignoreCase = true)
+    }
+}
 
 /**
  * 会话 scheme 里的群聊 id。
@@ -3769,6 +3898,14 @@ private fun classifyChatMessage(o: JSONObject, text: String, effectiveType: Int)
     return ClassifiedChatKind.Chat
 }
 
+data class ChatFileAttachment(
+    val fid: String,
+    val name: String = "",
+    val sizeBytes: Long = 0L,
+    val mimeType: String = "",
+    val downloadUrl: String = "",
+)
+
 data class ChatQuoteSource(
     val id: String = "",
     val sender: String = "",
@@ -3782,9 +3919,11 @@ data class ChatQuoteSource(
     val videoCover: String = "",
     val collectionPid: String = "",
     val linkCards: List<ChatLinkCard> = emptyList(),
+    val fileAttachment: ChatFileAttachment? = null,
 ) {
     val isImage: Boolean get() = (mediaType == 1 || mediaType == 15) && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())
     val isVideo: Boolean get() = videoUrl.isNotBlank() || videoFid.isNotBlank()
+    val isFile: Boolean get() = fileAttachment != null
 }
 
 data class ChatMessage(
@@ -3815,14 +3954,18 @@ data class ChatMessage(
     val videoCover: String = "",
     val collectionPid: String = "",
     val linkCards: List<ChatLinkCard> = emptyList(),
+    val fileAttachment: ChatFileAttachment? = null,
 ) {
     val isImage: Boolean get() = (mediaType == 1 || mediaType == 15) && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())
     val isVideo: Boolean get() = videoUrl.isNotBlank() || videoFid.isNotBlank()
+    val isFile: Boolean get() = fileAttachment != null
     val isNotice: Boolean get() = dmType == 9 || isJoinNotice
     val isCenteredNotice: Boolean get() = isNotice || isRecalled
 
     companion object {
         private val ChatVideoExtRegex = Regex("""\.(?:mp4|m3u8|flv|mov|m4v|webm)(?:\?|$)""", RegexOption.IGNORE_CASE)
+        private val ChatImageExtRegex = Regex("""\.(?:jpg|jpeg|png|gif|webp|bmp|heic|heif)(?:\?|$)""", RegexOption.IGNORE_CASE)
+        private val ChatFileNameHintRegex = Regex("""^[^\r\n/\\]{1,120}\.[A-Za-z0-9]{1,8}$""")
 
         private fun parseOptionalJsonObject(raw: Any?): JSONObject? = when (raw) {
             is JSONObject -> raw
@@ -3892,6 +4035,8 @@ data class ChatMessage(
                 rawMediaType == 0 && (imageUrl.isNotBlank() || thumbUrl.isNotBlank()) -> 1
                 else -> rawMediaType
             }
+            val hasImage = (mediaType == 1 || mediaType == 15) && (imageUrl.isNotBlank() || thumbUrl.isNotBlank())
+            val fileAttachment = extractChatFileAttachment(sourceObj, rawMediaType, hasVideo, hasImage)
             val createdAt = sourceObj.str("created_at").ifBlank {
                 sourceObj.optLong("time", 0L).takeIf { it > 0L }?.let { (it * 1000L).toString() }.orEmpty()
             }
@@ -3908,6 +4053,7 @@ data class ChatMessage(
                 videoCover = videoCover,
                 collectionPid = collectionPid,
                 linkCards = linkCards,
+                fileAttachment = fileAttachment,
             )
         }
 
@@ -3932,6 +4078,10 @@ data class ChatMessage(
             return when {
                 source.isImage || source.collectionPid.isNotBlank() || source.mediaType == 1 || source.mediaType == 15 -> "[图片]"
                 source.isVideo || source.mediaType == 4 || source.mediaType == 10 -> "[视频]"
+                source.fileAttachment != null -> {
+                    val fileName = source.fileAttachment.name.trim()
+                    if (fileName.isNotBlank()) "[文件] $fileName" else "[文件]"
+                }
                 source.linkCards.isNotEmpty() && (plain.isBlank() || plain == source.linkCards[0].sourceText) -> {
                     val card = source.linkCards[0]
                     card.title.ifBlank { card.summary }.ifBlank { "[链接]" }
@@ -4137,6 +4287,94 @@ data class ChatMessage(
             return Triple(videoUrl, videoFid, videoCover)
         }
 
+        private fun extractChatFileAttachment(
+            o: JSONObject,
+            rawMediaType: Int,
+            hasVideo: Boolean,
+            hasImage: Boolean,
+        ): ChatFileAttachment? {
+            if (hasVideo || hasImage || rawMediaType == 1 || rawMediaType == 4 || rawMediaType == 10 || rawMediaType == 15) {
+                return null
+            }
+            val attachArr = o.optJSONArray("attachinfo")
+            val firstAttach = attachArr?.optJSONObject(0)
+            val attachmentObj = o.optJSONObject("attachment")
+            val fileObj = attachmentObj?.optJSONObject("file") ?: o.optJSONObject("file")
+            val fid = sequenceOf(
+                firstAttach?.str("fid"),
+                fileObj?.str("fid"),
+                attachmentObj?.str("fid"),
+                firstAttachmentFid(o),
+            ).map { it.orEmpty().trim() }.firstOrNull { it.isNotBlank() && it != "0" && it != "null" }.orEmpty()
+            val s3Url = normalizeVideoStreamUrl(
+                firstAttach?.str("s3_url").orEmpty()
+                    .ifBlank { fileObj?.str("url").orEmpty() }
+                    .ifBlank { fileObj?.str("download_url").orEmpty() },
+            )
+            if (fid.isBlank() && s3Url.isBlank()) return null
+
+            val attachType = firstAttach?.str("type").orEmpty().lowercase()
+            val mimeType = firstAttach?.str("mime_type").orEmpty()
+                .ifBlank { firstAttach?.str("content_type").orEmpty() }
+                .ifBlank { fileObj?.str("mime_type").orEmpty() }
+                .ifBlank { fileObj?.str("content_type").orEmpty() }
+                .trim()
+            val bodyPlain = chatPlainText(o.str("text").ifBlank { o.str("content") }).trim()
+            val rawName = firstAttach?.str("name").orEmpty()
+                .ifBlank { firstAttach?.str("filename").orEmpty() }
+                .ifBlank { firstAttach?.str("file_name").orEmpty() }
+                .ifBlank { fileObj?.str("filename").orEmpty() }
+                .ifBlank { fileObj?.str("file_name").orEmpty() }
+                .ifBlank { fileObj?.str("name").orEmpty() }
+                .ifBlank { attachmentObj?.str("filename").orEmpty() }
+                .ifBlank { attachmentObj?.str("name").orEmpty() }
+                .ifBlank {
+                    if (rawMediaType == 5 && ChatFileNameHintRegex.matches(bodyPlain)) bodyPlain else ""
+                }
+                .trim()
+            val ext = firstAttach?.str("extension").orEmpty()
+                .ifBlank { firstAttach?.str("ext").orEmpty() }
+                .ifBlank { fileObj?.str("extension").orEmpty() }
+                .ifBlank { fileObj?.str("ext").orEmpty() }
+                .trim()
+                .trimStart('.')
+            val name = if (rawName.isNotBlank() && ext.isNotBlank() && !rawName.contains('.')) {
+                "$rawName.$ext"
+            } else {
+                rawName
+            }
+            val looksLikeFile = rawMediaType == 5 ||
+                attachType.contains("file") ||
+                attachType.contains("doc") ||
+                attachType.contains("archive") ||
+                (mimeType.isNotBlank() && !mimeType.startsWith("image/", true) && !mimeType.startsWith("video/", true)) ||
+                (name.isNotBlank() && !ChatVideoExtRegex.containsMatchIn(name) && !ChatImageExtRegex.containsMatchIn(name))
+            if (!looksLikeFile) return null
+            if (ChatVideoExtRegex.containsMatchIn(name) || ChatVideoExtRegex.containsMatchIn(s3Url)) return null
+            val sizeBytes = sequenceOf(
+                firstAttach?.optLong("filesize", -1L),
+                firstAttach?.optLong("file_size", -1L),
+                firstAttach?.optLong("size", -1L),
+                firstAttach?.optLong("length", -1L),
+                fileObj?.optLong("filesize", -1L),
+                fileObj?.optLong("file_size", -1L),
+                fileObj?.optLong("size", -1L),
+                attachmentObj?.optLong("filesize", -1L),
+                attachmentObj?.optLong("size", -1L),
+            ).firstOrNull { it != null && it > 0L } ?: 0L
+            val downloadUrl = s3Url.ifBlank {
+                "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$fid"
+            }
+            val effectiveMime = mimeType.ifBlank { guessChatFileMimeType(name) }
+            return ChatFileAttachment(
+                fid = fid,
+                name = name,
+                sizeBytes = sizeBytes,
+                mimeType = effectiveMime,
+                downloadUrl = downloadUrl,
+            )
+        }
+
         fun from(o: JSONObject?): ChatMessage? {
             if (o == null) return null
             val id = o.str("id").ifBlank { o.str("mid") }
@@ -4171,6 +4409,9 @@ data class ChatMessage(
                     else -> it
                 }
             }
+            val hasImage = (resolvedMediaType == 1 || resolvedMediaType == 15) &&
+                (resolvedImage.isNotBlank() || resolvedThumb.isNotBlank())
+            val fileAttachment = extractChatFileAttachment(o, rawMediaType, hasVideo, hasImage)
             return ChatMessage(
                 id = id,
                 text = text,
@@ -4197,6 +4438,7 @@ data class ChatMessage(
                 videoCover = videoCover,
                 collectionPid = collectionPid,
                 linkCards = linkCards,
+                fileAttachment = fileAttachment,
             )
         }
 
@@ -4268,6 +4510,9 @@ data class ChatMessage(
             val createdAt = o.str("created_at").ifBlank {
                 o.optLong("time", 0L).takeIf { it > 0L }?.let { (it * 1000L).toString() }.orEmpty()
             }
+            val hasImage = (mediaType == 1 || mediaType == 15) &&
+                (imageUrl.isNotBlank() || thumbUrl.isNotBlank())
+            val fileAttachment = extractChatFileAttachment(o, rawMediaType, hasVideo, hasImage)
             return ChatMessage(
                 id = id,
                 text = rawText,
@@ -4292,6 +4537,7 @@ data class ChatMessage(
                 videoCover = videoCover,
                 collectionPid = collectionPid,
                 linkCards = linkCards,
+                fileAttachment = fileAttachment,
             )
         }
     }
@@ -4378,6 +4624,7 @@ data class FanGroup(
     val maxMember: Int = 0,
     val ownerUid: String = "",
     val validateType: Int = 0,
+    val validateQuestion: String = "",
     val superGroupType: Int = 0,
     val groupType: Int = 0,
     val joined: Boolean = false,
@@ -4401,8 +4648,8 @@ sealed interface JoinGroupOutcome {
 }
 
 private val FanGroupContainerRegex = Regex("""230491(\d{10,22})""")
-private val FanGroupQueryIdRegex = Regex("""(?:[?&]|%3[fF]|%26)(?:gid|group_id|groupid)=(\d{10,22})""", RegexOption.IGNORE_CASE)
-private val FanGroupPlainIdRegex = Regex("""[?&]id=(\d{12,22})""")
+private val FanGroupQueryIdRegex = Regex("""(?:[?&]|%3[fF]|%26)(?:gid|group_id|groupid)(?:=|%3[dD])(\d{10,22})""", RegexOption.IGNORE_CASE)
+private val FanGroupPlainIdRegex = Regex("""(?:[?&]|%3[fF]|%26)id(?:=|%3[dD])(\d{12,22})""", RegexOption.IGNORE_CASE)
 private val FanGroupNameHintRegex = Regex("""粉丝群|真爱粉|铁粉群|交流群|群聊|后援会|粉丝俱乐部""")
 
 internal fun extractGroupIdFromScheme(raw: String): String {
@@ -4410,10 +4657,155 @@ internal fun extractGroupIdFromScheme(raw: String): String {
     FanGroupContainerRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
     FanGroupQueryIdRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
     val lower = raw.lowercase()
-    if (lower.contains("groupchat") || lower.contains("userchat") || lower.contains("group/info") || lower.contains("group_info")) {
+    if (lower.contains("groupchat") ||
+        lower.contains("userchat") ||
+        lower.contains("groupinfo") ||
+        lower.contains("group/info") ||
+        lower.contains("group_info") ||
+        lower.contains("/group/join")
+    ) {
         FanGroupPlainIdRegex.find(raw)?.groupValues?.getOrNull(1)?.let { return it }
     }
     return ""
+}
+
+private val ContentDispositionStarRegex = Regex("""filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+private val ContentDispositionPlainRegex = Regex("""filename\s*=\s*(?:"([^"\r\n]+)"|([^;\r\n]+))""", RegexOption.IGNORE_CASE)
+private val InvalidFileNameCharsRegex = Regex("""[\\/:*?"<>|\u0000-\u001F]""")
+
+internal fun parseChatFileMetaJson(raw: String, fallbackFid: String): ChatFileAttachment? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val jsonText = if (trimmed.startsWith("{")) {
+        trimmed
+    } else {
+        val start = trimmed.indexOf('{')
+        val end = trimmed.lastIndexOf('}')
+        if (start >= 0 && end > start) trimmed.substring(start, end + 1) else return null
+    }
+    val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+    val target = sequenceOf(
+        root.optJSONObject("data"),
+        root.optJSONObject("file"),
+        root.optJSONObject("meta"),
+        root.optJSONObject("info"),
+        root,
+    ).firstOrNull { obj ->
+        obj != null && (
+            obj.str("filename").isNotBlank() ||
+                obj.str("file_name").isNotBlank() ||
+                obj.str("name").isNotBlank() ||
+                obj.str("title").isNotBlank() ||
+                obj.optLong("filesize", -1L) > 0L ||
+                obj.optLong("file_size", -1L) > 0L ||
+                obj.optLong("size", -1L) > 0L ||
+                obj.optLong("length", -1L) > 0L
+            )
+    } ?: return null
+    val rawName = target.str("filename")
+        .ifBlank { target.str("file_name") }
+        .ifBlank { target.str("name") }
+        .ifBlank { target.str("title") }
+        .trim()
+    val ext = target.str("extension").ifBlank { target.str("ext") }.trim().trimStart('.')
+    val name = if (rawName.isNotBlank() && ext.isNotBlank() && !rawName.contains('.')) {
+        "$rawName.$ext"
+    } else {
+        rawName
+    }
+    val sizeBytes = sequenceOf(
+        target.optLong("filesize", -1L),
+        target.optLong("file_size", -1L),
+        target.optLong("size", -1L),
+        target.optLong("length", -1L),
+    ).firstOrNull { it > 0L } ?: 0L
+    val mimeType = target.str("mime_type")
+        .ifBlank { target.str("content_type") }
+        .trim()
+        .ifBlank { guessChatFileMimeType(name) }
+    val fid = fallbackFid.trim().ifBlank { target.str("fid").trim() }
+    if (name.isBlank() && sizeBytes <= 0L) return null
+    return ChatFileAttachment(
+        fid = fid,
+        name = name,
+        sizeBytes = sizeBytes,
+        mimeType = mimeType,
+        downloadUrl = if (fid.isNotBlank()) "https://upload.api.weibo.com/2/mss/msget?source=209678993&fid=$fid" else "",
+    )
+}
+
+internal fun extractContentDispositionFileName(header: String?): String? {
+    val raw = header?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    ContentDispositionStarRegex.find(raw)?.groupValues?.getOrNull(1)?.trim()?.let { encoded ->
+        val decoded = runCatching { com.cobo.app.platform.urlDecode(encoded) }.getOrDefault(encoded).trim()
+        if (decoded.isNotBlank()) return decoded
+    }
+    val plainMatch = ContentDispositionPlainRegex.find(raw) ?: return null
+    return plainMatch.groupValues[1].ifBlank { plainMatch.groupValues[2] }.trim().takeIf { it.isNotBlank() }
+}
+
+internal fun guessChatFileMimeType(fileName: String): String = when (fileName.substringAfterLast('.', "").lowercase()) {
+    "pdf" -> "application/pdf"
+    "txt", "log", "md" -> "text/plain"
+    "csv" -> "text/csv"
+    "json" -> "application/json"
+    "doc" -> "application/msword"
+    "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    "xls" -> "application/vnd.ms-excel"
+    "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    "ppt" -> "application/vnd.ms-powerpoint"
+    "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    "zip" -> "application/zip"
+    "rar" -> "application/vnd.rar"
+    "7z" -> "application/x-7z-compressed"
+    "apk" -> "application/vnd.android.package-archive"
+    "mp3" -> "audio/mpeg"
+    "m4a" -> "audio/mp4"
+    "wav" -> "audio/wav"
+    "ogg" -> "audio/ogg"
+    "flac" -> "audio/flac"
+    "jpg", "jpeg" -> "image/jpeg"
+    "png" -> "image/png"
+    "gif" -> "image/gif"
+    "webp" -> "image/webp"
+    else -> "application/octet-stream"
+}
+
+internal fun sanitizeChatFileName(raw: String, fallbackFid: String, mimeType: String = ""): String {
+    val cleaned = InvalidFileNameCharsRegex.replace(raw.trim(), "_").trim('.', ' ')
+    if (cleaned.isNotBlank() && cleaned != "群文件") return cleaned.take(120)
+    val ext = when (mimeType.substringBefore(';').trim().lowercase()) {
+        "application/pdf" -> ".pdf"
+        "text/plain" -> ".txt"
+        "application/zip" -> ".zip"
+        "application/vnd.android.package-archive" -> ".apk"
+        "audio/mpeg" -> ".mp3"
+        "image/jpeg" -> ".jpg"
+        "image/png" -> ".png"
+        else -> ""
+    }
+    val suffix = fallbackFid.trim().takeLast(8).ifBlank { "file" }
+    return "weibo_file_$suffix$ext"
+}
+
+internal fun formatChatFileSize(bytes: Long): String {
+    if (bytes <= 0L) return ""
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> {
+            val kb10 = (bytes * 10L) / 1024L
+            if (kb10 % 10L == 0L) "${kb10 / 10L} KB" else "${kb10 / 10L}.${kb10 % 10L} KB"
+        }
+        bytes < 1024L * 1024L * 1024L -> {
+            val mb10 = (bytes * 10L) / (1024L * 1024L)
+            if (mb10 % 10L == 0L) "${mb10 / 10L} MB" else "${mb10 / 10L}.${mb10 % 10L} MB"
+        }
+        else -> {
+            val gb100 = (bytes * 100L) / (1024L * 1024L * 1024L)
+            "${gb100 / 100L}.${((gb100 % 100L).toString()).padStart(2, '0')} GB"
+        }
+    }
 }
 
 internal fun parseFanGroupObject(
@@ -4423,7 +4815,17 @@ internal fun parseFanGroupObject(
     requireGroupSignal: Boolean = false,
 ): FanGroup? {
     if (o == null) return null
-    val scheme = o.str("group_url").ifBlank { o.str("scheme") }.ifBlank { o.str("url") }
+    val buttonScheme = o.optJSONArray("buttons")
+        ?.optJSONObject(0)
+        ?.let { btn ->
+            btn.optJSONObject("params")?.str("scheme").orEmpty()
+                .ifBlank { btn.str("scheme") }
+        }
+        .orEmpty()
+    val scheme = o.str("group_url")
+        .ifBlank { o.str("scheme") }
+        .ifBlank { o.str("url") }
+        .ifBlank { buttonScheme }
     val rawId = o.str("idstr")
         .ifBlank { o.str("gid") }
         .ifBlank { o.str("group_id") }
@@ -4433,6 +4835,9 @@ internal fun parseFanGroupObject(
             if (idStr.all { it.isDigit() } && idStr.length >= 10) idStr else ""
         }
         .ifBlank { extractGroupIdFromScheme(scheme) }
+        .ifBlank { extractGroupIdFromScheme(o.str("containerid")) }
+        .ifBlank { extractGroupIdFromScheme(o.str("page_id")) }
+        .ifBlank { extractGroupIdFromScheme(o.str("object_id")) }
     val id = rawId.trim().takeIf { it.length >= 10 && it.all(Char::isDigit) } ?: return null
     val name = o.str("name")
         .ifBlank { o.str("system_name") }
@@ -4487,6 +4892,24 @@ internal fun parseFanGroupObject(
         o.bool("is_member", false) ||
         o.bool("joined", false) ||
         o.int("is_join", 0) == 1
+    val settingsObj = o.optJSONObject("settings")
+    val resolvedValidateType = when {
+        o.int("validate_type", 0) != 0 -> o.int("validate_type", 0)
+        o.int("join_type", 0) != 0 -> o.int("join_type", 0)
+        o.int("verify_type", 0) != 0 -> o.int("verify_type", 0)
+        o.int("audit_type", 0) != 0 -> o.int("audit_type", 0)
+        settingsObj != null && settingsObj.int("validate_type", 0) != 0 -> settingsObj.int("validate_type", 0)
+        o.bool("need_validate", false) || o.int("need_validate", 0) != 0 -> 1
+        o.bool("is_validate", false) || o.int("is_validate", 0) != 0 -> 1
+        o.bool("is_audit", false) || o.int("is_audit", 0) != 0 -> 1
+        o.bool("need_audit", false) || o.int("need_audit", 0) != 0 -> 1
+        else -> 0
+    }
+    val validateQuestion = o.str("validate_question")
+        .ifBlank { o.str("verify_question") }
+        .ifBlank { o.str("question") }
+        .ifBlank { settingsObj?.str("validate_question").orEmpty() }
+        .trim()
     return FanGroup(
         id = id,
         name = name.ifBlank { "微博群聊" },
@@ -4495,7 +4918,8 @@ internal fun parseFanGroupObject(
         memberCount = memberCount.coerceAtLeast(0),
         maxMember = maxMember.coerceAtLeast(0),
         ownerUid = ownerUid,
-        validateType = o.int("validate_type", 0),
+        validateType = resolvedValidateType,
+        validateQuestion = validateQuestion,
         superGroupType = o.int("super_group_type", 0),
         groupType = o.int("group_type", 0),
         joined = joined,
@@ -4505,7 +4929,60 @@ internal fun parseFanGroupObject(
     )
 }
 
-/** 从个人主页接口响应（容器卡片/按钮/群列表数组）里抽取微博群入口并按群 ID 去重。 */
+internal fun joinGroupResponseLooksPending(root: JSONObject): Boolean {
+    val hint = root.str("msg")
+        .ifBlank { root.str("message") }
+        .ifBlank { root.str("tip") }
+        .ifBlank { root.str("tips") }
+        .ifBlank { root.str("desc") }
+        .trim()
+    if (hint.contains("审核") ||
+        hint.contains("申请") ||
+        hint.contains("等待") ||
+        hint.contains("批准") ||
+        hint.contains("审批") ||
+        hint.contains("验证")
+    ) {
+        return true
+    }
+    if (root.int("apply_status", 0) > 0) return true
+    if (root.int("need_audit", 0) != 0 || root.bool("need_audit", false)) return true
+    if (root.int("need_apply", 0) != 0 || root.bool("need_apply", false)) return true
+    if (root.int("validate_type", 0) != 0) return true
+    if (root.has("is_member") && root.int("is_member", -1) == 0 && !root.bool("is_member", false)) return true
+    return false
+}
+
+internal fun resolveJoinGroupOutcome(
+    root: JSONObject,
+    gid: String,
+    needsApply: Boolean,
+    cleanMsg: String,
+    confirmedMember: Boolean?,
+): JoinGroupOutcome {
+    val hint = root.str("msg")
+        .ifBlank { root.str("message") }
+        .ifBlank { root.str("tip") }
+        .ifBlank { root.str("tips") }
+        .ifBlank { root.str("desc") }
+        .trim()
+    val explicitMember = root.bool("is_member", false) || root.int("is_member", 0) == 1
+    val responsePending = joinGroupResponseLooksPending(root)
+    val isJoined = !responsePending && (confirmedMember == true || (confirmedMember == null && explicitMember))
+    return if (isJoined) {
+        JoinGroupOutcome.Joined(gid)
+    } else {
+        val defaultMsg = when {
+            needsApply || cleanMsg.isNotBlank() || responsePending || confirmedMember == false ->
+                "入群申请已提交，请等待群主或管理员审核"
+            else ->
+                "已提交入群请求，如未自动入群请等待管理员审核"
+        }
+        JoinGroupOutcome.Applied(hint.ifBlank { defaultMsg })
+    }
+}
+
+/** 从个人主页接口响应（容器卡片/按钮/群列表数组及深层嵌套模块）里抽取微博群入口并按群 ID 去重。 */
 internal fun extractFanGroupsFromProfilePayload(
     root: JSONObject?,
     ownerUid: String = "",
@@ -4527,6 +5004,7 @@ internal fun extractFanGroupsFromProfilePayload(
                 maxMember = maxOf(existing.maxMember, group.maxMember),
                 ownerUid = existing.ownerUid.ifBlank { group.ownerUid },
                 validateType = if (existing.validateType != 0) existing.validateType else group.validateType,
+                validateQuestion = existing.validateQuestion.ifBlank { group.validateQuestion },
                 superGroupType = maxOf(existing.superGroupType, group.superGroupType),
                 groupType = maxOf(existing.groupType, group.groupType),
                 joined = existing.joined || group.joined,
@@ -4537,41 +5015,108 @@ internal fun extractFanGroupsFromProfilePayload(
         }
     }
 
-    fun walkArray(arr: JSONArray?, explicitGroupList: Boolean) {
-        if (arr == null) return
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            record(
-                parseFanGroupObject(
-                    o = obj,
-                    ownerFallback = ownerUid,
-                    requireGroupSignal = !explicitGroupList,
-                ),
-            )
-            walkArray(obj.optJSONArray("card_group"), explicitGroupList = false)
-            walkArray(obj.optJSONArray("group_list"), explicitGroupList = true)
-            walkArray(obj.optJSONArray("fans_group"), explicitGroupList = true)
-            walkArray(obj.optJSONArray("buttons"), explicitGroupList = false)
+    val explicitListKeys = setOf(
+        "join_groups", "fans_group", "fans_groups", "fansgroup", "fansgroups",
+        "group_list", "groups", "chat_groups", "affiliated_groups", "affi_groups",
+        "group_infos", "list",
+    )
+    val nestedArrayKeys = listOf(
+        "join_groups", "fans_group", "fans_groups", "fansgroup", "fansgroups",
+        "group_list", "groups", "chat_groups", "affiliated_groups", "affi_groups",
+        "group_infos", "cards", "card_group", "items", "modules", "buttons", "sub_buttons", "tabs",
+        "card_list", "toolbar_menus", "elements",
+    )
+    val nestedObjectKeys = listOf(
+        "data", "userInfo", "header", "user", "profile", "detail", "info",
+        "group", "chat_group", "fans_club", "fansgroup", "fans_group",
+        "params", "card_info", "tabsInfo", "element",
+    )
+
+    fun walkObject(obj: JSONObject?, explicitGroupItem: Boolean, depth: Int) {
+        if (obj == null || depth > 8) return
+        record(
+            parseFanGroupObject(
+                o = obj,
+                ownerFallback = ownerUid,
+                requireGroupSignal = !explicitGroupItem,
+            ),
+        )
+        for (key in nestedArrayKeys) {
+            val arr = obj.optJSONArray(key) ?: continue
+            val isExplicit = key in explicitListKeys
+            for (i in 0 until arr.length()) {
+                walkObject(arr.optJSONObject(i), explicitGroupItem = isExplicit, depth = depth + 1)
+            }
+        }
+        val listArr = obj.optJSONArray("list")
+        if (listArr != null && (obj.has("group_count") || obj.has("is_owner") || obj.has("request") || obj.has("fansgroup"))) {
+            for (i in 0 until listArr.length()) {
+                walkObject(listArr.optJSONObject(i), explicitGroupItem = true, depth = depth + 1)
+            }
+        }
+        for (key in nestedObjectKeys) {
+            val child = obj.optJSONObject(key) ?: continue
+            val childExplicit = key == "chat_group"
+            walkObject(child, explicitGroupItem = childExplicit, depth = depth + 1)
         }
     }
 
-    fun walkObject(obj: JSONObject?) {
-        if (obj == null) return
-        walkArray(obj.optJSONArray("join_groups"), explicitGroupList = true)
-        walkArray(obj.optJSONArray("fans_group"), explicitGroupList = true)
-        walkArray(obj.optJSONArray("fans_groups"), explicitGroupList = true)
-        walkArray(obj.optJSONArray("group_list"), explicitGroupList = true)
-        walkArray(obj.optJSONArray("groups"), explicitGroupList = true)
-        walkArray(obj.optJSONArray("cards"), explicitGroupList = false)
-        walkArray(obj.optJSONArray("buttons"), explicitGroupList = false)
-        walkArray(obj.optJSONObject("tabsInfo")?.optJSONArray("tabs"), explicitGroupList = false)
+    walkObject(root, explicitGroupItem = false, depth = 0)
+    return found.values.toList()
+}
+
+private val ContainerIdQueryRegex = Regex("""containerid=([^&#\s]+)""", RegexOption.IGNORE_CASE)
+private val FanGroupListTitleRegex = Regex("""粉丝群|群聊|TA的群|他的群|她的群|加群|真爱粉|粉丝团""")
+
+/** 从个人主页载荷中寻找指向「粉丝群列表」的子容器 ID（排除单个 `230491` 群聊页）。 */
+internal fun extractFanGroupListContainerIds(root: JSONObject?): List<String> {
+    if (root == null) return emptyList()
+    val out = LinkedHashSet<String>()
+
+    fun considerCandidate(rawCid: String, label: String) {
+        if (!FanGroupListTitleRegex.containsMatchIn(label)) return
+        val decoded = runCatching { com.cobo.app.platform.urlDecode(rawCid) }.getOrDefault(rawCid).trim()
+        if (decoded.isBlank() || decoded.startsWith("230491")) return
+        if (decoded.contains("100808") || decoded.startsWith("107603")) return
+        if (decoded.length < 6) return
+        out.add(decoded)
     }
 
-    walkObject(root)
-    walkObject(root.optJSONObject("data"))
-    walkObject(root.optJSONObject("userInfo"))
-    walkObject(root.optJSONObject("data")?.optJSONObject("userInfo"))
-    return found.values.toList()
+    fun inspect(obj: JSONObject?, depth: Int) {
+        if (obj == null || depth > 8 || out.size >= 4) return
+        val label = listOf(
+            obj.str("title"),
+            obj.str("title_sub"),
+            obj.str("name"),
+            obj.str("desc"),
+            obj.str("desc1"),
+            obj.str("card_type_name"),
+            obj.str("text"),
+        ).joinToString(" ")
+        val directCid = obj.str("containerid").ifBlank { obj.str("container_id") }
+        if (directCid.isNotBlank()) considerCandidate(directCid, label)
+        val scheme = obj.str("scheme")
+            .ifBlank { obj.str("url") }
+            .ifBlank { obj.str("page_url") }
+            .ifBlank { obj.optJSONObject("params")?.str("scheme").orEmpty() }
+        if (scheme.isNotBlank()) {
+            ContainerIdQueryRegex.find(scheme)?.groupValues?.getOrNull(1)?.let { considerCandidate(it, label) }
+        }
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = obj.opt(k)
+            when (v) {
+                is JSONObject -> inspect(v, depth + 1)
+                is JSONArray -> for (i in 0 until minOf(v.length(), 40)) {
+                    inspect(v.optJSONObject(i), depth + 1)
+                }
+            }
+        }
+    }
+
+    inspect(root, 0)
+    return out.toList()
 }
 
 internal fun mergeAndSortFanGroups(groups: List<FanGroup>): List<FanGroup> {
@@ -4589,6 +5134,7 @@ internal fun mergeAndSortFanGroups(groups: List<FanGroup>): List<FanGroup> {
                 maxMember = maxOf(existing.maxMember, g.maxMember),
                 ownerUid = existing.ownerUid.ifBlank { g.ownerUid },
                 validateType = if (existing.validateType != 0) existing.validateType else g.validateType,
+                validateQuestion = existing.validateQuestion.ifBlank { g.validateQuestion },
                 superGroupType = maxOf(existing.superGroupType, g.superGroupType),
                 groupType = maxOf(existing.groupType, g.groupType),
                 joined = existing.joined || g.joined,
