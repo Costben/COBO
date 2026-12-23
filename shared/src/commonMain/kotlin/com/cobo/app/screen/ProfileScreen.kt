@@ -326,8 +326,6 @@ import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import io.github.suqi8.coui.kmp.basic.LocalEdgeToEdge
 import io.github.suqi8.coui.kmp.basic.RegisterScrollToTopHeaderReset
 import androidx.compose.ui.layout.onSizeChanged
-import io.github.suqi8.coui.kmp.basic.InputView
-import io.github.suqi8.coui.kmp.basic.InputViewDefaults
 import io.github.suqi8.coui.kmp.basic.TextField
 import io.github.suqi8.coui.kmp.basic.TextFieldDefaults
 import io.github.suqi8.coui.kmp.basic.TextFieldMode
@@ -5541,11 +5539,11 @@ internal fun FanGroupJoinDialog(
                     )
                 }
                 if (!detail.joined) {
-                    InputView(
+                    TextField(
                         value = applyMsg,
                         onValueChange = { applyMsg = it },
                         label = if (detail.needsApproval) "入群申请说明（审核时可见）" else "入群申请备注（可选）",
-                        colors = InputViewDefaults.inputViewColors(cardColor = scheme.surfaceContainerHigh),
+                        backgroundMode = TextFieldMode.Line,
                         singleLine = true,
                         showClearButton = true,
                         modifier = Modifier.fillMaxWidth(),
