@@ -1,5 +1,6 @@
 package com.cobo.app.screen
 
+import com.cobo.app.data.ProfileHeaderStyle
 import com.cobo.app.data.User
 import com.cobo.app.ui.Route
 import org.junit.Assert.assertEquals
@@ -80,6 +81,44 @@ class ProfileDirectMessageTest {
         )
         assertNull(
             resolveProfileDirectMessageRoute(targetUid = "   ", user = user, remark = null),
+        )
+    }
+
+    @Test
+    fun placementFollowsSchemeA1AcrossAllHeaderStyles() {
+        ProfileHeaderStyle.entries.forEach { style ->
+            assertEquals(
+                ProfileDirectMessagePlacement.None,
+                resolveProfileDirectMessagePlacement(headerStyle = style, canDirectMessage = false),
+            )
+        }
+        assertEquals(
+            ProfileDirectMessagePlacement.MoreMenu,
+            resolveProfileDirectMessagePlacement(
+                headerStyle = ProfileHeaderStyle.RightSingleRow,
+                canDirectMessage = true,
+            ),
+        )
+        assertEquals(
+            ProfileDirectMessagePlacement.HeaderBesideFollow,
+            resolveProfileDirectMessagePlacement(
+                headerStyle = ProfileHeaderStyle.RightStacked,
+                canDirectMessage = true,
+            ),
+        )
+        assertEquals(
+            ProfileDirectMessagePlacement.HeaderBesideFollow,
+            resolveProfileDirectMessagePlacement(
+                headerStyle = ProfileHeaderStyle.CoverAction,
+                canDirectMessage = true,
+            ),
+        )
+        assertEquals(
+            ProfileDirectMessagePlacement.HeaderBesideFollow,
+            resolveProfileDirectMessagePlacement(
+                headerStyle = ProfileHeaderStyle.Centered,
+                canDirectMessage = true,
+            ),
         )
     }
 }

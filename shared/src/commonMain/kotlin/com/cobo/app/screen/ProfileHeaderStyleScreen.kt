@@ -62,6 +62,7 @@ import com.cobo.app.App
 import com.cobo.app.data.ProfileHeaderStyle
 import com.cobo.app.data.User
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.LocalVerticalRailActive
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
@@ -210,6 +211,7 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                                 style = pageSelectedStyle,
                                 profile = pageProfile,
                                 showAction = pageShowAction,
+                                showDirectMessage = !isSelfPage && pageShowAction,
                                 compact = false,
                                 modifier = Modifier.fillMaxWidth(),
                             )
@@ -270,6 +272,7 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                                             selected = style == pageSelectedStyle,
                                             profile = pageProfile,
                                             showAction = pageShowAction,
+                                            showDirectMessage = !isSelfPage && pageShowAction,
                                             onClick = {
                                                 if (style != pageSelectedStyle) {
                                                     haptic.performToggleFeedback(true)
@@ -346,6 +349,7 @@ private fun ProfileHeaderStyleOptionCard(
     selected: Boolean,
     profile: MockProfile,
     showAction: Boolean,
+    showDirectMessage: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -371,6 +375,7 @@ private fun ProfileHeaderStyleOptionCard(
             style = style,
             profile = profile,
             showAction = showAction,
+            showDirectMessage = showDirectMessage,
             compact = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -456,6 +461,7 @@ private fun ProfileHeaderMockup(
     profile: MockProfile,
     showAction: Boolean,
     compact: Boolean,
+    showDirectMessage: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val scheme = COUITheme.colorScheme
@@ -572,26 +578,40 @@ private fun ProfileHeaderMockup(
                             .background(scheme.dividerLine),
                     )
                     if (style == ProfileHeaderStyle.CoverAction && showAction) {
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = if (compact) 6.dp else 12.dp, bottom = coverPillBottom)
-                                .height(coverPillHeight)
-                                .clip(CircleShape)
-                                .background(coverPillBg)
-                                .border(0.5.dp, pillBorder, CircleShape)
-                                .padding(horizontal = if (compact) 6.dp else 10.dp),
-                            contentAlignment = Alignment.Center,
+                                .padding(end = if (compact) 6.dp else 12.dp, bottom = coverPillBottom),
+                            horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = actionLabel,
-                                fontSize = if (compact) 7.sp else 10.5.sp,
-                                lineHeight = if (compact) 8.sp else 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = scheme.onSurface,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            if (showDirectMessage) {
+                                MockDirectMessageCircle(
+                                    size = coverPillHeight,
+                                    compact = compact,
+                                    pillBg = coverPillBg,
+                                    pillBorder = pillBorder,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .height(coverPillHeight)
+                                    .clip(CircleShape)
+                                    .background(coverPillBg)
+                                    .border(0.5.dp, pillBorder, CircleShape)
+                                    .padding(horizontal = if (compact) 6.dp else 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = actionLabel,
+                                    fontSize = if (compact) 7.sp else 10.5.sp,
+                                    lineHeight = if (compact) 8.sp else 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = scheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -675,14 +695,29 @@ private fun ProfileHeaderMockup(
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     if (showAction) {
-                                        MockFollowPill(
-                                            compact = compact,
-                                            pillBg = pillBg,
-                                            pillBorder = pillBorder,
-                                            label = actionLabel,
-                                            fullWidth = true,
-                                            height = if (compact) 11.dp else 22.dp,
-                                        )
+                                        val stackedBtnHeight = if (compact) 11.dp else 22.dp
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            MockFollowPill(
+                                                compact = compact,
+                                                pillBg = pillBg,
+                                                pillBorder = pillBorder,
+                                                label = actionLabel,
+                                                height = stackedBtnHeight,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (showDirectMessage) {
+                                                MockDirectMessageCircle(
+                                                    size = stackedBtnHeight,
+                                                    compact = compact,
+                                                    pillBg = pillBg,
+                                                    pillBorder = pillBorder,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -801,13 +836,28 @@ private fun ProfileHeaderMockup(
                 )
                 if (showAction) {
                     Spacer(Modifier.height(if (compact) 2.dp else 4.dp))
-                    MockFollowPill(
-                        compact = compact,
-                        pillBg = pillBg,
-                        pillBorder = pillBorder,
-                        label = actionLabel,
-                        extraHorizontalPadding = if (compact) 10.dp else 20.dp,
-                    )
+                    val centeredBtnHeight = if (compact) 12.dp else 22.dp
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MockFollowPill(
+                            compact = compact,
+                            pillBg = pillBg,
+                            pillBorder = pillBorder,
+                            label = actionLabel,
+                            height = centeredBtnHeight,
+                            extraHorizontalPadding = if (compact) 10.dp else 20.dp,
+                        )
+                        if (showDirectMessage) {
+                            MockDirectMessageCircle(
+                                size = centeredBtnHeight,
+                                compact = compact,
+                                pillBg = pillBg,
+                                pillBorder = pillBorder,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1015,10 +1065,11 @@ private fun MockFollowPill(
     fullWidth: Boolean = false,
     height: Dp? = null,
     extraHorizontalPadding: Dp = if (compact) 4.dp else 10.dp,
+    modifier: Modifier = Modifier,
 ) {
     val scheme = COUITheme.colorScheme
     Box(
-        modifier = Modifier
+        modifier = modifier
             .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
             .then(if (height != null) Modifier.height(height) else Modifier)
             .clip(CircleShape)
@@ -1038,6 +1089,31 @@ private fun MockFollowPill(
             color = scheme.onSurface,
             maxLines = 1,
             softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun MockDirectMessageCircle(
+    size: Dp,
+    compact: Boolean,
+    pillBg: Color,
+    pillBorder: Color,
+) {
+    val scheme = COUITheme.colorScheme
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(pillBg)
+            .border(0.5.dp, pillBorder, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = CoboIcons.MessagesOutline,
+            contentDescription = null,
+            tint = scheme.onSurface,
+            modifier = Modifier.size(if (compact) 6.5.dp else 12.dp),
         )
     }
 }

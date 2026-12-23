@@ -494,6 +494,10 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         sessionUid = App.repo.session?.uid,
         guest = App.repo.guest,
     )
+    val dmPlacement = resolveProfileDirectMessagePlacement(
+        headerStyle = App.settings.profileHeaderStyle,
+        canDirectMessage = canDirectMessage,
+    )
     val openDirectMessage: () -> Unit = {
         resolveProfileDirectMessageRoute(
             targetUid = dmTargetUid,
@@ -525,35 +529,19 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                 ),
             )
         } else {
-            buildList {
-                add(backRailButton { nav.pop() })
-                add(
-                    VerticalRailButton(
-                        icon = COUIIcons.Search,
-                        contentDescription = "搜索微博",
-                        slotKey = "profile_search",
-                        onClick = {
-                            railFilterExpanded = false
-                            railMoreExpanded = false
-                            tabState.openSearch()
-                        },
-                    ),
-                )
-                if (canDirectMessage) {
-                    add(
-                        VerticalRailButton(
-                            icon = CoboIcons.MessagesOutline,
-                            contentDescription = "私信",
-                            slotKey = "profile_dm",
-                            onClick = {
-                                railFilterExpanded = false
-                                railMoreExpanded = false
-                                openDirectMessage()
-                            },
-                        ),
-                    )
-                }
-            }
+            listOf(
+                backRailButton { nav.pop() },
+                VerticalRailButton(
+                    icon = COUIIcons.Search,
+                    contentDescription = "搜索微博",
+                    slotKey = "profile_search",
+                    onClick = {
+                        railFilterExpanded = false
+                        railMoreExpanded = false
+                        tabState.openSearch()
+                    },
+                ),
+            )
         },
         bottomButtons = listOf(
             VerticalRailButton(
@@ -905,9 +893,6 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                     filter = tabState.filter,
                                     onOpenDateFilter = { tabState.filterSheetOpen = true },
                                 )
-                                if (canDirectMessage) {
-                                    ProfileDirectMessageAction(onClick = openDirectMessage)
-                                }
                                 ProfileMoreAction(
                                     tag = tag,
                                     uid = resolvedUidForActions,
@@ -916,6 +901,11 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                     onSelect = { picked ->
                                         haptic.performToggleFeedback(picked != null)
                                         FollowTags.set(key, picked)
+                                    },
+                                    onDirectMessage = if (dmPlacement == ProfileDirectMessagePlacement.MoreMenu) {
+                                        openDirectMessage
+                                    } else {
+                                        null
                                     },
                                     onCopyDiagLog = copyDiagAction,
                                 )
@@ -945,6 +935,11 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                     haptic.performToggleFeedback(picked != null)
                     FollowTags.set(key, picked)
                 },
+                onDirectMessage = if (dmPlacement == ProfileDirectMessagePlacement.MoreMenu) {
+                    openDirectMessage
+                } else {
+                    null
+                },
                 onCopyDiagLog = copyDiagAction,
                 railAnchored = true,
                 expandedOverride = railMoreExpanded,
@@ -967,6 +962,21 @@ fun ProfileScreen(nav: NavState, uid: String?) {
             )
         }
     }
+}
+
+internal enum class ProfileDirectMessagePlacement {
+    None,
+    HeaderBesideFollow,
+    MoreMenu,
+}
+
+internal fun resolveProfileDirectMessagePlacement(
+    headerStyle: ProfileHeaderStyle,
+    canDirectMessage: Boolean,
+): ProfileDirectMessagePlacement = when {
+    !canDirectMessage -> ProfileDirectMessagePlacement.None
+    headerStyle == ProfileHeaderStyle.RightSingleRow -> ProfileDirectMessagePlacement.MoreMenu
+    else -> ProfileDirectMessagePlacement.HeaderBesideFollow
 }
 
 internal fun shouldShowProfileDirectMessageAction(
@@ -994,25 +1004,6 @@ internal fun resolveProfileDirectMessageRoute(
     )
 }
 
-@Composable
-private fun ProfileDirectMessageAction(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    HighlightedIconButton(
-        onClick = onClick,
-        modifier = modifier
-            .couiTopAppBarActionItem()
-            .testTag("profile_dm"),
-    ) {
-        Icon(
-            imageVector = CoboIcons.MessagesOutline,
-            contentDescription = "私信",
-            tint = LocalContentColor.current,
-        )
-    }
-}
-
 /**
  * 主页右上角的三点菜单：给这个人挂一个关注标记，三种互斥，再点一次已选中的那项就取消。
  * 用 COUI 的 ListPopup 而不是 Material 的 DropdownMenu，和首页筛选菜单同一套观感。
@@ -1030,6 +1021,7 @@ private fun ProfileMoreAction(
     user: User?,
     nav: NavState,
     onSelect: (FollowTag?) -> Unit,
+    onDirectMessage: (() -> Unit)? = null,
     onCopyDiagLog: (() -> Unit)? = null,
     railAnchored: Boolean = false,
     expandedOverride: Boolean? = null,
@@ -1130,6 +1122,9 @@ private fun ProfileMoreAction(
                                 onClick = { nav.push(Route.Web(WEIBO_PROFILE_EDIT_URL, "编辑资料")) },
                             ),
                         )
+                    }
+                    if (onDirectMessage != null) {
+                        add(DropdownItem(text = "发私信", onClick = onDirectMessage))
                     }
                     add(DropdownItem(text = "基本资料", onClick = { infoOpen = true }))
                     if (canRemark) {
@@ -3133,6 +3128,15 @@ fun ProfileContent(
                     val targetId = currentUser?.id ?: tabState.resolvedUid
                     val isSelf = !App.repo.guest && !targetId.isNullOrBlank() && targetId == App.repo.session?.uid
                     val currentFollowing = currentUser?.let { App.repo.isFollowingUser(it.id, it.following) } == true
+                    val dmTargetId = targetId.orEmpty()
+                    val showHeaderDm = resolveProfileDirectMessagePlacement(
+                        headerStyle = App.settings.profileHeaderStyle,
+                        canDirectMessage = shouldShowProfileDirectMessageAction(
+                            targetUid = dmTargetId,
+                            sessionUid = App.repo.session?.uid,
+                            guest = App.repo.guest,
+                        ),
+                    ) == ProfileDirectMessagePlacement.HeaderBesideFollow
                     ProfileHeader(
                         user = currentUser?.copy(following = currentFollowing),
                         tag = tag,
@@ -3142,6 +3146,17 @@ fun ProfileContent(
                         editableProfile = isSelf,
                         followBackdrop = followBackdrop,
                         fanGroups = tabState.fanGroups,
+                        onDirectMessage = if (showHeaderDm) {
+                            {
+                                resolveProfileDirectMessageRoute(
+                                    targetUid = dmTargetId,
+                                    user = currentUser,
+                                    remark = UserRemarks[dmTargetId],
+                                )?.let { nav.push(it) }
+                            }
+                        } else {
+                            null
+                        },
                         onFanGroupClick = { group ->
                             if (group.joined) {
                                 nav.push(
@@ -4392,6 +4407,47 @@ internal fun nextCarouselCoverIndex(current: Int, count: Int): Int {
     return (safeCurrent + 1) % count
 }
 
+@Composable
+private fun ProfileDirectMessageCircleButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    backdrop: Backdrop? = null,
+    size: Dp = 36.dp,
+    scrimAlpha: Float = 0f,
+) {
+    val isDark = isDarkTheme()
+    val blurEnabled = blurEffectsEnabled()
+    val useBackdrop = if (blurEnabled) backdrop else null
+    val colors = if (scrimAlpha > 0f) {
+        val fill = if (useBackdrop != null) {
+            if (isDark) Color(0x8A181A20) else Color(0xCCFFFFFF)
+        } else {
+            if (isDark) Color(0xB81E2026) else Color(0xDBFFFFFF)
+        }
+        ButtonDefaults.buttonColors(color = fill)
+    } else {
+        ButtonDefaults.buttonColors()
+    }
+    val iconSize = if (size <= 32.dp) 17.dp else 18.dp
+    Button(
+        onClick = onClick,
+        modifier = modifier.size(size).testTag("profile_dm"),
+        cornerRadius = size / 2,
+        minWidth = size,
+        minHeight = size,
+        colors = colors,
+        insideMargin = PaddingValues(0.dp),
+        backdrop = useBackdrop,
+    ) {
+        Icon(
+            imageVector = CoboIcons.MessagesOutline,
+            contentDescription = "私信",
+            modifier = Modifier.size(iconSize),
+            tint = LocalContentColor.current,
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProfileHeader(
@@ -4407,6 +4463,7 @@ private fun ProfileHeader(
     followBackdrop: Backdrop? = null,
     fanGroups: List<FanGroup> = emptyList(),
     onFanGroupClick: (FanGroup) -> Unit = {},
+    onDirectMessage: (() -> Unit)? = null,
     onActiveCover: (String?) -> Unit = {},
     onCover: (List<Pic>, Int) -> Unit = { _, _ -> },
     carouselActive: Boolean = true,
@@ -4422,6 +4479,7 @@ private fun ProfileHeader(
     val headerAction = onFollow ?: effectiveEditProfile
     val headerActionLabel = if (onFollow != null) followLabel else "编辑资料"
     val headerActionTag = if (onFollow != null) "follow_button" else "edit_profile_button"
+    val headerDirectMessage = if (onFollow != null && !editableProfile) onDirectMessage else null
     val covers = user?.covers.orEmpty()
     val hasCover = covers.isNotEmpty()
     val onCoverColor = if (hasCover) Color.White else scheme.onSurface
@@ -4631,13 +4689,8 @@ private fun ProfileHeader(
                         }
                     }
                     if (headerStyle == ProfileHeaderStyle.CoverAction && headerAction != null) {
-                        FollowCapsule(
-                            text = headerActionLabel,
-                            onClick = headerAction,
-                            backdrop = if (useCoverGlass) coverBackdrop else null,
-                            height = coverButtonHeight,
-                            horizontalPadding = 13.dp,
-                            scrimAlpha = 0.24f,
+                        val coverActionBackdrop = if (useCoverGlass) coverBackdrop else null
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(end = 14.dp, bottom = coverButtonBottomPadding)
@@ -4654,9 +4707,28 @@ private fun ProfileHeader(
                                     } else {
                                         Modifier
                                     },
+                                ),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (headerDirectMessage != null) {
+                                ProfileDirectMessageCircleButton(
+                                    onClick = headerDirectMessage,
+                                    backdrop = coverActionBackdrop,
+                                    size = coverButtonHeight,
+                                    scrimAlpha = 0.24f,
                                 )
-                                .testTag(headerActionTag),
-                        )
+                            }
+                            FollowCapsule(
+                                text = headerActionLabel,
+                                onClick = headerAction,
+                                backdrop = coverActionBackdrop,
+                                height = coverButtonHeight,
+                                horizontalPadding = 13.dp,
+                                scrimAlpha = 0.24f,
+                                modifier = Modifier.testTag(headerActionTag),
+                            )
+                        }
                     }
                     val hint = when (pullState.refreshState) {
                         FullPageRefreshState.Pulling -> FullPageRefreshTexts.pulling
@@ -4774,14 +4846,27 @@ private fun ProfileHeader(
                                         }
                                     }
                                     if (headerAction != null) {
-                                        FollowCapsule(
-                                            text = headerActionLabel,
-                                            onClick = headerAction,
-                                            backdrop = followBackdrop,
-                                            height = 36.dp,
-                                            horizontalPadding = 12.dp,
-                                            modifier = Modifier.fillMaxWidth().testTag(headerActionTag),
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            FollowCapsule(
+                                                text = headerActionLabel,
+                                                onClick = headerAction,
+                                                backdrop = followBackdrop,
+                                                height = 36.dp,
+                                                horizontalPadding = 12.dp,
+                                                modifier = Modifier.weight(1f).testTag(headerActionTag),
+                                            )
+                                            if (headerDirectMessage != null) {
+                                                ProfileDirectMessageCircleButton(
+                                                    onClick = headerDirectMessage,
+                                                    backdrop = followBackdrop,
+                                                    size = 36.dp,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -5215,13 +5300,25 @@ private fun ProfileHeader(
                 }
                 if (headerAction != null) {
                     Spacer(Modifier.height(10.dp))
-                    FollowCapsule(
-                        text = headerActionLabel,
-                        onClick = headerAction,
-                        backdrop = followBackdrop,
-                        horizontalPadding = 28.dp,
-                        modifier = Modifier.testTag(headerActionTag),
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FollowCapsule(
+                            text = headerActionLabel,
+                            onClick = headerAction,
+                            backdrop = followBackdrop,
+                            horizontalPadding = 28.dp,
+                            modifier = Modifier.testTag(headerActionTag),
+                        )
+                        if (headerDirectMessage != null) {
+                            ProfileDirectMessageCircleButton(
+                                onClick = headerDirectMessage,
+                                backdrop = followBackdrop,
+                                size = 36.dp,
+                            )
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
