@@ -1,5 +1,6 @@
 package com.cobo.app.screen
 
+import com.cobo.app.data.ChatMessage
 import com.cobo.app.data.ChatUnreadPromptThresholdPresets
 import com.cobo.app.data.DefaultChatUnreadPromptThreshold
 import com.cobo.app.data.LocalBackupBundle
@@ -85,6 +86,80 @@ class ChatUnreadPromptThresholdTest {
         assertTrue(shouldShowChatUnreadHint(1, -5))
         assertFalse(shouldShowChatUnreadHint(998, 5000))
         assertTrue(shouldShowChatUnreadHint(999, 5000))
+    }
+
+    @Test
+    fun thresholdUsesAccurateUnreadStateExcludingNoticesAndUnloadedBounds() {
+        fun msg(id: String, dmType: Int = 0, isRecalled: Boolean = false) = ChatMessage(
+            id = id,
+            text = "msg-$id",
+            senderId = "u1",
+            recipientId = "g1",
+            createdAt = "",
+            dmType = dmType,
+            isRecalled = isRecalled,
+        )
+
+        // lastReadId=100 以上有 6 条记录，但含 2 条居中提示，准确未读条数为 4
+        val mixed = listOf(
+            msg("106"),
+            msg("105", isRecalled = true),
+            msg("104"),
+            msg("103", dmType = 9),
+            msg("102"),
+            msg("101"),
+            msg("100"),
+        )
+        val exact = chatUnreadState(mixed, lastReadId = "100", unreadHint = 10, reachedEnd = false)
+        assertEquals(4, exact.count)
+        assertFalse(shouldShowChatUnreadHint(exact.count, threshold = 5))
+        assertFalse(
+            shouldShowChatJumpNewMessages(
+                unreadCount = exact.count,
+                dismissed = false,
+                messageCount = mixed.size,
+                topVisibleIndex = 1,
+                targetIndex = exact.boundaryIndex,
+                threshold = 5,
+            ),
+        )
+        assertTrue(shouldShowChatUnreadHint(exact.count, threshold = 4))
+        assertTrue(
+            shouldShowChatJumpNewMessages(
+                unreadCount = exact.count,
+                dismissed = false,
+                messageCount = mixed.size,
+                topVisibleIndex = 1,
+                targetIndex = exact.boundaryIndex,
+                threshold = 4,
+            ),
+        )
+
+        // 未到达真实边界时，阈值按完整 unreadHint/count 判断，不因首屏条数不足误隐藏或误展示
+        val firstPage = (180L downTo 161L).map { msg(it.toString()) }
+        val unloaded = chatUnreadState(firstPage, lastReadId = "100", unreadHint = 80, reachedEnd = false)
+        assertFalse(unloaded.boundaryReached)
+        assertEquals(80, unloaded.count)
+        assertTrue(
+            shouldShowChatJumpNewMessages(
+                unreadCount = unloaded.count,
+                dismissed = false,
+                messageCount = firstPage.size,
+                topVisibleIndex = 19,
+                targetIndex = unloaded.boundaryIndex,
+                threshold = 20,
+            ),
+        )
+        assertFalse(
+            shouldShowChatJumpNewMessages(
+                unreadCount = unloaded.count,
+                dismissed = false,
+                messageCount = firstPage.size,
+                topVisibleIndex = 19,
+                targetIndex = unloaded.boundaryIndex,
+                threshold = 100,
+            ),
+        )
     }
 
     @Test

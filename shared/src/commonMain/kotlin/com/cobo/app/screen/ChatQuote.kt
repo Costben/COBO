@@ -2,6 +2,7 @@ package com.cobo.app.screen
 
 import com.cobo.app.data.ChatMessage
 import com.cobo.app.data.ChatQuoteSource
+import com.cobo.app.data.DefaultChatUnreadPromptThreshold
 import com.cobo.app.data.chatPlainText
 import com.cobo.app.platform.KeyValueStore
 
@@ -264,17 +265,177 @@ internal object ChatReadMarks {
     }
 }
 
-internal fun chatNewMessageCount(messages: List<ChatMessage>, lastReadId: String?, unreadHint: Int): Int {
+internal data class ChatUnreadState(
+    val count: Int,
+    val hasMore: Boolean,
+    val boundaryIndex: Int?,
+    val boundaryReached: Boolean,
+) {
+    companion object {
+        val Empty = ChatUnreadState(
+            count = 0,
+            hasMore = false,
+            boundaryIndex = null,
+            boundaryReached = true,
+        )
+    }
+}
+
+internal fun isCountableUnreadMessage(message: ChatMessage): Boolean =
+    !message.isCenteredNotice && !message.pending && !message.failed && !message.id.startsWith("local-")
+
+internal fun resolveChatLastReadId(localLastRead: String?, serverLastRead: String?): String? {
+    val local = localLastRead?.trim().orEmpty().ifBlank { null }
+    val server = serverLastRead?.trim().orEmpty().ifBlank { null }
+    if (local == null) return server
+    if (server == null) return local
+    val localNum = local.toLongOrNull()
+    val serverNum = server.toLongOrNull()
+    if (localNum != null && serverNum != null) {
+        return if (serverNum > localNum) server else local
+    }
+    return local
+}
+
+internal fun chatUnreadState(
+    messages: List<ChatMessage>,
+    lastReadId: String?,
+    unreadHint: Int,
+    reachedEnd: Boolean = false,
+): ChatUnreadState {
+    if (messages.isEmpty()) {
+        return ChatUnreadState(
+            count = 0,
+            hasMore = false,
+            boundaryIndex = null,
+            boundaryReached = reachedEnd,
+        )
+    }
+    val safeHint = unreadHint.coerceAtLeast(0)
     if (!lastReadId.isNullOrBlank()) {
         val at = messages.indexOfFirst { it.id == lastReadId }
-        if (at >= 0) return at
+        if (at >= 0) {
+            var count = 0
+            var boundaryIndex: Int? = null
+            for (i in 0 until at) {
+                if (isCountableUnreadMessage(messages[i])) {
+                    count++
+                    boundaryIndex = i
+                }
+            }
+            return ChatUnreadState(
+                count = count,
+                hasMore = false,
+                boundaryIndex = boundaryIndex,
+                boundaryReached = true,
+            )
+        }
         val mark = lastReadId.toLongOrNull()
         if (mark != null) {
-            val newer = messages.count { m -> !m.isCenteredNotice && (m.id.toLongOrNull()?.let { it > mark } == true) }
-            if (newer > 0) return newer
+            var newerCount = 0
+            var oldestNewerIndex: Int? = null
+            var hasOlderOrEqual = false
+            for (i in messages.indices) {
+                val m = messages[i]
+                val idNum = m.id.toLongOrNull() ?: continue
+                if (idNum <= mark) {
+                    hasOlderOrEqual = true
+                } else if (isCountableUnreadMessage(m)) {
+                    newerCount++
+                    oldestNewerIndex = i
+                }
+            }
+            if (hasOlderOrEqual || reachedEnd) {
+                return ChatUnreadState(
+                    count = newerCount,
+                    hasMore = false,
+                    boundaryIndex = oldestNewerIndex,
+                    boundaryReached = true,
+                )
+            }
+            val count = maxOf(newerCount, safeHint)
+            return ChatUnreadState(
+                count = count,
+                hasMore = count > 0 && newerCount >= safeHint,
+                boundaryIndex = null,
+                boundaryReached = false,
+            )
         }
     }
-    return unreadHint.coerceIn(0, messages.size)
+    if (safeHint <= 0) return ChatUnreadState.Empty
+    var countableSeen = 0
+    var lastCountableIndex: Int? = null
+    for (i in messages.indices) {
+        if (!isCountableUnreadMessage(messages[i])) continue
+        countableSeen++
+        lastCountableIndex = i
+        if (countableSeen == safeHint) {
+            return ChatUnreadState(
+                count = safeHint,
+                hasMore = false,
+                boundaryIndex = i,
+                boundaryReached = true,
+            )
+        }
+    }
+    if (reachedEnd) {
+        return ChatUnreadState(
+            count = countableSeen,
+            hasMore = false,
+            boundaryIndex = lastCountableIndex,
+            boundaryReached = true,
+        )
+    }
+    return ChatUnreadState(
+        count = safeHint,
+        hasMore = false,
+        boundaryIndex = null,
+        boundaryReached = false,
+    )
+}
+
+internal fun chatNewMessageCount(
+    messages: List<ChatMessage>,
+    lastReadId: String?,
+    unreadHint: Int,
+    reachedEnd: Boolean = false,
+): Int = chatUnreadState(messages, lastReadId, unreadHint, reachedEnd).count
+
+internal fun chatUnreadTargetIndex(
+    messages: List<ChatMessage>,
+    state: ChatUnreadState,
+    anchorMessageId: String?,
+): Int? {
+    if (!anchorMessageId.isNullOrBlank()) {
+        val anchored = messages.indexOfFirst { it.id == anchorMessageId }
+        if (anchored >= 0) return anchored
+    }
+    return state.boundaryIndex?.takeIf { it in messages.indices }
+}
+
+internal fun shouldShowChatJumpNewMessages(
+    unreadCount: Int,
+    dismissed: Boolean,
+    messageCount: Int,
+    topVisibleIndex: Int,
+    targetIndex: Int?,
+    threshold: Int = DefaultChatUnreadPromptThreshold,
+): Boolean = shouldShowChatUnreadHint(unreadCount, threshold) &&
+    !dismissed &&
+    messageCount > 0 &&
+    topVisibleIndex >= 0 &&
+    (targetIndex == null || topVisibleIndex < targetIndex)
+
+internal fun shouldDismissChatJumpNewMessages(
+    unreadCount: Int,
+    topVisibleIndex: Int,
+    targetIndex: Int?,
+): Boolean = unreadCount > 0 && targetIndex != null && topVisibleIndex >= targetIndex
+
+internal fun formatChatJumpNewMessageLabel(count: Int, hasMore: Boolean): String {
+    val shown = count.coerceIn(0, 999)
+    val plus = hasMore || count > 999
+    return "$shown${if (plus) "+" else ""} 条新消息"
 }
 
 internal const val ChatScrollToBottomThreshold = 6
