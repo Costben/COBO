@@ -163,6 +163,7 @@ import com.cobo.app.ui.PublishVerticalRailTopButtons
 import com.cobo.app.ui.accentColorSummary
 import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.ConfirmDialog
@@ -4807,8 +4808,16 @@ private fun LocalFollowPicker(
             ) {
                 ListPopupColumn {
                     val optionCount = accounts.size + 1
+                    val actionIconTint = COUITheme.colorScheme.onSurfaceContainer
                     DropdownImpl(
-                        item = DropdownItem(text = "跟随当前账号"),
+                        item = DropdownItem(
+                            text = "跟随当前账号",
+                            icon = { iconModifier ->
+                                Box(iconModifier.size(28.dp), contentAlignment = Alignment.Center) {
+                                    Icon(COUIIcons.Refresh, null, Modifier.size(20.dp), tint = actionIconTint)
+                                }
+                            },
+                        ),
                         optionSize = optionCount,
                         isSelected = selectedUid.isBlank(),
                         index = 0,
@@ -4824,6 +4833,11 @@ private fun LocalFollowPicker(
                             item = DropdownItem(
                                 text = account.name.ifBlank { "UID ${account.uid}" },
                                 summary = if (account.name.isBlank()) null else "UID ${account.uid}",
+                                icon = { iconModifier ->
+                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                        Avatar(account.avatar, 28.dp)
+                                    }
+                                },
                             ),
                             optionSize = optionCount,
                             isSelected = account.uid == selectedUid,

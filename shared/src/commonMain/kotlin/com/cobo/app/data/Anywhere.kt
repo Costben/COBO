@@ -1505,11 +1505,13 @@ object AnywhereEngine {
         val seen = HashSet<String>()
         var page = 1
         var hasMore = true
-        while (hasMore && page <= 12) {
+        while (hasMore && page <= FOLLOWED_SUPERTOPICS_PAGE_LIMIT) {
             val res = runCatching { App.repo.followedSuperTopicsPage(page) }.getOrNull() ?: break
+            val before = seen.size
             for (item in res.items) {
                 if (seen.add(item.id)) collected += item
             }
+            if (seen.size == before) break
             hasMore = res.hasMore && res.items.isNotEmpty()
             page++
         }
