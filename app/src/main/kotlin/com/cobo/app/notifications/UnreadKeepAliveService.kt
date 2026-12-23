@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import com.cobo.app.App
 import com.cobo.app.MainActivity
 import com.cobo.app.R
+import com.cobo.app.data.SpecialFollowNotifyMode
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformContext
 import kotlinx.coroutines.CoroutineScope
@@ -72,6 +73,7 @@ class UnreadKeepAliveService : Service() {
             enabled = true,
             screenOnEnabled = settings.notifyOnScreenOn,
             keepAliveEnabled = true,
+            specialFollowHighFreq = settings.specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
             syncKeepAliveService = false,
         )
 

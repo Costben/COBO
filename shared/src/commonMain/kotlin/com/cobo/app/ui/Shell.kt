@@ -1308,6 +1308,36 @@ fun MainShell(nav: NavState) {
         scope.launch { feedPager.animateScrollToPage(targetPage) }
     }
 
+    val openSpecialFeed: () -> Unit = {
+        feedFilterMenuExpanded = false
+        val specialPageIndex = feedTabs.indexOfFirst { spec ->
+            spec is FeedTabSpec.Custom && spec.selection.item == FeedTabItem.Special
+        }
+        if (specialPageIndex >= 0) {
+            val target = storeFor(FeedTabSelection(FeedTabItem.Special))
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { target.refresh() }
+            scope.launch { feedPager.animateScrollToPage(specialPageIndex) }
+        } else {
+            val specialSelection = FeedTabSelection(FeedTabItem.Special)
+            App.settings.applyFeedCenterTab(specialSelection)
+            val target = storeFor(specialSelection)
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { target.refresh() }
+            val targetPage = if (leftTab.item != FeedTabItem.None) 1 else 0
+            scope.launch { feedPager.animateScrollToPage(targetPage) }
+        }
+    }
+    LaunchedEffect(feedTabs, guest) {
+        if (!guest && App.consumePendingSpecialFeed()) {
+            openSpecialFeed()
+        }
+        App.specialFeedEvents.collect {
+            if (!guest) {
+                App.consumePendingSpecialFeed()
+                openSpecialFeed()
+            }
+        }
+    }
+
     var mainShellBounds by remember { mutableStateOf(IntRect.Zero) }
     Box(
         Modifier

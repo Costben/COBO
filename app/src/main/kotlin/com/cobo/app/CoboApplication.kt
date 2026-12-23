@@ -1,6 +1,7 @@
 package com.cobo.app
 
 import android.app.Application
+import com.cobo.app.data.SpecialFollowNotifyMode
 import com.cobo.app.mcp.McpForegroundService
 import com.cobo.app.notifications.UnreadNotificationManager
 import com.cobo.app.platform.AndroidPlatformHolder
@@ -10,8 +11,21 @@ class CoboApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         AndroidPlatformHolder.initApplication(this)
-        AndroidPlatformHolder.onSyncNotificationSchedule = { enabled, screenOnEnabled, keepAliveEnabled ->
-            UnreadNotificationManager.syncSchedule(this, enabled, screenOnEnabled, keepAliveEnabled)
+        AndroidPlatformHolder.onSyncNotificationSchedule = {
+            enabled,
+            screenOnEnabled,
+            keepAliveEnabled,
+            specialFollowHighFreq,
+            clearSpecialFollowBaseline,
+            ->
+            UnreadNotificationManager.syncSchedule(
+                context = this,
+                enabled = enabled,
+                screenOnEnabled = screenOnEnabled,
+                keepAliveEnabled = keepAliveEnabled,
+                specialFollowHighFreq = specialFollowHighFreq,
+                clearSpecialFollowBaseline = clearSpecialFollowBaseline,
+            )
         }
         AndroidPlatformHolder.onCancelSystemNotification = { tagKey ->
             UnreadNotificationManager.cancelByTagKey(this, tagKey)
@@ -28,6 +42,7 @@ class CoboApplication : Application() {
             enabled = App.settings.backgroundNotifications,
             screenOnEnabled = App.settings.notifyOnScreenOn,
             keepAliveEnabled = App.settings.backgroundKeepAlive,
+            specialFollowHighFreq = App.settings.specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
         )
     }
 }

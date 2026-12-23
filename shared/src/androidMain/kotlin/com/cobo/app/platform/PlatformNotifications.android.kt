@@ -30,8 +30,16 @@ actual fun syncNotificationSchedule(
     enabled: Boolean,
     screenOnEnabled: Boolean,
     keepAliveEnabled: Boolean,
+    specialFollowHighFreq: Boolean,
+    clearSpecialFollowBaseline: Boolean,
 ) {
-    AndroidPlatformHolder.onSyncNotificationSchedule?.invoke(enabled, screenOnEnabled, keepAliveEnabled)
+    AndroidPlatformHolder.onSyncNotificationSchedule?.invoke(
+        enabled,
+        screenOnEnabled,
+        keepAliveEnabled,
+        specialFollowHighFreq,
+        clearSpecialFollowBaseline,
+    )
 }
 
 actual fun cancelSystemNotification(tagKey: String) {

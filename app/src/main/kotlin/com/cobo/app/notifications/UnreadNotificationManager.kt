@@ -25,14 +25,21 @@ import com.cobo.app.App
 import com.cobo.app.MainActivity
 import com.cobo.app.R
 import com.cobo.app.data.NotificationTab
+import com.cobo.app.data.SpecialFollowDiff
+import com.cobo.app.data.SpecialFollowNotifyMode
 import com.cobo.app.data.UnreadNotificationAlert
 import com.cobo.app.data.UnreadNotificationToggle
 import com.cobo.app.data.UnreadNotifyKind
+import com.cobo.app.data.buildSpecialFollowNotificationContent
 import com.cobo.app.data.chatPlainText
+import com.cobo.app.data.computeSpecialFollowAlerts
 import com.cobo.app.data.computeUnreadNotificationAlerts
+import com.cobo.app.data.resolveUnreadAlarmIntervalMs
+import com.cobo.app.data.shouldCheckSpecialFollow
 import com.cobo.app.data.stripHtml
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -48,15 +55,16 @@ internal object UnreadNotificationManager {
     private const val PERIODIC_WORK_NAME = "cobo_unread_periodic_sync"
     private const val ONESHOT_WORK_NAME = "cobo_unread_oneshot_sync"
     const val ACTION_UNREAD_ALARM_SYNC = "com.cobo.app.action.UNREAD_ALARM_SYNC"
-    private const val ALARM_INTERVAL_MS = 5 * 60_000L
     private const val ALARM_REQUEST_CODE = 2001
     private const val SCREEN_ON_COOLDOWN_MS = 60_000L
     private const val SNIPPET_FETCH_TIMEOUT_MS = 4_000L
+    private const val SPECIAL_FOLLOW_FETCH_TIMEOUT_MS = 6_000L
 
     private const val CHANNEL_COMMENT = "cobo_comment_v2"
     private const val CHANNEL_MENTION = "cobo_mention_v2"
     private const val CHANNEL_LIKE = "cobo_like_v2"
     private const val CHANNEL_DM = "cobo_dm"
+    private const val CHANNEL_SPECIAL_FOLLOW = "cobo_special_follow"
     private val LEGACY_CHANNEL_IDS = listOf("cobo_comment", "cobo_mention", "cobo_like")
 
     private const val ID_COMMENT = 1001
@@ -64,6 +72,7 @@ internal object UnreadNotificationManager {
     private const val ID_MENTION_COMMENT = 1003
     private const val ID_LIKE = 1004
     private const val ID_DM = 1005
+    private const val ID_SPECIAL_FOLLOW = 1006
 
     private val checkMutex = Mutex()
     private val receiverLock = Any()
@@ -73,19 +82,38 @@ internal object UnreadNotificationManager {
     @Volatile
     private var lastScreenOnCheckElapsedMs: Long = 0L
 
+    @Volatile
+    private var lastScheduledAlarmIntervalMs: Long = -1L
+
+    @Volatile
+    private var lastSpecialFollowCheckElapsedMs: Long = 0L
+
+    @Volatile
+    private var lastSpecialFollowCheckUid: String = ""
+
     fun syncSchedule(
         context: Context,
         enabled: Boolean,
         screenOnEnabled: Boolean,
         keepAliveEnabled: Boolean = App.settings.backgroundKeepAlive,
+        specialFollowHighFreq: Boolean = App.settings.specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
+        clearSpecialFollowBaseline: Boolean = false,
         forceAlarmReschedule: Boolean = false,
         syncKeepAliveService: Boolean = true,
     ) {
         val appContext = context.applicationContext
+        if (clearSpecialFollowBaseline) {
+            val uid = if (App.isRepoReady() && !App.repo.guest) App.repo.currentUidOrNull().orEmpty() else ""
+            if (uid.isNotBlank()) {
+                App.store.clearSpecialFollowCursor(uid)
+            }
+            lastSpecialFollowCheckElapsedMs = 0L
+            lastSpecialFollowCheckUid = ""
+        }
         val wm = runCatching { WorkManager.getInstance(appContext) }.getOrNull()
         Log.i(
             "CoboUnread",
-            "syncSchedule enabled=$enabled screenOnEnabled=$screenOnEnabled keepAlive=$keepAliveEnabled forceAlarm=$forceAlarmReschedule",
+            "syncSchedule enabled=$enabled screenOnEnabled=$screenOnEnabled keepAlive=$keepAliveEnabled specialHighFreq=$specialFollowHighFreq forceAlarm=$forceAlarmReschedule",
         )
         if (!enabled) {
             wm?.cancelUniqueWork(PERIODIC_WORK_NAME)
@@ -111,7 +139,12 @@ internal object UnreadNotificationManager {
                 request,
             )
         }
-        scheduleNextAlarm(appContext, forceReschedule = forceAlarmReschedule)
+        val mode = if (specialFollowHighFreq) SpecialFollowNotifyMode.HighFreq else SpecialFollowNotifyMode.Off
+        scheduleNextAlarm(
+            appContext,
+            forceReschedule = forceAlarmReschedule,
+            intervalMs = resolveUnreadAlarmIntervalMs(backgroundEnabled = enabled, mode = mode),
+        )
         if (screenOnEnabled) {
             registerScreenOnReceiver(appContext)
         } else {
@@ -130,14 +163,22 @@ internal object UnreadNotificationManager {
         UnreadKeepAliveService.sync(appContext, shouldRun = shouldRun)
     }
 
-    fun scheduleNextAlarm(context: Context, forceReschedule: Boolean) {
+    fun scheduleNextAlarm(
+        context: Context,
+        forceReschedule: Boolean,
+        intervalMs: Long = resolveUnreadAlarmIntervalMs(
+            backgroundEnabled = App.settings.backgroundNotifications,
+            mode = App.settings.specialFollowNotifyMode,
+        ),
+    ) {
         val appContext = context.applicationContext
         val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val intent = Intent(appContext, UnreadAlarmReceiver::class.java).apply {
             action = ACTION_UNREAD_ALARM_SYNC
         }
         val baseFlags = PendingIntent.FLAG_IMMUTABLE
-        if (!forceReschedule &&
+        val intervalChanged = lastScheduledAlarmIntervalMs != intervalMs
+        if (!forceReschedule && !intervalChanged &&
             PendingIntent.getBroadcast(appContext, ALARM_REQUEST_CODE, intent, PendingIntent.FLAG_NO_CREATE or baseFlags) != null
         ) {
             return
@@ -148,17 +189,19 @@ internal object UnreadNotificationManager {
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or baseFlags,
         )
-        val triggerAt = SystemClock.elapsedRealtime() + ALARM_INTERVAL_MS
+        val triggerAt = SystemClock.elapsedRealtime() + intervalMs
         runCatching {
             am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pi)
         }.onSuccess {
-            Log.i("CoboUnread", "scheduleNextAlarm in=${ALARM_INTERVAL_MS}ms force=$forceReschedule")
+            lastScheduledAlarmIntervalMs = intervalMs
+            Log.i("CoboUnread", "scheduleNextAlarm in=${intervalMs}ms force=$forceReschedule changed=$intervalChanged")
         }.onFailure { err ->
             Log.w("CoboUnread", "scheduleNextAlarm failed", err)
         }
     }
 
     fun cancelAlarm(context: Context) {
+        lastScheduledAlarmIntervalMs = -1L
         val appContext = context.applicationContext
         val am = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val intent = Intent(appContext, UnreadAlarmReceiver::class.java).apply {
@@ -182,13 +225,18 @@ internal object UnreadNotificationManager {
             "tab_${NotificationTab.AtComment.name}" -> ID_MENTION_COMMENT
             "tab_${NotificationTab.Like.name}" -> ID_LIKE
             "dm" -> ID_DM
+            "special_follow" -> ID_SPECIAL_FOLLOW
             else -> return
         }
         val nm = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         nm.cancel(id)
     }
 
-    suspend fun checkAndNotify(context: Context, isManualTrigger: Boolean): Int = checkMutex.withLock {
+    suspend fun checkAndNotify(
+        context: Context,
+        isManualTrigger: Boolean,
+        isScreenOnTrigger: Boolean = false,
+    ): Int = checkMutex.withLock {
         val appContext = context.applicationContext
         AndroidPlatformHolder.initApplication(appContext)
         App.init(PlatformContext())
@@ -252,16 +300,130 @@ internal object UnreadNotificationManager {
             toggle = toggle,
             notifyOnMissingBaseline = isManualTrigger,
         )
-        Log.i("CoboUnread", "checkAndNotify manual=$isManualTrigger prev=$previous latest=$latest alerts=$alerts")
+        Log.i("CoboUnread", "checkAndNotify manual=$isManualTrigger screenOn=$isScreenOnTrigger prev=$previous latest=$latest alerts=$alerts")
         App.store.saveUnreadNotifiedSnapshot(uid, latest)
-        if (alerts.isEmpty()) return@withLock 0
-
-        ensureChannels(appContext)
-        alerts.forEach { alert ->
-            val preview = fetchPreview(alert)
-            postNotification(appContext, alert, preview)
+        var postedCount = 0
+        if (alerts.isNotEmpty()) {
+            ensureChannels(appContext)
+            alerts.forEach { alert ->
+                val preview = fetchPreview(alert)
+                postNotification(appContext, alert, preview)
+            }
+            postedCount += alerts.size
         }
-        return@withLock alerts.size
+        postedCount += checkAndNotifySpecialFollow(
+            appContext = appContext,
+            uid = uid,
+            mode = settings.specialFollowNotifyMode,
+            isManualTrigger = isManualTrigger,
+            isScreenOnTrigger = isScreenOnTrigger,
+        )
+        return@withLock postedCount
+    }
+
+    private suspend fun checkAndNotifySpecialFollow(
+        appContext: Context,
+        uid: String,
+        mode: SpecialFollowNotifyMode,
+        isManualTrigger: Boolean,
+        isScreenOnTrigger: Boolean,
+    ): Int {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!shouldCheckSpecialFollow(
+                mode = mode,
+                nowElapsedMs = nowElapsed,
+                lastCheckElapsedMs = lastSpecialFollowCheckElapsedMs,
+                lastCheckUid = lastSpecialFollowCheckUid,
+                currentUid = uid,
+                isManualTrigger = isManualTrigger,
+                isScreenOnTrigger = isScreenOnTrigger,
+            )
+        ) {
+            return 0
+        }
+        lastSpecialFollowCheckUid = uid
+        lastSpecialFollowCheckElapsedMs = nowElapsed
+
+        val page = try {
+            withTimeoutOrNull(SPECIAL_FOLLOW_FETCH_TIMEOUT_MS) {
+                App.repo.special(maxId = null, force = false)
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (err: Throwable) {
+            Log.w("CoboUnread", "checkSpecialFollow fetch failed", err)
+            return 0
+        } ?: return 0
+
+        if (App.repo.currentUidOrNull() != uid) {
+            Log.i("CoboUnread", "checkSpecialFollow skipped: account changed mid-flight")
+            return 0
+        }
+
+        val previousCursor = App.store.specialFollowCursor(uid)
+        val diff = computeSpecialFollowAlerts(
+            previous = previousCursor,
+            items = page.items,
+            selfUid = uid,
+            nowMs = System.currentTimeMillis(),
+        )
+        val nextCursor = diff.nextCursor
+        if (nextCursor != null && nextCursor != previousCursor) {
+            App.store.saveSpecialFollowCursor(uid, nextCursor)
+        }
+        if (diff.totalNewCount <= 0) {
+            Log.i("CoboUnread", "checkSpecialFollow uid=$uid mode=$mode prev=${previousCursor?.lastSeenId} next=${diff.nextCursor?.lastSeenId} new=0")
+            return 0
+        }
+        ensureChannels(appContext)
+        return postSpecialFollowNotification(appContext, diff)
+    }
+
+    private fun postSpecialFollowNotification(
+        context: Context,
+        diff: SpecialFollowDiff,
+    ): Int {
+        val payload = buildSpecialFollowNotificationContent(diff) ?: return 0
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return 0
+        val tapIntent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse(payload.deepLinkUri)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            ID_SPECIAL_FOLLOW,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_SPECIAL_FOLLOW)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setColor(0xFFFF6D00.toInt())
+            .setContentTitle(payload.title)
+            .setContentText(payload.body)
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+
+        if (payload.lines.isNotEmpty()) {
+            val inbox = NotificationCompat.InboxStyle()
+                .setBigContentTitle(payload.title)
+            payload.lines.forEach(inbox::addLine)
+            payload.summaryText?.let(inbox::setSummaryText)
+            builder.setStyle(inbox)
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(payload.body))
+        }
+
+        return runCatching {
+            nm.notify(ID_SPECIAL_FOLLOW, builder.build())
+            Log.i("CoboUnread", "postSpecialFollowNotification ok new=${diff.totalNewCount} link=${payload.deepLinkUri}")
+            1
+        }.getOrElse { err ->
+            Log.w("CoboUnread", "postSpecialFollowNotification failed", err)
+            0
+        }
     }
 
     private suspend fun fetchPreview(alert: UnreadNotificationAlert): NotificationPreview {
@@ -446,6 +608,9 @@ internal object UnreadNotificationManager {
             NotificationChannel(CHANNEL_DM, "私信消息", NotificationManager.IMPORTANCE_HIGH).apply {
                 setShowBadge(true)
             },
+            NotificationChannel(CHANNEL_SPECIAL_FOLLOW, "特别关注新微博", NotificationManager.IMPORTANCE_HIGH).apply {
+                setShowBadge(true)
+            },
         )
         nm.createNotificationChannels(desired)
     }
@@ -492,7 +657,7 @@ internal object UnreadNotificationManager {
                 try {
                     withTimeoutOrNull(12_000L) {
                         runCatching {
-                            checkAndNotify(appContext, isManualTrigger = false)
+                            checkAndNotify(appContext, isManualTrigger = false, isScreenOnTrigger = true)
                         }.onFailure { err ->
                             Log.w("CoboUnread", "ScreenOnSyncReceiver check failed", err)
                         }

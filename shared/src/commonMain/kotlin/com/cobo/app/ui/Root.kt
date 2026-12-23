@@ -3202,6 +3202,11 @@ private fun rememberLinkHandler(
         // 「评论配图」是 weibo.cn/sinaurl?u=<图片直链>，流体云深链会包一层 sinaweibo://browser?url=<真实地址>，
         // 或 m.weibo.cn/feature/openapp?scheme=...，先统一拆出真实地址再决定去哪。
         when {
+            raw.startsWith("cobo://special", ignoreCase = true) -> {
+                nav.reset(Route.Main)
+                nav.setTab(0)
+                App.requestSpecialFeed()
+            }
             raw.startsWith("cobo://messages", ignoreCase = true) -> {
                 nav.reset(Route.Main)
                 if (BottomBarItem.Messages in App.settings.bottomBarOrder) {

@@ -879,6 +879,12 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var notifyDm by mutableStateOf(sp.getBoolean("notify_dm", true))
         private set
 
+    /** 特别关注新微博后台轮询提醒档位（关闭 / 省电 / 高频），默认关闭。 */
+    var specialFollowNotifyMode by mutableStateOf(
+        SpecialFollowNotifyMode.fromKey(sp.getString("special_follow_notify_mode", null)),
+    )
+        private set
+
     /** 切回应用时识别剪贴板里的微博链接并提示打开，默认开。 */
     var clipboardLinkDetect by mutableStateOf(sp.getBoolean("clipboard_link_detect", true))
         private set
@@ -1574,12 +1580,15 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     }
 
     fun applyBackgroundNotifications(value: Boolean) {
+        val wasEnabled = backgroundNotifications
         backgroundNotifications = value
         sp.edit().putBoolean("background_notifications", value).apply()
         syncNotificationSchedule(
             enabled = value,
             screenOnEnabled = notifyOnScreenOn,
             keepAliveEnabled = backgroundKeepAlive,
+            specialFollowHighFreq = specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
+            clearSpecialFollowBaseline = !value && wasEnabled,
         )
     }
 
@@ -1590,6 +1599,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             enabled = backgroundNotifications,
             screenOnEnabled = value,
             keepAliveEnabled = backgroundKeepAlive,
+            specialFollowHighFreq = specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
         )
     }
 
@@ -1600,6 +1610,20 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             enabled = backgroundNotifications,
             screenOnEnabled = notifyOnScreenOn,
             keepAliveEnabled = value,
+            specialFollowHighFreq = specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
+        )
+    }
+
+    fun applySpecialFollowNotifyMode(value: SpecialFollowNotifyMode) {
+        val previous = specialFollowNotifyMode
+        specialFollowNotifyMode = value
+        sp.edit().putString("special_follow_notify_mode", value.key).apply()
+        syncNotificationSchedule(
+            enabled = backgroundNotifications,
+            screenOnEnabled = notifyOnScreenOn,
+            keepAliveEnabled = backgroundKeepAlive,
+            specialFollowHighFreq = value == SpecialFollowNotifyMode.HighFreq,
+            clearSpecialFollowBaseline = value == SpecialFollowNotifyMode.Off || previous == SpecialFollowNotifyMode.Off,
         )
     }
 
@@ -2165,6 +2189,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         notifyMention = notifyMention,
         notifyLike = notifyLike,
         notifyDm = notifyDm,
+        specialFollowNotifyModeKey = specialFollowNotifyMode.key,
         quickSwitchAccount = quickSwitchAccount,
         profileTabAvatar = profileTabAvatar,
         profileShowStatuses = profileShowStatuses,
@@ -2346,6 +2371,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.notifyMention?.let(::applyNotifyMention)
         backup.notifyLike?.let(::applyNotifyLike)
         backup.notifyDm?.let(::applyNotifyDm)
+        backup.specialFollowNotifyModeKey?.let { key ->
+            SpecialFollowNotifyMode.entries.firstOrNull { it.key == key }
+                ?.let(::applySpecialFollowNotifyMode)
+        }
         backup.quickSwitchAccount?.let(::applyQuickSwitchAccount)
         backup.profileTabAvatar?.let(::applyProfileTabAvatar)
         backup.profileShowStatuses?.let(::applyProfileShowStatuses)

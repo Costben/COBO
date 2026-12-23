@@ -99,6 +99,7 @@ data class SettingsBackup(
     val notifyMention: Boolean? = null,
     val notifyLike: Boolean? = null,
     val notifyDm: Boolean? = null,
+    val specialFollowNotifyModeKey: String? = null,
     val quickSwitchAccount: Boolean? = null,
     val profileTabAvatar: Boolean? = null,
     val profileShowStatuses: Boolean? = null,
@@ -570,6 +571,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.notifyMention?.let { put("notifyMention", it) }
     s.notifyLike?.let { put("notifyLike", it) }
     s.notifyDm?.let { put("notifyDm", it) }
+    s.specialFollowNotifyModeKey?.let { put("specialFollowNotifyModeKey", it) }
     s.quickSwitchAccount?.let { put("quickSwitchAccount", it) }
     s.profileTabAvatar?.let { put("profileTabAvatar", it) }
     s.profileShowStatuses?.let { put("profileShowStatuses", it) }
@@ -720,6 +722,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         notifyMention = optBoolOrNull("notifyMention"),
         notifyLike = optBoolOrNull("notifyLike"),
         notifyDm = optBoolOrNull("notifyDm"),
+        specialFollowNotifyModeKey = optStrOrNull("specialFollowNotifyModeKey"),
         quickSwitchAccount = optBoolOrNull("quickSwitchAccount"),
         profileTabAvatar = optBoolOrNull("profileTabAvatar"),
         profileShowStatuses = optBoolOrNull("profileShowStatuses"),

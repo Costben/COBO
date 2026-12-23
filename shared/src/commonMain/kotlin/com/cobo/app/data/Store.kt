@@ -717,6 +717,30 @@ class Store(
         write("unread-state.json", map)
     }
 
+    fun specialFollowCursor(uid: String): SpecialFollowCursor? {
+        if (uid.isBlank()) return null
+        return SpecialFollowCursor.fromJson(readUnreadMap().optJSONObject(uid)?.optJSONObject("specialFollow"))
+    }
+
+    fun saveSpecialFollowCursor(uid: String, cursor: SpecialFollowCursor) {
+        if (uid.isBlank()) return
+        val map = readUnreadMap()
+        val entry = map.optJSONObject(uid) ?: JSONObject()
+        entry.put("specialFollow", cursor.toJson())
+        map.put(uid, entry)
+        write("unread-state.json", map)
+    }
+
+    fun clearSpecialFollowCursor(uid: String) {
+        if (uid.isBlank()) return
+        val map = readUnreadMap()
+        val entry = map.optJSONObject(uid) ?: return
+        if (!entry.has("specialFollow")) return
+        entry.remove("specialFollow")
+        map.put(uid, entry)
+        write("unread-state.json", map)
+    }
+
     internal fun snapshotSession(): JSONObject? = readObject("session.json", secret = true)
 
     internal fun restoreSession(value: JSONObject?) {
