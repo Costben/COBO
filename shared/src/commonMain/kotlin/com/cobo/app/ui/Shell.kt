@@ -4863,10 +4863,15 @@ private fun FloatingBottomBar(
                         } else if (endItem == BottomBarItem.Profile && profileOverflowMenu != null) {
                             OverlayListPopup(
                                 show = profileMenuExpanded,
-                                popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                popupPositionProvider = rightPopupPositionProvider,
+                                alignment = PopupPositionProvider.Align.BottomEnd,
+                                maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                                minWidth = NavigationPopupMenuDefaults.MinWidth,
                                 onDismissRequest = { profileMenuExpanded = false },
                             ) {
-                                profileOverflowMenu()
+                                ListPopupColumn {
+                                    profileOverflowMenu()
+                                }
                             }
                         }
                     }
