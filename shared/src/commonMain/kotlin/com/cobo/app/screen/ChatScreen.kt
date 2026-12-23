@@ -116,9 +116,11 @@ import com.cobo.app.data.ChatFileAttachment
 import com.cobo.app.data.ChatLinkCard
 import com.cobo.app.data.ChatMessage
 import com.cobo.app.data.ChatReaction
+import com.cobo.app.data.DefaultChatUnreadPromptThreshold
 import com.cobo.app.data.GroupDetailInfo
 import com.cobo.app.data.Pic
 import com.cobo.app.data.chatPlainText
+import com.cobo.app.data.clampChatUnreadPromptThreshold
 import com.cobo.app.data.formatChatFileSize
 import com.cobo.app.data.User
 import com.cobo.app.ui.NavState
@@ -285,6 +287,7 @@ fun ChatScreen(
     var newMessageCount by remember { mutableIntStateOf(0) }
     var unreadDividerCount by remember { mutableIntStateOf(0) }
     var newMessagePillDismissed by remember { mutableStateOf(false) }
+    val unreadPromptThreshold = App.settings.chatUnreadPromptThreshold
     var highlightId by remember { mutableStateOf<String?>(null) }
     var locating by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -1145,7 +1148,9 @@ fun ChatScreen(
                             ) { index, item ->
                                 val older = messages.getOrNull(index + 1)
                                 val showDayDivider = showDayHeader(item, older)
-                                val showUnreadBoundary = unreadDividerCount > 0 && index == unreadDividerCount - 1
+                                val showUnreadBoundary =
+                                    shouldShowChatUnreadHint(unreadDividerCount, unreadPromptThreshold) &&
+                                        index == unreadDividerCount - 1
                                 val continued = !item.isCenteredNotice &&
                                     older != null &&
                                     !older.isCenteredNotice &&
@@ -1444,8 +1449,11 @@ fun ChatScreen(
                 LaunchedEffect(topVisibleIndex, newMessageCount) {
                     if (newMessageCount > 0 && topVisibleIndex >= newMessageCount - 1) newMessagePillDismissed = true
                 }
-                val showJumpNewMessages = newMessageCount > 0 && !newMessagePillDismissed && messages.isNotEmpty() &&
-                    topVisibleIndex in 0 until newMessageCount - 1
+                val showJumpNewMessages =
+                    shouldShowChatUnreadHint(newMessageCount, unreadPromptThreshold) &&
+                        !newMessagePillDismissed &&
+                        messages.isNotEmpty() &&
+                        topVisibleIndex in 0 until newMessageCount - 1
                 var lastJumpNewCount by remember(uid, gid) { mutableIntStateOf(0) }
                 var lastJumpNewMore by remember(uid, gid) { mutableStateOf(false) }
                 if (showJumpNewMessages) {
@@ -2075,6 +2083,11 @@ private fun ChatDayDivider(label: String) {
         )
     }
 }
+
+internal fun shouldShowChatUnreadHint(
+    unreadCount: Int,
+    threshold: Int = DefaultChatUnreadPromptThreshold,
+): Boolean = unreadCount > 0 && unreadCount >= clampChatUnreadPromptThreshold(threshold)
 
 @Composable
 private fun ChatUnreadDivider(count: Int) {

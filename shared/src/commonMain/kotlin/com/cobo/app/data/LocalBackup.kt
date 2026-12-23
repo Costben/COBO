@@ -93,6 +93,7 @@ data class SettingsBackup(
     val autoRefreshOnMessagesSwitch: Boolean? = null,
     val foregroundUnreadPolling: Boolean? = null,
     val unreadForegroundIntervalSec: Int? = null,
+    val chatUnreadPromptThreshold: Int? = null,
     val backgroundNotifications: Boolean? = null,
     val notifyOnScreenOn: Boolean? = null,
     val backgroundKeepAlive: Boolean? = null,
@@ -566,6 +567,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.autoRefreshOnMessagesSwitch?.let { put("autoRefreshOnMessagesSwitch", it) }
     s.foregroundUnreadPolling?.let { put("foregroundUnreadPolling", it) }
     s.unreadForegroundIntervalSec?.let { put("unreadForegroundIntervalSec", it) }
+    s.chatUnreadPromptThreshold?.let { put("chatUnreadPromptThreshold", it) }
     s.backgroundNotifications?.let { put("backgroundNotifications", it) }
     s.notifyOnScreenOn?.let { put("notifyOnScreenOn", it) }
     s.backgroundKeepAlive?.let { put("backgroundKeepAlive", it) }
@@ -718,6 +720,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         autoRefreshOnMessagesSwitch = optBoolOrNull("autoRefreshOnMessagesSwitch"),
         foregroundUnreadPolling = optBoolOrNull("foregroundUnreadPolling"),
         unreadForegroundIntervalSec = optIntOrNull("unreadForegroundIntervalSec"),
+        chatUnreadPromptThreshold = optIntOrNull("chatUnreadPromptThreshold"),
         backgroundNotifications = optBoolOrNull("backgroundNotifications"),
         notifyOnScreenOn = optBoolOrNull("notifyOnScreenOn"),
         backgroundKeepAlive = optBoolOrNull("backgroundKeepAlive"),
