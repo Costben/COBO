@@ -246,7 +246,7 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                         ) {
                             SwitchPreference(
                                 title = "多封面自动轮播",
-                                summary = "个人主页及博主主页有多张封面时自动切换，关闭后仅手动滑动",
+                                summary = "个人主页及博主主页有多张封面时自动切换，关闭后仅手动滑动；需客户端登录，网页登录下可能仅返回 1 张封面",
                                 checked = coverCarouselEnabled,
                                 onCheckedChange = { App.settings.applyProfileCoverCarousel(it) },
                                 modifier = Modifier.testTag("toggle_profile_cover_carousel"),

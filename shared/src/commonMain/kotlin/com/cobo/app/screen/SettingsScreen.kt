@@ -2463,7 +2463,7 @@ private fun displayAllSearchableEntries(
         SettingsEntry(
             id = "profile_cover_carousel",
             title = "多封面自动轮播",
-            summary = "个人主页及博主主页有多张封面时自动切换",
+            summary = "个人主页及博主主页有多张封面时自动切换；需客户端登录，网页登录下可能仅返回 1 张封面",
             keywords = "封面 多封面 轮播 自动轮播 个人主页 博主主页 背景 cover carousel",
         ) { pos ->
             SettingsSwitchRow(
@@ -2473,7 +2473,7 @@ private fun displayAllSearchableEntries(
                     App.settings.applyProfileCoverCarousel(it)
                 },
                 title = "多封面自动轮播",
-                summary = "个人主页及博主主页有多张封面时自动切换",
+                summary = "个人主页及博主主页有多张封面时自动切换；需客户端登录，网页登录下可能仅返回 1 张封面",
                 modifier = Modifier.testTag("settings_profile_cover_carousel"),
                 cardListPosition = pos,
             )
