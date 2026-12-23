@@ -1,3 +1,5 @@
+@file:OptIn(ExperimentalForeignApi::class)
+
 package com.cobo.app.platform
 
 import coil3.ImageLoader
@@ -32,7 +34,11 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.Parameters
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.contentType
+import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.withContext
+import platform.Foundation.NSFileHandle
+import platform.Foundation.NSFileManager
+import platform.Foundation.fileHandleForWritingAtPath
 import kotlin.concurrent.Volatile
 
 actual object PlatformHttp {
@@ -290,12 +296,12 @@ actual object PlatformHttp {
                     val dir = PlatformFile(destDirPath)
                     dir.mkdirs()
                     val destFile = dir.child(displayName)
-                    val fm = platform.Foundation.NSFileManager.defaultManager
+                    val fm = NSFileManager.defaultManager
                     if (fm.fileExistsAtPath(destFile.path)) {
                         fm.removeItemAtPath(destFile.path, error = null)
                     }
                     fm.createFileAtPath(destFile.path, contents = null, attributes = null)
-                    val handle = platform.Foundation.NSFileHandle.fileHandleForWritingAtPath(destFile.path)
+                    val handle = NSFileHandle.fileHandleForWritingAtPath(destFile.path)
                         ?: throw IllegalStateException("无法创建下载文件")
                     val total = resp.headers[HttpHeaders.ContentLength]?.toLongOrNull() ?: -1L
                     val channel = resp.bodyAsChannel()
@@ -307,16 +313,18 @@ actual object PlatformHttp {
                             if (read < 0) break
                             if (read == 0) continue
                             val chunk = if (read == buffer.size) buffer else buffer.copyOf(read)
-                            handle.writeData(chunk.toNSData())
+                            if (!handle.writeData(chunk.toNSData(), error = null)) {
+                                throw IllegalStateException("写入文件失败")
+                            }
                             downloaded += read
                             onProgress(downloaded, total)
                         }
                     } catch (t: Throwable) {
-                        handle.closeFile()
+                        handle.closeAndReturnError(null)
                         fm.removeItemAtPath(destFile.path, error = null)
                         throw t
                     }
-                    handle.closeFile()
+                    handle.closeAndReturnError(null)
                     SavedChatFile(
                         localRef = destFile.path,
                         displayName = displayName,
