@@ -180,6 +180,7 @@ import com.cobo.app.data.prepareMediaWallData
 import com.cobo.app.data.resolveEffectiveMediaAccessRange
 import com.cobo.app.data.resolveMediaWallItemYearMonth
 import com.cobo.app.data.resolveStickyMediaMonthSectionFast
+import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.MeIconTint
 import com.cobo.app.ui.MeIcons
 import com.cobo.app.ui.NavState
@@ -485,6 +486,21 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     var railFilterBounds by remember { mutableStateOf(IntRect.Zero) }
     var railMoreBounds by remember { mutableStateOf(IntRect.Zero) }
     val resolvedUidForActions = uid.orEmpty().ifBlank { App.repo.session?.uid.orEmpty() }
+    val dmTargetUid = profileUser?.id?.takeIf { it.isNotBlank() }
+        ?: tabState.resolvedUid?.takeIf { it.isNotBlank() }
+        ?: resolvedUidForActions
+    val canDirectMessage = shouldShowProfileDirectMessageAction(
+        targetUid = dmTargetUid,
+        sessionUid = App.repo.session?.uid,
+        guest = App.repo.guest,
+    )
+    val openDirectMessage: () -> Unit = {
+        resolveProfileDirectMessageRoute(
+            targetUid = dmTargetUid,
+            user = profileUser,
+            remark = UserRemarks[dmTargetUid],
+        )?.let { nav.push(it) }
+    }
     val copyDiagAction: () -> Unit = {
         val report = tabState.exportDiagText(
             targetUid = tabState.resolvedUid ?: uid,
@@ -509,19 +525,35 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                 ),
             )
         } else {
-            listOf(
-                backRailButton { nav.pop() },
-                VerticalRailButton(
-                    icon = COUIIcons.Search,
-                    contentDescription = "搜索微博",
-                    slotKey = "profile_search",
-                    onClick = {
-                        railFilterExpanded = false
-                        railMoreExpanded = false
-                        tabState.openSearch()
-                    },
-                ),
-            )
+            buildList {
+                add(backRailButton { nav.pop() })
+                add(
+                    VerticalRailButton(
+                        icon = COUIIcons.Search,
+                        contentDescription = "搜索微博",
+                        slotKey = "profile_search",
+                        onClick = {
+                            railFilterExpanded = false
+                            railMoreExpanded = false
+                            tabState.openSearch()
+                        },
+                    ),
+                )
+                if (canDirectMessage) {
+                    add(
+                        VerticalRailButton(
+                            icon = CoboIcons.MessagesOutline,
+                            contentDescription = "私信",
+                            slotKey = "profile_dm",
+                            onClick = {
+                                railFilterExpanded = false
+                                railMoreExpanded = false
+                                openDirectMessage()
+                            },
+                        ),
+                    )
+                }
+            }
         },
         bottomButtons = listOf(
             VerticalRailButton(
@@ -873,6 +905,9 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                     filter = tabState.filter,
                                     onOpenDateFilter = { tabState.filterSheetOpen = true },
                                 )
+                                if (canDirectMessage) {
+                                    ProfileDirectMessageAction(onClick = openDirectMessage)
+                                }
                                 ProfileMoreAction(
                                     tag = tag,
                                     uid = resolvedUidForActions,
@@ -931,6 +966,50 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                 onDismiss = { editProfileOpen = false },
             )
         }
+    }
+}
+
+internal fun shouldShowProfileDirectMessageAction(
+    targetUid: String?,
+    sessionUid: String?,
+    guest: Boolean,
+): Boolean {
+    val cleanTarget = targetUid?.trim().orEmpty()
+    if (cleanTarget.isEmpty() || guest) return false
+    return cleanTarget != sessionUid?.trim().orEmpty()
+}
+
+internal fun resolveProfileDirectMessageRoute(
+    targetUid: String,
+    user: User?,
+    remark: String?,
+): Route.Chat? {
+    val cleanUid = targetUid.trim()
+    if (cleanUid.isEmpty()) return null
+    val displayName = remark?.trim()?.takeIf { it.isNotEmpty() }
+        ?: user?.name?.trim().orEmpty()
+    return Route.Chat(
+        uid = cleanUid,
+        name = displayName,
+    )
+}
+
+@Composable
+private fun ProfileDirectMessageAction(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    HighlightedIconButton(
+        onClick = onClick,
+        modifier = modifier
+            .couiTopAppBarActionItem()
+            .testTag("profile_dm"),
+    ) {
+        Icon(
+            imageVector = CoboIcons.MessagesOutline,
+            contentDescription = "私信",
+            tint = LocalContentColor.current,
+        )
     }
 }
 
