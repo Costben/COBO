@@ -1786,6 +1786,21 @@ private fun displayFusionBallSubEntries(): List<SettingsEntry> = listOf(
         )
     },
     SettingsEntry(
+        id = "show_messages_bottom_left_ball",
+        title = "消息页左下角融合球",
+        summary = "关闭后隐藏更多菜单圆钮",
+        keywords = "底栏 左下角 融合球 消息页 更多 左侧 圆钮 隐藏 显示 关闭 messages bottom left ball",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.showMessagesBottomLeftBall,
+            onCheckedChange = { App.settings.applyShowMessagesBottomLeftBall(it) },
+            title = "消息页左下角融合球",
+            summary = "关闭后隐藏更多菜单圆钮",
+            modifier = Modifier.testTag("settings_show_messages_bottom_left_ball"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
         id = "always_show_bottom_end_ball",
         title = "始终显示右下角融合球",
         summary = "通知页与「我」页也保留发微博球",
@@ -1841,13 +1856,13 @@ private fun displayBarsSubEntries(
         SettingsEntry(
             id = "sub_fusion_ball_settings",
             title = SettingsSubPage.FusionBallSettings.title,
-            summary = "控制首页左/右与「我」页融合球显示",
-            keywords = "融合球 融合球设置 左下角 右下角 快捷搜索 圆钮 显示 隐藏 fusion ball",
+            summary = "控制首页、消息页与「我」页融合球显示",
+            keywords = "融合球 融合球设置 左下角 右下角 消息页 更多 快捷搜索 圆钮 显示 隐藏 fusion ball",
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.FusionBallSettings.title,
                 modifier = Modifier.testTag("settings_sub_fusion_ball"),
-                summary = "控制首页左/右与「我」页融合球显示",
+                summary = "控制首页、消息页与「我」页融合球显示",
                 cardListPosition = pos,
                 onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.FusionBallSettings)) },
             )
@@ -5679,7 +5694,7 @@ private fun BottomBarOrderPreviewCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 左下角融合球（不参与排序；隐藏时保留占位使主胶囊居中）
+            // 左下角融合球（不参与排序；隐藏时不保留左侧占位）
             if (showLeftBall) {
                 Box(
                     modifier = Modifier
@@ -5696,8 +5711,6 @@ private fun BottomBarOrderPreviewCard(
                         modifier = Modifier.size(20.dp),
                     )
                 }
-            } else {
-                Spacer(Modifier.size(46.dp))
             }
 
             // 中间主胶囊（前 3 项）

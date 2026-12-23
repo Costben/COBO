@@ -1055,6 +1055,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var showHomeBottomLeftBall by mutableStateOf(sp.getBoolean("show_home_bottom_left_ball", true))
         private set
 
+    /** 消息页左下角融合球：关闭后在消息页隐藏左下角更多菜单圆钮，默认开（按维护者在 Issue #127 的确认保留默认开启）。 */
+    var showMessagesBottomLeftBall by mutableStateOf(sp.getBoolean("show_messages_bottom_left_ball", true))
+        private set
+
     var anywhereEnabled by mutableStateOf(sp.getBoolean("anywhere_enabled", false))
         private set
 
@@ -1827,6 +1831,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("show_home_bottom_left_ball", value).apply()
     }
 
+    fun applyShowMessagesBottomLeftBall(value: Boolean) {
+        showMessagesBottomLeftBall = value
+        sp.edit().putBoolean("show_messages_bottom_left_ball", value).apply()
+    }
+
     fun applyFeedWallpaperEnabled(value: Boolean) {
         feedWallpaperEnabled = value
         sp.edit().putBoolean("feed_wallpaper_enabled", value).apply()
@@ -2117,6 +2126,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         alwaysShowBottomEndBall = alwaysShowBottomEndBall,
         profileBottomLeftSearch = profileBottomLeftSearch,
         showHomeBottomLeftBall = showHomeBottomLeftBall,
+        showMessagesBottomLeftBall = showMessagesBottomLeftBall,
         anywhereEnabled = anywhereEnabled,
         anywhereRulesJson = encodeAnywhereRules(anywhereRules),
         feedLeftTabKey = feedLeftTab.takeIf { !it.isGroup }?.item?.key,
@@ -2270,6 +2280,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.alwaysShowBottomEndBall?.let(::applyAlwaysShowBottomEndBall)
         backup.profileBottomLeftSearch?.let(::applyProfileBottomLeftSearch)
         backup.showHomeBottomLeftBall?.let(::applyShowHomeBottomLeftBall)
+        backup.showMessagesBottomLeftBall?.let(::applyShowMessagesBottomLeftBall)
         backup.anywhereEnabled?.let(::applyAnywhereEnabled)
         backup.anywhereRulesJson?.let { raw -> applyAnywhereRules(parseAnywhereRules(raw)) }
         backup.feedLeftTabKey?.let { key ->

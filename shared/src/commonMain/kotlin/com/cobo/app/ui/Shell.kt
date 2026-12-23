@@ -25,6 +25,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -1662,6 +1663,7 @@ fun MainShell(nav: NavState) {
                         alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
                         profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
                         showHomeBottomLeftBall = App.settings.showHomeBottomLeftBall,
+                        showMessagesBottomLeftBall = App.settings.showMessagesBottomLeftBall,
                         messagesUnread = messagesUnread,
                         notificationsUnread = notificationsUnread,
                         unreadState = unreadState,
@@ -1846,6 +1848,7 @@ fun MainShell(nav: NavState) {
                         App.settings.alwaysShowBottomEndBall,
                         App.settings.profileBottomLeftSearch,
                         App.settings.showHomeBottomLeftBall,
+                        App.settings.showMessagesBottomLeftBall,
                     ) {
                         resolveBottomBarAccessories(
                             tab = tab,
@@ -1855,6 +1858,7 @@ fun MainShell(nav: NavState) {
                             alwaysShowEndBall = App.settings.alwaysShowBottomEndBall,
                             profileBottomLeftSearch = App.settings.profileBottomLeftSearch,
                             showHomeBottomLeftBall = App.settings.showHomeBottomLeftBall,
+                            showMessagesBottomLeftBall = App.settings.showMessagesBottomLeftBall,
                         )
                     }
                     var railFusionMenuOpen by remember { mutableStateOf(false) }
@@ -1873,6 +1877,9 @@ fun MainShell(nav: NavState) {
                     LaunchedEffect(railAccessorySpec.showStartAccessory, railAccessorySpec.leftMode) {
                         if (!railAccessorySpec.showStartAccessory || railAccessorySpec.leftMode != BottomLeftBallMode.PinnedAction) {
                             railFusionMenuOpen = false
+                        }
+                        if (!railAccessorySpec.showStartAccessory || railAccessorySpec.leftMode != BottomLeftBallMode.NotificationsMoreMenu) {
+                            railMessagesMoreOpen = false
                         }
                     }
                     val openMessagesRail = {
@@ -4308,7 +4315,10 @@ internal data class BottomBarAccessorySpec(
     val leftMode: BottomLeftBallMode,
     val showStartAccessory: Boolean,
     val showEndAccessory: Boolean,
-)
+) {
+    val mountStartSlot: Boolean get() = showStartAccessory
+    val mountEndSlot: Boolean get() = showStartAccessory || showEndAccessory
+}
 
 internal fun resolveBottomBarAccessories(
     tab: Int,
@@ -4318,6 +4328,7 @@ internal fun resolveBottomBarAccessories(
     alwaysShowEndBall: Boolean = false,
     profileBottomLeftSearch: Boolean = false,
     showHomeBottomLeftBall: Boolean = true,
+    showMessagesBottomLeftBall: Boolean = true,
 ): BottomBarAccessorySpec {
     val normalized = BottomBarItem.normalize(itemOrder)
     val basePrimary = normalized.take(BottomBarItem.MinCount)
@@ -4337,8 +4348,8 @@ internal fun resolveBottomBarAccessories(
             primaryItems = basePrimary,
             trailingItem = trailing,
             trailingItems = trailingItems,
-            leftMode = BottomLeftBallMode.NotificationsMoreMenu,
-            showStartAccessory = true,
+            leftMode = if (showMessagesBottomLeftBall) BottomLeftBallMode.NotificationsMoreMenu else BottomLeftBallMode.Hidden,
+            showStartAccessory = showMessagesBottomLeftBall,
             showEndAccessory = trailing != null && !(messagesAsNotifications && collapseEndPublish),
         )
         else -> BottomBarAccessorySpec(
@@ -4359,6 +4370,7 @@ private fun FloatingBottomBar(
     alwaysShowEndBall: Boolean = false,
     profileBottomLeftSearch: Boolean = false,
     showHomeBottomLeftBall: Boolean = true,
+    showMessagesBottomLeftBall: Boolean = true,
     messagesUnread: Int = 0,
     notificationsUnread: Int = 0,
     guest: Boolean = false,
@@ -4392,6 +4404,7 @@ private fun FloatingBottomBar(
         alwaysShowEndBall,
         profileBottomLeftSearch,
         showHomeBottomLeftBall,
+        showMessagesBottomLeftBall,
     ) {
         resolveBottomBarAccessories(
             tab = tab,
@@ -4401,6 +4414,7 @@ private fun FloatingBottomBar(
             alwaysShowEndBall = alwaysShowEndBall,
             profileBottomLeftSearch = profileBottomLeftSearch,
             showHomeBottomLeftBall = showHomeBottomLeftBall,
+            showMessagesBottomLeftBall = showMessagesBottomLeftBall,
         )
     }
     val primaryItems = accessorySpec.primaryItems
@@ -4487,7 +4501,10 @@ private fun FloatingBottomBar(
         if (!menuEnabled || trailingItems.size <= 1) endMoreMenuExpanded = false
     }
     LaunchedEffect(accessorySpec.showStartAccessory) {
-        if (!accessorySpec.showStartAccessory) leftMenuExpanded = false
+        if (!accessorySpec.showStartAccessory) {
+            leftMenuExpanded = false
+            messagesMoreMenuExpanded = false
+        }
     }
     val leftPopupPositionProvider = remember { bottomAccessoryPopupPositionProvider(alignEnd = false) }
     val rightPopupPositionProvider = remember { bottomAccessoryPopupPositionProvider(alignEnd = true) }
@@ -4499,11 +4516,10 @@ private fun FloatingBottomBar(
         // 尺寸不再在这里手改：整棵树已在 CoboRoot 钉到相册密度，
         // 底栏条 56dp / 项 48dp / 圆钮 56dp 由组件自己的 token 决定。
         run {
-            BottomFloatingAccessoryNavigationBar(
-                modifier = if (menuEnabled) Modifier.popupBottomBarrier() else Modifier,
-                startAccessoryVisible = accessorySpec.showStartAccessory,
-                endAccessoryVisible = accessorySpec.showEndAccessory,
-                startAccessory = {
+            val startAccessoryContent: (@Composable BoxScope.() -> Unit)? = if (!accessorySpec.mountStartSlot) {
+                null
+            } else {
+                {
                     val iconTint = COUITheme.colorScheme.onSurfaceContainer
                     val selectedIconTint = COUITheme.colorScheme.primary
                     when (renderedLeftMode) {
@@ -4705,8 +4721,12 @@ private fun FloatingBottomBar(
                         }
                         }
                     }
-                },
-                endAccessory = {
+                }
+            }
+            val endAccessoryContent: (@Composable BoxScope.() -> Unit)? = if (!accessorySpec.mountEndSlot) {
+                null
+            } else {
+                {
                     val scheme = COUITheme.colorScheme
                     val endInteractive = accessorySpec.showEndAccessory
                     val endItem = renderedTrailingItem
@@ -4875,7 +4895,14 @@ private fun FloatingBottomBar(
                             }
                         }
                     }
-                },
+                }
+            }
+            BottomFloatingAccessoryNavigationBar(
+                modifier = if (menuEnabled) Modifier.popupBottomBarrier() else Modifier,
+                startAccessoryVisible = accessorySpec.showStartAccessory,
+                endAccessoryVisible = accessorySpec.showEndAccessory,
+                startAccessory = startAccessoryContent,
+                endAccessory = endAccessoryContent,
             ) {
                 // 主胶囊内按用户自定义的前 3 项顺序排布（默认左「消息」、中「微博」、右「我」）；
                 // tab 值始终保持 0=微博 / 1=消息 / 2=我，不改变持久化语义。
