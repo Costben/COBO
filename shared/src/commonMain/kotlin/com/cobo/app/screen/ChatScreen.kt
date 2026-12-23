@@ -224,6 +224,9 @@ import kotlinx.coroutines.launch
 /** 一屏取多少条。和 H5 保持一致，翻页手感接近。 */
 private const val ChatPageSize = 20
 
+/** 点击「新消息」定位胶囊时最多补拉的历史页数。 */
+private const val ChatJumpMaxPages = 15
+
 /** 聊天页停留期间的增量轮询间隔。 */
 private const val ChatPollMillis = 15_000L
 
@@ -282,9 +285,10 @@ fun ChatScreen(
     var quoting by remember { mutableStateOf<ChatMessage?>(null) }
     var focusComposerRequestId by remember { mutableIntStateOf(0) }
     var quotePreview by remember { mutableStateOf<ChatQuotePreviewData?>(null) }
-    var newMessageCount by remember { mutableIntStateOf(0) }
-    var unreadDividerCount by remember { mutableIntStateOf(0) }
-    var newMessagePillDismissed by remember { mutableStateOf(false) }
+    var unreadState by remember(uid, gid) { mutableStateOf(ChatUnreadState.Empty) }
+    var unreadAnchorId by remember(uid, gid) { mutableStateOf<String?>(null) }
+    var unreadTrackingActive by remember(uid, gid) { mutableStateOf(false) }
+    var newMessagePillDismissed by remember(uid, gid) { mutableStateOf(false) }
     var highlightId by remember { mutableStateOf<String?>(null) }
     var locating by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -389,6 +393,15 @@ fun ChatScreen(
         }
     }
 
+    fun syncUnreadState(forceInitial: Boolean = false) {
+        val next = chatUnreadState(messages, effectiveLastRead, unreadHint, reachedEnd = end)
+        unreadState = next
+        unreadAnchorId = next.boundaryIndex?.let { messages.getOrNull(it)?.id }
+        if (forceInitial) {
+            unreadTrackingActive = next.count > 0
+        }
+    }
+
     suspend fun load(reset: Boolean, force: Boolean) {
         if (reset) {
             if (loading) return
@@ -407,8 +420,8 @@ fun ChatScreen(
                 force = force,
             )
             users.putAll(page.users)
-            if (reset && page.lastReadMid.isNotBlank() && effectiveLastRead.isNullOrBlank()) {
-                effectiveLastRead = page.lastReadMid
+            if (reset) {
+                effectiveLastRead = resolveChatLastReadId(effectiveLastRead, page.lastReadMid)
             }
             val known = messages.mapTo(HashSet()) { it.id }
             val fresh = page.messages.filter { known.add(it.id) }
@@ -417,7 +430,12 @@ fun ChatScreen(
             messages.addAll(fresh)
             if (isGroup) App.cacheGroupMessages(gid, messages.toList(), users.toMap())
             if (page.messages.isEmpty() || !page.hasMore) end = true
-            if (reset && messages.isNotEmpty()) listState.scrollToItem(0)
+            if (reset) {
+                if (messages.isNotEmpty()) listState.scrollToItem(0)
+                syncUnreadState(forceInitial = true)
+            } else if (unreadTrackingActive && !unreadState.boundaryReached) {
+                syncUnreadState()
+            }
         } catch (t: Throwable) {
             if (reset) {
                 error = t.message ?: "加载失败"
@@ -433,9 +451,6 @@ fun ChatScreen(
 
     LaunchedEffect(uid, gid) {
         load(reset = true, force = true)
-        val count = chatNewMessageCount(messages, effectiveLastRead, unreadHint)
-        newMessageCount = count
-        unreadDividerCount = count
     }
 
     LaunchedEffect(gid) {
@@ -501,8 +516,9 @@ fun ChatScreen(
         val newest = messages.firstOrNull { !it.id.startsWith("local-") && !it.pending }
         if (newest != null) ChatReadMarks.markRead(uid, gid, newest.id)
         effectiveLastRead = newest?.id
-        newMessageCount = 0
-        unreadDividerCount = 0
+        unreadTrackingActive = false
+        unreadState = ChatUnreadState.Empty
+        unreadAnchorId = null
         newMessagePillDismissed = true
         scope.launch {
             runCatching { App.repo.markConversationRead(uid = uid, gid = gid) }
@@ -582,19 +598,25 @@ fun ChatScreen(
         locating = true
         scope.launch {
             try {
-                val mark = effectiveLastRead?.toLongOrNull()
                 var pages = 0
-                while (mark != null && !end && pages < 10 &&
-                    messages.none { it.id.toLongOrNull()?.let { id -> id <= mark } == true }
-                ) {
+                syncUnreadState()
+                while (!unreadState.boundaryReached && !end && pages < ChatJumpMaxPages) {
+                    val beforeSize = messages.size
                     load(reset = false, force = false)
                     pages++
+                    syncUnreadState()
+                    if (messages.size == beforeSize) break
                 }
-                val updated = chatNewMessageCount(messages, effectiveLastRead, unreadHint)
-                newMessageCount = updated
-                unreadDividerCount = updated
                 newMessagePillDismissed = true
-                revealMessage((updated - 1).coerceAtLeast(0), alignTop = true)
+                val targetIndex = chatUnreadTargetIndex(messages, unreadState, unreadAnchorId)
+                    ?: messages.indexOfLast(::isCountableUnreadMessage).takeIf { it >= 0 }
+                    ?: messages.lastIndex
+                if (targetIndex >= 0) {
+                    revealMessage(targetIndex, alignTop = true)
+                    if (!unreadState.boundaryReached && !end) {
+                        App.toast("未读消息较多，已定位到当前已加载最早消息")
+                    }
+                }
             } finally {
                 locating = false
             }
@@ -1145,7 +1167,10 @@ fun ChatScreen(
                             ) { index, item ->
                                 val older = messages.getOrNull(index + 1)
                                 val showDayDivider = showDayHeader(item, older)
-                                val showUnreadBoundary = unreadDividerCount > 0 && index == unreadDividerCount - 1
+                                val showUnreadBoundary = unreadState.count > 0 &&
+                                    unreadState.boundaryReached &&
+                                    unreadAnchorId != null &&
+                                    item.id == unreadAnchorId
                                 val continued = !item.isCenteredNotice &&
                                     older != null &&
                                     !older.isCenteredNotice &&
@@ -1157,7 +1182,7 @@ fun ChatScreen(
                                         ChatDayDivider(chatDayLabel(item.createdAt))
                                     }
                                     if (showUnreadBoundary) {
-                                        ChatUnreadDivider(unreadDividerCount)
+                                        ChatUnreadDivider(unreadState.count)
                                     }
                                     val sender = users[item.senderId]
                                     val resolvedCollectionUrl = item.collectionPid
@@ -1441,16 +1466,24 @@ fun ChatScreen(
                 val topVisibleIndex by remember {
                     derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
                 }
-                LaunchedEffect(topVisibleIndex, newMessageCount) {
-                    if (newMessageCount > 0 && topVisibleIndex >= newMessageCount - 1) newMessagePillDismissed = true
+                val unreadTargetIndex = chatUnreadTargetIndex(messages, unreadState, unreadAnchorId)
+                LaunchedEffect(topVisibleIndex, unreadTargetIndex, unreadState.count) {
+                    if (shouldDismissChatJumpNewMessages(unreadState.count, topVisibleIndex, unreadTargetIndex)) {
+                        newMessagePillDismissed = true
+                    }
                 }
-                val showJumpNewMessages = newMessageCount > 0 && !newMessagePillDismissed && messages.isNotEmpty() &&
-                    topVisibleIndex in 0 until newMessageCount - 1
+                val showJumpNewMessages = shouldShowChatJumpNewMessages(
+                    unreadCount = unreadState.count,
+                    dismissed = newMessagePillDismissed,
+                    messageCount = messages.size,
+                    topVisibleIndex = topVisibleIndex,
+                    targetIndex = unreadTargetIndex,
+                )
                 var lastJumpNewCount by remember(uid, gid) { mutableIntStateOf(0) }
                 var lastJumpNewMore by remember(uid, gid) { mutableStateOf(false) }
                 if (showJumpNewMessages) {
-                    lastJumpNewCount = newMessageCount
-                    lastJumpNewMore = newMessageCount >= messages.size && !end
+                    lastJumpNewCount = unreadState.count
+                    lastJumpNewMore = unreadState.hasMore
                 }
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showJumpNewMessages,
@@ -1473,7 +1506,7 @@ fun ChatScreen(
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "${lastJumpNewCount.coerceAtMost(999)}${if (lastJumpNewMore) "+" else ""} 条新消息",
+                            text = formatChatJumpNewMessageLabel(lastJumpNewCount, lastJumpNewMore),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
                             color = scheme.primary,
@@ -1871,6 +1904,9 @@ fun ChatScreen(
                             )
                         }.onSuccess {
                             messages.removeAll { it.id == target.id }
+                            if (unreadTrackingActive && (!effectiveLastRead.isNullOrBlank() || target.id == unreadAnchorId)) {
+                                syncUnreadState()
+                            }
                             App.notifyMessagesChanged()
                             App.toast("已删除")
                         }.onFailure {
