@@ -51,6 +51,7 @@ class LocalBackupTest {
             alwaysShowBottomEndBall = true,
             profileBottomLeftSearch = true,
             showHomeBottomLeftBall = false,
+            showMessagesBottomLeftBall = false,
             feedLeftTabKey = FeedTabItem.Recommend.key,
             feedCenterTabKey = FeedTabItem.Follow.key,
             feedRightTabKey = FeedTabItem.None.key,
@@ -176,6 +177,7 @@ class LocalBackupTest {
         assertNull(decoded.settings?.blurEffects)
         assertNull(decoded.settings?.showFeedRefreshCountBanner)
         assertNull(decoded.settings?.showHomeBottomLeftBall)
+        assertNull(decoded.settings?.showMessagesBottomLeftBall)
         assertNull(decoded.settings?.predictiveBackBackdropStyleKey)
         assertNull(decoded.favorites)
     }

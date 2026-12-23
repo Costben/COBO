@@ -320,7 +320,14 @@ class BottomBarAndShareTest {
             resolveBottomBarAccessories(tab = 1, guest = true, messagesAsNotifications = false, itemOrder = defaultOrder).leftMode,
         )
 
-        // 关闭「首页左下角融合球」后：首页与访客态消息页隐藏左圆钮且不影响右圆钮
+        // 关闭「消息页左下角融合球」后：登录态消息页（含嵌入通知模式）隐藏左圆钮且去掉左侧占位，不影响首页与访客态
+        val messagesHiddenSpec = resolveBottomBarAccessories(
+            tab = 1,
+            guest = false,
+            messagesAsNotifications = false,
+            itemOrder = defaultOrder,
+            showMessagesBottomLeftBall = false,
+        )
         assertEquals(
             BottomBarAccessorySpec(
                 primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
@@ -329,14 +336,83 @@ class BottomBarAndShareTest {
                 showStartAccessory = false,
                 showEndAccessory = true,
             ),
+            messagesHiddenSpec,
+        )
+        assertEquals(false, messagesHiddenSpec.mountStartSlot)
+        assertEquals(true, messagesHiddenSpec.mountEndSlot)
+
+        val embeddedHiddenSpec = resolveBottomBarAccessories(
+            tab = 1,
+            guest = false,
+            messagesAsNotifications = true,
+            itemOrder = defaultOrder,
+            showMessagesBottomLeftBall = false,
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = false,
+            ),
+            embeddedHiddenSpec,
+        )
+        assertEquals(false, embeddedHiddenSpec.mountStartSlot)
+        assertEquals(false, embeddedHiddenSpec.mountEndSlot)
+
+        assertEquals(
+            BottomLeftBallMode.PinnedAction,
             resolveBottomBarAccessories(
                 tab = 0,
                 guest = false,
                 messagesAsNotifications = false,
                 itemOrder = defaultOrder,
-                showHomeBottomLeftBall = false,
-            ),
+                showMessagesBottomLeftBall = false,
+            ).leftMode,
         )
+        assertEquals(
+            BottomLeftBallMode.PinnedAction,
+            resolveBottomBarAccessories(
+                tab = 1,
+                guest = true,
+                messagesAsNotifications = false,
+                itemOrder = defaultOrder,
+                showMessagesBottomLeftBall = false,
+            ).leftMode,
+        )
+
+        // 左侧开启时保留原有槽位挂载策略（含右侧自动收起时保持主胶囊居中）
+        val embeddedShownSpec = resolveBottomBarAccessories(
+            tab = 1,
+            guest = false,
+            messagesAsNotifications = true,
+            itemOrder = defaultOrder,
+            showMessagesBottomLeftBall = true,
+        )
+        assertEquals(true, embeddedShownSpec.mountStartSlot)
+        assertEquals(true, embeddedShownSpec.mountEndSlot)
+
+        // 关闭「首页左下角融合球」后：首页与访客态消息页隐藏左圆钮且不影响右圆钮
+        val homeHiddenSpec = resolveBottomBarAccessories(
+            tab = 0,
+            guest = false,
+            messagesAsNotifications = false,
+            itemOrder = defaultOrder,
+            showHomeBottomLeftBall = false,
+        )
+        assertEquals(
+            BottomBarAccessorySpec(
+                primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
+                trailingItem = BottomBarItem.Publish,
+                leftMode = BottomLeftBallMode.Hidden,
+                showStartAccessory = false,
+                showEndAccessory = true,
+            ),
+            homeHiddenSpec,
+        )
+        assertEquals(false, homeHiddenSpec.mountStartSlot)
+        assertEquals(true, homeHiddenSpec.mountEndSlot)
         assertEquals(
             BottomBarAccessorySpec(
                 primaryItems = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Profile),
