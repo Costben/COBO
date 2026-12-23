@@ -129,8 +129,8 @@ import io.github.suqi8.coui.kmp.basic.Surface
 import io.github.suqi8.coui.kmp.basic.TagView
 import io.github.suqi8.coui.kmp.basic.TagViewDefaults
 import io.github.suqi8.coui.kmp.basic.Text
-import io.github.suqi8.coui.kmp.basic.InputView
-import io.github.suqi8.coui.kmp.basic.InputViewDefaults
+import io.github.suqi8.coui.kmp.basic.TextField
+import io.github.suqi8.coui.kmp.basic.TextFieldMode
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
@@ -2293,11 +2293,11 @@ private fun GroupEditNicknameDialog(
     ) {
         val margin = DialogDefaults.insideMargin.width
         Column(Modifier.fillMaxWidth().padding(horizontal = margin), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            InputView(
+            TextField(
                 value = text,
                 onValueChange = { text = it },
                 label = "输入本群昵称",
-                colors = InputViewDefaults.inputViewColors(cardColor = scheme.surfaceContainerHigh),
+                backgroundMode = TextFieldMode.Line,
                 singleLine = true,
                 showClearButton = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -2357,13 +2357,14 @@ private fun GroupEditBulletinDialog(
     ) {
         val margin = DialogDefaults.insideMargin.width
         Column(Modifier.fillMaxWidth().padding(horizontal = margin), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            InputView(
+            TextField(
                 value = text,
                 onValueChange = { text = it },
                 label = "输入群公告内容",
-                colors = InputViewDefaults.inputViewColors(cardColor = scheme.surfaceContainerHigh),
+                backgroundMode = TextFieldMode.Line,
                 singleLine = false,
                 maxLines = 6,
+                minLines = 3,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (!err.isNullOrBlank()) {

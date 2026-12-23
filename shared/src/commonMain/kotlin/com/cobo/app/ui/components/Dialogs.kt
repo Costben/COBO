@@ -93,7 +93,7 @@ fun InputDialog(
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp),
                 label = hint,
-                backgroundMode = TextFieldMode.Rectangle,
+                backgroundMode = TextFieldMode.Line,
                 maxLines = 6,
                 minLines = 3,
             )

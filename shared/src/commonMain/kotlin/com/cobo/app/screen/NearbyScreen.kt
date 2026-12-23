@@ -509,7 +509,7 @@ private fun NearbyCityPickerDialog(
                     .padding(horizontal = 16.dp)
                     .testTag("nearby_city_query"),
                 label = "城市名",
-                backgroundMode = TextFieldMode.Rectangle,
+                backgroundMode = TextFieldMode.Line,
                 singleLine = true,
                 showClearButton = true,
             )

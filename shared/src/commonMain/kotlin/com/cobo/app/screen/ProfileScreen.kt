@@ -1339,7 +1339,7 @@ private fun UserRemarkDialog(
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp),
                 label = "输入本地备注名",
-                backgroundMode = TextFieldMode.Rectangle,
+                backgroundMode = TextFieldMode.Line,
                 singleLine = true,
                 showClearButton = true,
             )

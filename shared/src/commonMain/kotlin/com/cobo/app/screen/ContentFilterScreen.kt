@@ -618,7 +618,7 @@ private fun AddKeywordDialog(
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp),
                 label = "输入关键词或正则表达式",
-                backgroundMode = TextFieldMode.Rectangle,
+                backgroundMode = TextFieldMode.Line,
                 singleLine = true,
                 showClearButton = true,
             )
@@ -709,7 +709,7 @@ private fun AddTopicDialog(
                     .padding(horizontal = 16.dp)
                     .padding(top = 4.dp),
                 label = "输入话题名（无需带 #）",
-                backgroundMode = TextFieldMode.Rectangle,
+                backgroundMode = TextFieldMode.Line,
                 singleLine = true,
                 showClearButton = true,
             )
