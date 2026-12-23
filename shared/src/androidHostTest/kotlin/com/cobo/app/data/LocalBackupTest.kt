@@ -83,6 +83,7 @@ class LocalBackupTest {
             inAppBrowser = false,
             foregroundUnreadPolling = true,
             unreadForegroundIntervalSec = 60,
+            chatUnreadPromptThreshold = 10,
             backgroundNotifications = true,
             notifyOnScreenOn = false,
             backgroundKeepAlive = true,
@@ -175,6 +176,7 @@ class LocalBackupTest {
         assertEquals(2, decoded.settings?.darkMode)
         assertEquals(emptyList<String>(), decoded.settings?.hotBoardKeys)
         assertNull(decoded.settings?.blurEffects)
+        assertNull(decoded.settings?.chatUnreadPromptThreshold)
         assertNull(decoded.settings?.showFeedRefreshCountBanner)
         assertNull(decoded.settings?.showHomeBottomLeftBall)
         assertNull(decoded.settings?.showMessagesBottomLeftBall)

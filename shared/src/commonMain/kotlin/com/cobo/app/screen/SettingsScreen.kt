@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -71,6 +72,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
@@ -83,7 +85,9 @@ import com.cobo.app.data.Account
 import com.cobo.app.data.BottomBarCategory
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
+import com.cobo.app.data.ChatUnreadPromptThresholdPresets
 import com.cobo.app.data.ContentFilters
+import com.cobo.app.data.DefaultChatUnreadPromptThreshold
 import com.cobo.app.data.FeedTabItem
 import com.cobo.app.data.StatusMoreMenuItem
 import com.cobo.app.data.FeedTabSelection
@@ -95,12 +99,16 @@ import com.cobo.app.data.ForegroundUnreadInterval
 import com.cobo.app.data.HotBoard
 import com.cobo.app.data.ImageBrowseQuality
 import com.cobo.app.data.LandscapeLayoutMode
+import com.cobo.app.data.MaxChatUnreadPromptThreshold
 import com.cobo.app.data.MaxLandscapeFeedColumns
 import com.cobo.app.data.MaxPinchZoomSensitivity
+import com.cobo.app.data.MinChatUnreadPromptThreshold
 import com.cobo.app.data.MinLandscapeFeedColumns
 import com.cobo.app.data.MinPinchZoomSensitivity
 import com.cobo.app.data.PinchStepMode
 import com.cobo.app.data.SpecialFollowNotifyMode
+import com.cobo.app.data.clampChatUnreadPromptThreshold
+import com.cobo.app.data.parseChatUnreadPromptThresholdInput
 import com.cobo.app.data.OverNineImageDisplayMode
 import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.ProfileHeaderStyle
@@ -315,6 +323,7 @@ private class SettingsUiState(context: PlatformContext) {
     var autoRefreshOnMessagesSwitch by mutableStateOf(App.settings.autoRefreshOnMessagesSwitch)
     var foregroundUnreadPolling by mutableStateOf(App.settings.foregroundUnreadPolling)
     var unreadForegroundIntervalSec by mutableIntStateOf(App.settings.unreadForegroundIntervalSec)
+    var chatUnreadPromptThreshold by mutableIntStateOf(App.settings.chatUnreadPromptThreshold)
     var backgroundNotifications by mutableStateOf(App.settings.backgroundNotifications)
     var notifyOnScreenOn by mutableStateOf(App.settings.notifyOnScreenOn)
     var backgroundKeepAlive by mutableStateOf(App.settings.backgroundKeepAlive)
@@ -371,6 +380,7 @@ private class SettingsUiState(context: PlatformContext) {
     var pickHotBoards by mutableStateOf(false)
     var pickAccentColor by mutableStateOf(false)
     var pickSpecialFollowNotifyMode by mutableStateOf(false)
+    var pickChatUnreadPromptThreshold by mutableStateOf(false)
     var syncingLocalFavorites by mutableStateOf(false)
     var backupBusy by mutableStateOf(false)
     var pendingImportBackup by mutableStateOf<LocalBackupBundle?>(null)
@@ -414,6 +424,7 @@ private class SettingsUiState(context: PlatformContext) {
         autoRefreshOnMessagesSwitch = App.settings.autoRefreshOnMessagesSwitch
         foregroundUnreadPolling = App.settings.foregroundUnreadPolling
         unreadForegroundIntervalSec = App.settings.unreadForegroundIntervalSec
+        chatUnreadPromptThreshold = App.settings.chatUnreadPromptThreshold
         backgroundNotifications = App.settings.backgroundNotifications
         notifyOnScreenOn = App.settings.notifyOnScreenOn
         backgroundKeepAlive = App.settings.backgroundKeepAlive
@@ -3573,6 +3584,42 @@ private fun notificationsBackgroundSubEntries(
 }
 
 @Composable
+private fun notificationsChatUnreadSubEntries(
+    state: SettingsUiState,
+): List<SettingsEntry> {
+    val threshold = clampChatUnreadPromptThreshold(state.chatUnreadPromptThreshold)
+    val valueText = if (threshold == DefaultChatUnreadPromptThreshold) {
+        "$threshold 条（默认）"
+    } else {
+        "$threshold 条"
+    }
+    return listOf(
+        SettingsEntry(
+            id = "chat_unread_prompt_threshold",
+            title = "未读提示最小条数",
+            summary = "未读分割线与定位提示共用",
+            keywords = "未读 分割线 提示 阈值 最小条数 新消息 定位 胶囊 聊天 私信 群聊 自定义 unread divider threshold",
+        ) { pos ->
+            SettingsArrowRow(
+                title = "未读提示最小条数",
+                summary = "未读分割线与定位提示共用",
+                endActions = {
+                    Text(
+                        text = valueText,
+                        fontSize = 13.sp,
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(end = 4.dp),
+                    )
+                },
+                modifier = Modifier.testTag("settings_chat_unread_prompt_threshold"),
+                cardListPosition = pos,
+                onClick = { state.pickChatUnreadPromptThreshold = true },
+            )
+        },
+    )
+}
+
+@Composable
 private fun notificationsRemindersSubSections(
     state: SettingsUiState,
     scope: CoroutineScope,
@@ -3582,6 +3629,14 @@ private fun notificationsRemindersSubSections(
             key = "notifications_foreground",
             title = "前台同步",
             entries = notificationsForegroundSubEntries(state = state, scope = scope),
+            group = SettingsGroup.AccountAndContent,
+        ),
+    )
+    add(
+        SettingsGroupSection(
+            key = "notifications_chat_unread",
+            title = "聊天未读提示",
+            entries = notificationsChatUnreadSubEntries(state = state),
             group = SettingsGroup.AccountAndContent,
         ),
     )
@@ -3926,6 +3981,7 @@ private fun accountAllSearchableEntries(
     add(accountsManagementEntry(nav))
     if (!state.guest) {
         addAll(notificationsForegroundSubEntries(state = state, scope = scope))
+        addAll(notificationsChatUnreadSubEntries(state = state))
         addAll(notificationsBackgroundSubEntries(state = state, scope = scope))
     }
     addAll(localContentDataSubEntries(state = state, scope = scope))
@@ -4404,6 +4460,180 @@ private fun SettingsDialogs(
                 state.pickSpecialFollowNotifyMode = false
             },
         )
+    }
+
+    if (state.pickChatUnreadPromptThreshold) {
+        ChatUnreadPromptThresholdDialog(
+            current = state.chatUnreadPromptThreshold,
+            onDismiss = { state.pickChatUnreadPromptThreshold = false },
+            onConfirm = { value ->
+                state.chatUnreadPromptThreshold = value
+                App.settings.applyChatUnreadPromptThreshold(value)
+                state.pickChatUnreadPromptThreshold = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChatUnreadPromptThresholdDialog(
+    current: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    val initial = clampChatUnreadPromptThreshold(current)
+    var show by remember { mutableStateOf(false) }
+    var apply by remember { mutableStateOf(false) }
+    var settled by remember { mutableStateOf(false) }
+    var useCustom by remember { mutableStateOf(initial !in ChatUnreadPromptThresholdPresets) }
+    var selectedPreset by remember {
+        mutableIntStateOf(
+            if (initial in ChatUnreadPromptThresholdPresets) initial else DefaultChatUnreadPromptThreshold,
+        )
+    }
+    var customInput by remember { mutableStateOf(initial.toString()) }
+    var customError by remember { mutableStateOf<String?>(null) }
+    var resultValue by remember { mutableIntStateOf(initial) }
+    LaunchedEffect(Unit) { show = true }
+
+    val scheme = COUITheme.colorScheme
+    val textMargin = DialogDefaults.insideMargin.width
+
+    OverlayDialog(
+        show = show,
+        title = "未读提示最小条数",
+        outsideMargin = DpSize(16.dp, 8.dp),
+        onDismissRequest = { show = false },
+        onDismissFinished = {
+            if (!settled) {
+                settled = true
+                if (apply) onConfirm(resultValue) else onDismiss()
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("chat_unread_threshold_dialog"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = "聊天内未读分割线与右上角定位提示共用该阈值",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(start = textMargin, end = textMargin, bottom = 6.dp),
+                )
+                ChatUnreadPromptThresholdPresets.forEach { preset ->
+                    val isSelected = !useCustom && selectedPreset == preset
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.RadioButton) {
+                                useCustom = false
+                                selectedPreset = preset
+                                customError = null
+                            }
+                            .padding(horizontal = textMargin, vertical = 12.dp)
+                            .testTag("chat_unread_threshold_preset_$preset"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = isSelected,
+                            onClick = null,
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            text = if (preset == DefaultChatUnreadPromptThreshold) "$preset 条（默认）" else "$preset 条",
+                            fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                            color = if (isSelected) scheme.primary else scheme.onSurface,
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(role = Role.RadioButton) {
+                            useCustom = true
+                            customError = null
+                        }
+                        .padding(horizontal = textMargin, vertical = 12.dp)
+                        .testTag("chat_unread_threshold_custom_option"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = useCustom,
+                        onClick = null,
+                    )
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        text = "自定义条数",
+                        fontWeight = if (useCustom) FontWeight.Medium else FontWeight.Normal,
+                        color = if (useCustom) scheme.primary else scheme.onSurface,
+                    )
+                }
+                if (useCustom) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = textMargin, end = textMargin, top = 2.dp, bottom = 8.dp),
+                    ) {
+                        TextField(
+                            value = customInput,
+                            onValueChange = { raw ->
+                                customInput = raw
+                                customError = null
+                            },
+                            label = "条数（$MinChatUnreadPromptThreshold - $MaxChatUnreadPromptThreshold）",
+                            backgroundMode = TextFieldMode.Line,
+                            insideMargin = DpSize(0.dp, 8.dp),
+                            colors = TextFieldDefaults.textFieldColors(
+                                unfocusedBorderColor = scheme.onSurfaceSecondary.copy(alpha = 0.45f),
+                            ),
+                            singleLine = true,
+                            showClearButton = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("chat_unread_threshold_custom_input"),
+                        )
+                        customError?.let { msg ->
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = msg,
+                                fontSize = 12.sp,
+                                color = scheme.error,
+                            )
+                        }
+                    }
+                }
+            }
+            DialogButtonBar(
+                negative = DialogButtonBarAction(text = "取消", onClick = { show = false }),
+                positive = DialogButtonBarAction(
+                    text = "确定",
+                    onClick = {
+                        if (useCustom) {
+                            val parsed = parseChatUnreadPromptThresholdInput(customInput)
+                            if (parsed == null) {
+                                customError = "请输入 $MinChatUnreadPromptThreshold 至 $MaxChatUnreadPromptThreshold 之间的整数"
+                            } else {
+                                resultValue = parsed
+                                apply = true
+                                show = false
+                            }
+                        } else {
+                            resultValue = selectedPreset
+                            apply = true
+                            show = false
+                        }
+                    },
+                ),
+            )
+        }
     }
 }
 
