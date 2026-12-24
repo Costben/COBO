@@ -959,6 +959,21 @@ class TimelineScrollHolder {
         else listStateFor(slotKey).isScrollInProgress
 }
 
+internal enum class FeedMessagesMode {
+    GuestPlaceholder,
+    Aggregate,
+    DirectMessages,
+}
+
+internal fun resolveFeedMessagesMode(
+    guest: Boolean,
+    messagesAggregatePage: Boolean,
+): FeedMessagesMode = when {
+    guest -> FeedMessagesMode.GuestPlaceholder
+    messagesAggregatePage -> FeedMessagesMode.Aggregate
+    else -> FeedMessagesMode.DirectMessages
+}
+
 @Composable
 fun TimelineScreen(
     nav: NavState,
@@ -975,6 +990,7 @@ fun TimelineScreen(
     scrollHolder: TimelineScrollHolder = remember { TimelineScrollHolder() },
     messageTabIndices: Set<Int> = emptySet(),
     messagesState: MessagesTabState? = null,
+    messagesAggregate: Boolean = false,
     guest: Boolean = false,
 ) {
     val screenConfig = LocalScreenConfig.current
@@ -1440,22 +1456,44 @@ fun TimelineScreen(
                 LocalFeedVideoRouteActive provides (feedVideoRouteActive && page == pagerState.settledPage && !isMessagesPage),
             ) {
                 if (isMessagesPage) {
-                    if (guest) {
-                        LocalMessagesPlaceholder(nav = nav, topInset = topInset)
-                    } else {
-                        val effectiveMessagesState = messagesState ?: remember { MessagesTabState() }
-                        MessagesAggregateContent(
-                            nav = nav,
-                            state = effectiveMessagesState,
-                            listState = listState,
-                            topInset = topInset,
-                            listTopPadding = topInset + 16.dp,
-                            bottomPadding = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
-                            active = page == pagerState.settledPage,
-                            refreshEvents = embeddedMessagesRefresh,
-                            onPullState = { if (page < pullStates.size) pullStates[page] = it },
-                            testTag = "feed_tab_messages_aggregate",
-                        )
+                    when (resolveFeedMessagesMode(guest = guest, messagesAggregatePage = messagesAggregate)) {
+                        FeedMessagesMode.GuestPlaceholder -> {
+                            LocalMessagesPlaceholder(nav = nav, topInset = topInset)
+                        }
+                        FeedMessagesMode.Aggregate -> {
+                            val effectiveMessagesState = messagesState ?: remember { MessagesTabState() }
+                            MessagesAggregateContent(
+                                nav = nav,
+                                state = effectiveMessagesState,
+                                listState = listState,
+                                topInset = topInset,
+                                listTopPadding = topInset + 16.dp,
+                                bottomPadding = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
+                                active = page == pagerState.settledPage,
+                                refreshEvents = embeddedMessagesRefresh,
+                                onPullState = { if (page < pullStates.size) pullStates[page] = it },
+                                testTag = "feed_tab_messages_aggregate",
+                            )
+                        }
+                        FeedMessagesMode.DirectMessages -> {
+                            val effectiveMessagesState = messagesState ?: remember { MessagesTabState() }
+                            MessagesListContent(
+                                nav = nav,
+                                topInset = topInset,
+                                state = effectiveMessagesState,
+                                modifier = Modifier.fillMaxSize().testTag("feed_tab_messages_list"),
+                                listTopPadding = topInset + 12.dp,
+                                bottomPadding = (if (verticalRailActive) 16.dp else 96.dp) + navBottomPadding(),
+                                collectTopEvents = false,
+                                bindScrollToTop = false,
+                                showInlineFilters = true,
+                                inlineFiltersInList = true,
+                                primaryListState = listState,
+                                active = page == pagerState.settledPage,
+                                refreshEvents = embeddedMessagesRefresh,
+                                onPullState = { if (page < pullStates.size) pullStates[page] = it },
+                            )
+                        }
                     }
                 } else {
                     TimelinePage(

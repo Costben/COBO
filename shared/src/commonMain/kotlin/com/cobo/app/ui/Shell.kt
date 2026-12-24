@@ -1409,6 +1409,7 @@ fun MainShell(nav: NavState) {
                                                 scrollHolder = timelineScrollHolder,
                                                 messageTabIndices = messageTabIndices,
                                                 messagesState = messagesState,
+                                                messagesAggregate = messagesAggregate,
                                                 guest = guest,
                                             )
                                             1 -> if (guest) {

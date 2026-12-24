@@ -1,6 +1,8 @@
 package com.cobo.app.data
 
 import com.cobo.app.screen.FeedFilter
+import com.cobo.app.screen.FeedMessagesMode
+import com.cobo.app.screen.resolveFeedMessagesMode
 import com.cobo.app.ui.FeedTabSpec
 import com.cobo.app.ui.buildCenterMenuEntries
 import com.cobo.app.ui.resolveFeedTabSpecs
@@ -386,6 +388,26 @@ class FeedTabCustomizationTest {
         assertEquals(
             listOf(FeedTabItem.Circle, FeedTabItem.Follow),
             parseCenterMenuItems("circle,none,group,follow,circle,unknown"),
+        )
+    }
+
+    @Test
+    fun resolveFeedMessagesMode_respectsGuestAndAggregateToggle() {
+        assertEquals(
+            FeedMessagesMode.GuestPlaceholder,
+            resolveFeedMessagesMode(guest = true, messagesAggregatePage = false),
+        )
+        assertEquals(
+            FeedMessagesMode.GuestPlaceholder,
+            resolveFeedMessagesMode(guest = true, messagesAggregatePage = true),
+        )
+        assertEquals(
+            FeedMessagesMode.DirectMessages,
+            resolveFeedMessagesMode(guest = false, messagesAggregatePage = false),
+        )
+        assertEquals(
+            FeedMessagesMode.Aggregate,
+            resolveFeedMessagesMode(guest = false, messagesAggregatePage = true),
         )
     }
 }

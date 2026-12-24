@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -135,6 +136,7 @@ import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 
 /**
@@ -676,6 +678,11 @@ fun MessagesListContent(
     pagerState: PagerState = rememberPagerState(pageCount = { ConversationFilter.entries.size }),
     filterListStates: List<LazyListState>? = null,
     showInlineFilters: Boolean = true,
+    inlineFiltersInList: Boolean = false,
+    primaryListState: LazyListState? = null,
+    active: Boolean = true,
+    refreshEvents: Flow<Unit>? = null,
+    onPullState: ((FullPagePullToRefreshState) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     val sessionVersion = App.sessionVersion
@@ -683,11 +690,16 @@ fun MessagesListContent(
         if (App.isRepoReady()) App.repo.currentUidOrNull().orEmpty() else ""
     }
     val items = state.items
-    val listState = state.listState
+    val listState = primaryListState ?: state.listState
     var pendingDelete by remember { mutableStateOf<MessageItem?>(null) }
     var pendingLocalDelete by remember { mutableStateOf<Pair<MessageItem, String>?>(null) }
     var deleting by remember { mutableStateOf(false) }
-    val filter = ConversationFilter.entries[pagerState.currentPage.coerceIn(0, ConversationFilter.entries.lastIndex)]
+    var inlineFilter by remember { mutableStateOf(ConversationFilter.All) }
+    val filter = if (inlineFiltersInList) {
+        inlineFilter
+    } else {
+        ConversationFilter.entries[pagerState.currentPage.coerceIn(0, ConversationFilter.entries.lastIndex)]
+    }
     val ownPageListStates = listOf(
         listState,
         rememberLazyListState(),
@@ -695,6 +707,7 @@ fun MessagesListContent(
         rememberLazyListState(),
     )
     val pageListStates = filterListStates ?: ownPageListStates
+    val loadMoreListState = if (inlineFiltersInList) listState else pageListStates[0]
     val searchQuery = state.searchQuery
     val activeChat = remember(nav.wide, nav.paneEntries) {
         if (nav.wide) {
@@ -707,28 +720,36 @@ fun MessagesListContent(
         val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else item.user?.id.orEmpty()
         if (App.store.chatSeen(chatKey) == item.text) 0 else item.unread
     }
+    val totalCount by remember {
+        derivedStateOf { dedupeConversations(items).size }
+    }
     val totalUnread by remember {
         derivedStateOf { items.sumOf { effectiveUnreadOf(it).coerceAtLeast(0) } }
     }
-    BindScrollToTop(pageListStates[pagerState.settledPage], enabled = bindScrollToTop)
+    val boundScrollState = if (inlineFiltersInList) listState else pageListStates[pagerState.settledPage]
+    BindScrollToTop(boundScrollState, enabled = bindScrollToTop)
+    LaunchedEffect(pullState, onPullState) {
+        onPullState?.invoke(pullState)
+    }
 
     // 首次进入或未读私信数增长后切回消息页时，先还原缓存再静默取最新数据；看完列表后同步清掉私信未读数。
     val hasUnreadDm = App.isUnreadReady() && App.unread.state.dmSingle > 0
-    LaunchedEffect(state, activeOwner) {
+    LaunchedEffect(active, state, activeOwner) {
+        if (!active) return@LaunchedEffect
         state.ensureLoadedForOwner(activeOwner, hasUnreadDm = hasUnreadDm)
     }
-    LaunchedEffect(state, hasUnreadDm) {
-        if (state.loaded && hasUnreadDm && !state.loading && !state.silentRefreshing) {
+    LaunchedEffect(active, state, hasUnreadDm) {
+        if (active && state.loaded && hasUnreadDm && !state.loading && !state.silentRefreshing) {
             state.load(true, force = true, showRefresh = false, silent = true)
         }
     }
-    LaunchedEffect(state, App.messagesVersion) {
-        if (state.loaded && state.loadedVersion != App.messagesVersion && !state.loading && !state.silentRefreshing) {
+    LaunchedEffect(active, state, App.messagesVersion) {
+        if (active && state.loaded && state.loadedVersion != App.messagesVersion && !state.loading && !state.silentRefreshing) {
             state.load(true, force = true, showRefresh = false, silent = state.items.isNotEmpty())
         }
     }
-    LaunchedEffect(state.loaded, state.loading, state.silentRefreshing, state.error) {
-        if (state.loaded && !state.loading && !state.silentRefreshing && state.error == null && App.isUnreadReady()) {
+    LaunchedEffect(active, state.loaded, state.loading, state.silentRefreshing, state.error) {
+        if (active && state.loaded && !state.loading && !state.silentRefreshing && state.error == null && App.isUnreadReady()) {
             App.unread.markDmReadIfNeeded()
         }
     }
@@ -740,16 +761,120 @@ fun MessagesListContent(
             }
         }
     }
-    LaunchedEffect(listState, items.size) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+    LaunchedEffect(state, refreshEvents, pullState) {
+        refreshEvents?.collect {
+            pullState.startRefresh { scope.launch { state.load(true, force = true, showRefresh = true) } }
+        }
+    }
+    LaunchedEffect(loadMoreListState, items.size, searchQuery, inlineFiltersInList, inlineFilter) {
+        snapshotFlow { loadMoreListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
             .collect { last ->
-                if (last >= items.size - 2 && items.isNotEmpty() && !state.end) state.load(false)
+                val shouldLoadMore = if (inlineFiltersInList) {
+                    val totalRows = 1 + filterConversations(items, inlineFilter, searchQuery, effectiveUnreadOf).size
+                    inlineFilter == ConversationFilter.All &&
+                        items.isNotEmpty() &&
+                        last >= totalRows - 2 &&
+                        !state.end &&
+                        !state.loading
+                } else {
+                    last >= items.size - 2 && items.isNotEmpty() && !state.end
+                }
+                if (shouldLoadMore) state.load(false)
             }
     }
 
     val showSkeleton = items.isEmpty() &&
         state.error == null &&
         (state.loading || state.refreshing || (state.cacheChecked && !state.loaded))
+
+    fun LazyListScope.conversationListItems(
+        tab: ConversationFilter,
+        pageItems: List<MessageItem>,
+    ) {
+        if (items.isEmpty() && !showSkeleton) {
+            item(key = "im_empty_all_${tab.name}") {
+                when {
+                    state.error != null -> ErrorState(state.error!!) {
+                        scope.launch { state.load(true, force = true, showRefresh = true) }
+                    }
+                    state.loaded -> EmptyState("还没有私信")
+                }
+            }
+        } else if (pageItems.isEmpty() && !showSkeleton) {
+            item(key = "im_empty_filtered_${tab.name}") {
+                EmptyState("没有符合条件的会话")
+            }
+        }
+        itemsIndexed(
+            pageItems,
+            key = { index, item ->
+                val convKey = conversationStorageKey(item)
+                if (convKey.isNotBlank()) "${tab.name}#$convKey" else "${tab.name}#$index"
+            },
+        ) { index, item ->
+            val uid = item.user?.id.orEmpty()
+            // 群聊没有 uid，已读记录改用 gid 当会话键，否则所有群聊会挤在同一条记录里。
+            val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
+            val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
+            val unreadCount = effectiveUnreadOf(item)
+            val isSelected = activeChat != null && (
+                (item.isGroup && activeChat.gid == item.gid) ||
+                    (!item.isGroup && activeChat.gid.isBlank() && activeChat.uid == uid)
+                )
+            val openChat = {
+                App.store.markChatSeen(chatKey, item.text)
+                state.markConversationReadLocally(item)
+                nav.push(
+                    Route.Chat(
+                        uid = uid,
+                        name = item.user?.name.orEmpty(),
+                        gid = item.gid,
+                        unread = unreadCount,
+                        memberCount = item.memberCount,
+                        bulletin = item.bulletin,
+                    ),
+                )
+            }
+            MessageRow(
+                item = item,
+                unreadCount = unreadCount,
+                selected = isSelected,
+                canDelete = canDelete,
+                modifier = Modifier.testTag("message_row_$index"),
+                onOpen = openChat,
+                onMarkRead = if (unreadCount > 0 && canDelete) {
+                    {
+                        App.store.markChatSeen(chatKey, item.text)
+                        state.markConversationReadLocally(item)
+                        scope.launch {
+                            runCatching { App.repo.markConversationRead(uid = uid, gid = item.gid) }
+                        }
+                    }
+                } else {
+                    null
+                },
+                onDelete = if (canDelete) {
+                    {
+                        if (!deleting) pendingDelete = item
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+        if (items.isNotEmpty() && tab == ConversationFilter.All) {
+            item(key = "im_footer") {
+                if (state.loading) LoadingState()
+                else if (state.end) Text(
+                    "没有更多了",
+                    fontSize = 12.sp,
+                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
+            }
+        }
+    }
 
     CoboFullPagePullToRefresh(
         isRefreshing = state.refreshing,
@@ -792,93 +917,41 @@ fun MessagesListContent(
                         ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (items.isEmpty() && !showSkeleton) {
-                            item(key = "im_empty_all_${tab.name}") {
-                                when {
-                                    state.error != null -> ErrorState(state.error!!) {
-                                        scope.launch { state.load(true, force = true, showRefresh = true) }
-                                    }
-                                    state.loaded -> EmptyState("还没有私信")
-                                }
-                            }
-                        } else if (pageItems.isEmpty() && !showSkeleton) {
-                            item(key = "im_empty_filtered_${tab.name}") {
-                                EmptyState("没有符合条件的会话")
-                            }
-                        }
-                        itemsIndexed(
-                            pageItems,
-                            key = { index, item ->
-                                val convKey = conversationStorageKey(item)
-                                if (convKey.isNotBlank()) "${tab.name}#$convKey" else "${tab.name}#$index"
-                            },
-                        ) { index, item ->
-                            val uid = item.user?.id.orEmpty()
-                            // 群聊没有 uid，已读记录改用 gid 当会话键，否则所有群聊会挤在同一条记录里。
-                            val chatKey = if (item.gid.isNotBlank()) "gid:${item.gid}" else uid
-                            val canDelete = item.gid.isNotBlank() || uid.isNotBlank()
-                            val unreadCount = effectiveUnreadOf(item)
-                            val isSelected = activeChat != null && (
-                                (item.isGroup && activeChat.gid == item.gid) ||
-                                    (!item.isGroup && activeChat.gid.isBlank() && activeChat.uid == uid)
-                                )
-                            val openChat = {
-                                App.store.markChatSeen(chatKey, item.text)
-                                state.markConversationReadLocally(item)
-                                nav.push(
-                                    Route.Chat(
-                                        uid = uid,
-                                        name = item.user?.name.orEmpty(),
-                                        gid = item.gid,
-                                        unread = unreadCount,
-                                        memberCount = item.memberCount,
-                                        bulletin = item.bulletin,
-                                    ),
-                                )
-                            }
-                            MessageRow(
-                                item = item,
-                                unreadCount = unreadCount,
-                                selected = isSelected,
-                                canDelete = canDelete,
-                                modifier = Modifier.testTag("message_row_$index"),
-                                onOpen = openChat,
-                                onMarkRead = if (unreadCount > 0 && canDelete) {
-                                    {
-                                        App.store.markChatSeen(chatKey, item.text)
-                                        state.markConversationReadLocally(item)
-                                        scope.launch {
-                                            runCatching { App.repo.markConversationRead(uid = uid, gid = item.gid) }
-                                        }
-                                    }
-                                } else {
-                                    null
-                                },
-                                onDelete = if (canDelete) {
-                                    {
-                                        if (!deleting) pendingDelete = item
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                        if (items.isNotEmpty() && tab == ConversationFilter.All) {
-                            item(key = "im_footer") {
-                                if (state.loading) LoadingState()
-                                else if (state.end) Text(
-                                    "没有更多了",
-                                    fontSize = 12.sp,
-                                    color = COUITheme.colorScheme.onSurfaceSecondary,
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                )
-                            }
-                        }
+                        conversationListItems(tab = tab, pageItems = pageItems)
                     }
                 }
             }
-            if (showInlineFilters) {
+            if (inlineFiltersInList) {
+                val pageItems = filterConversations(items, inlineFilter, searchQuery, effectiveUnreadOf)
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        top = listTopPadding,
+                        end = 12.dp,
+                        bottom = bottomPadding,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (showInlineFilters) {
+                        item(key = "im_inline_filters") {
+                            ConversationFilterChips(
+                                totalCount = totalCount,
+                                totalUnread = totalUnread,
+                                selectedFilter = inlineFilter,
+                                horizontalPadding = 0.dp,
+                                verticalPadding = 0.dp,
+                                onFilterChange = { tab ->
+                                    inlineFilter = tab
+                                    listState.requestScrollToItem(0)
+                                },
+                            )
+                        }
+                    }
+                    conversationListItems(tab = inlineFilter, pageItems = pageItems)
+                }
+            } else if (showInlineFilters) {
                 Column(Modifier.fillMaxSize()) {
                     Spacer(Modifier.height(listTopPadding))
                     ConversationFilterChips(
@@ -1029,12 +1102,14 @@ internal fun ConversationFilterChips(
     totalUnread: Int,
     selectedFilter: ConversationFilter,
     onFilterChange: (ConversationFilter) -> Unit,
+    horizontalPadding: Dp = 12.dp,
+    verticalPadding: Dp = 6.dp,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .padding(horizontal = horizontalPadding, vertical = verticalPadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
