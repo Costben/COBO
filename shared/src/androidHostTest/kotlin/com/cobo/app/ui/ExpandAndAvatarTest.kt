@@ -97,6 +97,64 @@ class ExpandAndAvatarTest {
     }
 
     @Test
+    fun expandDetailOverlaySkipsDoubleFadeWhenSnapshotIsActive() {
+        // When an opaque card snapshot crossfades over the detail layer, the detail surface overlay
+        // must stay 0 so bright media does not dip to 0.75x in dark mode (or flash brighter in light).
+        assertEquals(
+            0f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = true,
+                warming = false,
+                contentAlpha = 0.5f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = true,
+                warming = true,
+                contentAlpha = 0f,
+            ),
+            0.001f,
+        )
+        // Without a snapshot, fall back to the solid surface mask until the detail page fades in.
+        assertEquals(
+            0.5f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = false,
+                warming = false,
+                contentAlpha = 0.5f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = false,
+                warming = true,
+                contentAlpha = 0f,
+            ),
+            0.001f,
+        )
+        // Wallpaper mode keeps the detail layer transparent instead of washing it with surface.
+        assertEquals(
+            0f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = true,
+                hasSnapshot = false,
+                warming = false,
+                contentAlpha = 0.5f,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
     fun computeBarAvoidanceScrollDeltaHandlesCardsAndOversizedImages() {
         // Card already clear of both bars
         assertEquals(0f, computeBarAvoidanceScrollDelta(200f, 600f, 150f, 920f), 0.001f)
