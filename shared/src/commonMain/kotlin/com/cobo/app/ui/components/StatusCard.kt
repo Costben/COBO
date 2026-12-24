@@ -193,6 +193,8 @@ fun StatusCard(
     /** Opens the quoted post when it is tapped; the frame grows from and returns into that block. */
     onOpenQuoted: ((Status, ExpandOrigin) -> Unit)? = null,
     onDeleted: (() -> Unit)? = null,
+    /** 推荐流「不感兴趣」负反馈回调。 */
+    onNotInterested: (() -> Unit)? = null,
     /** 是否保留最外层卡片外框。关掉后只去掉卡片底色与圆角，内容横向与顶栏按钮对齐。 */
     keepFrame: Boolean = true,
     /** 去掉卡片外框时，是否在两条微博之间画一条与正文同缩进的底部分割线。 */
@@ -384,6 +386,11 @@ fun StatusCard(
     } else {
         null
     }
+    val handleNotInterested: (() -> Unit)? = if (onNotInterested != null && !isGuest && !isSelf && !deletedBadge) {
+        onNotInterested
+    } else {
+        null
+    }
     val handleLocalMute: (() -> Unit)? = if (canLocalMute) { { showMuteDialog = true } } else null
     val handleReport: (() -> Unit)? = if (canReport) { { linkHandler(statusReportUrl(reportMid)) } } else null
     val handleDelete: (() -> Unit)? = if (canDelete) { { if (!deleting) confirmDelete = true } } else null
@@ -423,6 +430,7 @@ fun StatusCard(
             following = effectiveFollowing,
             followLabel = followMenuLabel,
             onToggleFollow = handleFollow,
+            onNotInterested = handleNotInterested,
             onLocalMute = handleLocalMute,
             onReport = handleReport,
             onEdit = handleEdit,
@@ -657,6 +665,7 @@ fun StatusCard(
                 following = effectiveFollowing,
                 followLabel = followMenuLabel,
                 onToggleFollow = handleFollow,
+                onNotInterested = handleNotInterested,
                 onLocalMute = handleLocalMute,
                 onReport = handleReport,
                 onEdit = handleEdit,
@@ -758,6 +767,7 @@ fun StatusHeader(
     following: Boolean = false,
     followLabel: String = if (following) "取消关注" else "关注",
     onToggleFollow: (() -> Unit)? = null,
+    onNotInterested: (() -> Unit)? = null,
     onLocalMute: (() -> Unit)? = null,
     onReport: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
@@ -823,7 +833,7 @@ fun StatusHeader(
                         )
                     }
                 }
-                if (showMore && (onCopyText != null || onCopyLink != null || onShareLink != null || onShareToDm != null || onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null || onCustomize != null)) {
+                if (showMore && (onCopyText != null || onCopyLink != null || onShareLink != null || onShareToDm != null || onShareCard != null || onToggleFavorite != null || onToggleReadLater != null || onToggleCloudFavorite != null || onToggleFollow != null || onNotInterested != null || onLocalMute != null || onReport != null || onEdit != null || onDelete != null || onCustomize != null)) {
                     Spacer(Modifier.width(6.dp))
                     StatusMoreButton(
                         statusId = status.id,
@@ -841,6 +851,7 @@ fun StatusHeader(
                         following = following,
                         followLabel = followLabel,
                         onToggleFollow = onToggleFollow,
+                        onNotInterested = onNotInterested,
                         onLocalMute = onLocalMute,
                         onReport = onReport,
                         onEdit = onEdit,
@@ -954,6 +965,7 @@ private fun StatusMoreButton(
     following: Boolean,
     followLabel: String,
     onToggleFollow: (() -> Unit)?,
+    onNotInterested: (() -> Unit)?,
     onLocalMute: (() -> Unit)?,
     onReport: (() -> Unit)?,
     onEdit: (() -> Unit)?,
@@ -1012,6 +1024,7 @@ private fun StatusMoreButton(
                     following = following,
                     followLabel = followLabel,
                     onToggleFollow = onToggleFollow,
+                    onNotInterested = onNotInterested,
                     onLocalMute = onLocalMute,
                     onReport = onReport,
                     onEdit = onEdit,
@@ -1043,6 +1056,7 @@ private fun StatusMoreMenuContent(
     following: Boolean,
     followLabel: String,
     onToggleFollow: (() -> Unit)?,
+    onNotInterested: (() -> Unit)?,
     onLocalMute: (() -> Unit)?,
     onReport: (() -> Unit)?,
     onEdit: (() -> Unit)?,
@@ -1062,6 +1076,7 @@ private fun StatusMoreMenuContent(
     val visibleCloudFavorite = onToggleCloudFavorite.takeIf { StatusMoreMenuItem.CloudFavorite !in hiddenMenuItems }
     val visibleReadLater = onToggleReadLater.takeIf { StatusMoreMenuItem.ReadLater !in hiddenMenuItems }
     val visibleFollow = onToggleFollow.takeIf { StatusMoreMenuItem.Follow !in hiddenMenuItems }
+    val visibleNotInterested = onNotInterested.takeIf { StatusMoreMenuItem.NotInterested !in hiddenMenuItems }
     val visibleLocalMute = onLocalMute.takeIf { StatusMoreMenuItem.LocalMute !in hiddenMenuItems }
     val visibleReport = onReport.takeIf { StatusMoreMenuItem.Report !in hiddenMenuItems }
     val visibleEdit = onEdit.takeIf { StatusMoreMenuItem.Edit !in hiddenMenuItems }
@@ -1076,6 +1091,7 @@ private fun StatusMoreMenuContent(
             (if (visibleFavorite != null) 1 else 0) +
             (if (visibleReadLater != null) 1 else 0) +
             (if (visibleFollow != null) 1 else 0) +
+            (if (visibleNotInterested != null) 1 else 0) +
             (if (visibleLocalMute != null) 1 else 0) +
             (if (visibleReport != null) 1 else 0) +
             (if (visibleEdit != null) 1 else 0) +
@@ -1306,6 +1322,28 @@ private fun StatusMoreMenuContent(
                     dismiss?.invoke()
                     onClose()
                     visibleFollow()
+                },
+            )
+        }
+        if (visibleNotInterested != null) {
+            DropdownImpl(
+                item = DropdownItem(
+                    text = "不感兴趣",
+                    icon = { iconModifier ->
+                        Box(iconModifier, contentAlignment = Alignment.Center) {
+                            Icon(CoboIcons.Block, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
+                        }
+                    },
+                ),
+                optionSize = optionSize,
+                isSelected = false,
+                index = idx++,
+                modifier = Modifier.testTag("status_not_interested"),
+                groupKey = "status_more_$statusId",
+                onSelectedIndexChange = {
+                    dismiss?.invoke()
+                    onClose()
+                    visibleNotInterested()
                 },
             )
         }

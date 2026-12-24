@@ -164,6 +164,7 @@ enum class StatusMoreMenuItem(
     CloudFavorite("cloud_favorite", "收藏到微博账号", "需登录"),
     ReadLater("read_later", "稍后再看"),
     Follow("follow", "关注 / 取消关注", "非自己发出的微博显示"),
+    NotInterested("not_interested", "不感兴趣", "推荐流中减少此类内容推荐"),
     LocalMute("local_mute", "本地屏蔽", "非自己发出的微博显示"),
     Report("report", "举报微博", "需登录，非自己发出的微博显示"),
     Edit("edit", "编辑微博", "仅自己发出的微博显示"),
@@ -1237,6 +1238,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var hotBoards by mutableStateOf(parseHotBoards(sp.getString("hot_boards", null)))
         private set
 
+    /** 进入搜索/热搜页时是否自动聚焦输入框并弹出键盘。默认开启。 */
+    var searchAutoFocus by mutableStateOf(sp.getBoolean("search_auto_focus", true))
+        private set
+
     /** 是否启用搜索历史记录与展示；用户明确要求默认开启。 */
     var searchHistoryEnabled by mutableStateOf(sp.getBoolean("search_history_enabled", true))
         private set
@@ -2091,6 +2096,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putString("hot_boards", ordered.joinToString(",") { it.filterType }).apply()
     }
 
+    fun applySearchAutoFocus(value: Boolean) {
+        searchAutoFocus = value
+        sp.edit().putBoolean("search_auto_focus", value).apply()
+    }
+
     fun applySearchHistoryEnabled(value: Boolean) {
         searchHistoryEnabled = value
         sp.edit().putBoolean("search_history_enabled", value).apply()
@@ -2233,6 +2243,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         feedTopBarStyleKey = feedTopBarStyle.key,
         feedTopBarAvatar = feedTopBarAvatar,
         hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
+        searchAutoFocus = searchAutoFocus,
         searchHistoryEnabled = searchHistoryEnabled,
         foldSearchHistory = foldSearchHistory,
         showHotDetail = showHotDetail,
@@ -2416,6 +2427,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             val keySet = keys.toSet()
             applyHotBoards(HotBoard.entries.filter { it.filterType in keySet }.toSet())
         }
+        backup.searchAutoFocus?.let(::applySearchAutoFocus)
         backup.searchHistoryEnabled?.let(::applySearchHistoryEnabled)
         backup.foldSearchHistory?.let(::applyFoldSearchHistory)
         backup.showHotDetail?.let(::applyShowHotDetail)

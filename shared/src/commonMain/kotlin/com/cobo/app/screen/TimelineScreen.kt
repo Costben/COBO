@@ -501,6 +501,12 @@ class FeedStore(
         gaps.removeAll { it.beforeStatusId in removedIds }
     }
 
+    fun removeById(statusId: String) {
+        items.removeAll { it.id == statusId }
+        gaps.removeAll { it.beforeStatusId == statusId }
+        if (tracksSeen) markSeenDetached(listOf(statusId))
+    }
+
     suspend fun refresh(
         minimumSpinMillis: Long = DefaultRefreshMinimumSpinMillis,
         minAfterBarrierMillis: Long = 0L,
@@ -2306,6 +2312,22 @@ private fun TimelineEntryItem(
                 },
                 compact = compact,
                 actionsEnabled = !store.readOnly,
+                onNotInterested = if (store.tracksSeen && !store.readOnly && !App.repo.guest && App.repo.isClientChannel()) {
+                    {
+                        scope.launch {
+                            runCatching {
+                                App.repo.submitNotInterested(status)
+                            }.onSuccess {
+                                store.removeById(status.id)
+                                App.toast("已减少此类内容推荐")
+                            }.onFailure { err ->
+                                App.toast(err.message?.takeIf { it.isNotBlank() } ?: "提交反馈失败")
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
                 onOpenQuoted = { quoted, quotedOrigin ->
                     recordInteractionSeen()
                     if (gridState != null) {

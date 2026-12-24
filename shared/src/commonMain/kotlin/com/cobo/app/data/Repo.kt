@@ -1573,6 +1573,19 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     private suspend fun containerGetRaw(path: String, extra: Map<String, String?> = emptyMap()): String =
         withContainerAuth { uid, gsid, aid -> ContainerApi.getRaw(path, uid, gsid, aid, extra) }
 
+    /** 向官方推荐流提交「不感兴趣」负反馈，对应官方客户端的 `statuses/filter_create`。 */
+    suspend fun submitNotInterested(status: Status) {
+        if (guest) throw ApiException("请先登录")
+        if (!isClientChannel()) throw ApiException("当前通道不支持推荐流「不感兴趣」")
+        val mid = status.mid.ifBlank { status.id }.trim()
+        if (mid.isBlank()) throw ApiException("缺少微博信息")
+        val root = containerPost(
+            path = "statuses/filter_create",
+            form = mapOf("id" to mid),
+        )
+        ContainerApi.checkSuccess(root)
+    }
+
     private suspend fun containerPost(
         path: String,
         form: Map<String, String> = emptyMap(),
