@@ -366,7 +366,7 @@ private fun linkPrefixInlineContent(
  * 微博富文本：链接可点、超话与视频带图标、`<img>` 表情内联成图片。
  *
  * 表情按 1.0em 内联，不会撑高行盒；同一段 html 的解析结果会记住，列表滚动不会反复重建。
- * 长按链接文字会直接复制链接地址；点击链接仍按原来的路由打开。
+ * 开启「长按链接复制」时，长按链接文字会直接复制链接地址；点击链接仍按原来的路由打开。
  */
 @Composable
 fun WeiboText(
@@ -449,7 +449,14 @@ fun WeiboText(
     val longPressVSlopPx = with(density) { LinkLongPressVerticalSlop.toPx() }
     val tapHSlopPx = with(density) { LinkTapHorizontalSlop.toPx() }
     val tapVSlopPx = with(density) { LinkTapVerticalSlop.toPx() }
-    val longPressCopyModifier = Modifier.pointerInput(longPressHSlopPx, longPressVSlopPx, cardLongPressGuard) {
+    val linkLongPressCopyEnabled = App.settings.linkLongPressCopy
+    val longPressCopyModifier = Modifier.pointerInput(
+        linkLongPressCopyEnabled,
+        longPressHSlopPx,
+        longPressVSlopPx,
+        cardLongPressGuard,
+    ) {
+        if (!linkLongPressCopyEnabled) return@pointerInput
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val layout = layoutHolder.value ?: return@awaitEachGesture

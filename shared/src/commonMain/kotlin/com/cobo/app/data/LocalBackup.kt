@@ -79,6 +79,7 @@ data class SettingsBackup(
     val foldLongText: Boolean? = null,
     val hideRepostPreview: Boolean? = null,
     val statusLongPressMoreMenu: Boolean? = null,
+    val linkLongPressCopy: Boolean? = null,
     val hiddenStatusMoreMenuKeys: List<String>? = null,
     val showVipLevel: Boolean? = null,
     val showFanLevel: Boolean? = null,
@@ -551,6 +552,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.foldLongText?.let { put("foldLongText", it) }
     s.hideRepostPreview?.let { put("hideRepostPreview", it) }
     s.statusLongPressMoreMenu?.let { put("statusLongPressMoreMenu", it) }
+    s.linkLongPressCopy?.let { put("linkLongPressCopy", it) }
     s.hiddenStatusMoreMenuKeys?.let { keys ->
         put("hiddenStatusMoreMenuKeys", JSONArray().apply { keys.forEach(::put) })
     }
@@ -706,6 +708,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         foldLongText = optBoolOrNull("foldLongText"),
         hideRepostPreview = optBoolOrNull("hideRepostPreview"),
         statusLongPressMoreMenu = optBoolOrNull("statusLongPressMoreMenu"),
+        linkLongPressCopy = optBoolOrNull("linkLongPressCopy"),
         hiddenStatusMoreMenuKeys = optStringListOrNull("hiddenStatusMoreMenuKeys"),
         showVipLevel = optBoolOrNull("showVipLevel"),
         showFanLevel = optBoolOrNull("showFanLevel"),

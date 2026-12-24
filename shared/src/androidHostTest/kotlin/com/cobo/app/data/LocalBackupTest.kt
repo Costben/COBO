@@ -74,6 +74,7 @@ class LocalBackupTest {
             detailCardFrame = false,
             foldLongText = false,
             statusLongPressMoreMenu = false,
+            linkLongPressCopy = false,
             showVipLevel = false,
             showFanLevel = false,
             showVerifiedBadge = false,
@@ -181,6 +182,7 @@ class LocalBackupTest {
         assertNull(decoded.settings?.showHomeBottomLeftBall)
         assertNull(decoded.settings?.showMessagesBottomLeftBall)
         assertNull(decoded.settings?.predictiveBackBackdropStyleKey)
+        assertNull(decoded.settings?.linkLongPressCopy)
         assertNull(decoded.favorites)
     }
 
@@ -278,6 +280,38 @@ class LocalBackupTest {
             assertTrue(settings.showFeedRefreshCountBanner)
         } finally {
             prefs.edit().remove("show_feed_refresh_count_banner").apply()
+        }
+    }
+
+    @Test
+    fun linkLongPressCopyDefaultsTrueAndRoundTripsViaSettingsBackup() {
+        val prefs = com.cobo.app.platform.PlatformPrefs("app")
+        prefs.edit().remove("link_long_press_copy").apply()
+        try {
+            val settings = Settings()
+            assertTrue(settings.linkLongPressCopy)
+
+            settings.applyLinkLongPressCopy(false)
+            assertFalse(settings.linkLongPressCopy)
+
+            val encoded = encodeLocalBackupJson(
+                LocalBackupBundle(
+                    version = LocalBackupSchemaVersion,
+                    exportedAt = 1_795_660_000_000L,
+                    appVersion = "1.2.10-pre",
+                    settings = settings.exportBackup(),
+                ),
+            )
+            val decoded = decodeLocalBackupJson(encoded)
+            assertEquals(false, decoded.settings?.linkLongPressCopy)
+
+            settings.applyLinkLongPressCopy(true)
+            assertTrue(settings.linkLongPressCopy)
+
+            settings.applyBackup(decoded.settings!!)
+            assertFalse(settings.linkLongPressCopy)
+        } finally {
+            prefs.edit().remove("link_long_press_copy").apply()
         }
     }
 }
