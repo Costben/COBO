@@ -6,8 +6,12 @@ import org.junit.Test
 class HotBoardsSettingTest {
 
     @Test
-    fun missingKey_meansEveryBoard() {
-        assertEquals(HotBoard.entries.toSet(), parseHotBoards(null))
+    fun missingKey_meansDefaultBoardsOnly() {
+        // C27: newly added boards default to OFF unless explicitly enabled by the user.
+        assertEquals(
+            setOf(HotBoard.Realtime, HotBoard.Fun, HotBoard.Social, HotBoard.Life, HotBoard.Mine),
+            parseHotBoards(null),
+        )
     }
 
     @Test
@@ -19,8 +23,8 @@ class HotBoardsSettingTest {
     @Test
     fun storedKeys_keepDeclarationOrderAndIgnoreTheRest() {
         assertEquals(
-            listOf(HotBoard.Fun, HotBoard.Mine),
-            parseHotBoards("mineband, fun, not-a-board").toList(),
+            listOf(HotBoard.Fun, HotBoard.Mine, HotBoard.Tech, HotBoard.Sports, HotBoard.Acg),
+            parseHotBoards("gamenav, mineband, technologynav, fun, sportnav, not-a-board").toList(),
         )
         assertEquals(
             HotBoard.entries.toList(),
@@ -35,5 +39,8 @@ class HotBoardsSettingTest {
         assertEquals("社会热搜", HotBoard.Social.singleTitle)
         assertEquals("生活热搜", HotBoard.Life.singleTitle)
         assertEquals("个性化热搜", HotBoard.Mine.singleTitle)
+        assertEquals("科技热搜", HotBoard.Tech.singleTitle)
+        assertEquals("体育热搜", HotBoard.Sports.singleTitle)
+        assertEquals("ACG热搜", HotBoard.Acg.singleTitle)
     }
 }

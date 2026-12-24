@@ -2531,9 +2531,9 @@ internal fun parseHiddenStatusMoreMenuItems(raw: String?): Set<StatusMoreMenuIte
         .toSet()
 }
 
-/** `null` 表示从没设置过（默认全部显示）；空串表示用户明确全不勾，热搜区块隐藏。 */
+/** `null` 表示从没设置过（默认显示 [HotBoard.defaultEnabled] 为 true 的榜单，新增分类按 C27 默认关闭）；空串表示用户明确全不勾，热搜区块隐藏。 */
 internal fun parseHotBoards(raw: String?): Set<HotBoard> {
-    if (raw == null) return HotBoard.entries.toSet()
+    if (raw == null) return HotBoard.entries.filter { it.defaultEnabled }.toSet()
     if (raw.isBlank()) return emptySet()
     val keys = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     return HotBoard.entries.filter { it.filterType in keys }.toSet()
