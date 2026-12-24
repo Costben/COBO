@@ -1530,7 +1530,7 @@ fun MainShell(nav: NavState) {
 
         // Layer 2: 顶栏模糊材质层 + 首页分段标签行（在搜索面板之下，展开时会被面板盖住）。
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur) backdrop else null,
+            LocalBackdrop provides if (blur && !hideMainBehindSearch) backdrop else null,
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
@@ -1854,7 +1854,7 @@ fun MainShell(nav: NavState) {
             }
         }
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur) backdrop else null,
+            LocalBackdrop provides if (blur && !hideMainBehindSearch) backdrop else null,
             // 窗口级材质在弹层开合引起外层 backdrop 录制切换时会丢帧导致底栏闪烁，
             // 改用 COUI 的 Compose 玻璃引擎，直接采样同一块页面 backdrop。
             LocalPlatformBottomBarMaterialEnabled provides false,
@@ -2344,10 +2344,30 @@ fun MainShell(nav: NavState) {
         }
 
         // Layer 5: 标题行与展开后的 TopAppBarSearchBar（在最顶层，确保搜索胶囊和“取消”按钮不被面板遮挡）。
+        // 标题行完全收起或自动隐藏时断开 backdrop 采样，避免透明节点继续执行模糊与图层观察。
+        val feedTitleBackdropHidden by remember(
+            tab,
+            panelMounted,
+            minimalTopBar,
+            useExpandedInlineFeedBar,
+            mainBarHideProgress,
+            collapsed,
+        ) {
+            derivedStateOf {
+                tab == 0 && !panelMounted && !useExpandedInlineFeedBar && (
+                    if (minimalTopBar) {
+                        mainBarHideProgress.value >= 0.999f
+                    } else {
+                        collapsed() >= 0.999f
+                    }
+                )
+            }
+        }
         CompositionLocalProvider(
             LocalBackdrop provides if (blur) {
                 when {
                     tab == 0 && panelMounted -> searchBackdrop
+                    feedTitleBackdropHidden -> null
                     tab == 0 -> feedTopBarBackdrop
                     tab == 2 -> meTopBarBackdrop
                     else -> backdrop
