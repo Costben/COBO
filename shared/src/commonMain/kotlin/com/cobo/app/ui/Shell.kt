@@ -3488,9 +3488,14 @@ private class SearchFocusGate {
 private fun NoAutoFocusSearchBarContainer(
     expanded: Boolean,
     focusGate: SearchFocusGate,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
+    if (!enabled) {
+        content()
+        return
+    }
     val focusManager = LocalFocusManager.current
     val baseKeyboard = LocalSoftwareKeyboardController.current
     val guardedKeyboard = remember(baseKeyboard, focusGate) {
@@ -3895,6 +3900,7 @@ private fun FeedTitleRow(
                             NoAutoFocusSearchBarContainer(
                                 expanded = searchExpanded,
                                 focusGate = searchFocusGate,
+                                enabled = !App.settings.searchAutoFocus,
                             ) {
                                 TopAppBarSearchBar(
                                     query = searchQuery,
@@ -3923,6 +3929,7 @@ private fun FeedTitleRow(
                     NoAutoFocusSearchBarContainer(
                         expanded = searchExpanded,
                         focusGate = searchFocusGate,
+                        enabled = !App.settings.searchAutoFocus,
                     ) {
                         TopAppBarSearchBar(
                             query = searchQuery,

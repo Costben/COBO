@@ -339,6 +339,7 @@ private class SettingsUiState(context: PlatformContext) {
     var selfProfileHeaderStyle by mutableStateOf(App.settings.selfProfileHeaderStyle)
     var profileCoverCarousel by mutableStateOf(App.settings.profileCoverCarousel)
     var reverseBrowse by mutableStateOf(App.settings.reverseBrowse)
+    var searchAutoFocus by mutableStateOf(App.settings.searchAutoFocus)
     var searchHistoryEnabled by mutableStateOf(App.settings.searchHistoryEnabled)
     var foldSearchHistory by mutableStateOf(App.settings.foldSearchHistory)
     var showHotDetail by mutableStateOf(App.settings.showHotDetail)
@@ -441,6 +442,7 @@ private class SettingsUiState(context: PlatformContext) {
         selfProfileHeaderStyle = App.settings.selfProfileHeaderStyle
         profileCoverCarousel = App.settings.profileCoverCarousel
         reverseBrowse = App.settings.reverseBrowse
+        searchAutoFocus = App.settings.searchAutoFocus
         searchHistoryEnabled = App.settings.searchHistoryEnabled
         foldSearchHistory = App.settings.foldSearchHistory
         showHotDetail = App.settings.showHotDetail
@@ -2896,6 +2898,24 @@ private fun feedSearchHotSubEntries(
                 summary = hotBoardsSummary,
                 cardListPosition = pos,
                 onClick = { state.pickHotBoards = true },
+            )
+        },
+        SettingsEntry(
+            id = "search_auto_focus",
+            title = "搜索自动弹出键盘",
+            summary = "进入搜索与热搜页面时自动聚焦输入框",
+            keywords = "搜索 热搜 自动 弹出 键盘 输入法 聚焦 search auto focus keyboard",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.searchAutoFocus,
+                onCheckedChange = {
+                    state.searchAutoFocus = it
+                    App.settings.applySearchAutoFocus(it)
+                },
+                title = "搜索自动弹出键盘",
+                summary = "进入搜索与热搜页面时自动聚焦输入框",
+                modifier = Modifier.testTag("settings_search_auto_focus"),
+                cardListPosition = pos,
             )
         },
         SettingsEntry(
@@ -6757,6 +6777,7 @@ private fun statusMoreMenuItemIcon(item: StatusMoreMenuItem) = when (item) {
     StatusMoreMenuItem.CloudFavorite -> CoboIcons.Cloud
     StatusMoreMenuItem.ReadLater -> CoboIcons.Bookmark
     StatusMoreMenuItem.Follow -> CoboIcons.Follow
+    StatusMoreMenuItem.NotInterested -> CoboIcons.Block
     StatusMoreMenuItem.LocalMute -> CoboIcons.Block
     StatusMoreMenuItem.Report -> COUIIcons.Report
     StatusMoreMenuItem.Edit -> COUIIcons.Edit
