@@ -305,7 +305,8 @@ internal sealed class FeedTabSpec {
 
     data class Custom(val selection: FeedTabSelection, override val position: String, val guest: Boolean) : FeedTabSpec() {
         override val key: String get() = "${position}_${selection.key}"
-        override val label: String get() = selection.label
+        override val label: String
+            get() = if (selection.item == FeedTabItem.Messages) "消息" else selection.label
         override val tag: String get() = if (selection.isGroup) {
             "feed_tab_group_${selection.group?.gid.orEmpty()}"
         } else {
