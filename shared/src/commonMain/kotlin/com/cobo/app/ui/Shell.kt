@@ -2702,7 +2702,7 @@ private fun MainBarUnderlay(
                     containerColor = pageContainerColor(),
                     backdrop = LocalBackdrop.current,
                     scrollFraction = { (feedWeight.value * feedScrollAlpha()).coerceIn(0f, 1f) },
-                    platformRenderer = false,
+                    platformRenderer = true,
                     secondRow = {
                         Box(
                             modifier = Modifier
