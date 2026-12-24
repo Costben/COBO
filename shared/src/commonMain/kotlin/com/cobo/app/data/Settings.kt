@@ -24,7 +24,7 @@ enum class FeedTabItem(val key: String, val label: String, val tag: String) {
     Secret("secret", "悄悄关注", "feed_tab_secret"),
     Favorites("favorites", "收藏", "feed_tab_favorites"),
     Nearby("nearby", "附近", "feed_tab_nearby"),
-    Messages("messages", "消息", "feed_tab_messages"),
+    Messages("messages", "聚合消息", "feed_tab_messages"),
 
     /**
      * 自建的关注分组。分组本身是账号里的数据，页面上按分组逐个列出，选中哪个由

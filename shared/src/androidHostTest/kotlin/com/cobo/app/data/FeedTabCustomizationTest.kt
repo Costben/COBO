@@ -186,6 +186,7 @@ class FeedTabCustomizationTest {
             filter = FeedFilter.All,
             guest = false,
         )
+        assertEquals("聚合消息", FeedTabItem.Messages.label)
         assertEquals("left", tabsWithMessages[0].position)
         assertEquals("消息", tabsWithMessages[0].label)
         assertEquals(listOf("同事", "朋友"), options.filter { it.isGroup }.map { it.label })
