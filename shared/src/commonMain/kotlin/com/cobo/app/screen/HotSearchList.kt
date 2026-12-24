@@ -663,7 +663,8 @@ fun HotSearchScreen(
                                     height = TabRowDefaults.TabRowWithContourTinyHeight,
                                     cornerRadius = TabRowDefaults.TabRowWithContourTinyCornerRadius,
                                     contourPadding = TabRowDefaults.TabRowWithContourTinyPadding,
-                                    segmentPadding = 4.dp,
+                                    // 超过 5 个榜时放宽内边距，让 SegmentedControl 内部横向滚动而不挤扁标签。
+                                    segmentPadding = if (boards.size > 5) 10.dp else 4.dp,
                                 )
                             }
                         } else if (!(startsInCustomSubPage && subPages.size == 1)) {

@@ -435,10 +435,10 @@ class CoboMcpProtocol(
             ),
             ToolSpec(
                 name = "get_hot_search",
-                description = "获取微博热搜榜，支持 realtime（全站实时）、fun（文娱）、social（社会）、life（生活）、mine（个性化）。",
+                description = "获取微博热搜榜，支持 realtime（全站实时）、fun（文娱）、social（社会）、life（生活）、mine（个性化）、tech（科技）、sports（体育）、acg（ACG）。",
                 fields = mapOf(
                     "board" to FieldSpec.TextField(
-                        allowedValues = listOf("realtime", "fun", "social", "life", "mine"),
+                        allowedValues = listOf("realtime", "fun", "social", "life", "mine", "tech", "sports", "acg"),
                         description = "榜单类型，默认 realtime",
                     ),
                 ),

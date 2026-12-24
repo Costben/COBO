@@ -5125,24 +5125,31 @@ private fun HotBoardPicker(
         },
     ) {
         Column {
-            HotBoard.entries.forEach { board ->
-                val checked = board in picked
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            picked = if (checked) picked - board else picked + board
-                        }
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .testTag("hot_board_${board.name.lowercase()}"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(
-                        state = if (checked) ToggleableState.On else ToggleableState.Off,
-                        onClick = null,
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Text(board.label)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                HotBoard.entries.forEach { board ->
+                    val checked = board in picked
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                picked = if (checked) picked - board else picked + board
+                            }
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .testTag("hot_board_${board.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(
+                            state = if (checked) ToggleableState.On else ToggleableState.Off,
+                            onClick = null,
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Text(board.label)
+                    }
                 }
             }
             DialogButtonBar(

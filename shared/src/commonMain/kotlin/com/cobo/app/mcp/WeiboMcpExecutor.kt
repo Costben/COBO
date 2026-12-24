@@ -181,6 +181,9 @@ class WeiboMcpExecutor(
             "social" -> HotBoard.Social
             "life" -> HotBoard.Life
             "mine" -> HotBoard.Mine
+            "tech" -> HotBoard.Tech
+            "sports" -> HotBoard.Sports
+            "acg" -> HotBoard.Acg
             else -> HotBoard.Realtime
         }
         val items = repo.hot(board = board, force = true)

@@ -3462,16 +3462,23 @@ data class HotSection(
 /**
  * 热搜的榜单。[filterType] 就是 `106003type=25` 容器认的 `filter_type`。
  *
- * 官方 H5 只提供这几个榜，`entertainment` / `news` / `topic` 这类看着合理的值一律回
- * 「这里还没有内容」；`region`（同城）要配合城市参数，`personal` / `hotregion` / `friends`
- * 是会回空的子列表，都不适合当固定分类，所以没放进标签栏。
+ * 官方微博热搜页顶栏主分类包含全部热搜、文娱、社会、生活、个性化、科技、体育、ACG 与同城；
+ * 同城（`region`）要配合城市参数，由 `cardlist_head_cards` 单独解析出入口。
+ * 新增的科技、体育、ACG 按 C27 默认不在搜索面板勾选（[defaultEnabled] = false），可在设置里按需开启。
  */
-enum class HotBoard(val label: String, val filterType: String) {
+enum class HotBoard(
+    val label: String,
+    val filterType: String,
+    val defaultEnabled: Boolean = true,
+) {
     Realtime("全部热搜", "realtimehot"),
     Fun("文娱", "fun"),
     Social("社会", "social"),
     Life("生活", "lifenav"),
     Mine("个性化", "mineband"),
+    Tech("科技", "technologynav", defaultEnabled = false),
+    Sports("体育", "sportnav", defaultEnabled = false),
+    Acg("ACG", "gamenav", defaultEnabled = false),
     ;
 
     /** 只勾选这一个榜时在标签栏位置显示的小标题。 */

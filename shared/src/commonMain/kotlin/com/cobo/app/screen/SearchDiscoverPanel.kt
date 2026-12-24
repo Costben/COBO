@@ -358,8 +358,8 @@ private fun HotSearchSectionHeader(state: SearchDiscoverState) {
         height = TabRowDefaults.TabRowWithContourTinyHeight,
         cornerRadius = TabRowDefaults.TabRowWithContourTinyCornerRadius,
         contourPadding = TabRowDefaults.TabRowWithContourTinyPadding,
-        // 五个格子挤在整行里，默认 12dp 的内边距会让「全部热搜」放不下。
-        segmentPadding = 4.dp,
+        // 五个格子挤在整行里时用 4dp 避免「全部热搜」放不下；超过五个时放宽交给控件内部横向滚动。
+        segmentPadding = if (boards.size > 5) 10.dp else 4.dp,
     )
 }
 
