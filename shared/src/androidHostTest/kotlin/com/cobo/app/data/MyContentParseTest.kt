@@ -66,6 +66,7 @@ class MyContentParseTest {
         val clientPage = parseCloudFavoritesPayload(clientRoot, page = 1, pageSize = 20)
         assertEquals(listOf("5001", "5002"), clientPage.items.map { it.id })
         assertTrue(clientPage.items.all { it.favorited })
+        assertTrue(clientPage.items[0].favoritedTimeMillis > clientPage.items[1].favoritedTimeMillis)
         assertEquals("2", clientPage.sinceId)
 
         // weibo.com/ajax/favorites/all_fav 不带 with_total 时返回 data 数组
@@ -84,6 +85,7 @@ class MyContentParseTest {
         val desktopArrayPage = parseCloudFavoritesPayload(desktopArrayRoot, page = 1, pageSize = 20)
         assertEquals(listOf("5010", "5011"), desktopArrayPage.items.map { it.id })
         assertTrue(desktopArrayPage.items.all { it.favorited })
+        assertTrue(desktopArrayPage.items.all { it.favoritedTimeMillis == 0L })
         assertNull(desktopArrayPage.sinceId)
 
         // weibo.com/ajax/favorites/all_fav 带 with_total=true 时返回 data.status 数组 + total_page

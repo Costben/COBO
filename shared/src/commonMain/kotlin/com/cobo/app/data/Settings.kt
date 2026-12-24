@@ -258,6 +258,18 @@ enum class VideoCompleteAction(val key: String, val label: String) {
     }
 }
 
+/** 收藏夹排序维度。 */
+enum class FavoritesSortMode(val key: String, val label: String) {
+    PublishTime("publish_time", "发布时间"),
+    FavoriteTime("favorite_time", "收藏时间"),
+    ;
+
+    companion object {
+        fun fromKey(key: String?): FavoritesSortMode =
+            entries.firstOrNull { it.key == key } ?: PublishTime
+    }
+}
+
 /** 超过 9 张图片的微博在卡片网格中的显示方式。 */
 enum class OverNineImageDisplayMode(val key: String, val label: String) {
     CollapseNine("collapse_nine", "折叠成 9 张"),
@@ -588,6 +600,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
 
     /** 深色模式下是否把页面背景换成纯黑（卡片、胶囊与弹窗保持原色）；默认关闭（C27）。 */
     var pureBlackMode by mutableStateOf(sp.getBoolean("pure_black_mode", false))
+        private set
+
+    /** 收藏夹排序维度（默认发布时间，不改变现有默认行为）。 */
+    var favoritesSortMode by mutableStateOf(
+        FavoritesSortMode.fromKey(sp.getString("favorites_sort_mode", null)),
+    )
+        private set
+
+    /** 收藏夹排序方向（默认 true：从新到旧）。 */
+    var favoritesSortDescending by mutableStateOf(sp.getBoolean("favorites_sort_descending", true))
         private set
 
     var fontScale by mutableFloatStateOf(sp.getFloat("font_scale", 1f))
@@ -2108,6 +2130,15 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun applyPureBlackMode(value: Boolean) {
         pureBlackMode = value
         sp.edit().putBoolean("pure_black_mode", value).apply()
+    }
+
+    fun applyFavoritesSort(mode: FavoritesSortMode, descending: Boolean) {
+        favoritesSortMode = mode
+        favoritesSortDescending = descending
+        sp.edit()
+            .putString("favorites_sort_mode", mode.key)
+            .putBoolean("favorites_sort_descending", descending)
+            .apply()
     }
 
     fun applyFontScale(value: Float) {
