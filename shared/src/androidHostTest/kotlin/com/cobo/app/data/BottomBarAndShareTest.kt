@@ -358,8 +358,21 @@ class BottomBarAndShareTest {
             ),
             embeddedHiddenSpec,
         )
-        assertEquals(false, embeddedHiddenSpec.mountStartSlot)
-        assertEquals(false, embeddedHiddenSpec.mountEndSlot)
+        assertEquals(true, embeddedHiddenSpec.mountStartSlot)
+        assertEquals(true, embeddedHiddenSpec.mountEndSlot)
+
+        // 「我」页默认两侧均隐藏时保持左右槽位挂载并收起，主胶囊维持紧凑居中不拉宽
+        val profileDefaultSpec = resolveBottomBarAccessories(
+            tab = 2,
+            guest = false,
+            messagesAsNotifications = false,
+            itemOrder = defaultOrder,
+            profileBottomLeftSearch = false,
+        )
+        assertEquals(false, profileDefaultSpec.showStartAccessory)
+        assertEquals(false, profileDefaultSpec.showEndAccessory)
+        assertEquals(true, profileDefaultSpec.mountStartSlot)
+        assertEquals(true, profileDefaultSpec.mountEndSlot)
 
         assertEquals(
             BottomLeftBallMode.PinnedAction,

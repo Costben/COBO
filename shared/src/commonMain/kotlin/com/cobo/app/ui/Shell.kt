@@ -255,11 +255,11 @@ import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.rememberSearchResultsTransitionState
+import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.isBlurEnabled
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
-import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.basic.ArrowUpDown
 import io.github.suqi8.coui.kmp.icon.extended.Add
@@ -769,8 +769,7 @@ fun MainShell(nav: NavState) {
         }
     }
     // 搜索面板完全展开稳态后才跳过底层主列表绘制，避免弹簧微振导致 backdrop 反复解绑重挂丢模糊。
-    var searchSettled by remember { mutableStateOf(false) }
-    val hideMainBehindSearch = tab == 0 && searchSettled
+    val searchSettledState = remember { mutableStateOf(false) }
     val discoverState = rememberSearchDiscoverState()
     LaunchedEffect(Unit) { discoverState.ensureHotLoaded() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -842,6 +841,7 @@ fun MainShell(nav: NavState) {
     }
     val cancelFeedSearch: () -> Unit = {
         searchFocusGate.allowed = false
+        searchSettledState.value = false
         keyboard?.hide()
         focusManager.clearFocus()
         discoverState.clearEditing()
@@ -855,7 +855,7 @@ fun MainShell(nav: NavState) {
         homeResultsState.clearResults()
         feedSearchQuery = ""
         feedSearchExpanded = false
-        searchSettled = false
+        searchSettledState.value = false
         panelProgress.snapTo(0f)
         panelAlpha.snapTo(0f)
     }
@@ -1083,7 +1083,7 @@ fun MainShell(nav: NavState) {
     LaunchedEffect(feedSearchExpanded) {
         if (!feedSearchExpanded) searchTopBarBounds.report(0f, 0f)
         if (feedSearchExpanded) {
-            searchSettled = false
+            searchSettledState.value = false
             scope.launch { discoverState.ensureHotLoaded() }
             // 首帧留给搜索胶囊 120Hz 弹簧与底层静态快照建立，避免与面板组合撞在同一帧。
             withFrameNanos { }
@@ -1117,10 +1117,10 @@ fun MainShell(nav: NavState) {
                 }
             }
             if (feedSearchExpanded) {
-                searchSettled = true
+                searchSettledState.value = true
             }
         } else if (panelProgress.value > 0f || panelAlpha.value > 0f) {
-            searchSettled = false
+            searchSettledState.value = false
             when (panelAnimation) {
                 SearchPanelAnimation.Vertical -> coroutineScope {
                     launch {
@@ -1156,12 +1156,12 @@ fun MainShell(nav: NavState) {
                 discoverState.clearEditing()
             }
         } else {
-            searchSettled = false
+            searchSettledState.value = false
         }
     }
 
     LaunchedEffect(tab) {
-        if (tab != 0) searchSettled = false
+        if (tab != 0) searchSettledState.value = false
         if (tab != 0 && (feedSearchExpanded || feedSearchQuery.isNotEmpty() ||
                 panelProgress.value > 0f || panelAlpha.value > 0f)
         ) {
@@ -1253,10 +1253,12 @@ fun MainShell(nav: NavState) {
             activeProfileTarget?.scrollable?.isScrollInProgress == true ||
             (tab == 0 && isWaterfall && timelineScrollHolder.isScrollInProgressFor(activeFeedSlotKey, waterfall = true)),
     )
-    TrackScrollFramePerf(
-        tag = "trans_search",
-        active = tab == 0 && panelMounted && !searchSettled,
-        infoProvider = { "expanded=$feedSearchExpanded shown=$searchShowingResults" },
+    SearchTransitionPerfTracker(
+        tab = tab,
+        panelMounted = panelMounted,
+        searchSettledState = searchSettledState,
+        feedSearchExpanded = feedSearchExpanded,
+        searchShowingResults = searchShowingResults,
     )
 
     val activeUid = App.repo.session?.uid.orEmpty()
@@ -1345,21 +1347,75 @@ fun MainShell(nav: NavState) {
             .fillMaxSize()
             .onGloballyPositioned { mainShellBounds = it.boundsInRoot().roundToIntRect() },
     ) {
-        // Both bars float over the page, so their live edges are reported and read by
-        // anything that has to be placed clear of them.
-        CompositionLocalProvider(
-            LocalTopBarBounds provides topBarBounds,
-            LocalBottomBarBounds provides bottomBarBounds,
+        val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, barDensity, feedHasTabs, feedUsesTwoRowBar, isWaterfall) {
+            {
+                if (feedHasTabs) {
+                    twoRowPagerScrollAlpha(
+                        pagerState = feedPager,
+                        pageCount = feedSlotKeys.size,
+                        density = barDensity,
+                        contentGap = if (feedUsesTwoRowBar) 16.dp else 0.dp,
+                    ) { idx ->
+                        val slotKey = feedSlotKeys.getOrElse(idx) { idx.toString() }
+                        if (isWaterfall && idx !in messageTabIndices) {
+                            timelineScrollHolder.gridStateFor(slotKey).topBarScrollPx()
+                        } else {
+                            timelineScrollHolder.listStateFor(slotKey).topBarScrollPx()
+                        }
+                    }
+                } else {
+                    val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
+                    if (isWaterfall && feedPager.currentPage !in messageTabIndices) {
+                        staggeredGridScrollAlpha(timelineScrollHolder.gridStateFor(slotKey), barDensity)
+                    } else {
+                        listScrollAlpha(timelineScrollHolder.listStateFor(slotKey), barDensity)
+                    }
+                }
+            }
+        }
+
+        // 不再录制冗余 feedTopBarLayer / meTopBarLayer，让 TwoRowTopAppBar 直接走单层原生梯度模糊，
+        // FeedTabs 与 MainTitleRow 经 AppBarVeiledBackdrop 零双重模糊采样。
+        val feedTopBarBackdrop = rememberAppBarVeiledBackdrop(
+            scrollFraction = feedScrollAlpha,
+            containerColor = pageContainerColor(),
+            backdrop = backdrop,
+        ) ?: backdrop
+        val meTopBarBackdrop = rememberAppBarVeiledBackdrop(
+            scrollFraction = profileScrollAlpha,
+            containerColor = pageContainerColor(),
+            backdrop = backdrop,
+        ) ?: backdrop
+
+        // 搜索面板完全展开稳态后在绘制阶段跳过 Layer 1~3 blit，避免多层模糊同帧并发；
+        // ExitSnapshotHost 仅包裹 Layer 1（主内容），防止将顶栏/底栏原生模糊视图录进离屏层。
+        Box(
+            Modifier
+                .fillMaxSize()
+                .drawWithContent { if (!(tab == 0 && searchSettledState.value)) drawContent() },
         ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawWithContent { if (!hideMainBehindSearch) drawContent() }
-                    .nestedScroll(mainBarScroll.connection)
-                    .layerBackdropIf(blur && !hideMainBehindSearch, backdrop)
-                    .background(pageSurfaceColor())
-                    .then(if (feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
+            // Both bars float over the page, so their live edges are reported and read by
+            // anything that has to be placed clear of them.
+            CompositionLocalProvider(
+                LocalTopBarBounds provides topBarBounds,
+                LocalBottomBarBounds provides bottomBarBounds,
             ) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .nestedScroll(mainBarScroll.connection)
+                        .layerBackdropIf(blur, backdrop)
+                        .then(if (feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
+                ) {
+                    ExitSnapshotHost(
+                        exiting = feedPanelCovering,
+                        hasNativeView = false,
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(pageSurfaceColor()),
+                        ) {
                 WallpaperBackdropLayer()
                 val mainDualPaneGeo = LocalMainShellDualPaneGeometry.current
                 CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
@@ -1472,65 +1528,12 @@ fun MainShell(nav: NavState) {
                 }
             }
         }
-
-        val feedScrollAlpha = remember(feedPager, feedSlotKeys, timelineScrollHolder, barDensity, feedHasTabs, feedUsesTwoRowBar, isWaterfall) {
-            {
-                if (feedHasTabs) {
-                    twoRowPagerScrollAlpha(
-                        pagerState = feedPager,
-                        pageCount = feedSlotKeys.size,
-                        density = barDensity,
-                        contentGap = if (feedUsesTwoRowBar) 16.dp else 0.dp,
-                    ) { idx ->
-                        val slotKey = feedSlotKeys.getOrElse(idx) { idx.toString() }
-                        if (isWaterfall && idx !in messageTabIndices) {
-                            timelineScrollHolder.gridStateFor(slotKey).topBarScrollPx()
-                        } else {
-                            timelineScrollHolder.listStateFor(slotKey).topBarScrollPx()
-                        }
-                    }
-                } else {
-                    val slotKey = feedSlotKeys.getOrElse(feedPager.currentPage) { feedPager.currentPage.toString() }
-                    if (isWaterfall && feedPager.currentPage !in messageTabIndices) {
-                        staggeredGridScrollAlpha(timelineScrollHolder.gridStateFor(slotKey), barDensity)
-                    } else {
-                        listScrollAlpha(timelineScrollHolder.listStateFor(slotKey), barDensity)
-                    }
-                }
             }
-        }
-
-        val useRecordedTopBarLayer = platformUsesNativeOffscreenLayerCache
-        val feedTopBarLayer = rememberLayerBackdrop(upstream = backdrop)
-        val feedTopBarBackdrop = if (useRecordedTopBarLayer) {
-            rememberLayeredBackdrop(
-                parent = backdrop,
-                overlay = feedTopBarLayer,
-            )
-        } else {
-            rememberAppBarVeiledBackdrop(
-                scrollFraction = feedScrollAlpha,
-                containerColor = pageContainerColor(),
-                backdrop = backdrop,
-            ) ?: backdrop
-        }
-        val meTopBarLayer = rememberLayerBackdrop(upstream = backdrop)
-        val meTopBarBackdrop = if (useRecordedTopBarLayer) {
-            rememberLayeredBackdrop(
-                parent = backdrop,
-                overlay = meTopBarLayer,
-            )
-        } else {
-            rememberAppBarVeiledBackdrop(
-                scrollFraction = profileScrollAlpha,
-                containerColor = pageContainerColor(),
-                backdrop = backdrop,
-            ) ?: backdrop
         }
 
         // Layer 2: 顶栏模糊材质层 + 首页分段标签行（在搜索面板之下，展开时会被面板盖住）。
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur && !hideMainBehindSearch) backdrop else null,
+            LocalBackdrop provides if (blur) backdrop else null,
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
@@ -1540,8 +1543,7 @@ fun MainShell(nav: NavState) {
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
                             .height(feedTopBarHeight)
-                            .reportTopBarBottom(topBarBounds)
-                            .drawWithContent { if (!hideMainBehindSearch) drawContent() },
+                            .reportTopBarBottom(topBarBounds),
                         containerColor = pageContainerColor(),
                         scrollFraction = feedScrollAlpha,
                     ) {}
@@ -1562,8 +1564,8 @@ fun MainShell(nav: NavState) {
                     filterMenuExpanded = feedFilterMenuExpanded,
                     onFilterMenuExpandedChange = { feedFilterMenuExpanded = it },
                     feedScrollAlpha = feedScrollAlpha,
-                    feedTopBarLayer = if (useRecordedTopBarLayer && blur && !hideMainBehindSearch) feedTopBarLayer else null,
-                    meTopBarLayer = if (useRecordedTopBarLayer && blur && !hideMainBehindSearch) meTopBarLayer else null,
+                    feedTopBarLayer = null,
+                    meTopBarLayer = null,
                     messagesState = messagesState,
                     profileTabState = profileTabState,
                     meWeight = meWeight,
@@ -1576,8 +1578,7 @@ fun MainShell(nav: NavState) {
                     onCenterSelected = handleCenterSelected,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .drawWithContent { if (!hideMainBehindSearch) drawContent() },
+                        .fillMaxWidth(),
                 )
                 }
             }
@@ -1600,7 +1601,6 @@ fun MainShell(nav: NavState) {
                             Modifier
                         },
                     )
-                    .drawWithContent { if (!hideMainBehindSearch) drawContent() }
                     .graphicsLayer { alpha = meWeight.value }
                     .then(if (tab != 2 || feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
             )
@@ -1675,7 +1675,6 @@ fun MainShell(nav: NavState) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .drawWithContent { if (!hideMainBehindSearch) drawContent() }
                         .onGloballyPositioned { coords ->
                             val barTop = coords.positionInRoot().y
                             val barHeight = coords.size.height.toFloat()
@@ -1842,7 +1841,7 @@ fun MainShell(nav: NavState) {
                 } else {
                     null
                 }
-                dualPaneBottomBarHost.leftPaneBackdrop = if (blur && !hideMainBehindSearch) backdrop else null
+                dualPaneBottomBarHost.leftPaneBackdrop = if (blur && !feedPanelCovering) backdrop else null
             }
         }
         DisposableEffect(dualPaneBottomBarHost) {
@@ -1854,9 +1853,8 @@ fun MainShell(nav: NavState) {
             }
         }
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur && !hideMainBehindSearch) backdrop else null,
-            // 窗口级材质在弹层开合引起外层 backdrop 录制切换时会丢帧导致底栏闪烁，
-            // 改用 COUI 的 Compose 玻璃引擎，直接采样同一块页面 backdrop。
+            LocalBackdrop provides if (blur) backdrop else null,
+            // C30: 底栏严禁启用 ColorOS 原生材质，避免“更多”菜单开合引起外层 backdrop 录制切换时闪烁。
             LocalPlatformBottomBarMaterialEnabled provides false,
         ) {
             PinnedBarDensity {
@@ -2316,6 +2314,7 @@ fun MainShell(nav: NavState) {
                 }
             }
         }
+        }
 
         // Layer 4: 首页搜索向下展开的整屏面板（从屏幕顶 0 铺满到屏幕底部，位于顶栏渐变材质之下、底栏之上）。
         if (tab == 0 && panelMounted) {
@@ -2381,6 +2380,7 @@ fun MainShell(nav: NavState) {
                 CompositionLocalProvider(LocalCoverTopBarOverlay provides if (!guest) meCoverTopBarOverlay else null) {
                     MainTitleRow(
                     tab = tab,
+                    feedTitleBackdrop = if (blur && !feedTitleBackdropHidden) feedTopBarBackdrop else null,
                     messagesAsNotifications = messagesAsNotifications,
                     messagesState = messagesState,
                     nav = nav,
@@ -2645,6 +2645,10 @@ private fun MainBarUnderlay(
     val barSurfaceHideShift = {
         (hideProgress.value.coerceIn(0f, 1f) * barSurfaceHideDistancePx * feedWeight.value).roundToInt()
     }
+    val feedTwoRowMaterialShift = { (collapsed() * titleHeightPx).roundToInt() }
+    val feedTwoRowBarHideShift = {
+        (hideProgress.value.coerceIn(0f, 1f) * barSurfaceHideDistancePx).roundToInt()
+    }
     LaunchedEffect(hideProgress) {
         snapshotFlow { hideProgress.value > 0.5f }
             .distinctUntilChanged()
@@ -2715,7 +2719,7 @@ private fun MainBarUnderlay(
                     TwoRowTopAppBar(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset { IntOffset(0, -(materialShift() + barSurfaceHideShift())) }
+                        .offset { IntOffset(0, -(feedTwoRowMaterialShift() + feedTwoRowBarHideShift())) }
                         .then(if (tab == 0) Modifier.reportTopBarBottom(bounds) else Modifier),
                     firstRowHeight = FeedTitleRowHeight,
                     secondRowHeight = TabRowDefaults.TabRowWithContourHeight,
@@ -2948,6 +2952,13 @@ private fun HomeSearchOverlay(
         LaunchedEffect(historyEnabled) {
             if (!historyEnabled) discoverState.clearEditing()
         }
+        var bodyReady by remember { mutableStateOf(panelAlpha() > 0.001f) }
+        LaunchedEffect(Unit) {
+            if (!bodyReady) {
+                withFrameNanos { }
+                bodyReady = true
+            }
+        }
         // 外层负责淡入/裁切动画，内层始终挂载 layerBackdrop(searchBackdrop)，保证首帧即发布坐标并持续录制，
         // 避免搜索结果页顶栏采样不到 backdrop 而退化为实心底。
         Box(
@@ -2968,7 +2979,6 @@ private fun HomeSearchOverlay(
                 Modifier
                     .fillMaxSize()
                     .layerBackdropIf(blur, searchBackdrop)
-                    .background(surfaceColor)
                     .then(
                         if (searchExpanded) {
                             Modifier
@@ -2979,6 +2989,15 @@ private fun HomeSearchOverlay(
                         },
                     ),
             ) {
+                ExitSnapshotHost(
+                    exiting = !searchExpanded,
+                    hasNativeView = false,
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(surfaceColor),
+                    ) {
             WallpaperBackdropLayer()
             CompositionLocalProvider(
                 LocalBackdrop provides if (blur) searchBackdrop else null,
@@ -2996,6 +3015,7 @@ private fun HomeSearchOverlay(
                     ),
                 )
                 val listTopPadding = if (transitionState.shownResults) resultsBarTopPadding else baseTopPadding
+                if (bodyReady) {
                 SearchResultContainer(
                     state = transitionState,
                     modifier = Modifier.fillMaxSize(),
@@ -3062,11 +3082,29 @@ private fun HomeSearchOverlay(
                         }
                     }
                 }
+                }
             }
+                    }
+                }
             }
         }
 
     }
+}
+
+@Composable
+private fun SearchTransitionPerfTracker(
+    tab: Int,
+    panelMounted: Boolean,
+    searchSettledState: State<Boolean>,
+    feedSearchExpanded: Boolean,
+    searchShowingResults: Boolean,
+) {
+    TrackScrollFramePerf(
+        tag = "trans_search",
+        active = tab == 0 && panelMounted && !searchSettledState.value,
+        infoProvider = { "expanded=$feedSearchExpanded shown=$searchShowingResults" },
+    )
 }
 
 @Composable
@@ -3120,6 +3158,7 @@ private fun MainTitleRow(
     searchListState: LazyListState,
     searchTopBarBounds: TopBarBounds? = null,
     panelAlpha: () -> Float,
+    feedTitleBackdrop: Backdrop? = null,
     onFilterMenuOpen: () -> Unit,
     onEditProfile: () -> Unit = {},
     verticalRailInlineTabs: Boolean = false,
@@ -3181,6 +3220,7 @@ private fun MainTitleRow(
                 searchListState = searchListState,
                 searchTopBarBounds = searchTopBarBounds,
                 panelAlpha = panelAlpha,
+                feedTitleBackdrop = feedTitleBackdrop,
                 onFilterMenuOpen = onFilterMenuOpen,
                 verticalRailInlineTabs = pageVerticalRail,
                 expandedInlineHeader = pageInlineHeader,
@@ -3548,6 +3588,7 @@ private fun FeedTitleRow(
     searchListState: LazyListState,
     searchTopBarBounds: TopBarBounds? = null,
     panelAlpha: () -> Float,
+    feedTitleBackdrop: Backdrop? = null,
     onFilterMenuOpen: () -> Unit,
     verticalRailInlineTabs: Boolean = false,
     expandedInlineHeader: com.cobo.app.platform.ExpandedInlineHeaderSpec? = null,
@@ -3717,6 +3758,14 @@ private fun FeedTitleRow(
                 }
                 val feedTitleContent: @Composable () -> Unit = {
                         val brandInteractive = !searchExpanded && !barAutoHidden && collapsed() < 0.95f
+                        // 标题行中的品牌与分段标签栏属于首页信息流（展开搜索时淡出、收起时淡入），
+                        // 固定采样首页的 feedTopBarBackdrop，避免展开首帧切到尚未录制或纯色的 searchBackdrop 导致标签栏瞬间变不透明。
+                        val titleBackdrop = feedTitleBackdrop ?: screenBackdrop
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .drawWithContent { if (!(searchExpanded && panelAlpha() >= 0.999f)) drawContent() },
+                        ) {
                         if (duoFoldedTabsOnly) {
                             BoxWithConstraints(
                                 modifier = Modifier
@@ -3724,7 +3773,7 @@ private fun FeedTitleRow(
                                     .height(FeedTitleRowHeight),
                                 contentAlignment = Alignment.CenterStart,
                             ) {
-                                CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                CompositionLocalProvider(LocalBackdrop provides titleBackdrop) {
                                     FeedTabs(
                                         pager = feedPager,
                                         feedTabs = feedTabs,
@@ -3752,7 +3801,7 @@ private fun FeedTitleRow(
                                     .fillMaxWidth()
                                     .height(FeedTitleRowHeight),
                                 content = {
-                                    CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                    CompositionLocalProvider(LocalBackdrop provides titleBackdrop) {
                                         FeedTopBarBrand(
                                             showAvatar = showTopBarAvatar,
                                             avatarUrl = topBarAvatarUrl,
@@ -3763,7 +3812,7 @@ private fun FeedTitleRow(
                                         )
                                     }
                                     BoxWithConstraints(contentAlignment = Alignment.Center) {
-                                        CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                        CompositionLocalProvider(LocalBackdrop provides titleBackdrop) {
                                             FeedTabs(
                                                 pager = feedPager,
                                                 feedTabs = feedTabs,
@@ -3816,7 +3865,7 @@ private fun FeedTitleRow(
                                     .height(FeedTitleRowHeight)
                                     .clipToBounds(),
                             ) {
-                                CompositionLocalProvider(LocalBackdrop provides screenBackdrop) {
+                                CompositionLocalProvider(LocalBackdrop provides titleBackdrop) {
                                     FeedTopBarBrand(
                                         showAvatar = showTopBarAvatar,
                                         avatarUrl = topBarAvatarUrl,
@@ -3834,6 +3883,7 @@ private fun FeedTitleRow(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                 if (verticalRailInlineTabs) {
@@ -4366,8 +4416,8 @@ internal data class BottomBarAccessorySpec(
     val showStartAccessory: Boolean,
     val showEndAccessory: Boolean,
 ) {
-    val mountStartSlot: Boolean get() = showStartAccessory
-    val mountEndSlot: Boolean get() = showStartAccessory || showEndAccessory
+    val mountStartSlot: Boolean get() = showStartAccessory || !showEndAccessory
+    val mountEndSlot: Boolean get() = true
 }
 
 internal fun resolveBottomBarAccessories(

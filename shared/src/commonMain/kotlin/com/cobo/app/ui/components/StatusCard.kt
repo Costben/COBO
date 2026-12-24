@@ -162,8 +162,9 @@ import io.github.suqi8.coui.kmp.layout.DialogButtonBarAction
 import io.github.suqi8.coui.kmp.overlay.OverlayDialog
 import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
 import io.github.suqi8.coui.kmp.squircle.SquircleDefaults
-import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
+import io.github.suqi8.coui.kmp.squircle.squircleBackground
+import io.github.suqi8.coui.kmp.squircle.squircleClip
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import kotlinx.coroutines.CancellationException
@@ -961,14 +962,12 @@ private fun StatusMoreButton(
     val scheme = COUITheme.colorScheme
     var menuMounted by remember(statusId) { mutableStateOf(false) }
     var expanded by remember(statusId) { mutableStateOf(false) }
-    val squircleEnabled = isSquircleEnabled()
-    val moreButtonShape = remember(squircleEnabled) { SquircleShape(6.dp, squircleEnabled = squircleEnabled) }
     Box {
         Box(
             modifier = Modifier
                 .height(20.dp)
                 .widthIn(min = 32.dp)
-                .clip(moreButtonShape)
+                .clip(RoundedCornerShape(6.dp))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2662,8 +2661,8 @@ fun RetweetBlock(
         modifier = Modifier
             .fillMaxWidth()
             .expandOrigin(quotedOrigin)
-            .clip(SquircleShape(10.dp, squircleEnabled = squircleEnabled, weight = SquircleDefaults.Weight))
-            .background(nestedBlockTone(onCard))
+            .squircleBackground(nestedBlockTone(onCard), 10.dp, weight = SquircleDefaults.Weight)
+            .squircleClip(10.dp, weight = SquircleDefaults.Weight)
             .then(
                 if (onLongClick != null) {
                     Modifier.combinedClickable(
@@ -2844,8 +2843,8 @@ fun StatusVoteCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(SquircleShape(12.dp))
-            .background(nestedBlockTone(onCard))
+            .squircleBackground(nestedBlockTone(onCard), 12.dp)
+            .squircleClip(12.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -2856,7 +2855,7 @@ fun StatusVoteCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(SquircleShape(8.dp))
+                .squircleClip(8.dp)
                 .clickable {
                     val vid = currentId ?: currentVote?.id
                     if (vid != null) {
@@ -2950,11 +2949,12 @@ fun StatusVoteCard(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(SquircleShape(10.dp))
-                                .background(
+                                .squircleBackground(
                                     if (isSelected) scheme.primary.copy(alpha = 0.12f)
-                                    else scheme.surfaceContainer
+                                    else scheme.surfaceContainer,
+                                    10.dp,
                                 )
+                                .squircleClip(10.dp)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (currentVote.isMultiSelect) {
@@ -2980,7 +2980,7 @@ fun StatusVoteCard(
                                     contentDescription = null,
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .clip(SquircleShape(6.dp)),
+                                        .squircleClip(6.dp),
                                 )
                                 Spacer(Modifier.width(10.dp))
                             }
@@ -3057,8 +3057,8 @@ fun StatusVoteCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(SquircleShape(10.dp))
-                                .background(scheme.surfaceContainer),
+                                .squircleBackground(scheme.surfaceContainer, 10.dp)
+                                .squircleClip(10.dp),
                         ) {
                             // 连续曲率填充进度条
                             Box(Modifier.matchParentSize()) {
@@ -3086,7 +3086,7 @@ fun StatusVoteCard(
                                         contentDescription = null,
                                         modifier = Modifier
                                             .size(28.dp)
-                                            .clip(SquircleShape(6.dp)),
+                                            .squircleClip(6.dp),
                                     )
                                     Spacer(Modifier.width(8.dp))
                                 }
