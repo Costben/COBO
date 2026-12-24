@@ -282,6 +282,7 @@ fun FavoritesScreen(
                                 albumMode = albumMode,
                                 albumFilter = albumFilter,
                                 onAlbumFilterChange = { albumFilter = it },
+                                itemKeyPrefix = "${sortState.mode.key}_${if (sortState.descending) "desc" else "asc"}",
                                 transformItems = { items ->
                                     filterAndSortFavorites(
                                         items = items,
@@ -467,7 +468,6 @@ fun FavoritesScreen(
                                                                 onClick = {
                                                                     val next = nextFavoritesSortState(sortState, mode)
                                                                     App.settings.applyFavoritesSort(next.mode, next.descending)
-                                                                    scope.launch { listStates[selectedIdx].scrollToItem(0) }
                                                                 },
                                                             )
                                                         },
@@ -747,6 +747,7 @@ private fun StatusFeedList(
     albumMode: Boolean = false,
     albumFilter: MediaWallFilter = MediaWallFilter.All,
     onAlbumFilterChange: (MediaWallFilter) -> Unit = {},
+    itemKeyPrefix: String = "",
     transformItems: (List<Status>) -> List<Status> = { it },
 ) {
     val scope = rememberCoroutineScope()
@@ -913,18 +914,23 @@ private fun StatusFeedList(
                         onPhotoClick = { pics, idx -> nav.push(Route.Images(pics, idx)) },
                         onVideoClick = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
                         onOpenPost = { nav.push(Route.Detail(it.id, it.mid, store.readOnly)) },
+                        rowKeyPrefix = itemKeyPrefix,
                     )
                 }
             } else if (shownItems.isEmpty()) {
                 item(key = "my_content_filtered_empty") { EmptyState(filteredEmptyText ?: emptyText) }
             } else {
-                itemsIndexed(shownItems, key = { _, s -> s.id }) { index, status ->
+                itemsIndexed(
+                    shownItems,
+                    key = { _, s -> if (itemKeyPrefix.isEmpty()) s.id else "${itemKeyPrefix}_${s.id}" },
+                ) { index, status ->
+                    val rowKey = if (itemKeyPrefix.isEmpty()) status.id else "${itemKeyPrefix}_${status.id}"
                     val origin = rememberExpandOrigin()
                     val topBar = LocalTopBarBounds.current
                     val showDivider = !feedCardFrame && shownItems.drop(index + 1).any { !App.repo.isDeleted(it.id) }
                     SideEffect {
                         origin.listState = listState
-                        origin.rowKey = status.id
+                        origin.rowKey = rowKey
                         origin.originKey = "card:${status.id}"
                         origin.topBar = topBar
                     }
@@ -953,7 +959,7 @@ private fun StatusFeedList(
                         },
                         actionsEnabled = !store.readOnly,
                         onOpenQuoted = { quoted, quotedOrigin ->
-                            quotedOrigin.attachToRow(listState, status.id, topBar)
+                            quotedOrigin.attachToRow(listState, rowKey, topBar)
                             nav.push(Route.Detail(quoted.id, quoted.mid, store.readOnly), quotedOrigin)
                         },
                         keepFrame = feedCardFrame,
