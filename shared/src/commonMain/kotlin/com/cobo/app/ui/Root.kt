@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -191,6 +192,7 @@ import io.github.suqi8.coui.kmp.basic.LocalPlatformBottomBarMaterialEnabled
 import io.github.suqi8.coui.kmp.basic.PreciseClickState
 import io.github.suqi8.coui.kmp.basic.Scaffold
 import io.github.suqi8.coui.kmp.basic.ToastHost
+import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.rememberToastHostState
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
@@ -2100,6 +2102,42 @@ internal class ExpandFrameRect(
     val pClamped: Float,
 )
 
+internal class DetailExpandCrop(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+)
+
+internal fun computeDetailExpandCrop(
+    enabled: Boolean,
+    leftInsetPx: Float,
+    rightInsetPx: Float,
+    topInsetPx: Float,
+    p: Float,
+    exiting: Boolean,
+): DetailExpandCrop {
+    val pClamped = p.coerceIn(0f, 1f)
+    if (!enabled) {
+        return DetailExpandCrop(
+            left = 0f,
+            right = 0f,
+            top = topInsetPx * (1f - pClamped),
+        )
+    }
+    // 退场高度在 p = 0.24 收到卡片尺寸，交叉淡入在 p = 0.28 -> 0.06 进行；
+    // 同步裁掉顶栏与左右深色边距，避免回落途中露出一圈深底和顶栏残影。
+    val cropFraction = if (exiting) {
+        1f - ((pClamped - 0.24f) / 0.76f).coerceIn(0f, 1f).pow(1.6f)
+    } else {
+        1f - pClamped
+    }
+    return DetailExpandCrop(
+        left = leftInsetPx * cropFraction,
+        right = rightInsetPx * cropFraction,
+        top = topInsetPx * cropFraction,
+    )
+}
+
 internal fun interpolateExpandCornerWeight(originWeight: Float, pClamped: Float): Float =
     lerp(originWeight, SquircleDefaults.WeightNormal, pClamped.coerceIn(0f, 1f))
 
@@ -2169,6 +2207,33 @@ private fun ExpandLayer(
     val statusBarTop = with(density) {
         WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
     }
+    val screenConfig = LocalScreenConfig.current
+    val inDetailPane = LocalInDetailPane.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safePadding = rememberHorizontalSafePadding()
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
+    val detailIsSplitLandscape = shouldSplitDetailScreen(
+        isLandscape = screenConfig.isWide,
+        inDetailPane = inDetailPane,
+        mode = App.settings.landscapeLayoutMode,
+    )
+    val cropDetailCard = entry.route is Route.Detail && !detailIsSplitLandscape
+    val detailTopBarHeight = if (expandedInlineHeader != null) {
+        expandedInlineHeader.totalHeight
+    } else {
+        pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    }
+    val detailTopInsetPx = with(density) { (detailTopBarHeight + 8.dp).toPx() }
+    val detailLeftInsetPx = if (cropDetailCard && App.settings.detailCardFrame) {
+        with(density) { (12.dp + safePadding.calculateLeftPadding(layoutDirection)).toPx() }
+    } else {
+        0f
+    }
+    val detailRightInsetPx = if (cropDetailCard && App.settings.detailCardFrame) {
+        with(density) { (12.dp + safePadding.calculateRightPadding(layoutDirection)).toPx() }
+    } else {
+        0f
+    }
     val surface = pageContainerColor()
     val hasWallpaper = (entry.route !is Route.Images && entry.route !is Route.Video) &&
         rememberActiveFeedWallpaper() != null
@@ -2209,10 +2274,26 @@ private fun ExpandLayer(
                     val stageWidth = if (size.width > 0f) size.width else rootWidthPx
                     val stageHeight = if (size.height > 0f) size.height else rootHeightPx
                     val frame = computeExpandFrame(bounds, stageWidth, stageHeight, dragOffset, p, exiting)
-                    val coverX = if (stageWidth > 0f && frame.width > 0f) frame.width / stageWidth else 1f
-                    val coverY = if (stageHeight > 0f && frame.height > 0f) frame.height / stageHeight else 1f
+                    val crop = computeDetailExpandCrop(
+                        enabled = cropDetailCard,
+                        leftInsetPx = detailLeftInsetPx,
+                        rightInsetPx = detailRightInsetPx,
+                        topInsetPx = if (cropDetailCard) detailTopInsetPx else statusBarTop,
+                        p = p,
+                        exiting = exiting,
+                    )
+                    val visibleWidth = (stageWidth - crop.left - crop.right).coerceAtLeast(1f)
+                    val visibleHeight = (stageHeight - crop.top).coerceAtLeast(1f)
+                    val coverX = if (visibleWidth > 0f && frame.width > 0f) frame.width / visibleWidth else 1f
+                    val coverY = if (visibleHeight > 0f && frame.height > 0f) frame.height / visibleHeight else 1f
                     val cover = maxOf(coverX, coverY)
-                    val scale = if (cover > 1f) minOf(coverX, 1f) else cover
+                    val scale = if (cropDetailCard) {
+                        coverX
+                    } else if (cover > 1f) {
+                        minOf(coverX, 1f)
+                    } else {
+                        cover
+                    }
                     transformOrigin = TransformOrigin(0f, 0f)
                     translationX = frame.left
                     translationY = frame.top
@@ -2256,8 +2337,16 @@ private fun ExpandLayer(
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = frameProgress(progress())
-                        val pClamped = p.coerceIn(0f, 1f)
-                        translationY = -statusBarTop * (1f - pClamped)
+                        val crop = computeDetailExpandCrop(
+                            enabled = cropDetailCard,
+                            leftInsetPx = detailLeftInsetPx,
+                            rightInsetPx = detailRightInsetPx,
+                            topInsetPx = if (cropDetailCard) detailTopInsetPx else statusBarTop,
+                            p = p,
+                            exiting = exiting,
+                        )
+                        translationX = -crop.left
+                        translationY = -crop.top
                         if (hasWallpaper) {
                             val ca = contentAlpha(p)
                             val warming = warmingPush()
@@ -2317,11 +2406,18 @@ private fun ExpandLayer(
                         exiting = exiting,
                     )
                     val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
+                    val snapshotBackdrop = if (hasWallpaper) {
+                        null
+                    } else if (origin.snapshotBackdrop.isSpecified) {
+                        origin.snapshotBackdrop
+                    } else {
+                        surface
+                    }
                     drawCardSnapshot(
                         layer = origin.layer,
                         rasterBitmap = origin.rasterBitmap,
                         compositeLayer = snapshotCompositeLayer,
-                        backdropSurface = if (hasWallpaper) null else surface,
+                        backdropSurface = snapshotBackdrop,
                         bounds = bounds,
                         frame = frame,
                         alpha = alpha,

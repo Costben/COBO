@@ -155,6 +155,56 @@ class ExpandAndAvatarTest {
     }
 
     @Test
+    fun detailExpandCropRemovesTopBarAndSideMarginsBeforeCrossfade() {
+        val full = computeDetailExpandCrop(
+            enabled = true,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 300f,
+            p = 1f,
+            exiting = true,
+        )
+        assertEquals(0f, full.left, 0.001f)
+        assertEquals(0f, full.right, 0.001f)
+        assertEquals(0f, full.top, 0.001f)
+
+        val crossfadeStart = computeDetailExpandCrop(
+            enabled = true,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 300f,
+            p = 0.24f,
+            exiting = true,
+        )
+        assertEquals(36f, crossfadeStart.left, 0.001f)
+        assertEquals(36f, crossfadeStart.right, 0.001f)
+        assertEquals(300f, crossfadeStart.top, 0.001f)
+
+        val midExit = computeDetailExpandCrop(
+            enabled = true,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 300f,
+            p = 0.62f,
+            exiting = true,
+        )
+        assertTrue(midExit.top > 150f && midExit.top < 300f)
+        assertTrue(midExit.left > 18f && midExit.left < 36f)
+
+        val nonDetail = computeDetailExpandCrop(
+            enabled = false,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 100f,
+            p = 0.5f,
+            exiting = true,
+        )
+        assertEquals(0f, nonDetail.left, 0.001f)
+        assertEquals(0f, nonDetail.right, 0.001f)
+        assertEquals(50f, nonDetail.top, 0.001f)
+    }
+
+    @Test
     fun computeBarAvoidanceScrollDeltaHandlesCardsAndOversizedImages() {
         // Card already clear of both bars
         assertEquals(0f, computeBarAvoidanceScrollDelta(200f, 600f, 150f, 920f), 0.001f)

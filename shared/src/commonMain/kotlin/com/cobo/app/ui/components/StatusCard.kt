@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -123,6 +124,7 @@ import com.cobo.app.ui.imageOrigin
 import com.cobo.app.ui.isImageLink
 import com.cobo.app.ui.isWeiboPhotoPageLink
 import com.cobo.app.ui.isWeiboWboxLink
+import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.components.LocalImageSaver
 import com.cobo.app.ui.components.SaveImageItem
 import com.cobo.app.ui.rememberExpandOrigin
@@ -2643,8 +2645,21 @@ fun RetweetBlock(
         cornerWeight = SquircleDefaults.Weight,
         squircle = squircleEnabled,
     )
+    val pageSurface = pageContainerColor()
+    val cardAlpha = LocalFeedCardAlpha.current.coerceIn(0.1f, 1f)
+    val outerCardColor = if (onCard) {
+        val outerBase = if (cardAlpha < 0.999f) {
+            scheme.surfaceContainer.copy(alpha = scheme.surfaceContainer.alpha * cardAlpha)
+        } else {
+            scheme.surfaceContainer
+        }
+        outerBase.compositeOver(pageSurface)
+    } else {
+        pageSurface
+    }
     SideEffect {
         quotedOrigin.originKey = "quoted:$parentStatusId:${status.id}"
+        quotedOrigin.snapshotBackdrop = outerCardColor
     }
     val quotedUser = status.user
     val quotedAuthorName = UserRemarks.displayName(quotedUser?.id, quotedUser?.name.orEmpty())
