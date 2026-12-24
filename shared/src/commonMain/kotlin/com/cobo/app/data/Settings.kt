@@ -970,6 +970,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var statusLongPressMoreMenu by mutableStateOf(sp.getBoolean("status_long_press_more_menu", true))
         private set
 
+    /** 长按正文中的话题、@用户或普通链接时复制链接地址。默认开启。 */
+    var linkLongPressCopy by mutableStateOf(sp.getBoolean("link_long_press_copy", true))
+        private set
+
     /** 微博长按与右上角三点菜单中隐藏的操作项集合（默认全部显示；「自定义」入口始终保留）。 */
     var hiddenStatusMoreMenuItems by mutableStateOf(
         parseHiddenStatusMoreMenuItems(sp.getString("hidden_status_more_menu_items", null)),
@@ -1748,6 +1752,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("status_long_press_more_menu", value).apply()
     }
 
+    fun applyLinkLongPressCopy(value: Boolean) {
+        linkLongPressCopy = value
+        sp.edit().putBoolean("link_long_press_copy", value).apply()
+    }
+
     fun applyHiddenStatusMoreMenuItems(items: Set<StatusMoreMenuItem>) {
         val ordered = StatusMoreMenuItem.entries.filter { it in items }.toSet()
         hiddenStatusMoreMenuItems = ordered
@@ -2205,6 +2214,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         foldLongText = foldLongText,
         hideRepostPreview = hideRepostPreview,
         statusLongPressMoreMenu = statusLongPressMoreMenu,
+        linkLongPressCopy = linkLongPressCopy,
         hiddenStatusMoreMenuKeys = hiddenStatusMoreMenuItems.map { it.key },
         showVipLevel = showVipLevel,
         showFanLevel = showFanLevel,
@@ -2387,6 +2397,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.foldLongText?.let(::applyFoldLongText)
         backup.hideRepostPreview?.let(::applyHideRepostPreview)
         backup.statusLongPressMoreMenu?.let(::applyStatusLongPressMoreMenu)
+        backup.linkLongPressCopy?.let(::applyLinkLongPressCopy)
         backup.hiddenStatusMoreMenuKeys?.let { keys ->
             applyHiddenStatusMoreMenuItems(keys.mapNotNull(StatusMoreMenuItem::fromKey).toSet())
         }

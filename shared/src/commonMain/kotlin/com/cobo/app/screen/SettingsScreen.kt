@@ -357,6 +357,7 @@ private class SettingsUiState(context: PlatformContext) {
     var foldLongText by mutableStateOf(App.settings.foldLongText)
     var hideRepostPreview by mutableStateOf(App.settings.hideRepostPreview)
     var statusLongPressMoreMenu by mutableStateOf(App.settings.statusLongPressMoreMenu)
+    var linkLongPressCopy by mutableStateOf(App.settings.linkLongPressCopy)
     var showVipLevel by mutableStateOf(App.settings.showVipLevel)
     var showFanLevel by mutableStateOf(App.settings.showFanLevel)
     var showVerifiedBadge by mutableStateOf(App.settings.showVerifiedBadge)
@@ -458,6 +459,7 @@ private class SettingsUiState(context: PlatformContext) {
         foldLongText = App.settings.foldLongText
         hideRepostPreview = App.settings.hideRepostPreview
         statusLongPressMoreMenu = App.settings.statusLongPressMoreMenu
+        linkLongPressCopy = App.settings.linkLongPressCopy
         showVipLevel = App.settings.showVipLevel
         showFanLevel = App.settings.showFanLevel
         showVerifiedBadge = App.settings.showVerifiedBadge
@@ -2721,6 +2723,24 @@ private fun feedCardActionSubEntries(
                 title = "长按微博弹出更多菜单",
                 summary = "关闭后长按直接复制链接",
                 modifier = Modifier.testTag("settings_status_long_press_more_menu"),
+                cardListPosition = pos,
+            )
+        },
+        SettingsEntry(
+            id = "link_long_press_copy",
+            title = "长按链接复制",
+            summary = "关闭后长按话题、@用户和链接不再复制",
+            keywords = "长按 链接 话题 用户 艾特 复制 误触 link topic mention copy",
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.linkLongPressCopy,
+                onCheckedChange = {
+                    state.linkLongPressCopy = it
+                    App.settings.applyLinkLongPressCopy(it)
+                },
+                title = "长按链接复制",
+                summary = "关闭后长按话题、@用户和链接不再复制",
+                modifier = Modifier.testTag("settings_link_long_press_copy"),
                 cardListPosition = pos,
             )
         },
