@@ -9131,8 +9131,17 @@ internal fun parseCloudFavoritesPayload(root: JSONObject, page: Int, pageSize: I
         for (i in 0 until favs.length()) {
             val entry = favs.optJSONObject(i) ?: continue
             val statusObj = entry.optJSONObject("status") ?: entry
+            val favoritedTimeMillis = parseFavoriteTimeMillis(
+                entry.str("favorited_time")
+                    .ifBlank { entry.str("fav_time") }
+                    .ifBlank { statusObj.str("favorited_time") }
+                    .ifBlank { statusObj.str("fav_time") },
+            )
             Status.from(statusObj)?.let { s ->
-                items.add(if (s.favorited) s else s.copy(favorited = true))
+                items.add(
+                    if (s.favorited && s.favoritedTimeMillis == favoritedTimeMillis) s
+                    else s.copy(favorited = true, favoritedTimeMillis = favoritedTimeMillis),
+                )
             }
         }
     } else {
@@ -9144,8 +9153,23 @@ internal fun parseCloudFavoritesPayload(root: JSONObject, page: Int, pageSize: I
             ?: payload.optJSONArray("statuses")
             ?: payload.optJSONArray("list")
         if (list != null) {
+            val favTimesById = HashMap<String, Long>()
+            for (i in 0 until list.length()) {
+                val entry = list.optJSONObject(i) ?: continue
+                val favTime = parseFavoriteTimeMillis(
+                    entry.str("favorited_time").ifBlank { entry.str("fav_time") },
+                )
+                if (favTime > 0L) {
+                    val id = entry.str("idstr").ifBlank { entry.str("id") }.ifBlank { entry.str("mid") }
+                    if (id.isNotBlank()) favTimesById[id] = favTime
+                }
+            }
             statusesOf(list).forEach { s ->
-                items.add(if (s.favorited) s else s.copy(favorited = true))
+                val favTime = favTimesById[s.id] ?: s.favoritedTimeMillis
+                items.add(
+                    if (s.favorited && s.favoritedTimeMillis == favTime) s
+                    else s.copy(favorited = true, favoritedTimeMillis = favTime),
+                )
             }
         }
     }

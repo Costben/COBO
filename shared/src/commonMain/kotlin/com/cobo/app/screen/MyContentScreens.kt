@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
 import com.cobo.app.data.DetailInitialSection
+import com.cobo.app.data.FavoritesSortMode
 import com.cobo.app.data.MediaWallFilter
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.ReadLaterFilter
@@ -60,6 +61,7 @@ import com.cobo.app.data.Status
 import com.cobo.app.data.extractMediaWallItems
 import com.cobo.app.data.parseWeiboTimeMillis
 import com.cobo.app.ui.AppBarSurface
+import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.CoboTwoRowSegmentTopAppBar
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.NavState
@@ -208,7 +210,10 @@ fun FavoritesScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var albumMode by remember { mutableStateOf(false) }
     var albumFilter by remember { mutableStateOf(MediaWallFilter.All) }
-    var sortOrder by remember { mutableStateOf(FavoritesSortOrder.NewestFirst) }
+    val sortState = FavoritesSortState(
+        mode = App.settings.favoritesSortMode,
+        descending = App.settings.favoritesSortDescending,
+    )
     var hideExpired by remember { mutableStateOf(false) }
     var readLaterFilter by remember { mutableStateOf(ReadLaterFilter.All) }
     var confirmClearReadLater by remember { mutableStateOf(false) }
@@ -280,7 +285,7 @@ fun FavoritesScreen(
                                 transformItems = { items ->
                                     filterAndSortFavorites(
                                         items = items,
-                                        sortOrder = sortOrder,
+                                        sortState = sortState,
                                         hideExpired = hideExpired,
                                         query = query,
                                     )
@@ -423,11 +428,7 @@ fun FavoritesScreen(
                                                 items = listOf(
                                                     DropdownItem(
                                                         text = "排序",
-                                                        summary = if (sortOrder == FavoritesSortOrder.NewestFirst) {
-                                                            "最新优先"
-                                                        } else {
-                                                            "最早优先"
-                                                        },
+                                                        summary = sortState.summary,
                                                         icon = { iconModifier ->
                                                             Box(iconModifier, contentAlignment = Alignment.Center) {
                                                                 Icon(
@@ -438,28 +439,38 @@ fun FavoritesScreen(
                                                                 )
                                                             }
                                                         },
-                                                        children = listOf(
+                                                        children = FavoritesSortMode.entries.map { mode ->
+                                                            val isCurrent = sortState.mode == mode
+                                                            // 不传 selected = true，避免 DropdownImpl 在右侧额外绘制对勾；
+                                                            // 选中状态统一由左侧方向箭头表示，未选中项保留同等宽度占位以对齐两行文字。
                                                             DropdownItem(
-                                                                text = "最新优先",
-                                                                selected = sortOrder == FavoritesSortOrder.NewestFirst,
-                                                                onClick = {
-                                                                    if (sortOrder != FavoritesSortOrder.NewestFirst) {
-                                                                        sortOrder = FavoritesSortOrder.NewestFirst
-                                                                        scope.launch { listStates[selectedIdx].scrollToItem(0) }
+                                                                text = mode.label,
+                                                                selected = false,
+                                                                icon = { iconModifier ->
+                                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                                        if (isCurrent) {
+                                                                            Icon(
+                                                                                imageVector = if (sortState.descending) {
+                                                                                    CoboIcons.ArrowDown
+                                                                                } else {
+                                                                                    CoboIcons.ArrowUp
+                                                                                },
+                                                                                contentDescription = if (sortState.descending) "从新到旧" else "从旧到新",
+                                                                                modifier = Modifier.size(18.dp),
+                                                                                tint = menuScheme.primary,
+                                                                            )
+                                                                        } else {
+                                                                            Spacer(Modifier.size(18.dp))
+                                                                        }
                                                                     }
                                                                 },
-                                                            ),
-                                                            DropdownItem(
-                                                                text = "最早优先",
-                                                                selected = sortOrder == FavoritesSortOrder.OldestFirst,
                                                                 onClick = {
-                                                                    if (sortOrder != FavoritesSortOrder.OldestFirst) {
-                                                                        sortOrder = FavoritesSortOrder.OldestFirst
-                                                                        scope.launch { listStates[selectedIdx].scrollToItem(0) }
-                                                                    }
+                                                                    val next = nextFavoritesSortState(sortState, mode)
+                                                                    App.settings.applyFavoritesSort(next.mode, next.descending)
+                                                                    scope.launch { listStates[selectedIdx].scrollToItem(0) }
                                                                 },
-                                                            ),
-                                                        ),
+                                                            )
+                                                        },
                                                     ),
                                                     DropdownItem(
                                                         text = "过滤失效的微博",
@@ -978,22 +989,54 @@ private fun StatusFeedList(
     }
 }
 
-private enum class FavoritesSortOrder { NewestFirst, OldestFirst }
+internal data class FavoritesSortState(
+    val mode: FavoritesSortMode = FavoritesSortMode.PublishTime,
+    val descending: Boolean = true,
+) {
+    val summary: String
+        get() = "${mode.label} · ${if (descending) "新到旧" else "旧到新"}"
+}
 
-private fun filterAndSortFavorites(
+internal fun nextFavoritesSortState(
+    current: FavoritesSortState,
+    clicked: FavoritesSortMode,
+): FavoritesSortState = if (current.mode == clicked) {
+    current.copy(descending = !current.descending)
+} else {
+    FavoritesSortState(mode = clicked, descending = true)
+}
+
+internal fun filterAndSortFavorites(
     items: List<Status>,
-    sortOrder: FavoritesSortOrder,
+    sortState: FavoritesSortState,
     hideExpired: Boolean,
     query: String,
+    isDeleted: (String) -> Boolean = { App.repo.isDeleted(it) },
 ): List<Status> {
     val key = query.trim()
     val filtered = items.filter { status ->
-        (!hideExpired || !isExpiredFavorite(status)) &&
+        (!hideExpired || !isExpiredFavorite(status, isDeleted)) &&
             (key.isEmpty() || statusMatchesQuery(status, key))
     }
-    return when (sortOrder) {
-        FavoritesSortOrder.NewestFirst -> filtered.sortedByDescending(::statusTimestampKey)
-        FavoritesSortOrder.OldestFirst -> filtered.sortedBy(::statusTimestampKey)
+    return when (sortState.mode) {
+        FavoritesSortMode.PublishTime -> if (sortState.descending) {
+            filtered.sortedByDescending(::statusTimestampKey)
+        } else {
+            filtered.sortedBy(::statusTimestampKey)
+        }
+        FavoritesSortMode.FavoriteTime -> {
+            val hasAllFavoriteTimes = filtered.isNotEmpty() && filtered.all { it.favoritedTimeMillis > 0L }
+            if (hasAllFavoriteTimes) {
+                if (sortState.descending) {
+                    filtered.sortedByDescending { it.favoritedTimeMillis }
+                } else {
+                    filtered.sortedBy { it.favoritedTimeMillis }
+                }
+            } else {
+                // 缺失 favorited_time 时保持来源原始顺序为「从新到旧」，反转即为「从旧到新」。
+                if (sortState.descending) filtered else filtered.asReversed()
+            }
+        }
     }
 }
 
@@ -1010,8 +1053,11 @@ private fun statusMatchesQuery(status: Status, keyword: String): Boolean {
     return quoted.user?.name?.contains(keyword, ignoreCase = true) == true
 }
 
-private fun isExpiredFavorite(status: Status): Boolean {
-    if (App.repo.isDeleted(status.id)) return true
+private fun isExpiredFavorite(
+    status: Status,
+    isDeleted: (String) -> Boolean,
+): Boolean {
+    if (isDeleted(status.id)) return true
     val author = status.user
     if (author == null || (author.id.isBlank() && author.name.isBlank())) return true
     val text = status.plainText.trim()
@@ -1020,7 +1066,7 @@ private fun isExpiredFavorite(status: Status): Boolean {
     if (!hasMedia && isWeiboExpiredNotice(text)) return true
     val quoted = status.retweeted
     if (!hasMedia && quoted != null && (text.isBlank() || text == "转发微博")) {
-        return isExpiredFavorite(quoted)
+        return isExpiredFavorite(quoted, isDeleted)
     }
     return false
 }

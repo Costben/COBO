@@ -1422,6 +1422,8 @@ data class Status(
      */
     val picNum: Int = 0,
     val isTop: Boolean = false,
+    /** 收藏时间戳（毫秒）；仅云端收藏响应显式提供 `favorited_time` / `fav_time` 时写入，0 表示未知。 */
+    val favoritedTimeMillis: Long = 0L,
 ) {
     val plainText: String get() = stripHtml(textHtml)
 
@@ -5202,11 +5204,31 @@ data class Session(
 
 data class Config(val uid: String, val st: String, val loggedIn: Boolean)
 
+private val FavoriteDateOnlyRegex = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+private val FavoriteIsoUtcRegex = Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}[Zz]$")
+
 fun parseWeiboTimeMillis(raw: String?): Long {
     if (raw.isNullOrBlank()) return 0L
     return runCatching {
         parseWeiboDateMillis(raw)
     }.getOrNull() ?: raw.toLongOrNull() ?: 0L
+}
+
+/**
+ * 解析收藏时间字段（兼容微博标准日期、ISO UTC、`yyyy-MM-dd` 以及秒/毫秒级时间戳）。
+ * 无法解析时返回 0，交由调用方回退到列表原始顺序。
+ */
+internal fun parseFavoriteTimeMillis(raw: String?): Long {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return 0L
+    val normalized = when {
+        FavoriteDateOnlyRegex.matches(trimmed) -> "$trimmed 00:00:00"
+        FavoriteIsoUtcRegex.matches(trimmed) -> trimmed.dropLast(1) + "+0000"
+        else -> trimmed
+    }
+    runCatching { parseWeiboDateMillis(normalized) }.getOrNull()?.takeIf { it > 0L }?.let { return it }
+    val numeric = trimmed.toLongOrNull()?.takeIf { it > 0L } ?: return 0L
+    return if (numeric < 100_000_000_000L) numeric * 1000L else numeric
 }
 
 fun formatWeiboTime(raw: String?): String {
