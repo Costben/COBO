@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
@@ -761,7 +762,7 @@ private fun SearchHistoryChip(
                         alpha = removeScale
                     }
                     .widthIn(max = ChipDefaults.MaxWidth)
-                    .clip(shape)
+                    .clip(CircleShape)
                     .drawBehind {
                         drawOutline(shape.createOutline(size, layoutDirection, this), fillColor)
                     }
