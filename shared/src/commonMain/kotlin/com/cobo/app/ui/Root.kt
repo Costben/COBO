@@ -89,6 +89,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -191,6 +192,7 @@ import io.github.suqi8.coui.kmp.basic.LocalPlatformBottomBarMaterialEnabled
 import io.github.suqi8.coui.kmp.basic.PreciseClickState
 import io.github.suqi8.coui.kmp.basic.Scaffold
 import io.github.suqi8.coui.kmp.basic.ToastHost
+import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.rememberToastHostState
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
@@ -226,6 +228,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.time.TimeSource
@@ -2099,6 +2102,42 @@ internal class ExpandFrameRect(
     val pClamped: Float,
 )
 
+internal class DetailExpandCrop(
+    val left: Float,
+    val right: Float,
+    val top: Float,
+)
+
+internal fun computeDetailExpandCrop(
+    enabled: Boolean,
+    leftInsetPx: Float,
+    rightInsetPx: Float,
+    topInsetPx: Float,
+    p: Float,
+    exiting: Boolean,
+): DetailExpandCrop {
+    val pClamped = p.coerceIn(0f, 1f)
+    if (!enabled) {
+        return DetailExpandCrop(
+            left = 0f,
+            right = 0f,
+            top = topInsetPx * (1f - pClamped),
+        )
+    }
+    // 退场高度在 p = 0.24 收到卡片尺寸，交叉淡入在 p = 0.28 -> 0.06 进行；
+    // 同步裁掉顶栏与左右深色边距，避免回落途中露出一圈深底和顶栏残影。
+    val cropFraction = if (exiting) {
+        1f - ((pClamped - 0.24f) / 0.76f).coerceIn(0f, 1f).pow(1.6f)
+    } else {
+        1f - pClamped
+    }
+    return DetailExpandCrop(
+        left = leftInsetPx * cropFraction,
+        right = rightInsetPx * cropFraction,
+        top = topInsetPx * cropFraction,
+    )
+}
+
 internal fun interpolateExpandCornerWeight(originWeight: Float, pClamped: Float): Float =
     lerp(originWeight, SquircleDefaults.WeightNormal, pClamped.coerceIn(0f, 1f))
 
@@ -2168,11 +2207,39 @@ private fun ExpandLayer(
     val statusBarTop = with(density) {
         WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx()
     }
+    val screenConfig = LocalScreenConfig.current
+    val inDetailPane = LocalInDetailPane.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safePadding = rememberHorizontalSafePadding()
+    val expandedInlineHeader = LocalExpandedInlineHeader.current
+    val detailIsSplitLandscape = shouldSplitDetailScreen(
+        isLandscape = screenConfig.isWide,
+        inDetailPane = inDetailPane,
+        mode = App.settings.landscapeLayoutMode,
+    )
+    val cropDetailCard = entry.route is Route.Detail && !detailIsSplitLandscape
+    val detailTopBarHeight = if (expandedInlineHeader != null) {
+        expandedInlineHeader.totalHeight
+    } else {
+        pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+    }
+    val detailTopInsetPx = with(density) { (detailTopBarHeight + 8.dp).toPx() }
+    val detailLeftInsetPx = if (cropDetailCard && App.settings.detailCardFrame) {
+        with(density) { (12.dp + safePadding.calculateLeftPadding(layoutDirection)).toPx() }
+    } else {
+        0f
+    }
+    val detailRightInsetPx = if (cropDetailCard && App.settings.detailCardFrame) {
+        with(density) { (12.dp + safePadding.calculateRightPadding(layoutDirection)).toPx() }
+    } else {
+        0f
+    }
     val surface = pageContainerColor()
     val hasWallpaper = (entry.route !is Route.Images && entry.route !is Route.Video) &&
         rememberActiveFeedWallpaper() != null
     val squircleEnabled = isSquircleEnabled() && origin.squircle
     val exiting = entry.exiting || entry.previewing
+    val snapshotCompositeLayer = rememberGraphicsLayer()
     // C7: 手势阶段已在 RootEdgeSwipe/Root.android.kt 映射完 LandedProgress，这里直接保留原始 p（含 <0 回弹）。
     fun frameProgress(p: Float): Float = p
     fun contentAlpha(p: Float): Float {
@@ -2186,8 +2253,11 @@ private fun ExpandLayer(
     fun warmingPush(): Boolean =
         !exiting && !entry.animating && !entry.previewing && frameProgress(progress()) <= 0.0005f
 
-    DisposableEffect(origin) {
-        onDispose { origin.layer.alpha = 1f }
+    DisposableEffect(origin, snapshotCompositeLayer) {
+        onDispose {
+            origin.layer.alpha = 1f
+            snapshotCompositeLayer.setOffscreenCaching(false)
+        }
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -2204,10 +2274,26 @@ private fun ExpandLayer(
                     val stageWidth = if (size.width > 0f) size.width else rootWidthPx
                     val stageHeight = if (size.height > 0f) size.height else rootHeightPx
                     val frame = computeExpandFrame(bounds, stageWidth, stageHeight, dragOffset, p, exiting)
-                    val coverX = if (stageWidth > 0f && frame.width > 0f) frame.width / stageWidth else 1f
-                    val coverY = if (stageHeight > 0f && frame.height > 0f) frame.height / stageHeight else 1f
+                    val crop = computeDetailExpandCrop(
+                        enabled = cropDetailCard,
+                        leftInsetPx = detailLeftInsetPx,
+                        rightInsetPx = detailRightInsetPx,
+                        topInsetPx = if (cropDetailCard) detailTopInsetPx else statusBarTop,
+                        p = p,
+                        exiting = exiting,
+                    )
+                    val visibleWidth = (stageWidth - crop.left - crop.right).coerceAtLeast(1f)
+                    val visibleHeight = (stageHeight - crop.top).coerceAtLeast(1f)
+                    val coverX = if (visibleWidth > 0f && frame.width > 0f) frame.width / visibleWidth else 1f
+                    val coverY = if (visibleHeight > 0f && frame.height > 0f) frame.height / visibleHeight else 1f
                     val cover = maxOf(coverX, coverY)
-                    val scale = if (cover > 1f) minOf(coverX, 1f) else cover
+                    val scale = if (cropDetailCard) {
+                        coverX
+                    } else if (cover > 1f) {
+                        minOf(coverX, 1f)
+                    } else {
+                        cover
+                    }
                     transformOrigin = TransformOrigin(0f, 0f)
                     translationX = frame.left
                     translationY = frame.top
@@ -2251,8 +2337,16 @@ private fun ExpandLayer(
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = frameProgress(progress())
-                        val pClamped = p.coerceIn(0f, 1f)
-                        translationY = -statusBarTop * (1f - pClamped)
+                        val crop = computeDetailExpandCrop(
+                            enabled = cropDetailCard,
+                            leftInsetPx = detailLeftInsetPx,
+                            rightInsetPx = detailRightInsetPx,
+                            topInsetPx = if (cropDetailCard) detailTopInsetPx else statusBarTop,
+                            p = p,
+                            exiting = exiting,
+                        )
+                        translationX = -crop.left
+                        translationY = -crop.top
                         if (hasWallpaper) {
                             val ca = contentAlpha(p)
                             val warming = warmingPush()
@@ -2273,11 +2367,14 @@ private fun ExpandLayer(
                         if (ca > 0.001f || warming || preCapture) {
                             drawContent()
                         }
-                        if (!hasWallpaper) {
-                            val overlayAlpha = if (warming) 1f else (1f - ca).coerceIn(0f, 1f)
-                            if (overlayAlpha > 0.001f) {
-                                drawRect(surface.copy(alpha = overlayAlpha))
-                            }
+                        val overlayAlpha = computeExpandDetailOverlayAlpha(
+                            hasWallpaper = hasWallpaper,
+                            hasSnapshot = hasUsableExpandSnapshot(origin, bounds) && !snapshotCompositeLayer.isReleased,
+                            warming = warming,
+                            contentAlpha = ca,
+                        )
+                        if (overlayAlpha > 0.001f) {
+                            drawRect(surface.copy(alpha = overlayAlpha))
                         }
                     },
             ) {
@@ -2309,9 +2406,18 @@ private fun ExpandLayer(
                         exiting = exiting,
                     )
                     val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
+                    val snapshotBackdrop = if (hasWallpaper) {
+                        null
+                    } else if (origin.snapshotBackdrop.isSpecified) {
+                        origin.snapshotBackdrop
+                    } else {
+                        surface
+                    }
                     drawCardSnapshot(
                         layer = origin.layer,
                         rasterBitmap = origin.rasterBitmap,
+                        compositeLayer = snapshotCompositeLayer,
+                        backdropSurface = snapshotBackdrop,
                         bounds = bounds,
                         frame = frame,
                         alpha = alpha,
@@ -2326,9 +2432,33 @@ private fun ExpandLayer(
     }
 }
 
+internal fun hasUsableExpandSnapshot(origin: ExpandOrigin, bounds: Rect): Boolean {
+    if (bounds.width <= 0f || bounds.height <= 0f) return false
+    val srcW = origin.rasterBitmap?.width ?: origin.layer.size.width
+    val srcH = origin.rasterBitmap?.height ?: origin.layer.size.height
+    return srcW > 0 && srcH > 0
+}
+
+/**
+ * 详情页本体上方纯色遮罩透明度：
+ * 快照覆盖层有效时改为在快照离屏合成层内先铺实色底再一次性按 `1 - contentAlpha` 交叉淡入，
+ * 避免双侧各自半透叠加在 `ca = 0.5` 时泄漏 25% 底色造成闪黑（深色）/闪白（浅色）。
+ */
+internal fun computeExpandDetailOverlayAlpha(
+    hasWallpaper: Boolean,
+    hasSnapshot: Boolean,
+    warming: Boolean,
+    contentAlpha: Float,
+): Float {
+    if (hasWallpaper || hasSnapshot) return 0f
+    return if (warming) 1f else (1f - contentAlpha).coerceIn(0f, 1f)
+}
+
 private fun DrawScope.drawCardSnapshot(
     layer: GraphicsLayer,
     rasterBitmap: ImageBitmap?,
+    compositeLayer: GraphicsLayer,
+    backdropSurface: Color?,
     bounds: Rect,
     frame: ExpandFrameRect,
     alpha: Float,
@@ -2340,26 +2470,57 @@ private fun DrawScope.drawCardSnapshot(
 ) {
     if (alpha <= 0.001f) {
         if (rasterBitmap == null && layer.alpha != 1f) layer.alpha = 1f
+        compositeLayer.setOffscreenCaching(false)
         return
     }
     val srcW = rasterBitmap?.width ?: layer.size.width
     val srcH = rasterBitmap?.height ?: layer.size.height
-    if (srcW <= 0 || srcH <= 0) return
-    if (bounds.width <= 0f || bounds.height <= 0f) return
+    if (srcW <= 0 || srcH <= 0) {
+        compositeLayer.setOffscreenCaching(false)
+        return
+    }
+    if (bounds.width <= 0f || bounds.height <= 0f) {
+        compositeLayer.setOffscreenCaching(false)
+        return
+    }
     val width = frame.width
     val height = frame.height
-    if (width <= 0f || height <= 0f) return
+    if (width <= 0f || height <= 0f) {
+        compositeLayer.setOffscreenCaching(false)
+        return
+    }
     val originPx = cornerRadius.toPx()
     val tl = lerp(originPx, screenCorners.topLeft.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
     val tr = lerp(originPx, screenCorners.topRight.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
     val br = lerp(originPx, screenCorners.bottomRight.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
     val bl = lerp(originPx, screenCorners.bottomLeft.dp.toPx(), frame.pClamped).coerceAtLeast(0f)
     // 两轴共用一个比例（取较小的那个），整张卡片等比放进落位矩形：正文和图片不会被拉扁，
-    // 也不会被裁掉下半截。卡片比例与屏幕不一致时多出来的边由底层详情页补上，
-    // p → 1 之前快照已经淡到 0，看不出来。横竖屏一致。
+    // 也不会被裁掉下半截。横竖屏一致。
     val scale = minOf(width / srcW, height / srcH)
     val drawnWidth = srcW * scale
     val drawnHeight = srcH * scale
+    val offsetX = (width - drawnWidth) / 2f
+    val offsetY = (height - drawnHeight) / 2f
+    fun DrawScope.drawSnapshotContent(contentAlpha: Float) {
+        withTransform({ translate(offsetX, offsetY) }) {
+            if (rasterBitmap != null) {
+                drawImage(
+                    image = rasterBitmap,
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(
+                        drawnWidth.roundToInt().coerceAtLeast(1),
+                        drawnHeight.roundToInt().coerceAtLeast(1),
+                    ),
+                    alpha = contentAlpha,
+                )
+            } else {
+                layer.alpha = contentAlpha
+                withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
+                    drawLayer(layer)
+                }
+            }
+        }
+    }
     clipPathBuffer.rewind()
     if (tl > 0.5f || tr > 0.5f || br > 0.5f || bl > 0.5f) {
         clipPathBuffer.addSquircleRoundRect(
@@ -2377,25 +2538,30 @@ private fun DrawScope.drawCardSnapshot(
     }
     withTransform({ translate(frame.left, frame.top) }) {
         clipPath(clipPathBuffer) {
-            withTransform({
-                translate((width - drawnWidth) / 2f, (height - drawnHeight) / 2f)
-            }) {
-                if (rasterBitmap != null) {
-                    drawImage(
-                        image = rasterBitmap,
-                        dstOffset = IntOffset.Zero,
-                        dstSize = IntSize(
-                            drawnWidth.roundToInt().coerceAtLeast(1),
-                            drawnHeight.roundToInt().coerceAtLeast(1),
-                        ),
-                        alpha = alpha,
+            if (backdropSurface != null && alpha < 0.999f && !compositeLayer.isReleased) {
+                val compositeSize = IntSize(
+                    ceil(width).toInt().coerceAtLeast(1),
+                    ceil(height).toInt().coerceAtLeast(1),
+                )
+                compositeLayer.setOffscreenCaching(true)
+                compositeLayer.alpha = alpha
+                compositeLayer.record(size = compositeSize) {
+                    drawRect(
+                        color = backdropSurface,
+                        size = Size(compositeSize.width.toFloat(), compositeSize.height.toFloat()),
                     )
-                } else {
-                    layer.alpha = alpha
-                    withTransform({ scale(scale, scale, pivot = Offset.Zero) }) {
-                        drawLayer(layer)
-                    }
+                    drawSnapshotContent(contentAlpha = 1f)
                 }
+                drawLayer(compositeLayer)
+            } else {
+                compositeLayer.setOffscreenCaching(false)
+                if (backdropSurface != null) {
+                    drawRect(
+                        color = backdropSurface,
+                        size = Size(ceil(width), ceil(height)),
+                    )
+                }
+                drawSnapshotContent(contentAlpha = alpha)
             }
         }
     }

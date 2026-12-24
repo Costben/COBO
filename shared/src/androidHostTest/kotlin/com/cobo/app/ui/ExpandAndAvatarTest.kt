@@ -97,6 +97,114 @@ class ExpandAndAvatarTest {
     }
 
     @Test
+    fun expandDetailOverlaySkipsDoubleFadeWhenSnapshotIsActive() {
+        // When an opaque card snapshot crossfades over the detail layer, the detail surface overlay
+        // must stay 0 so bright media does not dip to 0.75x in dark mode (or flash brighter in light).
+        assertEquals(
+            0f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = true,
+                warming = false,
+                contentAlpha = 0.5f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = true,
+                warming = true,
+                contentAlpha = 0f,
+            ),
+            0.001f,
+        )
+        // Without a snapshot, fall back to the solid surface mask until the detail page fades in.
+        assertEquals(
+            0.5f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = false,
+                warming = false,
+                contentAlpha = 0.5f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = false,
+                hasSnapshot = false,
+                warming = true,
+                contentAlpha = 0f,
+            ),
+            0.001f,
+        )
+        // Wallpaper mode keeps the detail layer transparent instead of washing it with surface.
+        assertEquals(
+            0f,
+            computeExpandDetailOverlayAlpha(
+                hasWallpaper = true,
+                hasSnapshot = false,
+                warming = false,
+                contentAlpha = 0.5f,
+            ),
+            0.001f,
+        )
+    }
+
+    @Test
+    fun detailExpandCropRemovesTopBarAndSideMarginsBeforeCrossfade() {
+        val full = computeDetailExpandCrop(
+            enabled = true,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 300f,
+            p = 1f,
+            exiting = true,
+        )
+        assertEquals(0f, full.left, 0.001f)
+        assertEquals(0f, full.right, 0.001f)
+        assertEquals(0f, full.top, 0.001f)
+
+        val crossfadeStart = computeDetailExpandCrop(
+            enabled = true,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 300f,
+            p = 0.24f,
+            exiting = true,
+        )
+        assertEquals(36f, crossfadeStart.left, 0.001f)
+        assertEquals(36f, crossfadeStart.right, 0.001f)
+        assertEquals(300f, crossfadeStart.top, 0.001f)
+
+        val midExit = computeDetailExpandCrop(
+            enabled = true,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 300f,
+            p = 0.62f,
+            exiting = true,
+        )
+        assertTrue(midExit.top > 150f && midExit.top < 300f)
+        assertTrue(midExit.left > 18f && midExit.left < 36f)
+
+        val nonDetail = computeDetailExpandCrop(
+            enabled = false,
+            leftInsetPx = 36f,
+            rightInsetPx = 36f,
+            topInsetPx = 100f,
+            p = 0.5f,
+            exiting = true,
+        )
+        assertEquals(0f, nonDetail.left, 0.001f)
+        assertEquals(0f, nonDetail.right, 0.001f)
+        assertEquals(50f, nonDetail.top, 0.001f)
+    }
+
+    @Test
     fun computeBarAvoidanceScrollDeltaHandlesCardsAndOversizedImages() {
         // Card already clear of both bars
         assertEquals(0f, computeBarAvoidanceScrollDelta(200f, 600f, 150f, 920f), 0.001f)

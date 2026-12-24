@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -171,6 +172,12 @@ class ExpandOrigin(
 
     /** Extra gap kept above [bottomBar]'s top edge, in pixels. */
     var bottomClearancePx: Float = 0f
+
+    /**
+     * 可选的快照合成垫底色：嵌套卡片（如转发块）本身使用半透明背景，
+     * 合成快照时需垫在外层卡片实际颜色上，避免退回页面底色后看起来像原创卡片。
+     */
+    var snapshotBackdrop: Color = Color.Unspecified
 }
 
 @Composable
