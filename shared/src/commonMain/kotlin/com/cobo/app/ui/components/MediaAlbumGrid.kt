@@ -121,6 +121,7 @@ fun LazyListScope.mediaAlbumGridItems(
     onVideoClick: (VideoInfo) -> Unit,
     onOpenPost: (Status) -> Unit,
     prepared: PreparedMediaWallData? = null,
+    rowKeyPrefix: String = "",
 ) {
     // C14: 无论是否按月份分组，都在全量平铺条目上预先建立看图索引，保证看图页左右连续翻页不跨月截断。
     val data = prepared ?: prepareMediaWallData(items, groupByTime = groupByTime, waterfallAggregate = false)
@@ -143,7 +144,10 @@ fun LazyListScope.mediaAlbumGridItems(
     ) {
         itemsIndexed(
             items = rows,
-            key = { _, row -> "album_row_${groupKey}_${row.first().key}" },
+            key = { _, row ->
+                if (rowKeyPrefix.isEmpty()) "album_row_${groupKey}_${row.first().key}"
+                else "album_row_${rowKeyPrefix}_${groupKey}_${row.first().key}"
+            },
             contentType = { _, _ -> "album_row" },
         ) { rowIndex, row ->
             Row(
