@@ -120,13 +120,13 @@ private val DESIGN_REFERENCES = listOf(
     UpstreamRef(
         title = "c001apk-coui",
         summary = "Costben/c001apk · COUI 组件接入与二级页面交互参考",
-        status = "GitHub",
+        status = "AGPL-3.0",
         url = "https://github.com/Costben/c001apk",
     ),
     UpstreamRef(
         title = "BiliCO",
         summary = "Costben/BiliCO · 同源 COUI 17 搜索过渡与界面骨架参考",
-        status = "GitHub",
+        status = "GPL-3.0",
         url = "https://github.com/Costben/BiliCO",
     ),
     UpstreamRef(
@@ -248,6 +248,14 @@ fun AboutScreen(nav: NavState) {
                             modifier = Modifier.testTag("about_repo"),
                             cardListPosition = CardListPosition.Head,
                             onClick = { openExternalUrl(context, "https://github.com/Costben/COBO") },
+                        )
+                        ArrowPreference(
+                            title = "开源协议",
+                            summary = "GNU General Public License v3.0",
+                            statusText = "GPL-3.0",
+                            modifier = Modifier.testTag("about_license"),
+                            cardListPosition = CardListPosition.Middle,
+                            onClick = { openExternalUrl(context, "https://github.com/Costben/COBO/blob/main/LICENSE") },
                         )
                         ArrowPreference(
                             title = "检查更新",
