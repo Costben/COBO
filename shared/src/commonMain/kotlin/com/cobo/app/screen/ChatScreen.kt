@@ -706,28 +706,42 @@ fun ChatScreen(
         var effectiveQuote = quote
         var detailMsg: ChatMessage? = null
         if (effectiveQuote.id.isBlank() && isGroup) {
-            detailMsg = runCatching { App.repo.fetchGroupMessageDetail(gid, replyMessage.id) }.getOrNull()
-            val exactId = detailMsg?.quoteId.orEmpty()
-            if (exactId.isNotBlank()) {
-                effectiveQuote = effectiveQuote.copy(
-                    id = exactId,
-                    name = effectiveQuote.name.ifBlank { detailMsg?.quoteSender.orEmpty() },
-                    snippet = effectiveQuote.snippet.ifBlank { detailMsg?.quoteText.orEmpty() },
-                    source = effectiveQuote.source ?: detailMsg?.quoteSource,
-                )
+            detailMsg = try {
+                App.repo.fetchGroupMessageDetail(gid, replyMessage.id)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
             }
+            effectiveQuote = mergeChatQuoteDetail(effectiveQuote, detailMsg)
         }
-        var target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, fromIndex)
+        var target = chatQuoteTargetIndex(
+            effectiveQuote,
+            messages,
+            ::nameOf,
+            chatQuoteSearchStartIndex(messages, replyMessage.id, fromIndex),
+        )
         var fetched: ChatMessage? = null
         if (target < 0 && !loadOlderPages && loadOlderIfPreviewIncomplete && isGroup && effectiveQuote.id.isNotBlank()) {
-            fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
+            fetched = try {
+                App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
         }
         val shouldLoadOlder = loadOlderPages ||
             (loadOlderIfPreviewIncomplete && shouldLoadOlderForQuotePreview(target, fetched, effectiveQuote))
         if (target < 0 && shouldLoadOlder) {
             if (loading || loadingOlder) {
                 snapshotFlow { loading || loadingOlder }.first { !it }
-                target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, fromIndex)
+                target = chatQuoteTargetIndex(
+                    effectiveQuote,
+                    messages,
+                    ::nameOf,
+                    chatQuoteSearchStartIndex(messages, replyMessage.id, fromIndex),
+                )
             }
             val targetIdNum = effectiveQuote.id.toLongOrNull()
             var pages = 0
@@ -737,12 +751,24 @@ fun ChatScreen(
                 val before = messages.size
                 load(reset = false, force = false)
                 pages++
-                target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, before.coerceAtMost(fromIndex))
+                if (messages.size == before) break
+                target = chatQuoteTargetIndex(
+                    effectiveQuote,
+                    messages,
+                    ::nameOf,
+                    chatQuoteSearchStartIndex(messages, replyMessage.id, before.coerceAtMost(fromIndex)),
+                )
             }
         }
         if (target >= 0) return QuotedTargetResolution(target, messages[target], effectiveQuote)
         if (fetched == null && isGroup && effectiveQuote.id.isNotBlank() && loadOlderPages) {
-            fetched = runCatching { App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id) }.getOrNull()
+            fetched = try {
+                App.repo.fetchGroupMessageDetail(gid, effectiveQuote.id)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            }
         }
         if (fetched != null) return QuotedTargetResolution(-1, fetched, effectiveQuote)
         return QuotedTargetResolution(-1, detailMsg?.takeIf { it.id == effectiveQuote.id }, effectiveQuote)
@@ -751,6 +777,7 @@ fun ChatScreen(
     fun openQuotePreviewDialog(
         quote: ChatQuote,
         fromIndex: Int,
+        replyMessageId: String = "",
         sender: String,
         timeLabel: String = "",
         rawHtml: String,
@@ -765,6 +792,7 @@ fun ChatScreen(
             linkCards = linkCards,
             quote = quote,
             fromIndex = fromIndex,
+            replyMessageId = replyMessageId,
         )
     }
 
@@ -794,6 +822,7 @@ fun ChatScreen(
                         openQuotePreviewDialog(
                             quote = effectiveQuote,
                             fromIndex = fromIndex,
+                            replyMessageId = replyMessage.id,
                             sender = effectiveQuote.name.ifBlank { src?.sender.orEmpty() },
                             timeLabel = chatBubbleClock(fetched?.createdAt ?: src?.createdAt),
                             rawHtml = fallbackHtml,
@@ -936,6 +965,7 @@ fun ChatScreen(
                 openQuotePreviewDialog(
                     quote = effectiveQuote,
                     fromIndex = fromIndex,
+                    replyMessageId = replyMessage.id,
                     sender = if (resolvedMsg != null) nameOf(resolvedMsg) else effectiveQuote.name.ifBlank { src?.sender.orEmpty() },
                     timeLabel = chatBubbleClock(resolvedMsg?.createdAt ?: src?.createdAt),
                     rawHtml = rawBody.ifBlank { toChatHtml(trimmedPlain) },
@@ -1961,7 +1991,10 @@ fun ChatScreen(
             ChatQuotePreviewDialog(
                 data = previewData,
                 onLocate = {
-                    val replyMsg = messages.getOrNull((previewData.fromIndex - 1).coerceAtLeast(0))
+                    val replyMsg = previewData.replyMessageId
+                        .takeIf { it.isNotBlank() }
+                        ?.let { id -> messages.firstOrNull { it.id == id } }
+                        ?: messages.getOrNull((previewData.fromIndex - 1).coerceAtLeast(0))
                         ?: ChatMessage(
                             id = "",
                             text = "",

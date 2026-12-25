@@ -207,7 +207,7 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                         if (store.items.isEmpty()) {
                             item(key = "state") {
                                 when {
-                                    store.refreshing || (!store.loaded && store.loading) -> LoadingState()
+                                    shouldShowTopicFeedLoading(store.refreshing, store.loaded, store.error) -> LoadingState()
                                     store.error != null -> ErrorState(store.error!!) {
                                         scope.launch { store.refresh() }
                                     }
@@ -364,6 +364,12 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
         }
     }
 }
+
+internal fun shouldShowTopicFeedLoading(
+    refreshing: Boolean,
+    loaded: Boolean,
+    error: String?,
+): Boolean = refreshing || (!loaded && error == null)
 
 @Composable
 private fun TopicFilterMenu(

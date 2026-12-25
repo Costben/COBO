@@ -1230,6 +1230,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var imageTopBarShowCounter by mutableStateOf(sp.getBoolean("image_top_bar_show_counter", true))
         private set
 
+    /** 打开图片或视频时默认隐藏顶栏，轻点屏幕显示。默认关（C27）。 */
+    var mediaTopBarHideByDefault by mutableStateOf(sp.getBoolean("media_top_bar_hide_by_default", false))
+        private set
+
     /** 无图浏览模式：开启后信息流不加载图片与视频封面，仅在卡片底部提示媒体数量，进入详情后正常加载。默认关。 */
     var noImageMode by mutableStateOf(sp.getBoolean("no_image_mode", false))
         private set
@@ -2126,10 +2130,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("image_top_bar_show_counter", value).apply()
     }
 
+    fun applyMediaTopBarHideByDefault(value: Boolean) {
+        mediaTopBarHideByDefault = value
+        sp.edit().putBoolean("media_top_bar_hide_by_default", value).apply()
+    }
+
     fun resetMediaTopBarSettings() {
         applyVideoTopBarButtons(VideoTopBarButton.DefaultOrder)
         applyImageTopBarButtons(ImageTopBarButton.DefaultOrder)
         applyImageTopBarShowCounter(true)
+        applyMediaTopBarHideByDefault(false)
     }
 
     /** [value] 为空时热搜区块整个隐藏，所以空列表也要落盘（存成空串），不能靠删键。 */
@@ -2366,6 +2376,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         videoHideSeekButtons = videoHideSeekButtons,
         videoRotateControlsOnLandscape = videoRotateControlsOnLandscape,
         videoGestureHaptic = videoGestureHaptic,
+        mediaTopBarHideByDefault = mediaTopBarHideByDefault,
         localMode = localMode,
         localFollowUid = localFollowUid,
         nearbyCustom = nearbyCustom,
@@ -2580,6 +2591,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.videoHideSeekButtons?.let(::applyVideoHideSeekButtons)
         backup.videoRotateControlsOnLandscape?.let(::applyVideoRotateControlsOnLandscape)
         backup.videoGestureHaptic?.let(::applyVideoGestureHaptic)
+        backup.mediaTopBarHideByDefault?.let(::applyMediaTopBarHideByDefault)
         backup.localMode?.let(::applyLocalMode)
         backup.localFollowUid?.let(::applyLocalFollowUid)
         if (backup.nearbyCustom == false) {

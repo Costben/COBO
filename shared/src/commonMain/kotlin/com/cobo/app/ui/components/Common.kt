@@ -56,6 +56,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as ComposeSize
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
@@ -130,6 +131,7 @@ fun CoboFeedCardSurface(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     preciseClickState: PreciseClickState? = null,
+    overlayColor: Color = Color.Transparent,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
@@ -148,12 +150,17 @@ fun CoboFeedCardSurface(
     } else {
         baseColor
     }
+    val effectiveBgColor = if (overlayColor.alpha > 0.001f) {
+        overlayColor.compositeOver(bgColor)
+    } else {
+        bgColor
+    }
     CompositionLocalProvider(LocalContentColor provides scheme.onSurfaceContainer) {
         Column(
             modifier = modifier
                 .fillMaxWidth()
                 .squircleBackground(
-                    color = bgColor,
+                    color = effectiveBgColor,
                     cornerRadius = CardDefaults.GroupCornerRadius,
                     weight = CardDefaults.GroupWeight,
                 )

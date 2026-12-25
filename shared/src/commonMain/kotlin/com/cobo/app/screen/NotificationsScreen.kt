@@ -337,6 +337,22 @@ private class NotificationTabState(private val tab: NotificationTab) {
     }
 }
 
+internal fun detailRouteForNotification(item: NotificationItem, status: Status): Route.Detail {
+    val mid = status.mid.ifBlank { status.id }
+    val targetCid = item.commentId.trim()
+    if (targetCid.isBlank()) {
+        return Route.Detail(id = status.id, mid = mid)
+    }
+    val rootCid = item.rootCommentId.trim().takeIf { it.isNotBlank() && it != targetCid }.orEmpty()
+    return Route.Detail(
+        id = status.id,
+        mid = mid,
+        initialSection = DetailInitialSection.Comments,
+        targetCommentId = targetCid,
+        targetRootCommentId = rootCid,
+    )
+}
+
 @Composable
 fun NotificationsScreen(
     nav: NavState,
@@ -616,7 +632,7 @@ fun NotificationsScreen(
                                             onUser = { uid -> if (uid.isNotBlank()) nav.push(Route.Profile(uid)) },
                                             onOpenStatus = { status ->
                                                 if (status.id.isNotBlank() && status.id != "0") {
-                                                    nav.push(Route.Detail(status.id, status.mid.ifBlank { status.id }))
+                                                    nav.push(detailRouteForNotification(item, status))
                                                 } else {
                                                     App.toast("原微博不可查看")
                                                 }

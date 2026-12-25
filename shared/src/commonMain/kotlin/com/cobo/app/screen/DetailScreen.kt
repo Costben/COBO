@@ -128,6 +128,9 @@ import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.Comment
 import com.cobo.app.data.CommentBadge
 import com.cobo.app.data.CommentFilterState
+import com.cobo.app.data.CommentLocateMissReason
+import com.cobo.app.data.CommentLocateOutcome
+import com.cobo.app.data.CommentLocateRequest
 import com.cobo.app.data.CommentSort
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.DetailInitialSection
@@ -149,10 +152,12 @@ import com.cobo.app.data.buildRepostInitialText
 import com.cobo.app.data.commentFilterEmptyMessage
 import com.cobo.app.data.commentFilterTriggerLabel
 import com.cobo.app.data.computeDetailSectionFillerHeightPx
+import com.cobo.app.data.detailCommentItemIndex
 import com.cobo.app.data.detailSectionHeaderIndex
 import com.cobo.app.data.filterComments
 import com.cobo.app.data.formatWeiboTime
 import com.cobo.app.data.isDeletedStatusThrowable
+import com.cobo.app.data.locateCommentAcrossPages
 import com.cobo.app.data.resolveHistoryFallbackStatus
 import com.cobo.app.data.sanitizeStatusForHistory
 import com.cobo.app.data.shouldFilterComment
@@ -268,6 +273,8 @@ import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
 import io.github.suqi8.coui.kmp.utils.PressFeedbackType
@@ -286,7 +293,14 @@ fun DetailScreen(
     readOnly: Boolean = false,
     initialSection: DetailInitialSection = DetailInitialSection.Body,
     fromHistory: Boolean = false,
+    targetCommentId: String = "",
+    targetRootCommentId: String = "",
 ) {
+    val effectiveInitialSection = if (targetCommentId.isNotBlank() || targetRootCommentId.isNotBlank()) {
+        DetailInitialSection.Comments
+    } else {
+        initialSection
+    }
     val scope = rememberCoroutineScope()
     val savedHistoryItem = remember(id, mid) { App.store.findHistory(id, mid) }
     val archivedHistoryStatus = remember(savedHistoryItem) {
@@ -314,16 +328,16 @@ fun DetailScreen(
     }
     val effectiveReadOnly = readOnly || isDeletedArchive
     var detailError by remember(id) { mutableStateOf<String?>(null) }
-    var activeTab by remember(id, initialSection) {
+    var activeTab by remember(id, effectiveInitialSection) {
         mutableStateOf(
-            if (initialSection == DetailInitialSection.Reposts) {
+            if (effectiveInitialSection == DetailInitialSection.Reposts) {
                 DetailSectionTab.Reposts
             } else {
                 DetailSectionTab.Comments
             },
         )
     }
-    var displayedTab by remember(id, initialSection) { mutableStateOf(activeTab) }
+    var displayedTab by remember(id, effectiveInitialSection) { mutableStateOf(activeTab) }
     val sectionTabAlpha = remember(id) { Animatable(1f) }
     val comments = remember(id) { mutableStateListOf<Comment>() }
     var maxId by remember(id) { mutableStateOf<String?>(null) }
@@ -349,6 +363,11 @@ fun DetailScreen(
     var repostComment by remember { mutableStateOf<Comment?>(null) }
     var commentDialog by remember { mutableStateOf(false) }
     var activeCommentDetail by remember(id) { mutableStateOf<Comment?>(null) }
+    var activeCommentDetailTargetId by remember(id) { mutableStateOf("") }
+    var highlightedCommentId by remember(id, targetCommentId) { mutableStateOf<String?>(null) }
+    var locatingComment by remember(id, targetCommentId) { mutableStateOf(false) }
+    var commentLocateScrolled by remember(id, targetCommentId) { mutableStateOf(false) }
+    var commentLocateConsumed by remember(id, targetCommentId, targetRootCommentId) { mutableStateOf(false) }
     var commentFilter by remember(id) { mutableStateOf(CommentFilterState()) }
     val screenConfig = LocalScreenConfig.current
     val haptic = LocalHapticFeedback.current
@@ -396,12 +415,12 @@ fun DetailScreen(
     )
     BindScrollToTop(listState)
     var lazyViewportHeightPx by remember(id) { mutableIntStateOf(0) }
-    var pinSectionMinHeight by remember(id, initialSection) {
-        mutableStateOf(initialSection != DetailInitialSection.Body)
+    var pinSectionMinHeight by remember(id, effectiveInitialSection) {
+        mutableStateOf(effectiveInitialSection != DetailInitialSection.Body)
     }
     var userScrolled by remember(id) { mutableStateOf(false) }
-    var pendingSectionJump by remember(id, initialSection) {
-        mutableStateOf(initialSection != DetailInitialSection.Body)
+    var pendingSectionJump by remember(id, effectiveInitialSection) {
+        mutableStateOf(effectiveInitialSection != DetailInitialSection.Body)
     }
 
     // 切换评论筛选、排序或「评论 / 转发」标签前保持互动区高度兜底，防止列表因条目减少被拉回正文顶部。
@@ -778,15 +797,15 @@ fun DetailScreen(
     }
 
     // 外侧点击评论/转发图标进来时，自动定位到「评论 / 转发」分组头；横屏左右分栏时右侧顶部就是互动区，无需跳滚。
-    LaunchedEffect(id, initialSection, isSplitLandscape, status != null, (status?.editCount ?: 0) > 0) {
+    LaunchedEffect(id, effectiveInitialSection, isSplitLandscape, status != null, (status?.editCount ?: 0) > 0) {
         if (isSplitLandscape) {
             pendingSectionJump = false
             return@LaunchedEffect
         }
-        if (!pendingSectionJump || userScrolled) return@LaunchedEffect
+        if (!pendingSectionJump || userScrolled || commentLocateScrolled) return@LaunchedEffect
         val targetIdx = detailSectionHeaderIndex((status?.editCount ?: 0) > 0)
         withFrameNanos { }
-        if (!pendingSectionJump || userScrolled) return@LaunchedEffect
+        if (!pendingSectionJump || userScrolled || commentLocateScrolled) return@LaunchedEffect
         listState.scrollToItem(targetIdx)
         if (status != null) {
             pendingSectionJump = false
@@ -796,9 +815,9 @@ fun DetailScreen(
     var lastEditHistoryVisible by remember(id) { mutableStateOf((status?.editCount ?: 0) > 0) }
     LaunchedEffect((status?.editCount ?: 0) > 0, isSplitLandscape) {
         val nowHasHistory = (status?.editCount ?: 0) > 0
-        if (!isSplitLandscape && initialSection != DetailInitialSection.Body && nowHasHistory && !lastEditHistoryVisible && !userScrolled) {
+        if (!isSplitLandscape && effectiveInitialSection != DetailInitialSection.Body && nowHasHistory && !lastEditHistoryVisible && !userScrolled && !commentLocateScrolled) {
             withFrameNanos { }
-            if (!userScrolled) {
+            if (!userScrolled && !commentLocateScrolled) {
                 listState.scrollToItem(detailSectionHeaderIndex(true))
             }
         }
@@ -855,7 +874,7 @@ fun DetailScreen(
             (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
         }.collect { (last, total) ->
             if (activeTab == DetailSectionTab.Comments) {
-                if (!switchingSort && total > 0 && last >= total - 2 &&
+                if (!switchingSort && !locatingComment && total > 0 && last >= total - 2 &&
                     comments.isNotEmpty() && !commentsEnd
                 ) {
                     loadComments(false, force = false)
@@ -945,6 +964,138 @@ fun DetailScreen(
     val visibleReposts by remember(reposts, filterRules, selfUid) {
         derivedStateOf {
             reposts.filterNot { shouldFilterStatus(it, filterRules, FilterSurface.Feed, selfUid) }
+        }
+    }
+
+    LaunchedEffect(id, targetCommentId, targetRootCommentId) {
+        val request = CommentLocateRequest(
+            targetCommentId = targetCommentId,
+            rootCommentId = targetRootCommentId,
+        )
+        if (!request.isActive || commentLocateConsumed) return@LaunchedEffect
+        snapshotFlow {
+            isDeletedArchive ||
+                (detailError != null && status == null) ||
+                (!loadingComments && (comments.isNotEmpty() || commentsEnd || commentError != null))
+        }.first { it }
+        if (isDeletedArchive || (detailError != null && status == null)) {
+            commentLocateConsumed = true
+            return@LaunchedEffect
+        }
+        if (commentError != null && comments.isEmpty()) {
+            commentLocateConsumed = true
+            return@LaunchedEffect
+        }
+        if (userScrolled) {
+            commentLocateConsumed = true
+            return@LaunchedEffect
+        }
+        locatingComment = true
+        try {
+            val outcome = locateCommentAcrossPages(
+                request = request,
+                initialComments = comments.toList(),
+                initialMaxId = maxId,
+                initialMaxIdType = maxIdType,
+                initialEnd = commentsEnd,
+                currentSort = sort,
+                isDeleted = { cid -> App.repo.deletedCommentIds[cid] == true },
+                isCancelledByUser = { userScrolled },
+                fetchPage = { reqSort, reqMaxId, reqMaxIdType, reqPage ->
+                    App.repo.comments(
+                        id = effectiveId(),
+                        mid = effectiveMid(),
+                        sort = reqSort,
+                        maxId = reqMaxId,
+                        maxIdType = reqMaxIdType,
+                        page = reqPage,
+                        force = false,
+                        mergeTimeReplies = App.settings.mergeTimeCommentReplies,
+                    )
+                },
+                onAppendHotPage = { page, pageEnd ->
+                    if (sort == CommentSort.Hot && !userScrolled) {
+                        val known = comments.mapTo(HashSet()) { it.id }
+                        page.items.forEach { if (known.add(it.id)) comments.add(it) }
+                        maxId = page.maxId
+                        maxIdType = page.maxIdType
+                        commentsEnd = pageEnd
+                    }
+                },
+            )
+            commentLocateConsumed = true
+            when (outcome) {
+                is CommentLocateOutcome.NotFound -> {
+                    when (outcome.reason) {
+                        CommentLocateMissReason.Deleted -> App.toast("该评论已删除")
+                        CommentLocateMissReason.NotFoundOrTooOld,
+                        CommentLocateMissReason.Error -> App.toast("未找到对应评论，可能已删除或较早")
+                        CommentLocateMissReason.CancelledByUser -> Unit
+                    }
+                }
+                is CommentLocateOutcome.FoundInCurrent,
+                is CommentLocateOutcome.FoundInTime -> {
+                    val match = when (outcome) {
+                        is CommentLocateOutcome.FoundInCurrent -> outcome.match
+                        is CommentLocateOutcome.FoundInTime -> {
+                            sortSwitchSeq++
+                            sortSwitchJob?.cancel()
+                            sortSwitchJob = null
+                            switchingSort = false
+                            sortContentAlpha.snapTo(1f)
+                            comments.clear()
+                            comments.addAll(outcome.comments)
+                            maxId = outcome.maxId
+                            maxIdType = outcome.maxIdType
+                            nextCommentPage = outcome.nextPage
+                            commentsEnd = outcome.end
+                            commentError = null
+                            sort = CommentSort.Time
+                            displayedSort = CommentSort.Time
+                            outcome.match
+                        }
+                    }
+                    if (userScrolled) return@LaunchedEffect
+                    val visibleIdx = visibleComments.indexOfFirst { it.id == match.rootComment.id }
+                    if (visibleIdx < 0) {
+                        App.toast("目标评论已被屏蔽规则隐藏")
+                        return@LaunchedEffect
+                    }
+                    pendingSectionJump = false
+                    pinSectionMinHeight = true
+                    commentLocateScrolled = true
+                    val hasArchiveBanner = status != null && (isDeletedArchive || offlineHistoryFallback)
+                    val targetItemIdx = detailCommentItemIndex(
+                        isSplitLandscape = isSplitLandscape,
+                        hasArchiveBanner = hasArchiveBanner,
+                        hasEditHistory = !isDeletedArchive && (status?.editCount ?: 0) > 0,
+                        visibleCommentIndex = visibleIdx,
+                    )
+                    repeat(2) { withFrameNanos { } }
+                    if (userScrolled) return@LaunchedEffect
+                    if (abs(listState.firstVisibleItemIndex - targetItemIdx) > 12) {
+                        listState.scrollToItem(targetItemIdx, 0)
+                    } else {
+                        listState.animateScrollToItem(targetItemIdx, 0)
+                    }
+                    highlightedCommentId = match.rootComment.id
+                    if (match.isSubReply) {
+                        delay(220)
+                        if (!userScrolled) {
+                            activeCommentDetailTargetId = request.targetCommentId.trim()
+                            activeCommentDetail = match.rootComment
+                        }
+                        delay(1580)
+                    } else {
+                        delay(1800)
+                    }
+                    if (highlightedCommentId == match.rootComment.id) {
+                        highlightedCommentId = null
+                    }
+                }
+            }
+        } finally {
+            locatingComment = false
         }
     }
     val showCommentSkeleton = !isDeletedArchive &&
@@ -1234,12 +1385,16 @@ fun DetailScreen(
                         replyTag = Modifier.testTag("comment_reply_$index"),
                         readOnly = readOnly,
                         keepFrame = keepCardFrame,
+                        highlighted = highlightedCommentId == comment.id,
                         crossfading = commentCrossfading,
                         revealAlpha = { commentRevealAlpha.value },
                         skeletonSpec = DetailCommentSkeletonSpecs.getOrNull(index),
                         shimmerProgress = commentShimmerProgress,
                         shimmerColors = commentShimmerColors,
-                        onOpenDetail = { activeCommentDetail = comment },
+                        onOpenDetail = {
+                            activeCommentDetailTargetId = ""
+                            activeCommentDetail = comment
+                        },
                         onImage = { pics, index -> nav.push(Route.Images(pics, index)) },
                         onRepost = { repostComment = it },
                         onReport = { nav.push(Route.Web(commentReportUrl(effectiveMid(), it.id), "投诉")) },
@@ -2104,6 +2259,8 @@ fun DetailScreen(
             postAuthorUid = status?.user?.id,
             readOnly = readOnly,
             keepFrame = keepCardFrame,
+            targetReplyId = activeCommentDetailTargetId,
+            onTargetReplyConsumed = { activeCommentDetailTargetId = "" },
             onImage = { pics, idx -> nav.push(Route.Images(pics, idx)) },
             onRepost = { repostComment = it },
             onReport = { nav.push(Route.Web(commentReportUrl(effectiveMid(), it.id), "投诉")) },
@@ -2113,7 +2270,10 @@ fun DetailScreen(
                 if (idx >= 0) comments[idx] = updated
                 if (activeCommentDetail?.id == updated.id) activeCommentDetail = updated
             },
-            onClose = { activeCommentDetail = null },
+            onClose = {
+                activeCommentDetail = null
+                activeCommentDetailTargetId = ""
+            },
         )
     }
 
@@ -2700,6 +2860,7 @@ private fun CommentCard(
     readOnly: Boolean = false,
     /** 是否保留评论卡片外框；详情页设为去掉外框时，评论同样铺满整行。 */
     keepFrame: Boolean = true,
+    highlighted: Boolean = false,
     crossfading: Boolean = false,
     revealAlpha: () -> Float = { 1f },
     skeletonSpec: CommentSkeletonSpec? = null,
@@ -3010,12 +3171,27 @@ private fun CommentCard(
             content = body,
         )
     }
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (highlighted) 220 else 500,
+            easing = LinearOutSlowInEasing,
+        ),
+        label = "comment_highlight",
+    )
+    val isDark = scheme.background.luminance() < 0.5f
+    val highlightColor = if (highlightAlpha > 0.001f) {
+        scheme.primary.copy(alpha = (if (isDark) 0.20f else 0.12f) * highlightAlpha)
+    } else {
+        Color.Transparent
+    }
     if (keepFrame) {
         CoboFeedCardSurface(
             modifier = modifier,
+            overlayColor = highlightColor,
         ) { revealedBody() }
     } else {
-        Box(modifier.fillMaxWidth()) { revealedBody() }
+        Box(modifier.fillMaxWidth().background(highlightColor)) { revealedBody() }
     }
 
     replyTarget?.let { target ->

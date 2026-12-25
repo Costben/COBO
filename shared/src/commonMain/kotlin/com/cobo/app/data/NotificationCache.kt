@@ -357,6 +357,7 @@ private fun notificationToSnapshot(n: NotificationItem): JSONObject = JSONObject
     if (n.replyUserName.isNotBlank()) put("replyUserName", n.replyUserName)
     n.targetStatus?.let { put("targetStatus", statusToSnapshot(it)) }
     if (n.commentId.isNotBlank()) put("commentId", n.commentId)
+    if (n.rootCommentId.isNotBlank()) put("rootCommentId", n.rootCommentId)
     if (n.likes > 0) put("likes", n.likes)
     if (n.liked) put("liked", true)
 }
@@ -375,6 +376,7 @@ private fun notificationFromSnapshot(o: JSONObject?): NotificationItem? {
         replyUserName = o.str("replyUserName"),
         targetStatus = o.optJSONObject("targetStatus")?.let(::statusFromSnapshot),
         commentId = o.str("commentId"),
+        rootCommentId = o.str("rootCommentId"),
         likes = o.int("likes"),
         liked = o.optBoolean("liked", false),
     )

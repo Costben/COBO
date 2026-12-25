@@ -120,6 +120,7 @@ class LocalBackupTest {
             videoHideSeekButtons = true,
             videoRotateControlsOnLandscape = true,
             videoGestureHaptic = false,
+            mediaTopBarHideByDefault = true,
             localMode = true,
             localFollowUid = "1001",
             nearbyCustom = true,
@@ -353,6 +354,44 @@ class LocalBackupTest {
             assertTrue(settings.commentButtonOpensComposer)
         } finally {
             prefs.edit().remove("comment_button_opens_composer").apply()
+        }
+    }
+
+    // C27: 打开时默认隐藏顶栏必须默认关闭，支持备份往返且重置媒体顶栏时恢复关闭。
+    @Test
+    fun mediaTopBarHideByDefaultDefaultsFalseAndRoundTripsAndResets() {
+        val prefs = com.cobo.app.platform.PlatformPrefs("app")
+        prefs.edit().remove("media_top_bar_hide_by_default").apply()
+        try {
+            val settings = Settings()
+            assertFalse(settings.mediaTopBarHideByDefault)
+
+            settings.applyMediaTopBarHideByDefault(true)
+            assertTrue(settings.mediaTopBarHideByDefault)
+
+            val encoded = encodeLocalBackupJson(
+                LocalBackupBundle(
+                    version = LocalBackupSchemaVersion,
+                    exportedAt = 1_795_660_000_000L,
+                    appVersion = "1.2.10-pre",
+                    settings = settings.exportBackup(),
+                ),
+            )
+            val decoded = decodeLocalBackupJson(encoded)
+            assertEquals(true, decoded.settings?.mediaTopBarHideByDefault)
+
+            settings.resetMediaTopBarSettings()
+            assertFalse(settings.mediaTopBarHideByDefault)
+
+            settings.applyBackup(decoded.settings!!)
+            assertTrue(settings.mediaTopBarHideByDefault)
+        } finally {
+            prefs.edit()
+                .remove("media_top_bar_hide_by_default")
+                .remove("video_top_bar_buttons")
+                .remove("image_top_bar_buttons")
+                .remove("image_top_bar_show_counter")
+                .apply()
         }
     }
 }

@@ -2700,6 +2700,8 @@ private fun RouteContentBody(route: Route, nav: NavState) {
             route.readOnly || App.repo.guest,
             route.initialSection,
             route.fromHistory,
+            route.targetCommentId,
+            route.targetRootCommentId,
         )
         is Route.EditHistory -> EditHistoryScreen(nav, route.mid)
         is Route.Profile -> ProfileScreen(nav, route.uid)

@@ -132,6 +132,7 @@ data class SettingsBackup(
     val videoHideSeekButtons: Boolean? = null,
     val videoRotateControlsOnLandscape: Boolean? = null,
     val videoGestureHaptic: Boolean? = null,
+    val mediaTopBarHideByDefault: Boolean? = null,
     val localMode: Boolean? = null,
     val localFollowUid: String? = null,
     val nearbyCustom: Boolean? = null,
@@ -613,6 +614,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.videoHideSeekButtons?.let { put("videoHideSeekButtons", it) }
     s.videoRotateControlsOnLandscape?.let { put("videoRotateControlsOnLandscape", it) }
     s.videoGestureHaptic?.let { put("videoGestureHaptic", it) }
+    s.mediaTopBarHideByDefault?.let { put("mediaTopBarHideByDefault", it) }
     s.localMode?.let { put("localMode", it) }
     s.localFollowUid?.let { put("localFollowUid", it) }
     s.nearbyCustom?.let { put("nearbyCustom", it) }
@@ -771,6 +773,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         videoHideSeekButtons = optBoolOrNull("videoHideSeekButtons"),
         videoRotateControlsOnLandscape = optBoolOrNull("videoRotateControlsOnLandscape"),
         videoGestureHaptic = optBoolOrNull("videoGestureHaptic"),
+        mediaTopBarHideByDefault = optBoolOrNull("mediaTopBarHideByDefault"),
         localMode = optBoolOrNull("localMode"),
         localFollowUid = optStrOrNull("localFollowUid"),
         nearbyCustom = optBoolOrNull("nearbyCustom"),
