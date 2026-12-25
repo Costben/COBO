@@ -473,7 +473,7 @@ internal fun ImageShareSheet(
                         onClick = { shareToExternalApp() },
                         enabled = !busy,
                         colors = ButtonDefaults.buttonColorsPrimary(),
-                        modifier = Modifier.weight(1.25f).testTag("image_share_external"),
+                        modifier = Modifier.weight(1f).testTag("image_share_external"),
                     ) {
                         Icon(
                             imageVector = COUIIcons.Share,
