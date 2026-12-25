@@ -12,6 +12,7 @@
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?logo=kotlin&logoColor=white)
 ![Compose](https://img.shields.io/badge/Compose%20MP-1.12-4285F4?logo=jetpackcompose&logoColor=white)
 ![COUI](https://img.shields.io/badge/UI-COUI%2017-111111)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue)](LICENSE)
 [![Telegram](https://img.shields.io/badge/Telegram-Group-26A5E4?logo=telegram&logoColor=white)](https://t.me/coui_unofficial)
 
 </div>
@@ -146,6 +147,8 @@ xcodebuild \
 
 使用问题、功能建议与版本讨论都可以到 Telegram 讨论群：**https://t.me/coui_unofficial**
 
-## 说明
+## 开源协议与说明
 
-第三方客户端，与微博官方无关，仅个人使用。
+本项目基于 [GNU General Public License v3.0](LICENSE) 开源。
+
+本项目为第三方微博客户端，与微博官方无关，仅供个人学习与研究交流。所有平台内容、脚本、商标与版权均归原平台及对应开源项目作者所有。
