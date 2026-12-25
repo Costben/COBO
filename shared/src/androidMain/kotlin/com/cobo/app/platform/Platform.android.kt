@@ -276,7 +276,14 @@ actual fun rsaEncryptPkcs1Base64(plain: ByteArray, publicKeyBase64: String): Str
     val pubKey = KeyFactory.getInstance("RSA").generatePublic(X509EncodedKeySpec(der))
     val cipher = Cipher.getInstance("RSA/ECB/PKCS1Padding")
     cipher.init(Cipher.ENCRYPT_MODE, pubKey)
-    return base64Encode(cipher.doFinal(plain))
+    val out = java.io.ByteArrayOutputStream()
+    var offset = 0
+    while (offset < plain.size) {
+        val len = minOf(117, plain.size - offset)
+        out.write(cipher.doFinal(plain, offset, len))
+        offset += len
+    }
+    return base64Encode(out.toByteArray())
 }
 
 actual class PlatformFile actual constructor(path: String) {

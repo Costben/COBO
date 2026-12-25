@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -52,6 +54,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -65,6 +68,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -97,6 +103,7 @@ import com.cobo.app.data.FeedTabTapAction
 import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.ForegroundUnreadInterval
 import com.cobo.app.data.HotBoard
+import com.cobo.app.data.HotBoardTab
 import com.cobo.app.data.ImageBrowseQuality
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.MaxChatUnreadPromptThreshold
@@ -282,6 +289,7 @@ enum class SettingsSubPage(val title: String, val group: SettingsGroup) {
     FeedCardStyle("卡片与正文", SettingsGroup.Feed),
     UserBadges("用户标识显示", SettingsGroup.Feed),
     SearchAndHot("搜索与热搜", SettingsGroup.Feed),
+    HotBoards("热搜榜单", SettingsGroup.Feed),
     NotificationsAndReminders("消息与提醒", SettingsGroup.AccountAndContent),
     ContentLibrary("内容与记录", SettingsGroup.AccountAndContent),
 }
@@ -379,7 +387,6 @@ private class SettingsUiState(context: PlatformContext) {
     var videoDefaultQuality by mutableStateOf(App.settings.videoDefaultQuality)
     var videoCompleteAction by mutableStateOf(App.settings.videoCompleteAction)
     var checkingNotificationsNow by mutableStateOf(false)
-    var pickHotBoards by mutableStateOf(false)
     var pickAccentColor by mutableStateOf(false)
     var pickSpecialFollowNotifyMode by mutableStateOf(false)
     var pickChatUnreadPromptThreshold by mutableStateOf(false)
@@ -671,15 +678,24 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
  */
 @Composable
 fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
-    if (page == SettingsSubPage.ProfileHeaderStyle) {
-        ProfileHeaderStyleScreen(nav = nav)
-        return
+    when (page) {
+        SettingsSubPage.ProfileHeaderStyle -> {
+            ProfileHeaderStyleScreen(nav = nav)
+            return
+        }
+        SettingsSubPage.HotBoards -> {
+            HotBoardsSettingsScreen(nav = nav)
+            return
+        }
+        else -> Unit
     }
     val scope = rememberCoroutineScope()
     val state = rememberSettingsUiState()
 
     val groups = when (page) {
-        SettingsSubPage.ProfileHeaderStyle -> emptyList()
+        SettingsSubPage.ProfileHeaderStyle,
+        SettingsSubPage.HotBoards,
+        -> emptyList()
         SettingsSubPage.AppearanceLayout -> listOf(
             SettingsGroupSection(
                 key = "sub_${page.name}",
@@ -733,7 +749,7 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
             SettingsGroupSection(
                 key = "sub_${page.name}",
                 title = "",
-                entries = feedSearchHotSubEntries(state = state),
+                entries = feedSearchHotSubEntries(nav = nav, state = state),
                 group = page.group,
             ),
         )
@@ -2876,28 +2892,28 @@ private fun feedUserBadgesSubEntries(
 
 @Composable
 private fun feedSearchHotSubEntries(
+    nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> {
-    val hotBoardsSummary = App.settings.hotBoards.let { picked ->
-        when {
-            picked.isEmpty() -> "已隐藏"
-            picked.size == HotBoard.entries.size -> "全部"
-            else -> HotBoard.entries.filter { it in picked }.joinToString("、") { it.label }
-        }
+    val pickedBoards = App.settings.hotBoardTabs
+    val hotBoardsSummary = when {
+        pickedBoards.isEmpty() -> "已隐藏"
+        pickedBoards.size <= 5 -> pickedBoards.joinToString("、") { it.label }
+        else -> "${pickedBoards.take(4).joinToString("、") { it.label }} 等 ${pickedBoards.size} 项"
     }
     return listOf(
         SettingsEntry(
             id = "hot_boards",
             title = "搜索页热搜榜单",
             summary = hotBoardsSummary,
-            keywords = "热搜 榜单 实时 文娱 隐藏 hot board",
+            keywords = "热搜 榜单 实时 文娱 垂类榜 电影 剧集 动漫 游戏 品牌 排序 隐藏 hot board vertical",
         ) { pos ->
             SettingsArrowRow(
                 title = "搜索页热搜榜单",
                 modifier = Modifier.testTag("settings_hot_boards"),
                 summary = hotBoardsSummary,
                 cardListPosition = pos,
-                onClick = { state.pickHotBoards = true },
+                onClick = { nav.push(Route.SettingsSubDetail(SettingsSubPage.HotBoards)) },
             )
         },
         SettingsEntry(
@@ -3318,7 +3334,7 @@ private fun feedAllSearchableEntries(
         feedUserBadgesSubEntries(state) +
         feedReadingInteractionEntries(state) +
         feedFilterCoreEntries(nav = nav, state = state) +
-        feedSearchHotSubEntries(state)
+        feedSearchHotSubEntries(nav = nav, state = state)
 
 @Composable
 private fun notificationsForegroundSubEntries(
@@ -4467,17 +4483,6 @@ private fun SettingsDialogs(
         )
     }
 
-    if (state.pickHotBoards) {
-        HotBoardPicker(
-            selected = App.settings.hotBoards,
-            onDismiss = { state.pickHotBoards = false },
-            onConfirm = { picked ->
-                App.settings.applyHotBoards(picked)
-                state.pickHotBoards = false
-            },
-        )
-    }
-
     if (state.pickAccentColor) {
         AccentColorPickerDialog(
             currentArgb = state.accentColor,
@@ -5135,73 +5140,534 @@ private fun AccentSliderRow(
     }
 }
 
+private sealed interface HotBoardEditorRow {
+    val key: Any
+
+    data class Board(val tab: HotBoardTab) : HotBoardEditorRow {
+        override val key: Any get() = tab
+    }
+
+    data object VerticalDividerHeader : HotBoardEditorRow {
+        override val key: Any get() = "__vertical_divider_header__"
+    }
+
+    data object VerticalStatus : HotBoardEditorRow {
+        override val key: Any get() = "__vertical_status__"
+    }
+}
+
 /**
- * 搜索页热搜的榜单多选。五个榜可任意勾选，一个都不勾就把整个热搜区块从搜索面板里去掉。
- *
- * 和单选那套弹窗一样，选中结果先留在本地，等窗口收完再交回去，避免和关闭动画抢时序；
- * 取消或点外部关闭都只丢弃当前改动，不落盘。
+ * 热搜榜单二级设置页：
+ * - 顶部提供「添加垂类榜」开关，开启后自动拉取 `232992` 下所有可用垂类分榜；
+ * - 下方同一张列表卡片里通过分割线把垂类榜明细直接列在下方，支持点击勾选或长按直接拖到上方，
+ *   与全部热搜、文娱、ACG、科技、体育等常规榜单平级混排，每个选中的垂类榜都会作为独立标签页展示。
  */
 @Composable
-private fun HotBoardPicker(
-    selected: Set<HotBoard>,
-    onDismiss: () -> Unit,
-    onConfirm: (Set<HotBoard>) -> Unit,
-) {
-    var show by remember { mutableStateOf(false) }
-    var picked by remember { mutableStateOf(selected) }
-    var apply by remember { mutableStateOf(false) }
-    var settled by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { show = true }
-    OverlayDialog(
-        show = show,
-        title = "热搜榜单",
-        outsideMargin = DpSize(16.dp, 8.dp),
-        onDismissRequest = { show = false },
-        onDismissFinished = {
-            if (!settled) {
-                settled = true
-                if (apply) onConfirm(picked) else onDismiss()
-            }
-        },
-    ) {
-        Column {
-            Column(
+private fun HotBoardsSettingsScreen(nav: NavState) {
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val blurEffects = blurEffectsEnabled()
+    val pageColor = pageContainerColor()
+    val backdrop = rememberLayerBackdrop()
+    val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
+    val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
+
+    val addVertical = App.settings.addVerticalHotBoards
+    val enabledTabs = App.settings.hotBoardTabs
+
+    var draggingAny by remember { mutableStateOf(false) }
+    var discoveredVertical by remember { mutableStateOf(App.repo.cachedVerticalHotBoardOptions()) }
+    var verticalLoading by remember { mutableStateOf(false) }
+    var verticalError by remember { mutableStateOf<String?>(null) }
+    var listViewportTopPx by remember { mutableFloatStateOf(0f) }
+    var listViewportBottomPx by remember { mutableFloatStateOf(0f) }
+
+    fun reloadVertical(force: Boolean) {
+        scope.launch {
+            verticalLoading = true
+            verticalError = null
+            runCatching { App.repo.fetchVerticalHotBoardOptions(force = force) }
+                .onSuccess { options -> discoveredVertical = options }
+                .onFailure { err ->
+                    verticalError = err.message?.takeIf { it.isNotBlank() } ?: "拉取失败"
+                }
+            verticalLoading = false
+        }
+    }
+
+    LaunchedEffect(addVertical) {
+        if (!addVertical) return@LaunchedEffect
+        if (discoveredVertical.isNotEmpty()) return@LaunchedEffect
+        reloadVertical(force = false)
+    }
+
+    // 合并自动拉取的实时垂类榜与用户已保存的垂类榜，避免离线/加载中时丢失已选垂类项。
+    val allVerticalTabs = remember(discoveredVertical, enabledTabs) {
+        val byKey = LinkedHashMap<String, HotBoardTab.Vertical>()
+        discoveredVertical.forEach { byKey[it.key] = HotBoardTab.Vertical(it.key) }
+        enabledTabs.filterIsInstance<HotBoardTab.Vertical>().forEach { tab ->
+            if (tab.key !in byKey) byKey[tab.key] = tab
+        }
+        byKey.values.toList()
+    }
+    val addedVerticalCount = remember(enabledTabs) { enabledTabs.count { it.isVertical } }
+    val switchSummary = when {
+        !addVertical -> "开启后自动拉取电影、剧集、动漫、品牌等垂类分榜，可在本页直接拖到上方排布"
+        verticalLoading && allVerticalTabs.isEmpty() -> "正在自动拉取可用垂类榜…"
+        verticalError != null && allVerticalTabs.isEmpty() -> "自动拉取失败（$verticalError），可在下方重试"
+        allVerticalTabs.isNotEmpty() -> "已自动拉取 ${allVerticalTabs.size} 个垂类榜 · 已添加 $addedVerticalCount 个"
+        else -> "暂未发现可用垂类榜，可点下方重新拉取"
+    }
+
+    Box(Modifier.fillMaxSize().background(pageSurfaceColor()).testTag("hot_boards_settings_screen")) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdropIf(blurEffects, backdrop)
+                .background(pageSurfaceColor())
+                .topBarOverscroll(topBarOverscroll),
+        ) {
+            WallpaperBackdropLayer()
+            LazyColumn(
+                state = listState,
+                userScrollEnabled = !draggingAny,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxSize()
+                    .onGloballyPositioned { coords ->
+                        val top = coords.positionInWindow().y
+                        listViewportTopPx = top
+                        listViewportBottomPx = top + coords.size.height.toFloat()
+                    }
+                    .scrollEndHaptic()
+                    .overScrollVertical(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    top = glassBarContentTop(topBarHeight, 10.dp),
+                    end = 12.dp,
+                    bottom = 24.dp + navBottomPadding(),
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                HotBoard.entries.forEach { board ->
-                    val checked = board in picked
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                picked = if (checked) picked - board else picked + board
-                            }
-                            .padding(horizontal = 20.dp, vertical = 12.dp)
-                            .testTag("hot_board_${board.name.lowercase()}"),
-                        verticalAlignment = Alignment.CenterVertically,
+                item {
+                    Text(
+                        text = "点击勾选或长按上下拖动即可调整热搜标签栏顺序；开启「添加垂类榜」后，可直接把下方垂类榜逐个点选或长按拖到上方排布。",
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = COUITheme.colorScheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        cornerRadius = CardDefaults.GroupCornerRadius,
+                        insideMargin = PaddingValues(0.dp),
+                        colors = wallpaperCardColors(),
+                        weight = CardDefaults.GroupWeight,
                     ) {
-                        Checkbox(
-                            state = if (checked) ToggleableState.On else ToggleableState.Off,
-                            onClick = null,
+                        SettingsSwitchRow(
+                            checked = addVertical,
+                            onCheckedChange = { App.settings.applyAddVerticalHotBoards(it) },
+                            title = "添加垂类榜",
+                            summary = switchSummary,
+                            modifier = Modifier.testTag("hot_boards_add_vertical_switch"),
+                            cardListPosition = CardListPosition.Full,
                         )
-                        Spacer(Modifier.width(14.dp))
-                        Text(board.label)
+                    }
+                }
+
+                item {
+                    HotBoardOrderEditorCard(
+                        standardItems = HotBoardTab.AllStandardTabs,
+                        verticalItems = allVerticalTabs,
+                        showVerticalSection = addVertical,
+                        verticalLoading = verticalLoading,
+                        verticalError = verticalError,
+                        enabledItems = enabledTabs,
+                        listState = listState,
+                        viewportTopPx = listViewportTopPx,
+                        viewportBottomPx = listViewportBottomPx,
+                        topBarHeightPx = with(LocalDensity.current) { topBarHeight.toPx() },
+                        onUpdate = { App.settings.applyHotBoardTabs(it) },
+                        onRefreshVertical = { if (!verticalLoading) reloadVertical(force = true) },
+                        onDraggingChange = { draggingAny = it },
+                    )
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBackdrop provides if (blurEffects) backdrop else null,
+            LocalEdgeToEdge provides true,
+        ) {
+            PinnedBarDensity {
+                val railActive = LocalVerticalRailActive.current
+                PublishVerticalRailTopButtons(
+                    ownerKey = "hot_boards_settings",
+                    topButtons = listOf(
+                        backRailButton { nav.pop() },
+                        textRailButton("重置", onClick = { App.settings.resetHotBoards() }, slotKey = "reset"),
+                    ),
+                )
+                AppBarSurface(
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    containerColor = pageColor,
+                    scrollFraction = rememberListScrollFraction(listState, topBarOverscroll),
+                ) {
+                    SmallTopAppBar(
+                        title = "热搜榜单",
+                        color = Color.Transparent,
+                        showDivider = false,
+                        gradientGlass = false,
+                        navigationIcon = { if (!railActive) BackIconButton { nav.pop() } },
+                        actions = {
+                            if (!railActive) {
+                                TextButton(
+                                    text = "重置",
+                                    onClick = { App.settings.resetHotBoards() },
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 统一的热搜榜单排序卡片：
+ * - 上方为已启用榜单（标准榜与垂类分榜平级混排，可自由拖拽排序）；
+ * - 中间为未启用的标准榜；
+ * - 开启「添加垂类榜」后，通过分割线把所有未启用的垂类分榜列在下方，
+ *   支持单击直接勾选，也支持长按跨过分割线直接拖入上方任意位置，并带边缘自动滚动。
+ */
+@Composable
+private fun HotBoardOrderEditorCard(
+    standardItems: List<HotBoardTab.Standard>,
+    verticalItems: List<HotBoardTab.Vertical>,
+    showVerticalSection: Boolean,
+    verticalLoading: Boolean,
+    verticalError: String?,
+    enabledItems: List<HotBoardTab>,
+    listState: LazyListState,
+    viewportTopPx: Float,
+    viewportBottomPx: Float,
+    topBarHeightPx: Float,
+    onUpdate: (List<HotBoardTab>) -> Unit,
+    onRefreshVertical: () -> Unit,
+    onDraggingChange: (Boolean) -> Unit = {},
+) {
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val currentEnabled by rememberUpdatedState(enabledItems)
+    val currentOnUpdate by rememberUpdatedState(onUpdate)
+    val currentOnDraggingChange by rememberUpdatedState(onDraggingChange)
+    val currentViewportTop by rememberUpdatedState(viewportTopPx)
+    val currentViewportBottom by rememberUpdatedState(viewportBottomPx)
+
+    var draggingItem by remember { mutableStateOf<HotBoardTab?>(null) }
+    var dragOrder by remember { mutableStateOf<List<HotBoardTab>?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    val rowHeights = remember { mutableStateMapOf<HotBoardTab, Float>() }
+    val rowTops = remember { mutableStateMapOf<HotBoardTab, Float>() }
+    val rowWindowTops = remember { mutableStateMapOf<HotBoardTab, Float>() }
+
+    val activeEnabled = dragOrder ?: enabledItems
+    val uncheckedStandard = standardItems.filter { it !in activeEnabled }
+    val uncheckedVertical = if (showVerticalSection) verticalItems.filter { it !in activeEnabled } else emptyList()
+
+    val rows = buildList<HotBoardEditorRow> {
+        activeEnabled.forEach { add(HotBoardEditorRow.Board(it)) }
+        uncheckedStandard.forEach { add(HotBoardEditorRow.Board(it)) }
+        if (showVerticalSection) {
+            add(HotBoardEditorRow.VerticalDividerHeader)
+            if (verticalItems.isEmpty()) {
+                add(HotBoardEditorRow.VerticalStatus)
+            } else {
+                uncheckedVertical.forEach { add(HotBoardEditorRow.Board(it)) }
+            }
+        }
+    }
+
+    val emptyPromoteThresholdPx = with(density) { 28.dp.toPx() }
+    val autoScrollEdgePx = with(density) { 84.dp.toPx() }
+    val autoScrollMaxSpeedPx = with(density) { 14.dp.toPx() }
+
+    fun stepDrag(item: HotBoardTab) {
+        var cur = dragOrder ?: currentEnabled
+        var idx = cur.indexOf(item)
+        // 未勾选的项（含分割线下方垂类榜）往上拖进已启用区域时自动勾选并接管排序。
+        if (idx < 0) {
+            val origTop = rowTops[item] ?: return
+            val draggedTop = origTop + dragOffsetY
+            if (cur.isNotEmpty()) {
+                val lastEnabled = cur.last()
+                val lastTop = rowTops[lastEnabled] ?: return
+                val lastH = rowHeights[lastEnabled] ?: return
+                val enabledBottom = lastTop + lastH
+                if (draggedTop < enabledBottom) {
+                    cur = cur + item
+                    dragOrder = cur
+                    dragOffsetY += (origTop - enabledBottom)
+                    idx = cur.lastIndex
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                } else {
+                    return
+                }
+            } else if (dragOffsetY < -emptyPromoteThresholdPx) {
+                val topAnchor = rowTops.values.minOrNull() ?: 0f
+                cur = listOf(item)
+                dragOrder = cur
+                dragOffsetY += (origTop - topAnchor)
+                idx = 0
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            } else {
+                return
+            }
+        }
+
+        while (idx in 0 until cur.lastIndex) {
+            val nextH = rowHeights[cur[idx + 1]] ?: break
+            if (dragOffsetY > nextH * 0.5f) {
+                cur = cur.toMutableList().apply { add(idx + 1, removeAt(idx)) }
+                dragOrder = cur
+                dragOffsetY -= nextH
+                idx++
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            } else {
+                break
+            }
+        }
+        while (idx > 0) {
+            val prevH = rowHeights[cur[idx - 1]] ?: break
+            if (dragOffsetY < -prevH * 0.5f) {
+                cur = cur.toMutableList().apply { add(idx - 1, removeAt(idx)) }
+                dragOrder = cur
+                dragOffsetY += prevH
+                idx--
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            } else {
+                break
+            }
+        }
+    }
+
+    fun finishDrag(commit: Boolean) {
+        val result = dragOrder
+        draggingItem = null
+        dragOrder = null
+        dragOffsetY = 0f
+        currentOnDraggingChange(false)
+        if (commit && result != null && result != currentEnabled) {
+            currentOnUpdate(result)
+        }
+    }
+
+    // 拖拽到视口上下边缘时自动平滑滚动列表，方便把底部的垂类榜一路拖到顶部。
+    LaunchedEffect(draggingItem) {
+        val item = draggingItem ?: return@LaunchedEffect
+        while (draggingItem == item) {
+            withFrameNanos { }
+            val winTop = rowWindowTops[item] ?: continue
+            val rowH = rowHeights[item] ?: 0f
+            val draggedWinTop = winTop + dragOffsetY
+            val draggedWinBottom = draggedWinTop + rowH
+            val topTrigger = currentViewportTop + topBarHeightPx + autoScrollEdgePx
+            val bottomTrigger = currentViewportBottom - autoScrollEdgePx
+            val scrollDelta = when {
+                topTrigger > 0f && draggedWinTop < topTrigger -> {
+                    val ratio = ((topTrigger - draggedWinTop) / autoScrollEdgePx).coerceIn(0.15f, 1f)
+                    -autoScrollMaxSpeedPx * ratio
+                }
+                bottomTrigger > topTrigger && draggedWinBottom > bottomTrigger -> {
+                    val ratio = ((draggedWinBottom - bottomTrigger) / autoScrollEdgePx).coerceIn(0.15f, 1f)
+                    autoScrollMaxSpeedPx * ratio
+                }
+                else -> 0f
+            }
+            if (scrollDelta != 0f) {
+                val consumed = listState.scrollBy(scrollDelta)
+                if (consumed != 0f) {
+                    dragOffsetY += consumed
+                    stepDrag(item)
+                }
+            }
+        }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        cornerRadius = CardDefaults.GroupCornerRadius,
+        insideMargin = PaddingValues(vertical = 4.dp),
+        colors = wallpaperCardColors(),
+        weight = CardDefaults.GroupWeight,
+    ) {
+        rows.forEach { row ->
+            key(row.key) {
+                when (row) {
+                    HotBoardEditorRow.VerticalDividerHeader -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp, bottom = 2.dp)
+                                .testTag("hot_boards_vertical_divider"),
+                        ) {
+                            HorizontalDivider(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (verticalItems.isNotEmpty()) {
+                                        "垂类榜（共 ${verticalItems.size} 项）"
+                                    } else {
+                                        "垂类榜"
+                                    },
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = if (verticalLoading) "拉取中…" else "重新拉取",
+                                    fontSize = 12.sp,
+                                    color = COUITheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = !verticalLoading, onClick = onRefreshVertical)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    HotBoardEditorRow.VerticalStatus -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val statusText = when {
+                                verticalLoading -> "正在自动拉取可用垂类榜…"
+                                verticalError != null -> "垂类榜拉取失败（$verticalError）"
+                                else -> "暂未获取到可用垂类榜"
+                            }
+                            Text(
+                                text = statusText,
+                                fontSize = 13.sp,
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!verticalLoading) {
+                                Text(
+                                    text = "重试",
+                                    fontSize = 13.sp,
+                                    color = COUITheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onRefreshVertical)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    is HotBoardEditorRow.Board -> {
+                        val item = row.tab
+                        val enabledIndex = activeEnabled.indexOf(item)
+                        val checked = enabledIndex >= 0
+                        val isDragging = draggingItem == item
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    rowHeights[item] = coords.size.height.toFloat()
+                                    rowTops[item] = coords.positionInParent().y
+                                    rowWindowTops[item] = coords.positionInWindow().y
+                                }
+                                .zIndex(if (isDragging) 1f else 0f)
+                                .graphicsLayer {
+                                    if (isDragging) {
+                                        translationY = dragOffsetY
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                        alpha = 0.94f
+                                    }
+                                }
+                                .then(
+                                    if (isDragging) {
+                                        Modifier
+                                            .padding(horizontal = 6.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(COUITheme.colorScheme.primary.copy(alpha = 0.08f))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                // 所有榜单行共用同一调用点与 pointerInput，跨分割线拖入上方时不会打断手势。
+                                .pointerInput(item) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            draggingItem = item
+                                            dragOrder = currentEnabled
+                                            dragOffsetY = 0f
+                                            currentOnDraggingChange(true)
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            if (draggingItem != item) return@detectDragGesturesAfterLongPress
+                                            change.consume()
+                                            dragOffsetY += dragAmount.y
+                                            stepDrag(item)
+                                        },
+                                        onDragEnd = { finishDrag(commit = true) },
+                                        onDragCancel = { finishDrag(commit = false) },
+                                    )
+                                }
+                                .clickable(enabled = draggingItem == null) {
+                                    val next = if (checked) enabledItems - item else enabledItems + item
+                                    onUpdate(next)
+                                }
+                                .padding(
+                                    horizontal = if (isDragging) 10.dp else 16.dp,
+                                    vertical = 12.dp,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                state = if (checked) ToggleableState.On else ToggleableState.Off,
+                                onClick = null,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = item.label,
+                                fontSize = 15.sp,
+                                color = if (checked) COUITheme.colorScheme.onSurface else COUITheme.colorScheme.onSurfaceSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (checked) {
+                                DragHandleIndicator(active = isDragging)
+                            } else {
+                                Text(
+                                    text = if (item.isVertical) "长按拖入" else "已隐藏",
+                                    fontSize = 12.sp,
+                                    color = COUITheme.colorScheme.onSurfaceSecondary,
+                                )
+                            }
+                        }
                     }
                 }
             }
-            DialogButtonBar(
-                negative = DialogButtonBarAction(text = "取消", onClick = { show = false }),
-                positive = DialogButtonBarAction(
-                    text = "确定",
-                    onClick = {
-                        apply = true
-                        show = false
-                    },
-                ),
-            )
         }
     }
 }

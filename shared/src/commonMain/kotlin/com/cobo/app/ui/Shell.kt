@@ -3055,6 +3055,10 @@ private fun HomeSearchOverlay(
                                             nav.push(Route.Nearby)
                                             return@openLink
                                         }
+                                        if (isWeiboWboxLink(link.scheme)) {
+                                            openWeiboWboxInOfficialApp(link.scheme)
+                                            return@openLink
+                                        }
                                         val next = HotListPage.from(link)
                                         if (next != null) {
                                             keyboard?.hide()

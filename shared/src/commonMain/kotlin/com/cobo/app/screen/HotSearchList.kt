@@ -51,6 +51,7 @@ import com.cobo.app.App
 import com.cobo.app.data.ContentFilterRules
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.HotBoard
+import com.cobo.app.data.HotBoardTab
 import com.cobo.app.data.HotItem
 import com.cobo.app.data.HotLink
 import com.cobo.app.data.HotLocationAction
@@ -137,6 +138,11 @@ internal class HotListContent(private val fetch: suspend (force: Boolean) -> Lis
     suspend fun load() {
         if (sections != null) return
         lock.withLock { if (sections == null) fetchSections(force = false) }
+    }
+
+    suspend fun reloadCached() {
+        if (sections == null) return
+        lock.withLock { fetchSections(force = false) }
     }
 
     suspend fun refresh() {
@@ -588,24 +594,23 @@ fun HotSearchScreen(
     val requestedFilterType = remember(cid) {
         parseUrlQueryParam("?$cid", "filter_type")
     }
-    val initialBoard = remember(requestedFilterType) {
-        HotBoard.entries.firstOrNull { it.filterType == requestedFilterType } ?: HotBoard.Realtime
+    val initialBoard: HotBoardTab = remember(requestedFilterType) {
+        val board = HotBoard.entries.firstOrNull { it.filterType == requestedFilterType } ?: HotBoard.Realtime
+        HotBoardTab.Standard(board)
     }
     val startsInCustomSubPage = remember(cid, requestedFilterType) {
         !requestedFilterType.isNullOrBlank() &&
             HotBoard.entries.none { it.filterType == requestedFilterType }
     }
 
-    val boards = HotBoard.entries
+    val configuredOrder = App.settings.hotBoardTabs
+    val boards = remember(configuredOrder) {
+        configuredOrder + HotBoardTab.AllStandardTabs.filter { it !in configuredOrder }
+    }
     var selectedBoard by remember(initialBoard) { mutableStateOf(initialBoard) }
-    val boardContents = remember {
-        boards.associateWith { board ->
-            HotListContent { force -> App.repo.hotSections(board, force) }
-        }
-    }
-    val boardScrolls = remember {
-        boards.associateWith { LazyListState() }
-    }
+    val effectiveBoard = selectedBoard.takeIf { it in boards } ?: boards.first()
+    val boardContents = remember { mutableMapOf<String, HotListContent>() }
+    val boardScrolls = remember { mutableMapOf<String, LazyListState>() }
     val subPages = remember(cid, title) {
         mutableStateListOf<HotListPage>().apply {
             if (startsInCustomSubPage) {
@@ -614,8 +619,10 @@ fun HotSearchScreen(
         }
     }
     val activePage = subPages.lastOrNull()
-    val activeContent = activePage?.content ?: boardContents.getValue(selectedBoard)
-    val listState = activePage?.scroll ?: boardScrolls.getValue(selectedBoard)
+    val activeContent = activePage?.content ?: boardContents.getOrPut(effectiveBoard.storageKey) {
+        HotListContent { force -> App.repo.hotSections(effectiveBoard, force) }
+    }
+    val listState = activePage?.scroll ?: boardScrolls.getOrPut(effectiveBoard.storageKey) { LazyListState() }
     val topBarOverscroll = rememberTopBarOverscrollTracker(listState)
     BindScrollToTop(listState)
 
@@ -655,7 +662,7 @@ fun HotSearchScreen(
                             item(key = "hot_board_tabs") {
                                 TabRowWithContour(
                                     tabs = boards.map { it.label },
-                                    selectedTabIndex = boards.indexOf(selectedBoard).coerceAtLeast(0),
+                                    selectedTabIndex = boards.indexOf(effectiveBoard).coerceAtLeast(0),
                                     onTabSelected = { index -> selectedBoard = boards[index] },
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -696,6 +703,10 @@ fun HotSearchScreen(
                                 onLink = openLink@{ link ->
                                     if (link.scheme == HotLocationAction) {
                                         nav.push(Route.Nearby)
+                                        return@openLink
+                                    }
+                                    if (com.cobo.app.ui.isWeiboWboxLink(link.scheme)) {
+                                        com.cobo.app.ui.openWeiboWboxInOfficialApp(link.scheme)
                                         return@openLink
                                     }
                                     val next = HotListPage.from(link)

@@ -788,11 +788,11 @@ object Api {
 
     fun jsonRequestUrl(base: String, params: Map<String, String?> = emptyMap()) = url(base, params)
 
-    fun clientUa(): String =
-        "${platformDeviceManufacturer()}-${platformDeviceModel()}__weibo__11.6.3__android__android13"
+    fun clientUa(protocol: WeiboClientProtocol = WeiboClientProtocol.V16): String =
+        "${platformDeviceManufacturer()}-${platformDeviceModel()}__weibo__${protocol.versionName}__android__android${protocol.uaAndroidRelease}"
 
-    fun clientHeaderUa(): String =
-        "${platformDeviceModel()}_${platformOsVersion()}_weibo_11.6.3_android"
+    fun clientHeaderUa(protocol: WeiboClientProtocol = WeiboClientProtocol.V16): String =
+        "${platformDeviceModel()}_${platformOsVersion()}_weibo_${protocol.versionName}_android"
 
     fun deviceName(): String = "${platformDeviceManufacturer()}-${platformDeviceModel()}"
 

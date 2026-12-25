@@ -68,6 +68,8 @@
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="baidumap" /></intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="sinaweibo" /></intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="weibo" /></intent>
+        <package android:name="com.sina.weibo" />
+        <package android:name="com.sina.weibog3" />
     </queries>
 
     <application

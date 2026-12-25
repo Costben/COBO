@@ -64,6 +64,11 @@ class ClientLoginTest {
         val raw = Base64.getDecoder().decode(cipherB64)
         assertEquals(128, raw.size)
         assertTrue(cipherB64.isNotBlank())
+
+        // 超过 117 字节的 mfp/长载荷必须分块加密（2 块 -> 256 字节），避免 Android 报 input must be under 128 bytes
+        val longPayload = "a".repeat(200)
+        val longRaw = Base64.getDecoder().decode(ClientLogin.encryptPassword(longPayload))
+        assertEquals(256, longRaw.size)
     }
 
     @Test

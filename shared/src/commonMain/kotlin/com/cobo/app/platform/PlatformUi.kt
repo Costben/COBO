@@ -86,6 +86,7 @@ expect fun copyToClipboard(text: String, label: String = "")
 expect fun openExternalUrl(url: String)
 expect fun inspectExternalAppLink(url: String): ExternalAppTarget?
 expect fun launchExternalAppLink(url: String): Boolean
+expect fun launchOfficialWeiboScheme(url: String): Boolean
 expect fun shareText(text: String, title: String = "")
 expect fun shareImageBytes(bytes: ByteArray, fileName: String, mime: String = "image/jpeg")
 
