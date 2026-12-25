@@ -256,7 +256,13 @@ class Store(
         )
     }
 
+    @Volatile
+    private var accountsCache: List<Account>? = null
+
+    fun peekAccounts(): List<Account>? = accountsCache
+
     fun accounts(): List<Account> {
+        accountsCache?.let { return it }
         val arr = readArray("accounts.json", secret = true)
         val out = ArrayList<Account>()
         for (i in 0 until arr.length()) {
@@ -275,7 +281,9 @@ class Store(
                 )
             )
         }
-        return out
+        val immutable = out.toList()
+        accountsCache = immutable
+        return immutable
     }
 
     fun saveAccount(account: Account) {
@@ -297,6 +305,7 @@ class Store(
             out.put(old)
         }
         write("accounts.json", out, secret = true)
+        accountsCache = null
     }
 
     fun removeAccount(uid: String) {
@@ -308,16 +317,25 @@ class Store(
             out.put(o)
         }
         write("accounts.json", out, secret = true)
+        accountsCache = null
     }
 
+    @Volatile
+    private var draftsCache: List<Draft>? = null
+
+    fun peekDrafts(): List<Draft>? = draftsCache
+
     fun drafts(): List<Draft> {
+        draftsCache?.let { return it }
         val arr = readArray("drafts.json")
         val out = ArrayList<Draft>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             out.add(Draft(o.str("text"), o.optLong("time")))
         }
-        return out
+        val immutable = out.toList()
+        draftsCache = immutable
+        return immutable
     }
 
     fun addDraft(text: String) {
@@ -332,6 +350,7 @@ class Store(
             out.put(o)
         }
         write("drafts.json", out)
+        draftsCache = null
     }
 
     fun removeDraft(time: Long) {
@@ -343,6 +362,7 @@ class Store(
             out.put(o)
         }
         write("drafts.json", out)
+        draftsCache = null
     }
 
     fun mergeDrafts(incoming: List<Draft>): Int {
@@ -350,11 +370,14 @@ class Store(
         val out = JSONArray()
         merged.forEach { d -> out.put(JSONObject().put("text", d.text).put("time", d.time)) }
         write("drafts.json", out)
+        draftsCache = merged.toList()
         return merged.size
     }
 
     @Volatile
     private var historyCache: List<HistoryItem>? = null
+
+    fun peekHistory(): List<HistoryItem>? = historyCache
 
     fun history(): List<HistoryItem> {
         historyCache?.let { return it }
@@ -778,6 +801,7 @@ class Store(
 
     internal fun restoreAccounts(value: JSONArray) {
         write("accounts.json", value, secret = true)
+        accountsCache = null
     }
 
     internal fun snapshotVisitor(): JSONObject? = readObject("visitor.json", secret = true)
@@ -804,14 +828,20 @@ class Store(
     internal fun restorePlainJson(name: String, value: Any?) {
         val f = file(name)
         if (value == null) f.delete() else write(name, value)
+        when (name) {
+            "drafts.json" -> draftsCache = null
+            "history.json" -> historyCache = null
+        }
     }
 
     internal fun replaceDrafts(items: List<Draft>) {
+        val capped = items.take(MaxBackupDraftsLimit)
         val out = JSONArray()
-        items.take(MaxBackupDraftsLimit).forEach { d ->
+        capped.forEach { d ->
             out.put(JSONObject().put("text", d.text).put("time", d.time))
         }
         write("drafts.json", out)
+        draftsCache = capped
     }
 
     internal fun replaceHistory(items: List<HistoryItem>) {

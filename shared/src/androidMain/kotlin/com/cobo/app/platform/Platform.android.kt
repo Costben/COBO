@@ -582,20 +582,28 @@ actual fun platformScreenSizePx(): Pair<Int, Int> {
     return dm.widthPixels to dm.heightPixels
 }
 
+@Volatile
+private var cachedAppVersionCode: Long? = null
+
+@Volatile
+private var cachedAppVersionName: String? = null
+
 @Suppress("DEPRECATION")
 actual fun currentAppVersionCode(): Long {
+    cachedAppVersionCode?.let { return it }
     val ctx = AndroidPlatformHolder.appContext ?: return 10146L
     return runCatching {
         val info = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else info.versionCode.toLong()
-    }.getOrDefault(10146L)
+    }.getOrDefault(10146L).also { cachedAppVersionCode = it }
 }
 
 actual fun currentAppVersionName(): String {
+    cachedAppVersionName?.let { return it }
     val ctx = AndroidPlatformHolder.appContext ?: return "1.2.9-pre"
     return runCatching {
         ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName.orEmpty().ifBlank { "1.2.9-pre" }
-    }.getOrDefault("1.2.9-pre")
+    }.getOrDefault("1.2.9-pre").also { cachedAppVersionName = it }
 }
 
 actual fun logDebug(tag: String, message: String) {

@@ -37,6 +37,9 @@ object FeedWallpaperStore {
     @Volatile
     private var cachedBlurredBitmap: ImageBitmap? = null
 
+    @Volatile
+    private var cachedHasSavedFile: Boolean? = null
+
     fun clampScrimAlpha(value: Float): Float = value.coerceIn(0f, 0.85f)
 
     fun clampBlurDp(value: Float): Float = value.coerceIn(0f, 24f)
@@ -47,9 +50,13 @@ object FeedWallpaperStore {
 
     fun file(): PlatformFile = appFilesDir().child("wallpaper").child("feed_wallpaper.img")
 
+    fun peekHasSavedFile(): Boolean? = cachedHasSavedFile
+
     fun hasSavedFile(): Boolean {
         val target = file()
-        return target.exists() && target.length() > 0L
+        val exists = target.exists() && target.length() > 0L
+        cachedHasSavedFile = exists
+        return exists
     }
 
     fun peekCached(version: Int): ImageBitmap? =
@@ -97,6 +104,7 @@ object FeedWallpaperStore {
             clearBlurCache()
             cachedBitmap = decoded
             cachedVersion = nextVersion
+            cachedHasSavedFile = true
             decoded
         }
     }
@@ -109,6 +117,7 @@ object FeedWallpaperStore {
                 clearBlurCache()
                 cachedBitmap = null
                 cachedVersion = version
+                cachedHasSavedFile = false
                 return@withContext null
             }
             val bytes = target.readBytesOrNull() ?: return@withContext null
@@ -116,6 +125,7 @@ object FeedWallpaperStore {
             clearBlurCache()
             cachedBitmap = decoded
             cachedVersion = version
+            cachedHasSavedFile = true
             decoded
         }
     }
@@ -124,6 +134,7 @@ object FeedWallpaperStore {
         clearBlurCache()
         cachedBitmap = null
         cachedVersion = Int.MIN_VALUE
+        cachedHasSavedFile = false
         withContext(ioDispatcher) {
             runCatching { file().delete() }
         }

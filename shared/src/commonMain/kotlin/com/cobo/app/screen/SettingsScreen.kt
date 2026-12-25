@@ -495,23 +495,26 @@ fun SettingsScreen(
         context = context,
         includeLibraryShortcuts = true,
     )
-    val searchGroups = buildAllSearchableSettingsGroups(
-        nav = nav,
-        state = state,
-        scope = scope,
-        context = context,
-        includeLibraryShortcuts = true,
-    )
 
     SettingsScaffold(
         nav = nav,
         title = "设置",
         state = state,
         groups = groups,
-        searchGroups = searchGroups,
+        searchGroupsProvider = {
+            buildAllSearchableSettingsGroups(
+                nav = nav,
+                state = state,
+                scope = scope,
+                context = context,
+                includeLibraryShortcuts = true,
+            )
+        },
         showGroupHeaders = true,
         initialSearchExpanded = initialSearchExpanded,
         popOnSearchCancel = popOnSearchCancel,
+        enableLocalBackup = true,
+        enableFullBackup = App.labUnlocked,
         footerContent = {
             if (state.message.isNotBlank()) {
                 item(key = "settings-message") {
@@ -567,77 +570,79 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
         )
     }
 
-    val searchGroups = when (group) {
-        SettingsGroup.Display -> listOf(
-            SettingsGroupSection(
-                key = "display_all",
-                title = group.title,
-                entries = displayAllSearchableEntries(nav = nav, state = state),
-                group = group,
-            ),
-        )
-        SettingsGroup.Feed -> listOf(
-            SettingsGroupSection(
-                key = "feed_all",
-                title = group.title,
-                entries = feedAllSearchableEntries(nav = nav, state = state),
-                group = group,
-            ),
-        )
-        SettingsGroup.Media -> listOf(
-            SettingsGroupSection(
-                key = "media_all",
-                title = group.title,
-                entries = mediaAllSearchableEntries(nav = nav, state = state),
-                group = group,
-            ),
-        )
-        SettingsGroup.AccountAndContent -> listOf(
-            SettingsGroupSection(
-                key = "account_all",
-                title = group.title,
-                entries = accountAllSearchableEntries(
-                    nav = nav,
-                    state = state,
-                    scope = scope,
-                    includeLibraryShortcuts = false,
-                ),
-                group = group,
-            ),
-        )
-        SettingsGroup.Other -> listOf(
-            SettingsGroupSection(
-                key = "other_all",
-                title = group.title,
-                entries = otherAllSearchableEntries(
-                    nav = nav,
-                    state = state,
-                    scope = scope,
-                    context = context,
-                ),
-                group = group,
-            ),
-        )
-        SettingsGroup.Lab -> listOf(
-            SettingsGroupSection(
-                key = "lab_all",
-                title = group.title,
-                entries = labAllSearchableEntries(
-                    nav = nav,
-                    state = state,
-                ),
-                group = group,
-            ),
-        )
-    }
-
     SettingsScaffold(
         nav = nav,
         title = group.title,
         state = state,
         groups = groups,
-        searchGroups = searchGroups,
+        searchGroupsProvider = {
+            when (group) {
+                SettingsGroup.Display -> listOf(
+                    SettingsGroupSection(
+                        key = "display_all",
+                        title = group.title,
+                        entries = displayAllSearchableEntries(nav = nav, state = state),
+                        group = group,
+                    ),
+                )
+                SettingsGroup.Feed -> listOf(
+                    SettingsGroupSection(
+                        key = "feed_all",
+                        title = group.title,
+                        entries = feedAllSearchableEntries(nav = nav, state = state),
+                        group = group,
+                    ),
+                )
+                SettingsGroup.Media -> listOf(
+                    SettingsGroupSection(
+                        key = "media_all",
+                        title = group.title,
+                        entries = mediaAllSearchableEntries(nav = nav, state = state),
+                        group = group,
+                    ),
+                )
+                SettingsGroup.AccountAndContent -> listOf(
+                    SettingsGroupSection(
+                        key = "account_all",
+                        title = group.title,
+                        entries = accountAllSearchableEntries(
+                            nav = nav,
+                            state = state,
+                            scope = scope,
+                            includeLibraryShortcuts = false,
+                        ),
+                        group = group,
+                    ),
+                )
+                SettingsGroup.Other -> listOf(
+                    SettingsGroupSection(
+                        key = "other_all",
+                        title = group.title,
+                        entries = otherAllSearchableEntries(
+                            nav = nav,
+                            state = state,
+                            scope = scope,
+                            context = context,
+                        ),
+                        group = group,
+                    ),
+                )
+                SettingsGroup.Lab -> listOf(
+                    SettingsGroupSection(
+                        key = "lab_all",
+                        title = group.title,
+                        entries = labAllSearchableEntries(
+                            nav = nav,
+                            state = state,
+                        ),
+                        group = group,
+                    ),
+                )
+            }
+        },
         showGroupHeaders = true,
+        enableLocalBackup = group == SettingsGroup.AccountAndContent,
+        enableFullBackup = group == SettingsGroup.Lab,
         footerContent = {
             if ((group == SettingsGroup.AccountAndContent || group == SettingsGroup.Lab) && state.message.isNotBlank()) {
                 item(key = "settings-message") {
@@ -744,21 +749,21 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
         )
     }
 
-    val searchGroups = listOf(
-        SettingsGroupSection(
-            key = "sub_search_${page.name}",
-            title = page.title,
-            entries = groups.flatMap { it.entries },
-            group = page.group,
-        ),
-    )
-
     SettingsScaffold(
         nav = nav,
         title = page.title,
         state = state,
         groups = groups,
-        searchGroups = searchGroups,
+        searchGroupsProvider = {
+            listOf(
+                SettingsGroupSection(
+                    key = "sub_search_${page.name}",
+                    title = page.title,
+                    entries = groups.flatMap { it.entries },
+                    group = page.group,
+                ),
+            )
+        },
         showGroupHeaders = true,
     )
 }
@@ -882,17 +887,7 @@ private fun buildAllSearchableSettingsGroups(
 }
 
 @Composable
-private fun SettingsScaffold(
-    nav: NavState,
-    title: String,
-    state: SettingsUiState,
-    groups: List<SettingsGroupSection>,
-    searchGroups: List<SettingsGroupSection> = groups,
-    showGroupHeaders: Boolean,
-    initialSearchExpanded: Boolean = false,
-    popOnSearchCancel: Boolean = false,
-    footerContent: LazyListScope.() -> Unit = {},
-) {
+private fun SettingsLocalBackupBridge(state: SettingsUiState) {
     val scope = rememberCoroutineScope()
     val exportLauncher = rememberJsonExportLauncher { result ->
         state.backupBusy = false
@@ -914,31 +909,6 @@ private fun SettingsScaffold(
                 throw c
             } catch (err: Throwable) {
                 App.toast(err.message ?: "解析备份文件失败")
-            } finally {
-                state.backupBusy = false
-            }
-        }
-    }
-    val fullExportLauncher = rememberJsonExportLauncher { result ->
-        state.backupBusy = false
-        result
-            ?.onSuccess { detail -> App.toast("已导出全量备份（$detail）") }
-            ?.onFailure { err -> App.toast(err.message ?: "导出全量备份失败") }
-    }
-    val fullImportLauncher = rememberJsonImportLauncher(maxBytes = MaxFullBackupImportBytes) { result ->
-        if (result == null) {
-            state.backupBusy = false
-            return@rememberJsonImportLauncher
-        }
-        scope.launch {
-            try {
-                val raw = result.getOrThrow()
-                val bundle = withContext(ioDispatcher) { decodeFullBackupJson(raw) }
-                state.pendingImportFullBackup = bundle
-            } catch (c: CancellationException) {
-                throw c
-            } catch (err: Throwable) {
-                App.toast(err.message ?: "解析全量备份文件失败")
             } finally {
                 state.backupBusy = false
             }
@@ -978,6 +948,36 @@ private fun SettingsScaffold(
             App.toast(err.message ?: "打开备份文件失败")
         }
     }
+}
+
+@Composable
+private fun SettingsFullBackupBridge(state: SettingsUiState) {
+    val scope = rememberCoroutineScope()
+    val fullExportLauncher = rememberJsonExportLauncher { result ->
+        state.backupBusy = false
+        result
+            ?.onSuccess { detail -> App.toast("已导出全量备份（$detail）") }
+            ?.onFailure { err -> App.toast(err.message ?: "导出全量备份失败") }
+    }
+    val fullImportLauncher = rememberJsonImportLauncher(maxBytes = MaxFullBackupImportBytes) { result ->
+        if (result == null) {
+            state.backupBusy = false
+            return@rememberJsonImportLauncher
+        }
+        scope.launch {
+            try {
+                val raw = result.getOrThrow()
+                val bundle = withContext(ioDispatcher) { decodeFullBackupJson(raw) }
+                state.pendingImportFullBackup = bundle
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                App.toast(err.message ?: "解析全量备份文件失败")
+            } finally {
+                state.backupBusy = false
+            }
+        }
+    }
     LaunchedEffect(state.exportFullBackupRequestId) {
         if (state.exportFullBackupRequestId == 0) return@LaunchedEffect
         state.backupBusy = true
@@ -1012,8 +1012,29 @@ private fun SettingsScaffold(
             App.toast(err.message ?: "打开全量备份文件失败")
         }
     }
+}
 
-    val pageColor = pageContainerColor()
+@Composable
+private fun SettingsScaffold(
+    nav: NavState,
+    title: String,
+    state: SettingsUiState,
+    groups: List<SettingsGroupSection>,
+    searchGroupsProvider: (@Composable () -> List<SettingsGroupSection>)? = null,
+    showGroupHeaders: Boolean,
+    initialSearchExpanded: Boolean = false,
+    popOnSearchCancel: Boolean = false,
+    enableLocalBackup: Boolean = false,
+    enableFullBackup: Boolean = false,
+    footerContent: LazyListScope.() -> Unit = {},
+) {
+    if (enableLocalBackup) {
+        SettingsLocalBackupBridge(state)
+    }
+    if (enableFullBackup) {
+        SettingsFullBackupBridge(state)
+    }
+
     // 顶栏玻璃要有东西可采样：把列表录进 backdrop，顶栏浮在上面做渐变模糊。
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
@@ -1029,7 +1050,13 @@ private fun SettingsScaffold(
     val trimmedQuery = searchQuery.trim()
     val inSearchResults = trimmedQuery.isNotEmpty()
     val searchTerms = remember(trimmedQuery) { parseSettingsSearchTerms(trimmedQuery) }
-    val filteredGroups = filterSettingsGroups(searchGroups, searchTerms)
+    val lastFilteredGroupsRef = remember(title) { arrayOf<List<SettingsGroupSection>>(emptyList()) }
+    val filteredGroups = if (inSearchResults) {
+        val searchGroups = searchGroupsProvider?.invoke() ?: groups
+        filterSettingsGroups(searchGroups, searchTerms).also { lastFilteredGroupsRef[0] = it }
+    } else {
+        lastFilteredGroupsRef[0]
+    }
     val searchTransition = rememberTopAppBarSearchState(active = inSearchResults)
 
     val activeListState = if (inSearchResults) searchListState else mainListState
@@ -1147,7 +1174,16 @@ private fun displayCoreEntries(
 ): List<SettingsEntry> {
     val accentSummary = accentColorSummary(state.accentColor)
     val fontSummary = "${(state.fontScale * 100f).roundToInt()}%"
-    val wallpaperHasFile = remember(App.settings.feedWallpaperVersion) { FeedWallpaperStore.hasSavedFile() }
+    val wallpaperVersion = App.settings.feedWallpaperVersion
+    var wallpaperHasFile by remember(wallpaperVersion) {
+        mutableStateOf(FeedWallpaperStore.peekHasSavedFile() ?: App.settings.feedWallpaperEnabled)
+    }
+    LaunchedEffect(wallpaperVersion) {
+        val checked = withContext(ioDispatcher) { FeedWallpaperStore.hasSavedFile() }
+        if (wallpaperHasFile != checked) {
+            wallpaperHasFile = checked
+        }
+    }
     val wallpaperSummary = when {
         !wallpaperHasFile -> "未设置"
         App.settings.feedWallpaperEnabled -> "已开启 · 遮罩 ${(App.settings.feedWallpaperScrimAlpha * 100).roundToInt()}%"
@@ -1411,6 +1447,7 @@ private fun displayAppearanceSubEntries(
             summary = "",
             keywords = "宽屏 横屏 瀑布流 列数 双列 三列 四列 排版 网格 columns waterfall grid",
             visible = showWaterfallOptions,
+            animateVisibility = true,
         ) { pos ->
             val columnOptions = remember {
                 (MinLandscapeFeedColumns..MaxLandscapeFeedColumns).map { "${it} 列" }
@@ -1439,6 +1476,7 @@ private fun displayAppearanceSubEntries(
             summary = "开启后「消息」与「我」取消双栏，改用全宽单栏",
             keywords = "宽屏 横屏 瀑布流 消息 我 双栏 单栏 分栏 平板 折叠屏 waterfall dual pane single pane messages profile",
             visible = showWaterfallOptions,
+            animateVisibility = true,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.waterfallSinglePaneOtherTabs,
@@ -1506,6 +1544,7 @@ private fun displayPinchColumnsSubEntries(
         summary = "切列时保留卡片位移重排动画；关闭则仅整体缩放淡入",
         keywords = "双指 捏合 缩放 卡片 重排 动画 pinch reflow",
         visible = state.pinchZoomEnabled,
+        animateVisibility = true,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.pinchCardReflowEnabled,
@@ -1526,6 +1565,7 @@ private fun displayPinchColumnsSubEntries(
         summary = state.pinchStepMode.summary,
         keywords = "双指 捏合 缩放 切换模式 单次 连续 pinch step mode",
         visible = state.pinchZoomEnabled,
+        animateVisibility = true,
     ) { pos ->
         SettingsDropdownRow(
             items = PinchStepMode.entries.map { it.label },
@@ -1548,6 +1588,7 @@ private fun displayPinchColumnsSubEntries(
         summary = "数值越小越稳，越大切换越快",
         keywords = "双指 捏合 缩放 灵敏度 阈值 pinch sensitivity",
         visible = state.pinchZoomEnabled,
+        animateVisibility = true,
     ) { pos ->
         val haptic = LocalHapticFeedback.current
         var draftSensitivity by remember {
@@ -2938,6 +2979,7 @@ private fun feedSearchHotSubEntries(
             summary = "超过两行时默认收起",
             keywords = "搜索历史 折叠 展开 收起 箭头 search history fold",
             visible = state.searchHistoryEnabled,
+            animateVisibility = true,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.foldSearchHistory,
@@ -3712,19 +3754,31 @@ private fun localContentDataSubEntries(
     state: SettingsUiState,
     scope: CoroutineScope,
 ): List<SettingsEntry> {
-    val accounts = remember(state.localFollowUid) { App.store.accounts() }
-    val localFollowAccount = accounts.firstOrNull { it.uid == state.localFollowUid }
-    val localFollowSummary = if (localFollowAccount == null) {
-        "跟随当前账号"
-    } else {
-        "用 ${localFollowAccount.name.ifBlank { "UID ${localFollowAccount.uid}" }} 的身份取数"
+    if (state.guest) return emptyList()
+    val followUid = state.localFollowUid
+    var accountsLoaded by remember(followUid) {
+        mutableStateOf(followUid.isBlank() || App.store.peekAccounts() != null)
+    }
+    var accounts by remember(followUid) {
+        mutableStateOf(if (followUid.isBlank()) emptyList() else App.store.peekAccounts().orEmpty())
+    }
+    LaunchedEffect(followUid) {
+        if (followUid.isNotBlank() && !accountsLoaded) {
+            accounts = withContext(ioDispatcher) { App.store.accounts() }
+            accountsLoaded = true
+        }
+    }
+    val localFollowAccount = if (followUid.isBlank()) null else accounts.firstOrNull { it.uid == followUid }
+    val localFollowSummary = when {
+        localFollowAccount != null -> "用 ${localFollowAccount.name.ifBlank { "UID ${localFollowAccount.uid}" }} 的身份取数"
+        !accountsLoaded && followUid.isNotBlank() -> "用 UID $followUid 的身份取数"
+        else -> "跟随当前账号"
     }
     val syncFavSummary = if (state.syncingLocalFavorites) {
         "正在同步…"
     } else {
         "将微博收藏复制到本地"
     }
-    if (state.guest) return emptyList()
     return listOf(
         SettingsEntry(
             id = "local_follow",
@@ -3834,8 +3888,19 @@ private fun contentLibrarySubEntries(
     nav: NavState,
     state: SettingsUiState,
 ): List<SettingsEntry> {
-    val draftsSummary = "${App.store.drafts().size} 条草稿"
-    val historySummary = "${App.store.history().size} 条记录"
+    var draftsCount by remember { mutableStateOf(App.store.peekDrafts()?.size) }
+    var historyCount by remember { mutableStateOf(App.store.peekHistory()?.size) }
+    LaunchedEffect(Unit) {
+        if (draftsCount == null || historyCount == null) {
+            val (loadedDrafts, loadedHistory) = withContext(ioDispatcher) {
+                App.store.drafts().size to App.store.history().size
+            }
+            draftsCount = loadedDrafts
+            historyCount = loadedHistory
+        }
+    }
+    val draftsSummary = draftsCount?.let { "$it 条草稿" }.orEmpty()
+    val historySummary = historyCount?.let { "$it 条记录" }.orEmpty()
     val readLaterEntries = ReadLater.all()
     val readLaterUnread = readLaterEntries.count { !it.read }
     val readLaterSummary = if (readLaterUnread > 0) {
@@ -4361,26 +4426,6 @@ private fun SettingsDialogs(
     nav: NavState,
     state: SettingsUiState,
 ) {
-    val accounts = remember(state.localFollowUid) { App.store.accounts() }
-    val leftOptions = feedTabOptions(
-        state.feedGroups,
-        allowNone = true,
-        current = if (state.guest) null else state.feedLeftTab,
-        allowMessages = true,
-    )
-    val centerOptions = feedTabOptions(
-        state.feedGroups,
-        allowNone = false,
-        current = if (state.guest) null else state.feedCenterTab,
-        allowMessages = false,
-    )
-    val rightOptions = feedTabOptions(
-        state.feedGroups,
-        allowNone = true,
-        current = if (state.guest) null else state.feedRightTab,
-        allowMessages = true,
-    )
-
     state.pendingImportBackup?.let { bundle ->
         ConfirmDialog(
             title = "导入本地备份",
@@ -4427,6 +4472,12 @@ private fun SettingsDialogs(
     }
 
     if (state.pickLocalFollow) {
+        var accounts by remember(state.localFollowUid) {
+            mutableStateOf(App.store.peekAccounts().orEmpty())
+        }
+        LaunchedEffect(state.localFollowUid) {
+            accounts = withContext(ioDispatcher) { App.store.accounts() }
+        }
         LocalFollowPicker(
             accounts = accounts,
             selectedUid = state.localFollowUid,
@@ -4440,6 +4491,14 @@ private fun SettingsDialogs(
     }
 
     if (state.pickFeedLeft) {
+        val leftOptions = remember(state.feedGroups, state.guest, state.feedLeftTab) {
+            feedTabOptions(
+                state.feedGroups,
+                allowNone = true,
+                current = if (state.guest) null else state.feedLeftTab,
+                allowMessages = true,
+            )
+        }
         FeedTabPicker(
             title = "微博左侧栏内容",
             selected = state.feedLeftTab,
@@ -4454,6 +4513,14 @@ private fun SettingsDialogs(
     }
 
     if (state.pickFeedCenter) {
+        val centerOptions = remember(state.feedGroups, state.guest, state.feedCenterTab) {
+            feedTabOptions(
+                state.feedGroups,
+                allowNone = false,
+                current = if (state.guest) null else state.feedCenterTab,
+                allowMessages = false,
+            )
+        }
         FeedTabPicker(
             title = "微博中间栏内容",
             selected = state.feedCenterTab,
@@ -4468,6 +4535,14 @@ private fun SettingsDialogs(
     }
 
     if (state.pickFeedRight) {
+        val rightOptions = remember(state.feedGroups, state.guest, state.feedRightTab) {
+            feedTabOptions(
+                state.feedGroups,
+                allowNone = true,
+                current = if (state.guest) null else state.feedRightTab,
+                allowMessages = true,
+            )
+        }
         FeedTabPicker(
             title = "微博右侧栏内容",
             selected = state.feedRightTab,

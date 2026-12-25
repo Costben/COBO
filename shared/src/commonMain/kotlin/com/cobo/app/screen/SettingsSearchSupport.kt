@@ -115,6 +115,7 @@ internal class SettingsEntry(
     val summary: String = "",
     val keywords: String = "",
     val visible: Boolean = true,
+    val animateVisibility: Boolean = false,
     val content: @Composable (CardListPosition) -> Unit,
 ) {
     fun matchScore(groupTitle: String, terms: List<String>): Int = SearchTextMatcher.scoreItem(
@@ -216,18 +217,22 @@ internal fun SettingsGroupCard(
     ) {
         entries.forEachIndexed { index, entry ->
             val currentPos = positionByIndex[index]
-            var lastPos by remember(entry.id) {
-                mutableStateOf(currentPos ?: cardPositionFor(index, entries.size))
-            }
-            if (currentPos != null) {
-                lastPos = currentPos
-            }
-            AnimatedVisibility(
-                visible = entry.visible,
-                enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
-                exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150)),
-            ) {
-                entry.content(currentPos ?: lastPos)
+            if (entry.animateVisibility) {
+                var lastPos by remember(entry.id) {
+                    mutableStateOf(currentPos ?: cardPositionFor(index, entries.size))
+                }
+                if (currentPos != null) {
+                    lastPos = currentPos
+                }
+                AnimatedVisibility(
+                    visible = entry.visible,
+                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                    exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150)),
+                ) {
+                    entry.content(currentPos ?: lastPos)
+                }
+            } else if (entry.visible) {
+                entry.content(currentPos ?: cardPositionFor(index, entries.size))
             }
         }
     }
