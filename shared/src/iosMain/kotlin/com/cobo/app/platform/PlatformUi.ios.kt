@@ -212,13 +212,17 @@ actual fun shareText(text: String, title: String) {
 }
 
 actual fun shareImageBytes(bytes: ByteArray, fileName: String, mime: String) {
-    val image = UIImage.imageWithData(bytes.toNSData())
-    if (image != null) {
-        presentShareItems(listOf(image))
+    val effectiveMime = mime.substringBefore(';').trim().ifBlank { "image/jpeg" }
+    val safeName = sanitizeShareImageFileName(fileName, effectiveMime, currentTimeMillis())
+    val dir = appCacheDir().child("share").apply { mkdirs() }
+    pruneExpiredFiles(dir)
+    val tmp = dir.child(safeName)
+    if (tmp.writeBytes(bytes)) {
+        presentShareItems(listOf(NSURL.fileURLWithPath(tmp.path)))
     } else {
-        val tmp = appCacheDir().child("share_$fileName")
-        if (tmp.writeBytes(bytes)) {
-            presentShareItems(listOf(NSURL.fileURLWithPath(tmp.path)))
+        val image = UIImage.imageWithData(bytes.toNSData())
+        if (image != null) {
+            presentShareItems(listOf(image))
         }
     }
 }

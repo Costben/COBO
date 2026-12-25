@@ -35,6 +35,7 @@ import io.ktor.http.Parameters
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.contentType
 import kotlinx.cinterop.ExperimentalForeignApi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import platform.Foundation.NSFileHandle
 import platform.Foundation.NSFileManager
@@ -231,6 +232,25 @@ actual object PlatformHttp {
             }
             if (resp.status.value in 200..299) resp.readRawBytes() else null
         }.getOrNull()
+    }
+
+    actual suspend fun downloadBytesWithType(
+        url: String,
+        headers: Map<String, String>,
+    ): DownloadedBytes? = withContext(ioDispatcher) {
+        try {
+            val resp = client.get(url) {
+                headers.forEach { (k, v) -> header(k, v) }
+            }
+            if (resp.status.value !in 200..299) return@withContext null
+            val bytes = resp.readRawBytes()
+            val contentType = resp.headers[HttpHeaders.ContentType].orEmpty()
+            DownloadedBytes(bytes = bytes, contentType = contentType)
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     internal suspend fun downloadToLocalFile(

@@ -90,6 +90,49 @@ expect fun launchOfficialWeiboScheme(url: String): Boolean
 expect fun shareText(text: String, title: String = "")
 expect fun shareImageBytes(bytes: ByteArray, fileName: String, mime: String = "image/jpeg")
 
+private val UnsafeShareFileNameChars = Regex("""[:*?"<>|\u0000-\u001F]""")
+
+internal fun imageExtensionForMime(mime: String): String =
+    when (mime.substringBefore(';').trim().lowercase()) {
+        "image/png" -> "png"
+        "image/gif" -> "gif"
+        "image/webp" -> "webp"
+        "image/heic", "image/heif" -> "heic"
+        "image/jpeg", "image/jpg" -> "jpg"
+        else -> "jpg"
+    }
+
+internal fun sanitizeShareImageFileName(
+    fileName: String,
+    mime: String,
+    fallbackTimeMs: Long = currentTimeMillis(),
+): String {
+    val ext = imageExtensionForMime(mime)
+    val base = fileName
+        .replace('\\', '/')
+        .substringAfterLast('/')
+        .replace(UnsafeShareFileNameChars, "_")
+        .trim()
+    if (base.isBlank() || base == "." || base == "..") {
+        return "cobo_share_${fallbackTimeMs}.$ext"
+    }
+    return if (base.lastIndexOf('.') > 0) base else "$base.$ext"
+}
+
+internal fun pruneExpiredFiles(
+    dir: PlatformFile,
+    maxAgeMs: Long = 3_600_000L,
+    nowMs: Long = currentTimeMillis(),
+) {
+    val cutoff = nowMs - maxAgeMs
+    dir.listFiles().forEach { child ->
+        val modified = child.lastModified()
+        if (modified in 1L..cutoff) {
+            child.delete()
+        }
+    }
+}
+
 expect fun generateQrCodeBitmap(content: String, sizePx: Int): ImageBitmap?
 expect fun loadAppIconBitmap(darkTheme: Boolean): ImageBitmap?
 expect fun decodeImageBitmap(bytes: ByteArray): ImageBitmap?

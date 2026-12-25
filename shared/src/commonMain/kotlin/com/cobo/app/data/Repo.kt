@@ -7198,8 +7198,28 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val bytes = PickedMediaRegistry.readBytes(uri) ?: throw ApiException("无法读取图片")
         val mime = PickedMediaRegistry.mimeType(uri) ?: "image/jpeg"
         val pickedName = PickedMediaRegistry.fileName(uri).trim()
+        return uploadChatImage(
+            uid = uid,
+            bytes = bytes,
+            mime = mime,
+            fileName = pickedName,
+            gid = gid,
+        )
+    }
+
+    /** 上传私信图片字节数据，返回 `fids`。优先走 WebIM `uploadx.json`，失败回落 H5 `api/chat/upload`。 */
+    suspend fun uploadChatImage(
+        uid: String,
+        bytes: ByteArray,
+        mime: String = "image/jpeg",
+        fileName: String = "",
+        gid: String = "",
+    ): String {
+        if (bytes.isEmpty()) throw ApiException("图片内容为空")
+        val cleanMime = mime.substringBefore(';').trim().ifBlank { "image/jpeg" }
+        val pickedName = fileName.trim()
         val name = pickedName.takeIf { it.isNotBlank() && '.' in it }
-            ?: ("chat." + mime.substringAfterLast('/', "jpg"))
+            ?: ("chat." + cleanMime.substringAfterLast('/', "jpg").replace("jpeg", "jpg"))
         if (canTryWebIm()) {
             try {
                 val isGroup = gid.isNotBlank()
@@ -7212,7 +7232,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         fileField = "blob",
                         fileName = name,
                         fileBytes = bytes,
-                        fileMime = mime,
+                        fileMime = cleanMime,
                     )
                 }
                 val fid = extractUploadedChatFid(root)
@@ -7225,10 +7245,10 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val cookie = loginCookie()
         var st = st()
-        var root = uploadChat(uid, gid, bytes, name, mime, cookie, st)
+        var root = uploadChat(uid, gid, bytes, name, cleanMime, cookie, st)
         if (root.optInt("ok", 0) != 1 && isCsrfBody(root)) {
             st = config(force = true).st
-            root = uploadChat(uid, gid, bytes, name, mime, cookie, st)
+            root = uploadChat(uid, gid, bytes, name, cleanMime, cookie, st)
         }
         val fids = root.optJSONObject("data")?.str("fids").orEmpty()
         if (fids.isBlank()) throw ApiException(root.str("msg", "图片上传失败"), root.str("errno"))

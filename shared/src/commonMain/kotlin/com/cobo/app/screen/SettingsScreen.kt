@@ -6139,6 +6139,7 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                         allItems = ImageTopBarButton.entries,
                         enabledItems = imageButtons,
                         labelOf = { it.label },
+                        summaryOf = { it.summary },
                         onUpdate = { App.settings.applyImageTopBarButtons(it) },
                         onDraggingChange = { draggingAny = it },
                     )
@@ -6190,6 +6191,7 @@ private fun <T : Any> TopBarOrderEditorCard(
     allItems: List<T>,
     enabledItems: List<T>,
     labelOf: (T) -> String,
+    summaryOf: ((T) -> String)? = null,
     onUpdate: (List<T>) -> Unit,
     onDraggingChange: (Boolean) -> Unit = {},
 ) {
@@ -6318,12 +6320,32 @@ private fun <T : Any> TopBarOrderEditorCard(
                         onClick = null,
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = labelOf(item),
-                        fontSize = 15.sp,
-                        color = if (checked) COUITheme.colorScheme.onSurface else COUITheme.colorScheme.onSurfaceSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
+                    val summary = summaryOf?.invoke(item)?.trim().orEmpty()
+                    if (summary.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = labelOf(item),
+                                fontSize = 15.sp,
+                                color = if (checked) COUITheme.colorScheme.onSurface else COUITheme.colorScheme.onSurfaceSecondary,
+                            )
+                            Text(
+                                text = summary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = labelOf(item),
+                            fontSize = 15.sp,
+                            color = if (checked) COUITheme.colorScheme.onSurface else COUITheme.colorScheme.onSurfaceSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                     if (checked) {
                         DragHandleIndicator(active = isDragging)
                     } else {

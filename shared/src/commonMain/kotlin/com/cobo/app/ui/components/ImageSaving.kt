@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
+import com.cobo.app.platform.DownloadedBytes
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformFile
 import com.cobo.app.platform.PlatformHttp
@@ -91,16 +92,70 @@ internal suspend fun downloadMediaToFile(
     if (target.writeBytes(bytes)) target else null
 }
 
-suspend fun downloadImage(url: String): ByteArray? = withContext(ioDispatcher) {
+internal suspend fun downloadImageWithType(url: String): DownloadedBytes? = withContext(ioDispatcher) {
     val trimmed = url.trim()
     if (trimmed.startsWith("/") || trimmed.startsWith("file://", ignoreCase = true)) {
         val localPath = trimmed.removePrefix("file://")
-        return@withContext PlatformFile(localPath).readBytesOrNull()
+        val bytes = PlatformFile(localPath).readBytesOrNull() ?: return@withContext null
+        return@withContext DownloadedBytes(bytes = bytes, contentType = "")
     }
     val host = parseUrlHost(trimmed)
     val headers = App.imageHeadersForHost(host)
-    PlatformHttp.downloadBytes(trimmed, headers)
+    PlatformHttp.downloadBytesWithType(trimmed, headers)
 }
+
+suspend fun downloadImage(url: String): ByteArray? = downloadImageWithType(url)?.bytes
+
+internal data class ImageMediaType(
+    val mime: String,
+    val ext: String,
+)
+
+private val HeicBrands = setOf("heic", "heix", "hevc", "hevx", "mif1", "msf1", "heif")
+
+private fun ByteArray.matchesMagic(offset: Int, vararg expected: Int): Boolean =
+    size >= offset + expected.size && expected.indices.all { i -> (this[offset + i].toInt() and 0xFF) == expected[i] }
+
+internal fun detectImageMediaType(
+    bytes: ByteArray,
+    url: String = "",
+    headerMime: String = "",
+): ImageMediaType {
+    when {
+        bytes.matchesMagic(0, 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A) ->
+            return ImageMediaType("image/png", "png")
+        bytes.matchesMagic(0, 0x47, 0x49, 0x46, 0x38) ->
+            return ImageMediaType("image/gif", "gif")
+        bytes.matchesMagic(0, 0x52, 0x49, 0x46, 0x46) && bytes.matchesMagic(8, 0x57, 0x45, 0x42, 0x50) ->
+            return ImageMediaType("image/webp", "webp")
+        bytes.matchesMagic(0, 0xFF, 0xD8, 0xFF) ->
+            return ImageMediaType("image/jpeg", "jpg")
+        bytes.size >= 12 && bytes.matchesMagic(4, 0x66, 0x74, 0x79, 0x70) &&
+            bytes.copyOfRange(8, 12).decodeToString().lowercase() in HeicBrands ->
+            return ImageMediaType("image/heic", "heic")
+    }
+    val cleanHeader = headerMime.substringBefore(';').trim().lowercase()
+    when (cleanHeader) {
+        "image/png" -> return ImageMediaType("image/png", "png")
+        "image/gif" -> return ImageMediaType("image/gif", "gif")
+        "image/webp" -> return ImageMediaType("image/webp", "webp")
+        "image/heic", "image/heif" -> return ImageMediaType("image/heic", "heic")
+        "image/jpeg", "image/jpg" -> return ImageMediaType("image/jpeg", "jpg")
+    }
+    val path = url.substringBefore('?').substringBefore('#').lowercase()
+    return when {
+        path.endsWith(".png") -> ImageMediaType("image/png", "png")
+        path.endsWith(".gif") -> ImageMediaType("image/gif", "gif")
+        path.endsWith(".webp") -> ImageMediaType("image/webp", "webp")
+        path.endsWith(".heic") || path.endsWith(".heif") -> ImageMediaType("image/heic", "heic")
+        else -> ImageMediaType("image/jpeg", "jpg")
+    }
+}
+
+internal fun buildShareImageFileName(
+    mediaType: ImageMediaType,
+    timestampMs: Long = currentTimeMillis(),
+): String = "cobo_share_${timestampMs}.${mediaType.ext}"
 
 private fun extensionFor(url: String): String {
     val path = url.substringBefore('?').substringBefore('#').lowercase()
@@ -319,9 +374,11 @@ fun SaveImagesMenu(
     precise: PreciseClickState?,
     onDismiss: () -> Unit,
     state: ImageSaveState = rememberImageSaveState(),
+    onShare: ((SaveImageItem) -> Unit)? = null,
 ) {
     var last by remember { mutableStateOf(items.orEmpty()) }
     var lastIndex by remember { mutableIntStateOf(index) }
+    var internalShareTarget by remember { mutableStateOf<SaveImageItem?>(null) }
     LaunchedEffect(items, index) {
         if (items != null) {
             last = items
@@ -331,7 +388,7 @@ fun SaveImagesMenu(
     val targets = items ?: last
     if (targets.isEmpty()) return
 
-    val actions = remember(targets, lastIndex, state) {
+    val actions = remember(targets, lastIndex, state, onShare) {
         val current = targets.getOrNull(lastIndex) ?: targets.first()
         val hasLive = targets.any { it.isLive }
         buildList {
@@ -348,6 +405,15 @@ fun SaveImagesMenu(
                 }
                 add(batchLabel to { state.saveAll(targets) })
             }
+            add(
+                "分享图片" to {
+                    if (onShare != null) {
+                        onShare(current)
+                    } else {
+                        internalShareTarget = current
+                    }
+                },
+            )
         }
     }
 
@@ -370,6 +436,16 @@ fun SaveImagesMenu(
                     },
                 )
             }
+        }
+    }
+
+    if (onShare == null) {
+        internalShareTarget?.let { target ->
+            ImageShareSheet(
+                item = target,
+                saveState = state,
+                onDismiss = { internalShareTarget = null },
+            )
         }
     }
 }
