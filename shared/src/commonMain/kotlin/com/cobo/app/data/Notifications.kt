@@ -50,6 +50,7 @@ data class NotificationItem(
     val replyUserName: String = "",
     val targetStatus: Status? = null,
     val commentId: String = "",
+    val rootCommentId: String = "",
     val likes: Int = 0,
     val liked: Boolean = false,
 )
@@ -87,6 +88,35 @@ fun parseDesktopNotifications(root: JSONObject, tab: NotificationTab): Notificat
 /** 解析容器端（`api.weibo.cn/2/`）的通知接口响应，裸 JSON 无 `ok/data` 包装。 */
 fun parseContainerNotifications(root: JSONObject, tab: NotificationTab): NotificationPage =
     parseNotificationPayload(root, tab)
+
+private fun JSONObject.firstNonBlankId(vararg keys: String): String {
+    for (key in keys) {
+        val value = str(key).trim()
+        if (value.isNotBlank() && value != "0") return value
+    }
+    return ""
+}
+
+private fun resolveNotificationRootCommentId(
+    commentObj: JSONObject?,
+    replyCommentObj: JSONObject?,
+    commentId: String,
+    statusId: String,
+    statusMid: String,
+): String {
+    fun accept(raw: String): String? =
+        raw.trim().takeIf {
+            it.isNotBlank() &&
+                it != "0" &&
+                it != commentId &&
+                it != statusId &&
+                it != statusMid
+        }
+    commentObj?.firstNonBlankId("rootidstr", "rootidStr", "rootid")?.let(::accept)?.let { return it }
+    replyCommentObj?.firstNonBlankId("rootidstr", "rootidStr", "rootid")?.let(::accept)?.let { return it }
+    replyCommentObj?.firstNonBlankId("idstr", "idStr", "id")?.let(::accept)?.let { return it }
+    return ""
+}
 
 private fun parseNotificationPayload(container: JSONObject, tab: NotificationTab): NotificationPage {
     val nextCursor = container.str("next_cursor_str")
@@ -138,9 +168,19 @@ private fun parseNotificationPayload(container: JSONObject, tab: NotificationTab
                 else -> ""
             }
             val replyUserName = User.from(likedComment?.optJSONObject("user"))?.name.orEmpty()
-            val commentId = likedComment?.str("idstr").orEmpty()
-                .ifBlank { likedComment?.str("idStr").orEmpty() }
-                .ifBlank { likedComment?.str("id").orEmpty() }
+            val likedReply = likedComment?.optJSONObject("reply_comment") ?: likedComment?.optJSONObject("reply")
+            val commentId = likedComment?.firstNonBlankId("idstr", "idStr", "id").orEmpty()
+            val rootCommentId = if (commentId.isNotBlank()) {
+                resolveNotificationRootCommentId(
+                    commentObj = likedComment,
+                    replyCommentObj = likedReply,
+                    commentId = commentId,
+                    statusId = targetStatus?.id.orEmpty(),
+                    statusMid = targetStatus?.mid.orEmpty(),
+                )
+            } else {
+                ""
+            }
             if (user == null && targetStatus == null && replyTextHtml.isBlank()) continue
             out.add(
                 NotificationItem(
@@ -153,6 +193,7 @@ private fun parseNotificationPayload(container: JSONObject, tab: NotificationTab
                     replyUserName = replyUserName,
                     targetStatus = targetStatus,
                     commentId = commentId,
+                    rootCommentId = rootCommentId,
                 ),
             )
         } else {
@@ -178,7 +219,18 @@ private fun parseNotificationPayload(container: JSONObject, tab: NotificationTab
                 else -> if (replyComment != null) "回复了你的评论" else "评论了你的微博"
             }
             val likes = if (o.has("like_counts")) o.int("like_counts") else o.int("like_count")
-            val commentId = o.str("idstr").ifBlank { o.str("id") }
+            val commentId = o.firstNonBlankId("idstr", "idStr", "id")
+            val rootCommentId = if (commentId.isNotBlank()) {
+                resolveNotificationRootCommentId(
+                    commentObj = o,
+                    replyCommentObj = replyComment,
+                    commentId = commentId,
+                    statusId = targetStatus?.id.orEmpty(),
+                    statusMid = targetStatus?.mid.orEmpty(),
+                )
+            } else {
+                ""
+            }
             if (user == null && textHtml.isBlank() && targetStatus == null) continue
             out.add(
                 NotificationItem(
@@ -191,6 +243,7 @@ private fun parseNotificationPayload(container: JSONObject, tab: NotificationTab
                     replyUserName = replyUserName,
                     targetStatus = targetStatus,
                     commentId = commentId,
+                    rootCommentId = rootCommentId,
                     likes = likes,
                     liked = parseStatusLiked(o) || parseCommentLiked(o),
                 ),

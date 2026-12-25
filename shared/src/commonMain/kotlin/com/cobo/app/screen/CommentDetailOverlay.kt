@@ -4,6 +4,7 @@ import com.cobo.app.platform.PlatformBackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -56,6 +59,8 @@ import androidx.compose.ui.unit.sp
 import com.cobo.app.App
 import com.cobo.app.data.Comment
 import com.cobo.app.data.CommentFilterState
+import com.cobo.app.data.CommentLocateMissReason
+import com.cobo.app.data.CommentLocateSubReplyOutcome
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.Pic
 import com.cobo.app.data.User
@@ -64,8 +69,10 @@ import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.commentFilterEmptyMessage
 import com.cobo.app.data.filterComments
 import com.cobo.app.data.formatWeiboTime
+import com.cobo.app.data.locateSubReplyInThread
 import com.cobo.app.data.parseWeiboTimeMillis
 import com.cobo.app.data.shouldFilterComment
+import com.cobo.app.data.subReplyLazyIndex
 import com.cobo.app.ui.AppBarSurface
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.ExpandEasing
@@ -109,8 +116,11 @@ import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /** 楼中楼排序方式：热度 / 正序（最早在前） / 倒序（最新在前）。 */
 internal enum class SubReplySort(val label: String) {
@@ -156,6 +166,8 @@ internal fun CommentDetailOverlay(
     onUser: (User) -> Unit,
     onSyncComment: (Comment) -> Unit,
     onClose: () -> Unit,
+    targetReplyId: String = "",
+    onTargetReplyConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var displayedRoot by remember { mutableStateOf<Comment?>(null) }
@@ -190,6 +202,8 @@ internal fun CommentDetailOverlay(
             onUser = onUser,
             onSyncComment = onSyncComment,
             onClose = onClose,
+            targetReplyId = targetReplyId,
+            onTargetReplyConsumed = onTargetReplyConsumed,
         )
     }
 }
@@ -209,6 +223,8 @@ private fun CommentDetailSheetContent(
     onUser: (User) -> Unit,
     onSyncComment: (Comment) -> Unit,
     onClose: () -> Unit,
+    targetReplyId: String = "",
+    onTargetReplyConsumed: () -> Unit = {},
 ) {
     val scheme = COUITheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -237,6 +253,10 @@ private fun CommentDetailSheetContent(
     var loading by remember(initialRoot.id) { mutableStateOf(false) }
     var end by remember(initialRoot.id) { mutableStateOf(false) }
     var error by remember(initialRoot.id) { mutableStateOf<String?>(null) }
+    var initialRepliesLoadDone by remember(initialRoot.id) { mutableStateOf(false) }
+    var locatingSubReply by remember(initialRoot.id) { mutableStateOf(false) }
+    var highlightedReplyId by remember(initialRoot.id) { mutableStateOf<String?>(null) }
+    var userSubScrolled by remember(initialRoot.id) { mutableStateOf(false) }
     var replyTarget by remember(initialRoot.id) { mutableStateOf<Comment?>(null) }
     var subFilter by remember(initialRoot.id) { mutableStateOf(CommentFilterState()) }
 
@@ -276,12 +296,22 @@ private fun CommentDetailSheetContent(
         }
     }
 
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                userSubScrolled = true
+            }
+        }
+    }
+
     LaunchedEffect(initialRoot.id) {
         listState.scrollToItem(0)
         cursor = null
         cursorType = 0
         end = false
+        initialRepliesLoadDone = false
         fetchNextPage(force = false)
+        initialRepliesLoadDone = true
     }
 
     // 切到正序或倒序时，如果当前线程还有少量未拉取分页，尽量拉齐前几页（最多 4 页）后再按时间排序，
@@ -303,7 +333,7 @@ private fun CommentDetailSheetContent(
         }
             .distinctUntilChanged()
             .collect { (lastVisible, total) ->
-                if (lastVisible != null && rawReplies.isNotEmpty() && total > 0 && lastVisible >= total - 2) {
+                if (!locatingSubReply && lastVisible != null && rawReplies.isNotEmpty() && total > 0 && lastVisible >= total - 2) {
                     fetchNextPage(force = false)
                 }
             }
@@ -323,6 +353,76 @@ private fun CommentDetailSheetContent(
             authorUid = postAuthorUid,
             includeReplies = false,
         )
+    }
+
+    LaunchedEffect(highlightedReplyId) {
+        val activeHighlight = highlightedReplyId ?: return@LaunchedEffect
+        delay(1800)
+        if (highlightedReplyId == activeHighlight) {
+            highlightedReplyId = null
+        }
+    }
+
+    LaunchedEffect(active, initialRoot.id, targetReplyId) {
+        val targetId = targetReplyId.trim()
+        if (!active || targetId.isBlank()) return@LaunchedEffect
+        snapshotFlow { initialRepliesLoadDone }.first { it }
+        if (userSubScrolled) {
+            onTargetReplyConsumed()
+            return@LaunchedEffect
+        }
+        if (error != null && rawReplies.isEmpty()) {
+            App.toast("未找到对应回复，可能已删除或较早")
+            onTargetReplyConsumed()
+            return@LaunchedEffect
+        }
+        locatingSubReply = true
+        try {
+            val outcome = locateSubReplyInThread(
+                targetCommentId = targetId,
+                isDeleted = { cid -> App.repo.deletedCommentIds[cid] == true },
+                isCancelledByUser = { userSubScrolled },
+                currentReplies = { rawReplies.toList() },
+                currentEnd = { end },
+                fetchNextPage = { fetchNextPage(force = false) },
+            )
+            when (outcome) {
+                is CommentLocateSubReplyOutcome.Found -> {
+                    if (userSubScrolled) {
+                        onTargetReplyConsumed()
+                        return@LaunchedEffect
+                    }
+                    val subIdx = sortedReplies.indexOfFirst { it.id == targetId }
+                    if (subIdx < 0) {
+                        App.toast("目标评论已被屏蔽规则隐藏")
+                        onTargetReplyConsumed()
+                        return@LaunchedEffect
+                    }
+                    val itemIdx = subReplyLazyIndex(subIdx)
+                    repeat(2) { withFrameNanos { } }
+                    if (!userSubScrolled) {
+                        if (abs(listState.firstVisibleItemIndex - itemIdx) > 12) {
+                            listState.scrollToItem(itemIdx, 0)
+                        } else {
+                            listState.animateScrollToItem(itemIdx, 0)
+                        }
+                        highlightedReplyId = targetId
+                    }
+                    onTargetReplyConsumed()
+                }
+                is CommentLocateSubReplyOutcome.NotFound -> {
+                    when (outcome.reason) {
+                        CommentLocateMissReason.Deleted -> App.toast("该评论已删除")
+                        CommentLocateMissReason.NotFoundOrTooOld,
+                        CommentLocateMissReason.Error -> App.toast("未找到对应回复，可能已删除或较早")
+                        CommentLocateMissReason.CancelledByUser -> Unit
+                    }
+                    onTargetReplyConsumed()
+                }
+            }
+        } finally {
+            locatingSubReply = false
+        }
     }
 
     fun toggleRootLike() {
@@ -695,6 +795,21 @@ private fun CommentDetailSheetContent(
                         }
                         else -> {
                             itemsIndexed(sortedReplies, key = { _, reply -> "sub_${reply.id}" }) { index, reply ->
+                                val isReplyHighlighted = highlightedReplyId == reply.id
+                                val replyHighlightAlpha by animateFloatAsState(
+                                    targetValue = if (isReplyHighlighted) 1f else 0f,
+                                    animationSpec = tween(
+                                        durationMillis = if (isReplyHighlighted) 220 else 500,
+                                        easing = LinearOutSlowInEasing,
+                                    ),
+                                    label = "sub_reply_highlight",
+                                )
+                                val isDark = scheme.background.luminance() < 0.5f
+                                val replyHighlightColor = if (replyHighlightAlpha > 0.001f) {
+                                    scheme.primary.copy(alpha = (if (isDark) 0.20f else 0.12f) * replyHighlightAlpha)
+                                } else {
+                                    Color.Transparent
+                                }
                                 val itemBlock: @Composable () -> Unit = {
                                     CommentRevealCrossfadeContainer(
                                         crossfading = subCrossfading,
@@ -737,9 +852,10 @@ private fun CommentDetailSheetContent(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("sub_reply_card_$index"),
+                                        overlayColor = replyHighlightColor,
                                     ) { itemBlock() }
                                 } else {
-                                    Column(Modifier.testTag("sub_reply_card_$index")) {
+                                    Column(Modifier.background(replyHighlightColor).testTag("sub_reply_card_$index")) {
                                         itemBlock()
                                         HorizontalDivider(
                                             modifier = Modifier.padding(start = FlatCommentInset + 46.dp, end = FlatCommentInset),
