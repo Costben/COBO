@@ -323,6 +323,8 @@ sealed interface Route {
         val readOnly: Boolean = false,
         val initialSection: DetailInitialSection = DetailInitialSection.Body,
         val fromHistory: Boolean = false,
+        val targetCommentId: String = "",
+        val targetRootCommentId: String = "",
     ) : Route
     data class EditHistory(val mid: String) : Route
     data class Profile(val uid: String?) : Route

@@ -77,7 +77,96 @@ class NotificationsParseTest {
         assertEquals("我自己", item.replyUserName)
         assertEquals("4001", item.targetStatus?.id)
         assertEquals("7001", item.commentId)
+        assertEquals("6999", item.rootCommentId)
         assertNull(page.nextCursor)
+    }
+
+    @Test
+    fun parsesRootCommentIdWithPriorityAndFiltersStatusOrSelfIds() {
+        val root = JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "comments": [
+                  {
+                    "idstr": "7101",
+                    "rootidstr": "6100",
+                    "text": "楼中楼回复",
+                    "user": {"id": 202, "screen_name": "李四"},
+                    "reply_comment": {
+                      "idstr": "6105",
+                      "rootidstr": "6100",
+                      "text": "被回复的子评论",
+                      "user": {"id": 100, "screen_name": "我自己"}
+                    },
+                    "status": {"idstr": "4001", "mid": "4001", "text": "主贴"}
+                  },
+                  {
+                    "idstr": "7102",
+                    "rootidstr": "4002",
+                    "text": "顶层评论但 rootid 指向原微博",
+                    "user": {"id": 203, "screen_name": "王五"},
+                    "status": {"idstr": "4002", "mid": "4002", "text": "主贴"}
+                  },
+                  {
+                    "idstr": "7103",
+                    "rootidstr": "7103",
+                    "text": "顶层评论且 rootid 指向自己",
+                    "user": {"id": 204, "screen_name": "赵六"},
+                    "status": {"idstr": "4003", "mid": "4003", "text": "主贴"}
+                  },
+                  {
+                    "idstr": "7104",
+                    "rootidstr": "0",
+                    "text": "缺少顶层 rootid 但 reply_comment 带有 rootid",
+                    "user": {"id": 205, "screen_name": "周七"},
+                    "reply_comment": {
+                      "idstr": "6205",
+                      "rootidstr": "6200",
+                      "text": "子评论"
+                    },
+                    "status": {"idstr": "4004", "mid": "4004", "text": "主贴"}
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val items = parseDesktopNotifications(root, NotificationTab.Comment).notifications
+        assertEquals(4, items.size)
+        assertEquals("6100", items[0].rootCommentId)
+        assertEquals("", items[1].rootCommentId)
+        assertEquals("", items[2].rootCommentId)
+        assertEquals("6200", items[3].rootCommentId)
+    }
+
+    @Test
+    fun parsesRootCommentIdForLikedSubReplyComment() {
+        val root = JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "attitudes": [
+                  {
+                    "idstr": "8201",
+                    "user": {"id": 206, "screen_name": "吴八"},
+                    "comment": {
+                      "idStr": "7202",
+                      "rootidstr": "7200",
+                      "text": "我的子回复",
+                      "status": {"idstr": "4201", "mid": "4201", "text": "原微博"}
+                    }
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val item = parseDesktopNotifications(root, NotificationTab.Like).notifications.single()
+        assertEquals("7202", item.commentId)
+        assertEquals("7200", item.rootCommentId)
     }
 
     @Test

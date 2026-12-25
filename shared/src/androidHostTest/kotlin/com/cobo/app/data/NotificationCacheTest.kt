@@ -40,6 +40,7 @@ class NotificationCacheTest {
             textHtml = "赞的评论",
             targetStatus = target,
             commentId = "c1",
+            rootCommentId = "r1",
             likes = 3,
             liked = true,
         )
@@ -69,6 +70,8 @@ class NotificationCacheTest {
         assertEquals(1, restoredLike.notifications.size)
         assertEquals("赞了我的评论", restoredLike.notifications[0].actionLabel)
         assertEquals("9001", restoredLike.notifications[0].targetStatus?.id)
+        assertEquals("c1", restoredLike.notifications[0].commentId)
+        assertEquals("r1", restoredLike.notifications[0].rootCommentId)
         assertTrue(restoredLike.end)
 
         val restoredDm = coldReader.peekMessages("u1")!!
