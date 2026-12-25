@@ -1483,6 +1483,7 @@ object AnywhereEngine {
     private suspend fun checkInSuperTopicAction(
         rawTarget: String,
         context: AnywhereContext,
+        allowVerifyPrompt: Boolean = true,
     ) {
         if (App.repo.guest) {
             App.toast("请先登录后再签到超话")
@@ -1495,11 +1496,24 @@ object AnywhereEngine {
         }
         when (val res = App.repo.checkInSuperTopic(resolved.first)) {
             is SuperTopicCheckInResult.Success -> App.toast(res.message)
-            is SuperTopicCheckInResult.Failure -> App.toast(res.message)
+            is SuperTopicCheckInResult.Failure -> {
+                val scope = boundScope
+                val prompted = allowVerifyPrompt && requestSuperTopicRiskVerify(
+                    failure = res,
+                    superTopicId = resolved.first,
+                    uid = App.repo.currentUidOrNull(),
+                    onCompleted = scope?.let { s ->
+                        { s.launch { checkInSuperTopicAction(rawTarget, context, allowVerifyPrompt = false) } }
+                    },
+                )
+                if (!prompted) {
+                    App.toast(res.message)
+                }
+            }
         }
     }
 
-    private suspend fun checkInAllSuperTopicsAction() {
+    private suspend fun checkInAllSuperTopicsAction(allowVerifyPrompt: Boolean = true) {
         if (App.repo.guest) {
             App.toast("请先登录后再签到超话")
             return
@@ -1518,20 +1532,51 @@ object AnywhereEngine {
             hasMore = res.hasMore && res.items.isNotEmpty()
             page++
         }
-        val targets = collected.filter { !it.checkedInToday }
+        val checkedInOverrides = App.repo.superTopicCheckInOverrides
+        val targets = collected.filter { !it.checkedInToday && it.id !in checkedInOverrides }
         if (targets.isEmpty()) {
             App.toast(if (collected.isEmpty()) "未获取到已关注超话" else "今日超话已全部签到")
             return
         }
         var ok = 0
         var fail = 0
+        var verifyTarget: Pair<String, SuperTopicCheckInResult.Failure>? = null
+        var consecutiveVerifies = 0
         for (item in targets) {
-            when (App.repo.checkInSuperTopic(item.id)) {
-                is SuperTopicCheckInResult.Success -> ok++
-                is SuperTopicCheckInResult.Failure -> fail++
+            when (val res = App.repo.checkInSuperTopic(item.id)) {
+                is SuperTopicCheckInResult.Success -> {
+                    ok++
+                    consecutiveVerifies = 0
+                }
+                is SuperTopicCheckInResult.Failure -> {
+                    fail++
+                    if (res.requiresVerify) {
+                        if (verifyTarget == null ||
+                            (verifyTarget.second.verifyUrl.isNullOrBlank() && !res.verifyUrl.isNullOrBlank())
+                        ) {
+                            verifyTarget = item.id to res
+                        }
+                        consecutiveVerifies++
+                        if (consecutiveVerifies >= 2) break
+                    } else {
+                        consecutiveVerifies = 0
+                    }
+                }
             }
             delay(600L)
         }
-        App.toast("超话一键签到完成：成功 $ok 个" + if (fail > 0) "，失败 $fail 个" else "")
+        val scope = boundScope
+        val prompted = allowVerifyPrompt && verifyTarget != null && requestSuperTopicRiskVerify(
+            failure = verifyTarget.second,
+            superTopicId = verifyTarget.first,
+            uid = App.repo.currentUidOrNull(),
+            onCompleted = scope?.let { s ->
+                { s.launch { checkInAllSuperTopicsAction(allowVerifyPrompt = false) } }
+            },
+        )
+        if (!prompted) {
+            val base = "超话一键签到完成：成功 $ok 个" + if (fail > 0) "，失败 $fail 个" else ""
+            App.toast(if (verifyTarget != null) "$base（需完成安全验证）" else base)
+        }
     }
 }

@@ -34,6 +34,8 @@ import com.cobo.app.data.Updater
 import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.WeiboEmojiBitmaps
+import com.cobo.app.data.DEFAULT_FALLBACK_RISK_VERIFY_HINT
+import com.cobo.app.data.FALLBACK_RISK_VERIFY_URL
 import com.cobo.app.data.resolveRiskVerifyTarget
 import com.cobo.app.mcp.McpService
 import com.cobo.app.platform.PlatformContext
@@ -432,9 +434,15 @@ object App {
     fun requestRiskVerify(
         error: Throwable,
         actionLabel: String = "操作",
+        fallbackUrl: String = FALLBACK_RISK_VERIFY_URL,
+        fallbackHint: String = DEFAULT_FALLBACK_RISK_VERIFY_HINT,
         onCompleted: (() -> Unit)? = null,
     ): Boolean {
-        val target = resolveRiskVerifyTarget(error) ?: return false
+        val target = resolveRiskVerifyTarget(
+            error = error,
+            fallbackUrl = fallbackUrl,
+            fallbackHint = fallbackHint,
+        ) ?: return false
         if (pendingRiskVerify != null) return true
         val req = RiskVerifyRequest(
             id = ++riskVerifySeq,

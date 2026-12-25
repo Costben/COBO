@@ -9,6 +9,9 @@ internal val RISK_VERIFY_ERRNOS = setOf("20034", "388000", "-1005", "-1007")
 /** 当服务端只返回需要验证身份的错误码/文案而未下发具体链接时的官方兜底入口。 */
 internal const val FALLBACK_RISK_VERIFY_URL = "https://help.weibo.com/"
 
+/** 当服务端未下发具体验证链接且未指定业务兜底页时的默认说明文案。 */
+internal const val DEFAULT_FALLBACK_RISK_VERIFY_HINT = "（微博未返回直达验证链接，已打开官方帮助与验证中心）"
+
 private val EXPLICIT_VERIFY_URL_KEYS = listOf(
     "verify_url",
     "errurl",
@@ -210,7 +213,11 @@ internal fun isRiskVerificationRequired(error: Throwable): Boolean {
 }
 
 /** 解析风控验证弹窗所需的目标地址与提示信息；无需弹窗验证时返回 `null`。 */
-internal fun resolveRiskVerifyTarget(error: Throwable): RiskVerifyTarget? {
+internal fun resolveRiskVerifyTarget(
+    error: Throwable,
+    fallbackUrl: String = FALLBACK_RISK_VERIFY_URL,
+    fallbackHint: String = DEFAULT_FALLBACK_RISK_VERIFY_HINT,
+): RiskVerifyTarget? {
     if (!isRiskVerificationRequired(error)) return null
     val explicitUrl = extractRiskVerifyUrl(error)
     val errno = extractRiskVerifyErrno(error)
@@ -225,8 +232,8 @@ internal fun resolveRiskVerifyTarget(error: Throwable): RiskVerifyTarget? {
         )
     } else {
         RiskVerifyTarget(
-            url = FALLBACK_RISK_VERIFY_URL,
-            message = "$rawMessage\n（微博未返回直达验证链接，已打开官方帮助与验证中心）",
+            url = fallbackUrl.ifBlank { FALLBACK_RISK_VERIFY_URL },
+            message = "$rawMessage\n$fallbackHint",
             errno = errno,
             isFallbackUrl = true,
         )

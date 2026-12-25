@@ -416,4 +416,110 @@ class FollowedSuperTopicsTest {
         )
         assertEquals("权限错误（382006）", pickedOverBare400.message)
     }
+
+    @Test
+    fun extractsVerifyUrlFromCheckInResponsesAndHttpHeaders() {
+        val desktopErrUrl = parseDesktopSuperTopicCheckIn(
+            JSONObject()
+                .put("code", 388000)
+                .put("msg", "需要完成安全验证")
+                .put("errurl", "https://passport.weibo.cn/security/verify?from=checkin"),
+        ) as SuperTopicCheckInResult.Failure
+        assertTrue(desktopErrUrl.requiresVerify)
+        assertEquals("https://passport.weibo.cn/security/verify?from=checkin", desktopErrUrl.verifyUrl)
+
+        val desktopNestedScheme = parseDesktopSuperTopicCheckIn(
+            JSONObject()
+                .put("code", 20034)
+                .put("msg", "请验证身份")
+                .put(
+                    "data",
+                    JSONObject().put(
+                        "scheme",
+                        "sinaweibo://browser?url=https%3A%2F%2Fsecurity.weibo.com%2Fcaptcha%2Fcheck%3Fid%3D9",
+                    ),
+                ),
+        ) as SuperTopicCheckInResult.Failure
+        assertTrue(desktopNestedScheme.requiresVerify)
+        assertEquals("https://security.weibo.com/captcha/check?id=9", desktopNestedScheme.verifyUrl)
+
+        val clientVerify = parseClientSuperTopicCheckIn(
+            JSONObject()
+                .put("errno", "388000")
+                .put("errmsg", "需要安全验证")
+                .put("verify_url", "https://m.weibo.cn/captcha/index?t=2"),
+        ) as SuperTopicCheckInResult.Failure
+        assertTrue(clientVerify.requiresVerify)
+        assertEquals("https://m.weibo.cn/captcha/index?t=2", clientVerify.verifyUrl)
+
+        val http432VerifyJson = parseDesktopHttpCheckInResult(
+            httpCode = 432,
+            body = """{"errno":"20034","errmsg":"需安全验证","error_url":"https://passport.weibo.cn/security/check"}""",
+        ) as SuperTopicCheckInResult.Failure
+        assertTrue(http432VerifyJson.requiresVerify)
+        assertFalse(http432VerifyJson.authExpired)
+        assertEquals("https://passport.weibo.cn/security/check", http432VerifyJson.verifyUrl)
+
+        val http302Location = parseDesktopHttpCheckInResult(
+            httpCode = 302,
+            body = "",
+            location = "https://passport.weibo.cn/visitor/visitor?entry=verify",
+        ) as SuperTopicCheckInResult.Failure
+        assertTrue(http302Location.requiresVerify)
+        assertEquals("https://passport.weibo.cn/visitor/visitor?entry=verify", http302Location.verifyUrl)
+
+        val http432NoVerify = parseDesktopHttpCheckInResult(432, "forbidden") as SuperTopicCheckInResult.Failure
+        assertTrue(http432NoVerify.authExpired)
+        assertFalse(http432NoVerify.requiresVerify)
+    }
+
+    @Test
+    fun preservesVerifyUrlAndResolvesFallbackPrecedence() {
+        val picked = pickSuperTopicFailure(
+            clientOutcome = SuperTopicCheckInResult.Failure("需要安全验证", requiresVerify = true, verifyUrl = null),
+            desktopProxyOutcome = SuperTopicCheckInResult.Failure(
+                "需要安全验证",
+                requiresVerify = true,
+                verifyUrl = "https://passport.weibo.cn/security/topic",
+            ),
+            desktopLegacyOutcome = null,
+        )
+        assertTrue(picked.requiresVerify)
+        assertEquals("https://passport.weibo.cn/security/topic", picked.verifyUrl)
+
+        val (topicFallback, topicHint) = superTopicCheckInVerifyFallback(superTopicId = first, uid = "12345")
+        assertEquals("https://m.weibo.cn/p/index?containerid=$first", topicFallback)
+        assertTrue(topicHint.contains("对应超话"))
+
+        val (listFallback, listHint) = superTopicCheckInVerifyFallback(superTopicId = "invalid", uid = "12345")
+        assertEquals("https://weibo.com/u/page/follow/12345/231093_-_chaohua", listFallback)
+        assertTrue(listHint.contains("我关注的超话"))
+
+        val (globalFallback, globalHint) = superTopicCheckInVerifyFallback(superTopicId = null, uid = null)
+        assertEquals(FALLBACK_RISK_VERIFY_URL, globalFallback)
+        assertEquals(DEFAULT_FALLBACK_RISK_VERIFY_HINT, globalHint)
+
+        val nonHttpScheme = buildSuperTopicRiskVerifyException(
+            SuperTopicCheckInResult.Failure(
+                message = "需要安全验证",
+                requiresVerify = true,
+                verifyUrl = "sinaweibo://cardlist?containerid=$first",
+            ),
+        )
+        assertNull(nonHttpScheme.verifyUrl)
+        val fallbackTarget = resolveRiskVerifyTarget(nonHttpScheme, topicFallback, topicHint)
+        assertTrue(fallbackTarget!!.isFallbackUrl)
+        assertEquals(topicFallback, fallbackTarget.url)
+
+        val explicitWrapped = buildSuperTopicRiskVerifyException(
+            SuperTopicCheckInResult.Failure(
+                message = "需要安全验证",
+                requiresVerify = true,
+                verifyUrl = "sinaweibo://browser?url=https%3A%2F%2Fpassport.weibo.cn%2Fsecurity%2Fok",
+            ),
+        )
+        val explicitTarget = resolveRiskVerifyTarget(explicitWrapped, topicFallback, topicHint)
+        assertFalse(explicitTarget!!.isFallbackUrl)
+        assertEquals("https://passport.weibo.cn/security/ok", explicitTarget.url)
+    }
 }

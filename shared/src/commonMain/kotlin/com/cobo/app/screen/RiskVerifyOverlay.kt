@@ -120,7 +120,7 @@ private fun RiskVerifyOverlayContent(request: RiskVerifyRequest) {
             }
         }
         App.dismissRiskVerify(completed = completed)
-        if (completed) {
+        if (completed && request.onCompleted == null) {
             App.toast("验证窗口已关闭，请重试${request.actionLabel}")
         }
     }
@@ -215,13 +215,14 @@ private fun RiskVerifyOverlayContent(request: RiskVerifyRequest) {
                     .put("lang", "zh_CN")
                     .put("networktype", Api.networkType()),
             )
+            // 探测 loginWeiboAccount 时返回失败，避免页面误以为已完成会话同步而停在空白页。
+            "loginWeiboAccount" -> replyBridge(wv, cbId, action, ok = false, status = 500)
             "closeBrowser", "close", "closePlatformWebViewHandle", "dismiss", "loginWithALT" -> {
                 replyBridge(wv, cbId, action)
                 syncCookiesAndFinish(completed = true)
             }
             "openURL", "openBrowser", "openScheme", "openWindow" -> {
-                val targetUrl = item.optString("url")
-                    .ifBlank { item.optJSONObject("params")?.optString("url").orEmpty() }
+                val targetUrl = extractBridgeTargetUrl(item).orEmpty()
                 replyBridge(wv, cbId, action)
                 if (targetUrl.isNotBlank() && !handleVerifyRedirect(wv, targetUrl)) {
                     val resolved = extractWebViewFallbackUrl(targetUrl) ?: targetUrl

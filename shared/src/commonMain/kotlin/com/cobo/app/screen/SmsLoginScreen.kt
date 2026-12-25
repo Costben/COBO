@@ -1080,10 +1080,14 @@ fun parseVerifyRedirectAction(target: String): VerifyRedirectAction {
         }
     }
     extractAltFromUrl(trimmed)?.let { return VerifyRedirectAction.SubmitAlt(it) }
+    val isWeiboScheme = lower.startsWith("sinaweibo://") || lower.startsWith("weibo://")
     if (lower.startsWith("sinaweibo://browser/close") ||
         lower.startsWith("sinaweibo://close") ||
         lower.startsWith("sinaweibo://finish") ||
-        (lower.startsWith("sinaweibo://") && urlParam(trimmed, "type").equals("close", ignoreCase = true))
+        lower.startsWith("weibo://browser/close") ||
+        lower.startsWith("weibo://close") ||
+        lower.startsWith("weibo://finish") ||
+        (isWeiboScheme && urlParam(trimmed, "type").equals("close", ignoreCase = true))
     ) {
         return VerifyRedirectAction.CloseAndRetry
     }

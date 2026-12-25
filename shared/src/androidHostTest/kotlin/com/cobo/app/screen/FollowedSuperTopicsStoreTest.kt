@@ -238,4 +238,38 @@ class FollowedSuperTopicsStoreTest {
         assertEquals(1, summary.newlyCheckedIn)
         assertEquals(1, summary.totalTargets)
     }
+
+    @Test
+    fun batchCheckInCapturesConcreteVerifyUrlAndTopicId() = runBlocking {
+        val store = FollowedSuperTopicsStore(
+            loader = {
+                FollowedSuperTopicPage(
+                    items = listOf(
+                        FollowedSuperTopic(id1, "无链接验证", null, level = 10, isIronFan = true),
+                        FollowedSuperTopic(id2, "带链接验证", null, level = 9, isIronFan = true),
+                    ),
+                    page = 1,
+                    maxPage = 1,
+                    hasMore = false,
+                )
+            },
+            checkInTopic = { id ->
+                when (id) {
+                    id1 -> SuperTopicCheckInResult.Failure("需要安全验证", requiresVerify = true, verifyUrl = null)
+                    else -> SuperTopicCheckInResult.Failure(
+                        "需要安全验证",
+                        requiresVerify = true,
+                        verifyUrl = "https://passport.weibo.cn/security/checkin",
+                    )
+                }
+            },
+            checkInDelayMs = 0L,
+        )
+
+        store.refresh()
+        val summary = store.checkInAll()!!
+        assertTrue(summary.requiresVerify)
+        assertEquals(id2, summary.verifyTopicId)
+        assertEquals("https://passport.weibo.cn/security/checkin", summary.verifyUrl)
+    }
 }
