@@ -34,6 +34,7 @@ import com.cobo.app.platform.saveImageBytesToGallery
 import com.cobo.app.platform.saveLivePhotoToGallery as platformSaveLivePhotoToGallery
 import com.cobo.app.platform.sha256Hex
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
+import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.ListPopupColumn
 import io.github.suqi8.coui.kmp.basic.PreciseClickState
 import io.github.suqi8.coui.kmp.basic.Text
@@ -426,10 +427,11 @@ fun SaveImagesMenu(
         ListPopupColumn {
             actions.forEachIndexed { actionIndex, (label, action) ->
                 DropdownImpl(
-                    text = label,
+                    item = DropdownItem(text = label),
                     optionSize = actions.size,
                     isSelected = false,
                     index = actionIndex,
+                    groupKey = "save_images_menu",
                     onSelectedIndexChange = {
                         action()
                         dismiss?.invoke()
