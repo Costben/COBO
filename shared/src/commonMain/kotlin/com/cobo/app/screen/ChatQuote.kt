@@ -18,9 +18,12 @@ internal data class ChatQuote(
 )
 
 private val QuoteInvisibleCharsRegex = Regex("[\u200B\u200C\u200D\uFEFF]")
+private val QuoteWhitespaceRegex = Regex("""[\s\u3000]+""")
+private val QuoteTrailingEllipsisRegex = Regex("""(?:…+|\.{3,}|⋯+|···+)\s*$""")
+private val QuoteTrailingBrokenCharRegex = Regex("""[\uFFFD\uD800-\uDBFF]+$""")
 private val QuoteDividerLineRegex = Regex("""^[ \t]*(?:(?:-[ \t]*){3,}|[—–─━_=]{3,})[ \t]*$""")
 private val StrongQuoteDividerLineRegex = Regex("""^[ \t]*(?:(?:-[ \t]+){3,}-?|-{8,}|[—–─━]{4,})[ \t]*$""")
-private val BracketedQuoteWithAuthorRegex = Regex("""^[「『]\s*(?:回复\s*)?@?([^：\n:]{1,64}?)[:：]\s*([\s\S]*?)\s*[」』]$""")
+private val BracketedQuoteWithAuthorRegex = Regex("""^[「『]\s*(?:回复\s*)?@?([^：\n:]{1,64}?)([:：])\s*([\s\S]*?)\s*[」』]$""")
 private val BracketedAuthorThenSnippetRegex = Regex("""^[「『]\s*(?:回复\s*)?@?([^」』\n]{1,64}?)\s*[」』]\s*[:：]\s*([\s\S]+)$""")
 private val BracketedPlainQuoteRegex = Regex("""^[「『]\s*([\s\S]+?)\s*[」』]$""")
 private val UnbracketedAuthorQuoteRegex = Regex("""^(?:回复\s*)?@([^\n：:]{1,40})[:：]\s*([\s\S]+)$""")
@@ -34,6 +37,15 @@ private fun normalizeQuoteToken(raw: String): String = normalizeQuoteSource(raw)
     .trim()
 
 private fun containsHttpUrl(text: String): Boolean = QuoteHttpUrlRegex.containsMatchIn(text)
+
+private fun truncateQuoteSnippet(text: String, maxChars: Int = ChatQuoteSnippetMax): String {
+    if (text.length <= maxChars) return text
+    var end = maxChars
+    if (end > 0 && end < text.length && text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) {
+        end -= 1
+    }
+    return text.substring(0, end).trimEnd() + "…"
+}
 
 internal fun chatQuoteSnippet(message: ChatMessage): String {
     if (message.isImage || message.collectionPid.isNotBlank()) return "[图片]"
@@ -49,16 +61,20 @@ internal fun chatQuoteSnippet(message: ChatMessage): String {
         val cardLabel = card.title.ifBlank { card.summary }.ifBlank {
             if (card.url.contains("weibo.", ignoreCase = true)) "[微博]" else "[链接]"
         }
-        val flatCard = cardLabel.replace('\n', ' ').replace("」", "\"").trim()
-        return if (flatCard.length > ChatQuoteSnippetMax) flatCard.take(ChatQuoteSnippetMax) + "…" else flatCard
+        val flatCard = cardLabel.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').replace("」", "\"").trim()
+        return truncateQuoteSnippet(flatCard)
     }
-    val flat = trimmedPlain.replace('\n', ' ').replace("」", "\"").trim()
-    return if (flat.length > ChatQuoteSnippetMax) flat.take(ChatQuoteSnippetMax) + "…" else flat
+    val flat = trimmedPlain.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ').replace("」", "\"").trim()
+    return truncateQuoteSnippet(flat)
 }
 
 internal fun buildChatQuoteText(name: String, snippet: String, reply: String): String {
     val cleanName = name.replace("：", ":").trim().removePrefix("@").take(40)
-    return "「@$cleanName：$snippet」\n$ChatQuoteDivider\n$reply"
+    return if (cleanName.isNotEmpty()) {
+        "「@$cleanName：$snippet」\n$ChatQuoteDivider\n$reply"
+    } else {
+        "「$snippet」\n$ChatQuoteDivider\n$reply"
+    }
 }
 
 private fun normalizeQuoteSource(plain: String): String = plain
@@ -82,8 +98,16 @@ internal fun parseChatQuote(plain: String): ChatQuote? {
 
     BracketedQuoteWithAuthorRegex.matchEntire(header)?.let { m ->
         val name = m.groupValues[1].trim().removePrefix("@").trim()
-        val snippet = m.groupValues[2].replace('\n', ' ').trim()
-        if (snippet.isNotEmpty() || name.isNotEmpty()) {
+        val sep = m.groupValues[2]
+        val snippet = m.groupValues[3].replace('\n', ' ').trim()
+        val innerHeader = header.substring(1).trimStart()
+        val hasExplicitAuthor = innerHeader.startsWith("@") || innerHeader.startsWith("回复")
+        val looksLikeUrlOrTime = !hasExplicitAuthor && sep == ":" && (
+            name.equals("http", ignoreCase = true) ||
+                name.equals("https", ignoreCase = true) ||
+                (name.isNotEmpty() && name.all { it.isDigit() } && snippet.firstOrNull()?.isDigit() == true)
+            )
+        if (!looksLikeUrlOrTime && (snippet.isNotEmpty() || name.isNotEmpty())) {
             return ChatQuote(
                 name = name,
                 snippet = snippet.ifBlank { "原消息" },
@@ -102,6 +126,7 @@ internal fun parseChatQuote(plain: String): ChatQuote? {
 
     BracketedPlainQuoteRegex.matchEntire(header)?.let { m ->
         val inner = m.groupValues[1].replace('\n', ' ').trim()
+            .removePrefix("@：").removePrefix("@:").trim()
         if (inner.isNotEmpty()) {
             return ChatQuote(
                 name = "",
@@ -163,14 +188,28 @@ internal fun resolveChatQuote(
     return parsed
 }
 
+private fun normalizeQuoteMatchText(raw: String): String = normalizeQuoteSource(raw)
+    .replace("」", "\"")
+    .replace(QuoteWhitespaceRegex, " ")
+    .trim()
+
 private fun snippetMatches(candidateSnippet: String, targetSnippet: String): Boolean {
-    val c = normalizeQuoteSource(candidateSnippet)
-    val t = normalizeQuoteSource(targetSnippet)
+    val c = normalizeQuoteMatchText(candidateSnippet)
+    val t = normalizeQuoteMatchText(targetSnippet)
     if (c.isEmpty() || t.isEmpty()) return false
     if (c == t) return true
-    val tBase = t.removeSuffix("…").removeSuffix("...").trim()
-    val cBase = c.removeSuffix("…").removeSuffix("...").trim()
+    val cTruncated = QuoteTrailingEllipsisRegex.containsMatchIn(c)
+    val tTruncated = QuoteTrailingEllipsisRegex.containsMatchIn(t)
+    val tBase = t.replace(QuoteTrailingEllipsisRegex, "").trim()
+    val cBase = c.replace(QuoteTrailingEllipsisRegex, "").trim()
     if (tBase.length >= 2 && (c.startsWith(tBase) || cBase.startsWith(tBase))) return true
+    // 长文字引用可能被其他客户端按更长上限（或全文）保留，而本地摘要固定截断到 40 字。
+    if (cTruncated && cBase.length >= 10 && tBase.startsWith(cBase)) return true
+    if (tTruncated) {
+        // 兼容历史截断在代理对中间导致服务端替换为 U+FFFD 或保留孤立高代理的摘要。
+        val cleanTBase = tBase.replace(QuoteTrailingBrokenCharRegex, "").trimEnd()
+        if (cleanTBase.length >= 8 && (c.startsWith(cleanTBase) || cBase.startsWith(cleanTBase))) return true
+    }
     val targetUrl = QuoteHttpUrlRegex.find(t)?.value?.trimEnd(')', '.', ',', ';', '。')
     if (!targetUrl.isNullOrBlank() && c.contains(targetUrl, ignoreCase = true)) return true
     return false
@@ -231,6 +270,37 @@ internal fun chatQuoteTargetIndex(
         if (candidateMatchesQuote(candidate, quote)) return i
     }
     return -1
+}
+
+internal fun mergeChatQuoteDetail(quote: ChatQuote, detailMsg: ChatMessage?): ChatQuote {
+    if (detailMsg == null) return quote
+    val detailSource = detailMsg.quoteSource
+    val exactId = detailMsg.quoteId.ifBlank { detailSource?.id.orEmpty() }
+    if (exactId.isBlank() && !(quote.source == null && detailSource != null)) return quote
+    return quote.copy(
+        id = exactId.ifBlank { quote.id },
+        name = quote.name
+            .ifBlank { detailMsg.quoteSender }
+            .ifBlank { detailSource?.sender.orEmpty() },
+        snippet = if (quote.snippet.isBlank() || quote.snippet == "原消息") {
+            detailMsg.quoteText.ifBlank { quote.snippet }
+        } else {
+            quote.snippet
+        },
+        source = quote.source ?: detailSource,
+    )
+}
+
+internal fun chatQuoteSearchStartIndex(
+    messages: List<ChatMessage>,
+    replyMessageId: String,
+    fallbackIndex: Int,
+): Int {
+    if (replyMessageId.isNotBlank()) {
+        val replyIndex = messages.indexOfFirst { it.id == replyMessageId }
+        if (replyIndex >= 0) return replyIndex + 1
+    }
+    return fallbackIndex
 }
 
 internal fun shouldLoadOlderForQuotePreview(
