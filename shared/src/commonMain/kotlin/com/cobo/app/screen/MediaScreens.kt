@@ -288,6 +288,9 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+// C27: 「打开时默认隐藏顶栏」默认关闭，关闭时保持打开即显示。
+internal fun initialMediaChromeVisible(hideByDefault: Boolean): Boolean = !hideByDefault
+
 internal fun shouldAutoHideImageViewerChrome(
     autoHideEnabled: Boolean,
     chromeVisible: Boolean,
@@ -639,7 +642,7 @@ fun ImageViewerScreen(
     val currentPic = effectivePics.getOrNull(pagerState.currentPage)
     val viewerOwner = remember { Any() }
 
-    var chromeVisible by remember { mutableStateOf(true) }
+    var chromeVisible by remember { mutableStateOf(initialMediaChromeVisible(App.settings.mediaTopBarHideByDefault)) }
     var chromeInteractionTick by remember { mutableIntStateOf(0) }
     var original by remember { mutableStateOf(App.settings.imageBrowseQuality == ImageBrowseQuality.Original) }
     var menuOpen by remember { mutableStateOf(false) }
@@ -2712,7 +2715,7 @@ fun VideoScreen(
             var handedOffToFloating by remember { mutableStateOf(false) }
             val existingFloating = remember(url) { floatingController.takeMatching(url) }
             val player = remember(existingFloating) { existingFloating?.player ?: PlatformVideoPlayer() }
-            var controlsVisible by remember { mutableStateOf(true) }
+            var controlsVisible by remember { mutableStateOf(initialMediaChromeVisible(App.settings.mediaTopBarHideByDefault)) }
             var controlsInteractionTick by remember { mutableIntStateOf(0) }
             // 播放器默认跟随重力感应横竖屏；点旋转按钮则锁定到指定方向。
             var orientationOverride by remember { mutableStateOf<PlatformOrientation?>(null) }

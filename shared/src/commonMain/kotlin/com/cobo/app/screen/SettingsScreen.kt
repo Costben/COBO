@@ -2012,7 +2012,7 @@ private fun mediaTopBarEntries(
         id = "media_top_bar",
         title = "媒体顶栏",
         summary = "视频 ${App.settings.videoTopBarButtons.size} 项 · 看图 ${App.settings.imageTopBarButtons.size} 项",
-        keywords = "媒体顶栏 视频顶栏 顶栏 按钮 排序 视频 看图 原图 保存 分享 小窗 画中画 下载 浏览器 topbar",
+        keywords = "媒体顶栏 视频顶栏 顶栏 按钮 排序 视频 看图 原图 保存 分享 小窗 画中画 下载 浏览器 默认隐藏 隐藏顶栏 沉浸 topbar",
     ) { pos ->
         SettingsArrowRow(
             title = "媒体顶栏",

@@ -580,6 +580,7 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
     val savedVideoButtons = App.settings.videoTopBarButtons
     val savedImageButtons = App.settings.imageTopBarButtons
     val showCounter = App.settings.imageTopBarShowCounter
+    val hideByDefault = App.settings.mediaTopBarHideByDefault
     var previewVideoButtons by remember(savedVideoButtons) { mutableStateOf(savedVideoButtons) }
     var previewImageButtons by remember(savedImageButtons) { mutableStateOf(savedImageButtons) }
     var draggingAny by remember { mutableStateOf(false) }
@@ -622,6 +623,16 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                         optionsTitle = "选项与开关（已选 ${previewVideoButtons.size}/${VideoTopBarButton.entries.size}）",
                         optionsContent = {
                             val entries = VideoTopBarButton.entries
+                            OptionCardGroupLabel(text = "显示行为", showTopDivider = false)
+                            SwitchPreference(
+                                checked = hideByDefault,
+                                onCheckedChange = { App.settings.applyMediaTopBarHideByDefault(it) },
+                                title = "打开时默认隐藏顶栏",
+                                summary = "点开图片或视频后先隐藏顶栏，轻点屏幕显示",
+                                modifier = Modifier.testTag("media_topbar_hide_by_default"),
+                                cardListPosition = cardListPositionOf(0, 1),
+                            )
+                            OptionCardGroupLabel(text = "顶栏按钮", showTopDivider = true)
                             entries.forEachIndexed { idx, btn ->
                                 val selected = btn in savedVideoButtons
                                 SwitchPreference(
@@ -699,14 +710,22 @@ fun MediaTopBarSettingsScreen(nav: NavState) {
                         optionsTitle = "选项与开关（已选 ${previewImageButtons.size}/${ImageTopBarButton.entries.size}）",
                         optionsContent = {
                             val entries = ImageTopBarButton.entries
-                            OptionCardGroupLabel(text = "页码显示", showTopDivider = false)
+                            OptionCardGroupLabel(text = "显示行为", showTopDivider = false)
+                            SwitchPreference(
+                                checked = hideByDefault,
+                                onCheckedChange = { App.settings.applyMediaTopBarHideByDefault(it) },
+                                title = "打开时默认隐藏顶栏",
+                                summary = "点开图片或视频后先隐藏顶栏，轻点屏幕显示",
+                                modifier = Modifier.testTag("media_topbar_hide_by_default"),
+                                cardListPosition = cardListPositionOf(0, 2),
+                            )
                             SwitchPreference(
                                 checked = showCounter,
                                 onCheckedChange = { App.settings.applyImageTopBarShowCounter(it) },
                                 title = "多图显示页码",
                                 summary = "单图自动隐藏",
                                 modifier = Modifier.testTag("image_topbar_show_counter"),
-                                cardListPosition = cardListPositionOf(0, 1),
+                                cardListPosition = cardListPositionOf(1, 2),
                             )
                             OptionCardGroupLabel(text = "顶栏按钮", showTopDivider = true)
                             entries.forEachIndexed { idx, btn ->

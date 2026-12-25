@@ -82,6 +82,13 @@ class ImageViewerChromeTest {
         )
     }
 
+    // C27: 打开时默认隐藏顶栏默认关闭，开启后图片与视频初始均为隐藏态。
+    @Test
+    fun initialChromeVisibilityFollowsHideByDefaultSetting() {
+        assertTrue(initialMediaChromeVisible(hideByDefault = false))
+        assertFalse(initialMediaChromeVisible(hideByDefault = true))
+    }
+
     @Test
     fun releasesSystemBarOwnershipImmediatelyWhenExitingOrScrimBelowHalf() {
         assertTrue(shouldImageViewerOwnSystemBars(exiting = false, bgAlpha = 1f))
