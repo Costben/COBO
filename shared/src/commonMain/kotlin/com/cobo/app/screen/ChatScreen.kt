@@ -220,7 +220,10 @@ import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlin.math.abs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** 一屏取多少条。和 H5 保持一致，翻页手感接近。 */
@@ -248,6 +251,42 @@ private data class QuotedTargetResolution(
     val message: ChatMessage?,
     val quote: ChatQuote,
 )
+
+private data class ChatAutoLoadState(
+    val lastVisibleIndex: Int,
+    val messageCount: Int,
+    val reachedEnd: Boolean,
+    val locating: Boolean,
+)
+
+/**
+ * 计算 `reverseLayout = true` 聊天列表中将目标项移动到理想位置所需的 `animateScrollBy` 增量。
+ *
+ * 列表向上滚动（露出更旧消息）对应正增量，向最新消息方向滚动（目标项上移）对应负增量。
+ * 必须以 `itemOffset` 作为起点而不是假设为 `0`，否则目标项接近顶部时（或上方仅余加载更多行）
+ * 会把消息继续顶进顶栏背后。
+ */
+internal fun computeChatRevealScrollDelta(
+    viewportHeight: Int,
+    beforeContentPadding: Int,
+    afterContentPadding: Int,
+    itemOffset: Int,
+    itemSize: Int,
+    alignTop: Boolean,
+    topMarginPx: Float,
+): Float {
+    val avail = viewportHeight - beforeContentPadding - afterContentPadding
+    if (avail <= 0 || itemSize <= 0) return 0f
+    val desiredOffset = if (itemSize >= avail) {
+        // 消息高于可视区时优先对齐顶部，避免正文开头被顶栏遮挡。
+        (avail - itemSize).toFloat()
+    } else if (alignTop) {
+        (avail - itemSize - topMarginPx.coerceAtLeast(0f)).coerceAtLeast(0f)
+    } else {
+        (avail - itemSize) / 2f
+    }
+    return itemOffset - desiredOffset
+}
 
 @Composable
 fun ChatScreen(
@@ -389,6 +428,8 @@ fun ChatScreen(
                     )
                 }
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             groupDetailError = t.message ?: "群信息加载失败"
         } finally {
@@ -439,6 +480,8 @@ fun ChatScreen(
             } else if (unreadTrackingActive && !unreadState.boundaryReached) {
                 syncUnreadState()
             }
+        } catch (c: CancellationException) {
+            throw c
         } catch (t: Throwable) {
             if (reset) {
                 error = t.message ?: "加载失败"
@@ -479,25 +522,44 @@ fun ChatScreen(
 
     suspend fun revealMessage(index: Int, alignTop: Boolean) {
         if (index !in messages.indices) return
-        listState.scrollToItem(index)
-        val info = listState.layoutInfo
-        val item = info.visibleItemsInfo.firstOrNull { it.index == index }
-        if (item != null) {
-            val avail = info.viewportSize.height - info.beforeContentPadding - info.afterContentPadding
-            val room = (avail - item.size).coerceAtLeast(0)
-            val shift = if (alignTop) room - with(density) { 12.dp.toPx() } else room / 2f
-            if (shift.toFloat() > 0f) listState.animateScrollBy(-shift.toFloat())
+        val targetId = messages[index].id
+        val expectedItemCount = messages.size + if (!end && messages.isNotEmpty()) 1 else 0
+        if (listState.layoutInfo.totalItemsCount != expectedItemCount) {
+            withFrameNanos { }
         }
-        highlightId = messages[index].id
+        val resolvedIndex = messages.indexOfFirst { it.id == targetId }
+        if (resolvedIndex !in messages.indices) return
+        listState.scrollToItem(resolvedIndex)
+        val info = listState.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == resolvedIndex }
+        if (item != null) {
+            val delta = computeChatRevealScrollDelta(
+                viewportHeight = info.viewportSize.height,
+                beforeContentPadding = info.beforeContentPadding,
+                afterContentPadding = info.afterContentPadding,
+                itemOffset = item.offset,
+                itemSize = item.size,
+                alignTop = alignTop,
+                topMarginPx = with(density) { 12.dp.toPx() },
+            )
+            val canMove = if (delta > 0f) listState.canScrollForward else listState.canScrollBackward
+            if (abs(delta) > 0.5f && canMove) {
+                listState.animateScrollBy(delta)
+            }
+        }
+        highlightId = targetId
         delay(1600)
-        if (highlightId == messages.getOrNull(index)?.id) highlightId = null
+        if (highlightId == targetId) highlightId = null
     }
 
-    LaunchedEffect(App.pendingChatJump, gid, messages.size) {
+    LaunchedEffect(App.pendingChatJump, gid, messages.isNotEmpty()) {
         if (!isGroup || messages.isEmpty() || locating) return@LaunchedEffect
         val targetMid = App.consumeChatJump(gid) ?: return@LaunchedEffect
         locating = true
         try {
+            if (loading || loadingOlder) {
+                snapshotFlow { loading || loadingOlder }.first { !it }
+            }
             var idx = messages.indexOfFirst { it.id == targetMid }
             var pages = 0
             while (idx < 0 && !end && pages < 12) {
@@ -546,6 +608,8 @@ fun ChatScreen(
                 }
                 recallDraftCache.record(target.id, reeditText)
                 App.notifyMessagesChanged()
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 App.toast(t.message ?: "撤回失败")
             } finally {
@@ -586,12 +650,15 @@ fun ChatScreen(
         if (idx >= 0) messages[idx] = messages[idx].copy(reactions = optimistic)
         likingMessageIds = likingMessageIds + target.id
         scope.launch {
-            runCatching { App.repo.setGroupMessageLike(gid, target.id, nextLiked) }
-                .onFailure { err ->
-                    val revertIdx = messages.indexOfFirst { it.id == target.id }
-                    if (revertIdx >= 0) messages[revertIdx] = messages[revertIdx].copy(reactions = prevReactions)
-                    App.toast(err.message ?: "点赞操作失败")
-                }
+            try {
+                App.repo.setGroupMessageLike(gid, target.id, nextLiked)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (err: Throwable) {
+                val revertIdx = messages.indexOfFirst { it.id == target.id }
+                if (revertIdx >= 0) messages[revertIdx] = messages[revertIdx].copy(reactions = prevReactions)
+                App.toast(err.message ?: "点赞操作失败")
+            }
             likingMessageIds = likingMessageIds - target.id
         }
     }
@@ -601,6 +668,9 @@ fun ChatScreen(
         locating = true
         scope.launch {
             try {
+                if (loading || loadingOlder) {
+                    snapshotFlow { loading || loadingOlder }.first { !it }
+                }
                 var pages = 0
                 syncUnreadState()
                 while (!unreadState.boundaryReached && !end && pages < ChatJumpMaxPages) {
@@ -655,6 +725,10 @@ fun ChatScreen(
         val shouldLoadOlder = loadOlderPages ||
             (loadOlderIfPreviewIncomplete && shouldLoadOlderForQuotePreview(target, fetched, effectiveQuote))
         if (target < 0 && shouldLoadOlder) {
+            if (loading || loadingOlder) {
+                snapshotFlow { loading || loadingOlder }.first { !it }
+                target = chatQuoteTargetIndex(effectiveQuote, messages, ::nameOf, fromIndex)
+            }
             val targetIdNum = effectiveQuote.id.toLongOrNull()
             var pages = 0
             while (target < 0 && !end && pages < 15) {
@@ -906,9 +980,13 @@ fun ChatScreen(
             delay(ChatPollMillis)
             val newest = messages.firstOrNull()?.id ?: continue
             // force 必须开：GET 缓存没有 TTL，since_id 不变时 URL 不变，走缓存就永远收不到新消息。
-            val page = runCatching {
+            val page = try {
                 App.repo.chat(uid = uid, gid = gid, sinceId = newest, count = ChatPageSize, force = true)
-            }.getOrNull() ?: continue
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                null
+            } ?: continue
             if (page.users.isNotEmpty()) users.putAll(page.users)
             val known = messages.mapTo(HashSet()) { it.id }
             val fresh = page.messages.filter { known.add(it.id) }
@@ -921,11 +999,23 @@ fun ChatScreen(
     }
 
     // 滑到顶部（reverseLayout 里就是 index 最大的一端）继续往前翻。
-    LaunchedEffect(listState, messages.size, end) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-            .collect { last ->
-                if (last >= messages.size - 2) load(reset = false, force = false)
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            ChatAutoLoadState(
+                lastVisibleIndex = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1,
+                messageCount = messages.size,
+                reachedEnd = end,
+                locating = locating,
+            )
+        }.collect { state ->
+            if (!state.locating &&
+                !state.reachedEnd &&
+                state.messageCount > 0 &&
+                state.lastVisibleIndex >= state.messageCount - 2
+            ) {
+                load(reset = false, force = false)
             }
+        }
     }
 
     /** 在光标处插入一段文本（表情走这里），光标停在插入内容末尾。 */
@@ -977,6 +1067,8 @@ fun ChatScreen(
                 if (index >= 0) {
                     messages[index] = real ?: messages[index].copy(pending = false)
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 val index = messages.indexOfFirst { it.id == tempId }
                 if (index >= 0) messages[index] = messages[index].copy(pending = false, failed = true)
@@ -1042,6 +1134,8 @@ fun ChatScreen(
                         }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 logWarn("chat", "图片发送失败", t)
                 val index = messages.indexOfFirst { it.id == tempId }
@@ -1094,6 +1188,8 @@ fun ChatScreen(
                         }
                     }
                 }
+            } catch (c: CancellationException) {
+                throw c
             } catch (t: Throwable) {
                 logWarn("chat", "视频发送失败", t)
                 val index = messages.indexOfFirst { it.id == tempId }
@@ -1901,23 +1997,25 @@ fun ChatScreen(
                     }
                     deleting = true
                     scope.launch {
-                        runCatching {
+                        try {
                             App.repo.deleteChatMessage(
                                 messageId = target.id,
                                 uid = uid,
                                 gid = gid,
                             )
-                        }.onSuccess {
                             messages.removeAll { it.id == target.id }
                             if (unreadTrackingActive && (!effectiveLastRead.isNullOrBlank() || target.id == unreadAnchorId)) {
                                 syncUnreadState()
                             }
                             App.notifyMessagesChanged()
                             App.toast("已删除")
-                        }.onFailure {
-                            App.toast(it.message ?: "删除失败")
+                        } catch (c: CancellationException) {
+                            throw c
+                        } catch (t: Throwable) {
+                            App.toast(t.message ?: "删除失败")
+                        } finally {
+                            deleting = false
                         }
-                        deleting = false
                     }
                 },
             )

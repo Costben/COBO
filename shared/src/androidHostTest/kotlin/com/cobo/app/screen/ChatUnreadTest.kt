@@ -291,4 +291,97 @@ class ChatUnreadTest {
         assertEquals("999+ 条新消息", formatChatJumpNewMessageLabel(1200, hasMore = false))
         assertEquals("999+ 条新消息", formatChatJumpNewMessageLabel(1200, hasMore = true))
     }
+
+    @Test
+    fun revealScrollDeltaAlignsTopFromBottomWithoutOverscrolling() {
+        // viewport=2400, bottomPadding=250, topPadding=350 -> avail=1800
+        // 目标消息在底部（offset=0），高 200，顶留白 36 -> 需向上挪动 1564（负增量）
+        val delta = computeChatRevealScrollDelta(
+            viewportHeight = 2400,
+            beforeContentPadding = 250,
+            afterContentPadding = 350,
+            itemOffset = 0,
+            itemSize = 200,
+            alignTop = true,
+            topMarginPx = 36f,
+        )
+        assertEquals(-1564f, delta, 0.001f)
+    }
+
+    @Test
+    fun revealScrollDeltaAccountsForNonZeroOffsetNearTopEdge() {
+        // 上方仅余「加载更多」行（156px）或少量历史消息，scrollToItem 后 itemOffset 已被钳制到 1444
+        val delta = computeChatRevealScrollDelta(
+            viewportHeight = 2400,
+            beforeContentPadding = 250,
+            afterContentPadding = 350,
+            itemOffset = 1444,
+            itemSize = 200,
+            alignTop = true,
+            topMarginPx = 36f,
+        )
+        assertEquals(-120f, delta, 0.001f)
+
+        // 若目标消息已经紧贴顶栏下边界（offset=1600），返回正增量（向下回拉），绝不继续上顶进顶栏
+        val flushTopDelta = computeChatRevealScrollDelta(
+            viewportHeight = 2400,
+            beforeContentPadding = 250,
+            afterContentPadding = 350,
+            itemOffset = 1600,
+            itemSize = 200,
+            alignTop = true,
+            topMarginPx = 36f,
+        )
+        assertEquals(36f, flushTopDelta, 0.001f)
+
+        // 若目标消息距离顶栏仅 20px（小于 36px 留白），返回 +16f 下移留出完整间隙
+        val tightTopDelta = computeChatRevealScrollDelta(
+            viewportHeight = 2400,
+            beforeContentPadding = 250,
+            afterContentPadding = 350,
+            itemOffset = 1580,
+            itemSize = 200,
+            alignTop = true,
+            topMarginPx = 36f,
+        )
+        assertEquals(16f, tightTopDelta, 0.001f)
+    }
+
+    @Test
+    fun revealScrollDeltaCentersAndProtectsOversizedItems() {
+        // 居中模式（引用/搜索定位）从 offset=0 移到 (1800-200)/2 = 800
+        assertEquals(
+            -800f,
+            computeChatRevealScrollDelta(2400, 250, 350, itemOffset = 0, itemSize = 200, alignTop = false, topMarginPx = 36f),
+            0.001f,
+        )
+        // 居中模式在靠近顶部（offset=1200）时不再继续向上推
+        assertEquals(
+            400f,
+            computeChatRevealScrollDelta(2400, 250, 350, itemOffset = 1200, itemSize = 200, alignTop = false, topMarginPx = 36f),
+            0.001f,
+        )
+        // 高于可视区（itemSize=2200 > avail=1800）时向下对齐顶部（desiredOffset=-400），避免开头被顶栏遮挡
+        assertEquals(
+            400f,
+            computeChatRevealScrollDelta(2400, 250, 350, itemOffset = 0, itemSize = 2200, alignTop = true, topMarginPx = 36f),
+            0.001f,
+        )
+        assertEquals(
+            400f,
+            computeChatRevealScrollDelta(2400, 250, 350, itemOffset = 0, itemSize = 2200, alignTop = false, topMarginPx = 36f),
+            0.001f,
+        )
+        // 无效尺寸直接返回 0
+        assertEquals(
+            0f,
+            computeChatRevealScrollDelta(500, 250, 300, itemOffset = 0, itemSize = 200, alignTop = true, topMarginPx = 36f),
+            0.001f,
+        )
+        assertEquals(
+            0f,
+            computeChatRevealScrollDelta(2400, 250, 350, itemOffset = 0, itemSize = 0, alignTop = true, topMarginPx = 36f),
+            0.001f,
+        )
+    }
 }
