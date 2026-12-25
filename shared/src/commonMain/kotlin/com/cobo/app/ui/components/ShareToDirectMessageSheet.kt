@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,6 +52,27 @@ import io.github.suqi8.coui.kmp.overlay.OverlayBottomSheet
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+
+internal fun filterDirectMessageConversations(
+    items: List<MessageItem>,
+    query: String = "",
+): List<MessageItem> {
+    val q = query.trim().lowercase()
+    return items.filter { item ->
+        val canSend = item.gid.isNotBlank() || !item.user?.id.isNullOrBlank()
+        if (!canSend) return@filter false
+        if (q.isEmpty()) true else item.user?.name.orEmpty().lowercase().contains(q)
+    }.distinctBy { conversationStorageKey(it).ifBlank { it.id } }
+}
+
+internal fun recentDirectMessageConversations(
+    items: List<MessageItem>,
+    limit: Int = 8,
+): List<MessageItem> = filterDirectMessageConversations(items).take(limit.coerceAtLeast(0))
+
+internal fun directMessageTargetName(item: MessageItem): String =
+    item.user?.name?.trim().orEmpty()
+        .ifBlank { if (item.isGroup) "群聊" else "私信对象" }
 
 internal fun buildStatusDmShareText(
     status: Status,
@@ -125,12 +147,7 @@ internal fun ShareToDirectMessageSheet(
     }
 
     val filtered = remember(items, query) {
-        val q = query.trim().lowercase()
-        items.filter { item ->
-            val canSend = item.gid.isNotBlank() || !item.user?.id.isNullOrBlank()
-            if (!canSend) return@filter false
-            if (q.isEmpty()) true else item.user?.name.orEmpty().lowercase().contains(q)
-        }
+        filterDirectMessageConversations(items, query)
     }
 
     OverlayBottomSheet(
@@ -210,8 +227,7 @@ internal fun ShareToDirectMessageSheet(
                         key = { item -> conversationStorageKey(item).ifBlank { item.id } },
                     ) { item ->
                         val rowKey = conversationStorageKey(item).ifBlank { item.id }
-                        val targetName = item.user?.name?.trim().orEmpty()
-                            .ifBlank { if (item.isGroup) "群聊" else "私信对象" }
+                        val targetName = directMessageTargetName(item)
                         val isSendingThis = sendingKey == rowKey
                         ShareDmConversationRow(
                             item = item,
@@ -249,7 +265,37 @@ internal fun ShareToDirectMessageSheet(
 }
 
 @Composable
-private fun ShareDmConversationRow(
+internal fun ShareDmConversationAvatar(
+    item: MessageItem,
+    size: androidx.compose.ui.unit.Dp = 38.dp,
+) {
+    val scheme = COUITheme.colorScheme
+    if (item.isGroup && item.user?.avatar.isNullOrBlank()) {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(scheme.primary.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = COUIIcons.Messages,
+                contentDescription = null,
+                tint = scheme.primary,
+                modifier = Modifier.size(size * 0.48f),
+            )
+        }
+    } else {
+        Avatar(
+            url = item.user?.avatar,
+            size = size,
+            verifiedKind = item.user?.verifiedKind ?: VerifiedKind.None,
+        )
+    }
+}
+
+@Composable
+internal fun ShareDmConversationRow(
     item: MessageItem,
     targetName: String,
     sending: Boolean,
@@ -260,32 +306,12 @@ private fun ShareDmConversationRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (item.isGroup && item.user?.avatar.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(CircleShape)
-                    .background(scheme.primary.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = COUIIcons.Messages,
-                    contentDescription = null,
-                    tint = scheme.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        } else {
-            Avatar(
-                url = item.user?.avatar,
-                size = 38.dp,
-                verifiedKind = item.user?.verifiedKind ?: VerifiedKind.None,
-            )
-        }
+        ShareDmConversationAvatar(item = item, size = 38.dp)
         Spacer(Modifier.width(12.dp))
         Text(
             text = targetName,

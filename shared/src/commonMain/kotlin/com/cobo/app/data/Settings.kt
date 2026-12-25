@@ -2637,15 +2637,16 @@ enum class VideoTopBarButton(val key: String, val label: String) {
     }
 }
 
-enum class ImageTopBarButton(val key: String, val label: String) {
+enum class ImageTopBarButton(val key: String, val label: String, val summary: String = "") {
     Original("original", "原图"),
     Save("save", "保存"),
-    Share("share", "分享");
+    Share("share", "分享", "打开分享面板（私信或外部应用）");
 
     companion object {
         val DefaultOrder: List<ImageTopBarButton> = listOf(
             Original,
             Save,
+            Share,
         )
 
         fun parse(raw: String?): List<ImageTopBarButton> {

@@ -8,6 +8,7 @@ import coil3.gif.GifDecoder
 import coil3.map.Mapper
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.Options
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.Interceptor
@@ -205,6 +206,25 @@ actual object PlatformHttp {
                 if (resp.isSuccessful) resp.body?.bytes() else null
             }
         }.getOrNull()
+    }
+
+    actual suspend fun downloadBytesWithType(
+        url: String,
+        headers: Map<String, String>,
+    ): DownloadedBytes? = withContext(ioDispatcher) {
+        try {
+            val request = Request.Builder().url(url).applyHeaders(headers).get().build()
+            sharedOkHttpClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                val contentType = resp.header("Content-Type").orEmpty()
+                DownloadedBytes(bytes = bytes, contentType = contentType)
+            }
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     @Volatile

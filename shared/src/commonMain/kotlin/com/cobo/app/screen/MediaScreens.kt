@@ -186,7 +186,6 @@ import com.cobo.app.platform.setScreenOrientation
 import com.cobo.app.platform.setStatusBarDarkIcons
 import com.cobo.app.platform.setSystemBarsVisible
 import com.cobo.app.platform.setVideoRotateControlsBridge
-import com.cobo.app.platform.shareImageBytes
 import com.cobo.app.platform.supportsAppDrivenSeamlessRotation
 import com.cobo.app.platform.writeScreenBrightness
 import com.cobo.app.platform.writeSystemVolume
@@ -215,10 +214,10 @@ import com.cobo.app.ui.classifyVideoVerticalZone
 import com.cobo.app.ui.resolveVideoAdjustmentHaptic
 import com.cobo.app.ui.components.AvatarCropDialog
 import com.cobo.app.ui.components.CoboRefreshSpinner
+import com.cobo.app.ui.components.ImageShareSheet
 import com.cobo.app.ui.components.SaveImageItem
 import com.cobo.app.ui.components.SaveImagesMenu
 import com.cobo.app.ui.components.WeiboWebView
-import com.cobo.app.ui.components.downloadImage
 import com.cobo.app.ui.components.downloadMediaToFile
 import com.cobo.app.ui.components.liveMediaCacheFile
 import com.cobo.app.ui.components.originalSize
@@ -293,7 +292,8 @@ internal fun shouldAutoHideImageViewerChrome(
     autoHideEnabled: Boolean,
     chromeVisible: Boolean,
     menuOpen: Boolean,
-): Boolean = autoHideEnabled && chromeVisible && !menuOpen
+    shareSheetOpen: Boolean = false,
+): Boolean = autoHideEnabled && chromeVisible && !menuOpen && !shareSheetOpen
 
 internal fun shouldShowImageViewerSystemBars(
     chromeVisible: Boolean,
@@ -301,7 +301,8 @@ internal fun shouldShowImageViewerSystemBars(
     avatarMoreOpen: Boolean,
     cropDialogOpen: Boolean,
     exiting: Boolean,
-): Boolean = chromeVisible || menuOpen || avatarMoreOpen || cropDialogOpen || exiting
+    shareSheetOpen: Boolean = false,
+): Boolean = chromeVisible || menuOpen || avatarMoreOpen || cropDialogOpen || shareSheetOpen || exiting
 
 internal fun shouldImageViewerOwnSystemBars(
     exiting: Boolean,
@@ -642,6 +643,7 @@ fun ImageViewerScreen(
     var chromeInteractionTick by remember { mutableIntStateOf(0) }
     var original by remember { mutableStateOf(App.settings.imageBrowseQuality == ImageBrowseQuality.Original) }
     var menuOpen by remember { mutableStateOf(false) }
+    var shareTarget by remember { mutableStateOf<SaveImageItem?>(null) }
     var avatarMoreOpen by remember { mutableStateOf(false) }
     var liveMuted by remember { mutableStateOf(!App.settings.livePhotoSound) }
     var pendingCropUri by remember { mutableStateOf<PlatformUri?>(null) }
@@ -676,6 +678,7 @@ fun ImageViewerScreen(
         avatarMoreOpen = avatarMoreOpen,
         cropDialogOpen = pendingCropUri != null,
         exiting = frame.dismiss.exiting || transitionExiting,
+        shareSheetOpen = shareTarget != null,
     )
     DisposableEffect(viewerOwner) {
         onDispose {
@@ -709,6 +712,7 @@ fun ImageViewerScreen(
         chromeVisible,
         chromeInteractionTick,
         menuOpen,
+        shareTarget != null,
         pendingCropUri != null,
         uploadingAvatar,
         saveState.saving,
@@ -716,7 +720,12 @@ fun ImageViewerScreen(
         frame.dismiss.exiting,
     ) {
         if (
-            shouldAutoHideImageViewerChrome(App.settings.autoHideFloatingBars, chromeVisible, menuOpen) &&
+            shouldAutoHideImageViewerChrome(
+                autoHideEnabled = App.settings.autoHideFloatingBars,
+                chromeVisible = chromeVisible,
+                menuOpen = menuOpen,
+                shareSheetOpen = shareTarget != null,
+            ) &&
             pendingCropUri == null &&
             !uploadingAvatar &&
             !saveState.saving &&
@@ -731,10 +740,10 @@ fun ImageViewerScreen(
     PlatformBackHandler(enabled = menuOpen) {
         menuOpen = false
     }
-    PlatformBackHandler(enabled = !menuOpen && pendingCropUri != null && !uploadingAvatar) {
+    PlatformBackHandler(enabled = !menuOpen && shareTarget == null && pendingCropUri != null && !uploadingAvatar) {
         pendingCropUri = null
     }
-    PlatformBackHandler(enabled = !menuOpen && pendingCropUri == null && frame.dismiss.exiting) { }
+    PlatformBackHandler(enabled = !menuOpen && shareTarget == null && pendingCropUri == null && frame.dismiss.exiting) { }
 
     Box(
         modifier = Modifier
@@ -812,7 +821,7 @@ fun ImageViewerScreen(
                         }
                     },
                     onLongPress = {
-                        if (!pagePic.isVideo && !saveState.saving && !frame.dismiss.exiting && !frame.dismiss.active) {
+                        if (!pagePic.isVideo && !saveState.saving && shareTarget == null && !frame.dismiss.exiting && !frame.dismiss.active) {
                             menuOpen = true
                             chromeVisible = true
                         }
@@ -1168,15 +1177,11 @@ fun ImageViewerScreen(
                                             onClick = {
                                                 if (chromeVisible && !frame.dismiss.exiting && !frame.dismiss.dragging && currentPic != null) {
                                                     chromeInteractionTick++
-                                                    scope.launch {
-                                                        val target = if (currentPic.preserveUrl) currentPic.large else originalSize(currentPic.large)
-                                                        val bytes = downloadImage(target)
-                                                        if (bytes != null) {
-                                                            shareImageBytes(bytes, "cobo_share.jpg")
-                                                        } else {
-                                                            saveState.flash("图片获取失败")
-                                                        }
-                                                    }
+                                                    shareTarget = SaveImageItem(
+                                                        url = currentPic.large.ifBlank { current },
+                                                        liveUrl = currentPic.live,
+                                                        preserveUrl = currentPic.preserveUrl,
+                                                    )
                                                 }
                                             },
                                         ) {
@@ -1252,7 +1257,16 @@ fun ImageViewerScreen(
             precise = precise,
             onDismiss = { menuOpen = false },
             state = saveState,
+            onShare = { item -> shareTarget = item },
         )
+
+        shareTarget?.let { item ->
+            ImageShareSheet(
+                item = item,
+                saveState = saveState,
+                onDismiss = { shareTarget = null },
+            )
+        }
     }
 
     val cropUri = pendingCropUri

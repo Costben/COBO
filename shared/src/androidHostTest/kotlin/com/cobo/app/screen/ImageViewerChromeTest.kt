@@ -22,6 +22,14 @@ class ImageViewerChromeTest {
         assertFalse(shouldAutoHideImageViewerChrome(autoHideEnabled = false, chromeVisible = true, menuOpen = false))
         assertFalse(shouldAutoHideImageViewerChrome(autoHideEnabled = true, chromeVisible = false, menuOpen = false))
         assertFalse(shouldAutoHideImageViewerChrome(autoHideEnabled = true, chromeVisible = true, menuOpen = true))
+        assertFalse(
+            shouldAutoHideImageViewerChrome(
+                autoHideEnabled = true,
+                chromeVisible = true,
+                menuOpen = false,
+                shareSheetOpen = true,
+            ),
+        )
     }
 
     @Test
@@ -60,6 +68,16 @@ class ImageViewerChromeTest {
                 avatarMoreOpen = false,
                 cropDialogOpen = false,
                 exiting = true,
+            ),
+        )
+        assertTrue(
+            shouldShowImageViewerSystemBars(
+                chromeVisible = false,
+                menuOpen = false,
+                avatarMoreOpen = false,
+                cropDialogOpen = false,
+                exiting = false,
+                shareSheetOpen = true,
             ),
         )
     }

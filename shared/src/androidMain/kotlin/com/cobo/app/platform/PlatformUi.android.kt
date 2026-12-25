@@ -209,14 +209,17 @@ actual fun shareText(text: String, title: String) {
 actual fun shareImageBytes(bytes: ByteArray, fileName: String, mime: String) {
     val ctx = AndroidPlatformHolder.currentActivity() ?: AndroidPlatformHolder.appContext ?: return
     runCatching {
+        val effectiveMime = mime.substringBefore(';').trim().ifBlank { "image/jpeg" }
         val dir = File(ctx.cacheDir, "share").apply { mkdirs() }
-        val safeName = fileName.ifBlank { "cobo_share_${System.currentTimeMillis()}.jpg" }
+        pruneExpiredFiles(PlatformFile(dir.absolutePath))
+        val safeName = sanitizeShareImageFileName(fileName, effectiveMime, currentTimeMillis())
         val file = File(dir, safeName)
         file.writeBytes(bytes)
         val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).apply {
-            type = mime.ifBlank { "image/jpeg" }
+            type = effectiveMime
             putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = ClipData.newUri(ctx.contentResolver, safeName, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(send, "分享图片").apply {

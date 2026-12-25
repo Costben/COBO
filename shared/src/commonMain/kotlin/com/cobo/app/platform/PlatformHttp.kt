@@ -15,6 +15,11 @@ data class PlatformHttpResponse(
         headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
 }
 
+data class DownloadedBytes(
+    val bytes: ByteArray,
+    val contentType: String = "",
+)
+
 expect object PlatformHttp {
     var cookieSink: ((url: String, host: String, setCookies: List<String>, hadAuthCookie: Boolean) -> Unit)?
 
@@ -63,6 +68,11 @@ expect object PlatformHttp {
         url: String,
         headers: Map<String, String> = emptyMap(),
     ): ByteArray?
+
+    suspend fun downloadBytesWithType(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+    ): DownloadedBytes?
 
     fun installCoilImageLoader(
         weiboHeadersProvider: (host: String) -> Map<String, String>,
