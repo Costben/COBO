@@ -1129,10 +1129,12 @@ private fun LazyListScope.searchStatusTabItems(
                     )
                 },
                 onComment = {
-                    nav.push(
-                        Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
-                        origin,
-                    )
+                    if (!App.maybeOpenQuickCommentComposer(status)) {
+                        nav.push(
+                            Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
+                            origin,
+                        )
+                    }
                 },
             )
         }

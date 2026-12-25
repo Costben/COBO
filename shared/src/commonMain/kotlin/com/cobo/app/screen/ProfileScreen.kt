@@ -3601,10 +3601,12 @@ private fun ProfileContentPagerPage(
                             )
                         },
                         onComment = {
-                            nav.push(
-                                Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
-                                origin,
-                            )
+                            if (!App.maybeOpenQuickCommentComposer(status)) {
+                                nav.push(
+                                    Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
+                                    origin,
+                                )
+                            }
                         },
                         onOpenQuoted = { quoted, quotedOrigin ->
                             quotedOrigin.attachToRow(listState, status.id, topBar, bottomBar)

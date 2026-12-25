@@ -302,6 +302,7 @@ private class SettingsUiState(context: PlatformContext) {
     var confirmLike by mutableStateOf(App.settings.confirmLike)
     var autoPromptFollowGroup by mutableStateOf(App.settings.autoPromptFollowGroup)
     var mergeTimeCommentReplies by mutableStateOf(App.settings.mergeTimeCommentReplies)
+    var commentButtonOpensComposer by mutableStateOf(App.settings.commentButtonOpensComposer)
     var inAppBrowser by mutableStateOf(App.settings.inAppBrowser)
     var clipboardLinkDetect by mutableStateOf(App.settings.clipboardLinkDetect)
     var messagesShowNotifications by mutableStateOf(App.settings.messagesShowNotifications)
@@ -404,6 +405,7 @@ private class SettingsUiState(context: PlatformContext) {
         confirmLike = App.settings.confirmLike
         autoPromptFollowGroup = App.settings.autoPromptFollowGroup
         mergeTimeCommentReplies = App.settings.mergeTimeCommentReplies
+        commentButtonOpensComposer = App.settings.commentButtonOpensComposer
         inAppBrowser = App.settings.inAppBrowser
         clipboardLinkDetect = App.settings.clipboardLinkDetect
         messagesShowNotifications = App.settings.messagesShowNotifications
@@ -3089,6 +3091,24 @@ private fun feedReadingInteractionEntries(
             title = "按时间评论合并楼中楼",
             summary = "关闭后平铺展示全部评论与回复",
             modifier = Modifier.testTag("settings_merge_time_comment_replies"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "comment_button_opens_composer",
+        title = "评论按钮直接唤起输入",
+        summary = "开启后点击列表和详情页的评论按钮直接打开输入框并弹出键盘",
+        keywords = "评论 回复 按钮 键盘 输入框 唤起 弹起 直达 快捷 comment reply keyboard composer",
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.commentButtonOpensComposer,
+            onCheckedChange = {
+                state.commentButtonOpensComposer = it
+                App.settings.applyCommentButtonOpensComposer(it)
+            },
+            title = "评论按钮直接唤起输入",
+            summary = "开启后点击列表和详情页的评论按钮直接打开输入框并弹出键盘",
+            modifier = Modifier.testTag("settings_comment_button_opens_composer"),
             cardListPosition = pos,
         )
     },

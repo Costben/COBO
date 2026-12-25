@@ -89,6 +89,7 @@ class LocalBackupTest {
             confirmLike = true,
             autoPromptFollowGroup = true,
             mergeTimeCommentReplies = false,
+            commentButtonOpensComposer = true,
             inAppBrowser = false,
             foregroundUnreadPolling = true,
             unreadForegroundIntervalSec = 60,
@@ -321,6 +322,38 @@ class LocalBackupTest {
             assertFalse(settings.linkLongPressCopy)
         } finally {
             prefs.edit().remove("link_long_press_copy").apply()
+        }
+    }
+
+    @Test
+    fun commentButtonOpensComposerDefaultsFalseAndRoundTripsViaSettingsBackup() {
+        val prefs = com.cobo.app.platform.PlatformPrefs("app")
+        prefs.edit().remove("comment_button_opens_composer").apply()
+        try {
+            val settings = Settings()
+            assertFalse(settings.commentButtonOpensComposer)
+
+            settings.applyCommentButtonOpensComposer(true)
+            assertTrue(settings.commentButtonOpensComposer)
+
+            val encoded = encodeLocalBackupJson(
+                LocalBackupBundle(
+                    version = LocalBackupSchemaVersion,
+                    exportedAt = 1_795_660_000_000L,
+                    appVersion = "1.4.8",
+                    settings = settings.exportBackup(),
+                ),
+            )
+            val decoded = decodeLocalBackupJson(encoded)
+            assertEquals(true, decoded.settings?.commentButtonOpensComposer)
+
+            settings.applyCommentButtonOpensComposer(false)
+            assertFalse(settings.commentButtonOpensComposer)
+
+            settings.applyBackup(decoded.settings!!)
+            assertTrue(settings.commentButtonOpensComposer)
+        } finally {
+            prefs.edit().remove("comment_button_opens_composer").apply()
         }
     }
 

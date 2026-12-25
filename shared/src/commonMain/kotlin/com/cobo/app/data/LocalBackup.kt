@@ -91,6 +91,7 @@ data class SettingsBackup(
     val confirmLike: Boolean? = null,
     val autoPromptFollowGroup: Boolean? = null,
     val mergeTimeCommentReplies: Boolean? = null,
+    val commentButtonOpensComposer: Boolean? = null,
     val inAppBrowser: Boolean? = null,
     val messagesShowNotifications: Boolean? = null,
     val messagesAggregatePage: Boolean? = null,
@@ -572,6 +573,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.confirmLike?.let { put("confirmLike", it) }
     s.autoPromptFollowGroup?.let { put("autoPromptFollowGroup", it) }
     s.mergeTimeCommentReplies?.let { put("mergeTimeCommentReplies", it) }
+    s.commentButtonOpensComposer?.let { put("commentButtonOpensComposer", it) }
     s.inAppBrowser?.let { put("inAppBrowser", it) }
     s.messagesShowNotifications?.let { put("messagesShowNotifications", it) }
     s.messagesAggregatePage?.let { put("messagesAggregatePage", it) }
@@ -730,6 +732,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         confirmLike = optBoolOrNull("confirmLike"),
         autoPromptFollowGroup = optBoolOrNull("autoPromptFollowGroup"),
         mergeTimeCommentReplies = optBoolOrNull("mergeTimeCommentReplies"),
+        commentButtonOpensComposer = optBoolOrNull("commentButtonOpensComposer"),
         inAppBrowser = optBoolOrNull("inAppBrowser"),
         messagesShowNotifications = optBoolOrNull("messagesShowNotifications"),
         messagesAggregatePage = optBoolOrNull("messagesAggregatePage"),

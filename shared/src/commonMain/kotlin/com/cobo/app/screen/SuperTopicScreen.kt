@@ -855,10 +855,12 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                             )
                                         },
                                         onComment = {
-                                            nav.push(
-                                                Route.Detail(status.id, status.mid, feed.readOnly, DetailInitialSection.Comments),
-                                                origin,
-                                            )
+                                            if (!App.maybeOpenQuickCommentComposer(status, readOnly = feed.readOnly)) {
+                                                nav.push(
+                                                    Route.Detail(status.id, status.mid, feed.readOnly, DetailInitialSection.Comments),
+                                                    origin,
+                                                )
+                                            }
                                         },
                                     )
                                 }
@@ -1610,10 +1612,12 @@ private fun SuperTopicInSearchContent(
                                     )
                                 },
                                 onComment = {
-                                    nav.push(
-                                        Route.Detail(status.id, status.mid, readOnly, DetailInitialSection.Comments),
-                                        origin,
-                                    )
+                                    if (!App.maybeOpenQuickCommentComposer(status, readOnly = readOnly)) {
+                                        nav.push(
+                                            Route.Detail(status.id, status.mid, readOnly, DetailInitialSection.Comments),
+                                            origin,
+                                        )
+                                    }
                                 },
                             )
                         }

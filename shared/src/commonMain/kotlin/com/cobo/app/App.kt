@@ -13,6 +13,7 @@ import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.Api
 import com.cobo.app.data.CacheStore
 import com.cobo.app.data.ChatMessage
+import com.cobo.app.data.CommentButtonAction
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.DetectedWeiboLink
 import com.cobo.app.data.FanGroup
@@ -36,6 +37,7 @@ import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.WeiboEmojiBitmaps
 import com.cobo.app.data.DEFAULT_FALLBACK_RISK_VERIFY_HINT
 import com.cobo.app.data.FALLBACK_RISK_VERIFY_URL
+import com.cobo.app.data.resolveListCommentButtonAction
 import com.cobo.app.data.resolveRiskVerifyTarget
 import com.cobo.app.mcp.McpService
 import com.cobo.app.platform.PlatformContext
@@ -495,6 +497,43 @@ object App {
             gate.await()
         } finally {
             if (pendingLikeConfirm === gate) pendingLikeConfirm = null
+        }
+    }
+
+    data class QuickCommentRequest(
+        val status: Status,
+        val token: Long,
+    )
+
+    private var quickCommentSeq: Long = 0L
+    var pendingQuickComment by mutableStateOf<QuickCommentRequest?>(null)
+        private set
+
+    fun maybeOpenQuickCommentComposer(status: Status, readOnly: Boolean = false): Boolean {
+        if (!isSettingsReady() || !isRepoReady()) return false
+        val action = resolveListCommentButtonAction(
+            directOpenComposer = settings.commentButtonOpensComposer,
+            readOnly = readOnly,
+            isGuest = repo.guest,
+            statusId = status.id,
+            isDeleted = repo.isDeleted(status.id),
+        )
+        if (action != CommentButtonAction.OpenComposer) return false
+        pendingQuickComment = QuickCommentRequest(
+            status = status,
+            token = ++quickCommentSeq,
+        )
+        AnywhereEngine.onButtonClick(
+            AnywhereButtonTarget.CommentStatus,
+            AnywhereContext(status = status, uid = status.user?.id, userName = status.user?.name),
+        )
+        return true
+    }
+
+    fun dismissQuickCommentComposer(token: Long? = null) {
+        val current = pendingQuickComment ?: return
+        if (token == null || current.token == token) {
+            pendingQuickComment = null
         }
     }
 

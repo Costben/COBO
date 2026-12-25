@@ -2305,10 +2305,12 @@ private fun TimelineEntryItem(
                 },
                 onComment = {
                     recordInteractionSeen()
-                    nav.push(
-                        Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Comments),
-                        origin,
-                    )
+                    if (!App.maybeOpenQuickCommentComposer(status, readOnly = store.readOnly)) {
+                        nav.push(
+                            Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Comments),
+                            origin,
+                        )
+                    }
                 },
                 compact = compact,
                 actionsEnabled = !store.readOnly,
