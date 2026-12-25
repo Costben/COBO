@@ -1063,373 +1063,114 @@ private fun StatusMoreMenuContent(
     onDelete: (() -> Unit)?,
     onCustomize: (() -> Unit)? = null,
     hiddenMenuItems: Set<StatusMoreMenuItem> = App.settings.hiddenStatusMoreMenuItems,
+    menuOrder: List<StatusMoreMenuItem> = App.settings.statusMoreMenuOrder,
     onClose: () -> Unit,
 ) {
     val scheme = COUITheme.colorScheme
     val dismiss = LocalDismissState.current
-    val visibleShareCard = onShareCard.takeIf { StatusMoreMenuItem.ShareCard !in hiddenMenuItems }
-    val visibleShareLink = onShareLink.takeIf { StatusMoreMenuItem.ShareLink !in hiddenMenuItems }
-    val visibleShareToDm = onShareToDm.takeIf { StatusMoreMenuItem.ShareToDm !in hiddenMenuItems }
-    val visibleCopyText = onCopyText.takeIf { StatusMoreMenuItem.CopyText !in hiddenMenuItems }
-    val visibleCopyLink = onCopyLink.takeIf { StatusMoreMenuItem.CopyLink !in hiddenMenuItems }
-    val visibleFavorite = onToggleFavorite.takeIf { StatusMoreMenuItem.LocalFavorite !in hiddenMenuItems }
-    val visibleCloudFavorite = onToggleCloudFavorite.takeIf { StatusMoreMenuItem.CloudFavorite !in hiddenMenuItems }
-    val visibleReadLater = onToggleReadLater.takeIf { StatusMoreMenuItem.ReadLater !in hiddenMenuItems }
-    val visibleFollow = onToggleFollow.takeIf { StatusMoreMenuItem.Follow !in hiddenMenuItems }
-    val visibleNotInterested = onNotInterested.takeIf { StatusMoreMenuItem.NotInterested !in hiddenMenuItems }
-    val visibleLocalMute = onLocalMute.takeIf { StatusMoreMenuItem.LocalMute !in hiddenMenuItems }
-    val visibleReport = onReport.takeIf { StatusMoreMenuItem.Report !in hiddenMenuItems }
-    val visibleEdit = onEdit.takeIf { StatusMoreMenuItem.Edit !in hiddenMenuItems }
-    val visibleDelete = onDelete.takeIf { StatusMoreMenuItem.Delete !in hiddenMenuItems }
-    val optionSize =
-        (if (visibleShareCard != null) 1 else 0) +
-            (if (visibleShareLink != null) 1 else 0) +
-            (if (visibleShareToDm != null) 1 else 0) +
-            (if (visibleCopyText != null) 1 else 0) +
-            (if (visibleCopyLink != null) 1 else 0) +
-            (if (visibleCloudFavorite != null) 1 else 0) +
-            (if (visibleFavorite != null) 1 else 0) +
-            (if (visibleReadLater != null) 1 else 0) +
-            (if (visibleFollow != null) 1 else 0) +
-            (if (visibleNotInterested != null) 1 else 0) +
-            (if (visibleLocalMute != null) 1 else 0) +
-            (if (visibleReport != null) 1 else 0) +
-            (if (visibleEdit != null) 1 else 0) +
-            (if (visibleDelete != null) 1 else 0) +
-            (if (onCustomize != null) 1 else 0)
+    val actionByItem: Map<StatusMoreMenuItem, () -> Unit> = buildMap {
+        onShareCard?.let { put(StatusMoreMenuItem.ShareCard, it) }
+        onShareLink?.let { put(StatusMoreMenuItem.ShareLink, it) }
+        onShareToDm?.let { put(StatusMoreMenuItem.ShareToDm, it) }
+        onCopyText?.let { put(StatusMoreMenuItem.CopyText, it) }
+        onCopyLink?.let { put(StatusMoreMenuItem.CopyLink, it) }
+        onToggleFavorite?.let { put(StatusMoreMenuItem.LocalFavorite, it) }
+        onToggleCloudFavorite?.let { put(StatusMoreMenuItem.CloudFavorite, it) }
+        onToggleReadLater?.let { put(StatusMoreMenuItem.ReadLater, it) }
+        onToggleFollow?.let { put(StatusMoreMenuItem.Follow, it) }
+        onNotInterested?.let { put(StatusMoreMenuItem.NotInterested, it) }
+        onLocalMute?.let { put(StatusMoreMenuItem.LocalMute, it) }
+        onReport?.let { put(StatusMoreMenuItem.Report, it) }
+        onEdit?.let { put(StatusMoreMenuItem.Edit, it) }
+        onDelete?.let { put(StatusMoreMenuItem.Delete, it) }
+    }
+    // C31: 按用户自定义顺序排列可见操作项，「自定义」入口始终固定在底部。
+    val visibleItems = StatusMoreMenuItem.normalizeOrder(menuOrder)
+        .filter { it !in hiddenMenuItems && it in actionByItem }
+    val optionSize = visibleItems.size + if (onCustomize != null) 1 else 0
     ListPopupColumn {
         var idx = 0
-        if (visibleShareCard != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "图文分享",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(COUIIcons.Forward, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                modifier = Modifier.testTag("status_share_card"),
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleShareCard()
-                },
-            )
-        }
-        if (visibleShareLink != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "分享微博链接",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(COUIIcons.Share, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                modifier = Modifier.testTag("status_share_link"),
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleShareLink()
-                },
-            )
-        }
-        if (visibleShareToDm != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "分享到微博私信",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(CoboIcons.MessagesOutline, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                modifier = Modifier.testTag("status_share_to_dm"),
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleShareToDm()
-                },
-            )
-        }
-        if (visibleCopyText != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "复制微博正文",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(COUIIcons.Copy, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                modifier = Modifier.testTag("status_copy_text"),
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleCopyText()
-                },
-            )
-        }
-        if (visibleCopyLink != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "复制微博链接",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(COUIIcons.Copy, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                modifier = Modifier.testTag("status_copy_link"),
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleCopyLink()
-                },
-            )
-        }
-        if (visibleFavorite != null) {
-            val favIcon = if (favorited) CoboIcons.StarFill else CoboIcons.Star
-            val favTint = if (favorited) scheme.primary else scheme.onSurfaceContainer
-            val favColors = if (favorited) {
+        visibleItems.forEach { item ->
+            val action = actionByItem[item] ?: return@forEach
+            val activeAccent = when (item) {
+                StatusMoreMenuItem.LocalFavorite -> favorited
+                StatusMoreMenuItem.CloudFavorite -> cloudFavorited
+                StatusMoreMenuItem.ReadLater -> inReadLater
+                StatusMoreMenuItem.Follow -> following
+                else -> false
+            }
+            val isAlert = item == StatusMoreMenuItem.Report || item == StatusMoreMenuItem.Delete
+            val label = when (item) {
+                StatusMoreMenuItem.ShareCard -> "图文分享"
+                StatusMoreMenuItem.ShareLink -> "分享微博链接"
+                StatusMoreMenuItem.ShareToDm -> "分享到微博私信"
+                StatusMoreMenuItem.CopyText -> "复制微博正文"
+                StatusMoreMenuItem.CopyLink -> "复制微博链接"
+                StatusMoreMenuItem.LocalFavorite -> if (favorited) "取消本地收藏" else "收藏到本地"
+                StatusMoreMenuItem.CloudFavorite -> if (cloudFavorited) "取消微博账号收藏" else "收藏到微博账号"
+                StatusMoreMenuItem.ReadLater -> if (inReadLater) "移出稍后再看" else "稍后再看"
+                StatusMoreMenuItem.Follow -> followLabel
+                StatusMoreMenuItem.NotInterested -> "不感兴趣"
+                StatusMoreMenuItem.LocalMute -> "本地屏蔽"
+                StatusMoreMenuItem.Report -> "举报微博"
+                StatusMoreMenuItem.Edit -> "编辑微博"
+                StatusMoreMenuItem.Delete -> "删除微博"
+            }
+            val iconVector = when (item) {
+                StatusMoreMenuItem.ShareCard -> COUIIcons.Forward
+                StatusMoreMenuItem.ShareLink -> COUIIcons.Share
+                StatusMoreMenuItem.ShareToDm -> CoboIcons.MessagesOutline
+                StatusMoreMenuItem.CopyText -> COUIIcons.Copy
+                StatusMoreMenuItem.CopyLink -> COUIIcons.Copy
+                StatusMoreMenuItem.LocalFavorite -> if (favorited) CoboIcons.StarFill else CoboIcons.Star
+                StatusMoreMenuItem.CloudFavorite -> if (cloudFavorited) CoboIcons.CloudFill else CoboIcons.Cloud
+                StatusMoreMenuItem.ReadLater -> if (inReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
+                StatusMoreMenuItem.Follow -> if (following) CoboIcons.Unfollow else CoboIcons.Follow
+                StatusMoreMenuItem.NotInterested -> CoboIcons.Block
+                StatusMoreMenuItem.LocalMute -> CoboIcons.Block
+                StatusMoreMenuItem.Report -> COUIIcons.Report
+                StatusMoreMenuItem.Edit -> COUIIcons.Edit
+                StatusMoreMenuItem.Delete -> COUIIcons.Delete
+            }
+            val iconTint = when {
+                isAlert -> scheme.error
+                activeAccent -> scheme.primary
+                else -> scheme.onSurfaceContainer
+            }
+            val dropdownColors = if (activeAccent) {
                 DropdownDefaults.dropdownColors(contentColor = scheme.primary)
             } else {
                 DropdownDefaults.dropdownColors()
             }
-            DropdownImpl(
-                item = DropdownItem(
-                    text = if (favorited) "取消本地收藏" else "收藏到本地",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(favIcon, null, Modifier.size(18.dp), tint = favTint)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                dropdownColors = favColors,
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleFavorite()
-                },
-            )
-        }
-        if (visibleCloudFavorite != null) {
-            val cloudIcon = if (cloudFavorited) CoboIcons.CloudFill else CoboIcons.Cloud
-            val cloudTint = if (cloudFavorited) scheme.primary else scheme.onSurfaceContainer
-            val cloudColors = if (cloudFavorited) {
-                DropdownDefaults.dropdownColors(contentColor = scheme.primary)
-            } else {
-                DropdownDefaults.dropdownColors()
+            val itemTag = when (item) {
+                StatusMoreMenuItem.ShareCard -> "status_share_card"
+                StatusMoreMenuItem.ShareLink -> "status_share_link"
+                StatusMoreMenuItem.ShareToDm -> "status_share_to_dm"
+                StatusMoreMenuItem.CopyText -> "status_copy_text"
+                StatusMoreMenuItem.CopyLink -> "status_copy_link"
+                StatusMoreMenuItem.NotInterested -> "status_not_interested"
+                else -> null
             }
             DropdownImpl(
                 item = DropdownItem(
-                    text = if (cloudFavorited) "取消微博账号收藏" else "收藏到微博账号",
+                    text = label,
+                    alert = isAlert,
                     icon = { iconModifier ->
                         Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(cloudIcon, null, Modifier.size(18.dp), tint = cloudTint)
+                            Icon(iconVector, null, Modifier.size(18.dp), tint = iconTint)
                         }
                     },
                 ),
                 optionSize = optionSize,
                 isSelected = false,
                 index = idx++,
-                dropdownColors = cloudColors,
+                dropdownColors = dropdownColors,
+                modifier = if (itemTag != null) Modifier.testTag(itemTag) else Modifier,
                 groupKey = "status_more_$statusId",
                 onSelectedIndexChange = {
                     dismiss?.invoke()
                     onClose()
-                    visibleCloudFavorite()
-                },
-            )
-        }
-        if (visibleReadLater != null) {
-            val markIcon = if (inReadLater) CoboIcons.BookmarkFill else CoboIcons.Bookmark
-            val markTint = if (inReadLater) scheme.primary else scheme.onSurfaceContainer
-            val markColors = if (inReadLater) {
-                DropdownDefaults.dropdownColors(contentColor = scheme.primary)
-            } else {
-                DropdownDefaults.dropdownColors()
-            }
-            DropdownImpl(
-                item = DropdownItem(
-                    text = if (inReadLater) "移出稍后再看" else "稍后再看",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(markIcon, null, Modifier.size(18.dp), tint = markTint)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                dropdownColors = markColors,
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleReadLater()
-                },
-            )
-        }
-        if (visibleFollow != null) {
-            val followIcon = if (following) CoboIcons.Unfollow else CoboIcons.Follow
-            val followTint = if (following) scheme.primary else scheme.onSurfaceContainer
-            val followColors = if (following) {
-                DropdownDefaults.dropdownColors(contentColor = scheme.primary)
-            } else {
-                DropdownDefaults.dropdownColors()
-            }
-            DropdownImpl(
-                item = DropdownItem(
-                    text = followLabel,
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(followIcon, null, Modifier.size(18.dp), tint = followTint)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                dropdownColors = followColors,
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleFollow()
-                },
-            )
-        }
-        if (visibleNotInterested != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "不感兴趣",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(CoboIcons.Block, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                modifier = Modifier.testTag("status_not_interested"),
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleNotInterested()
-                },
-            )
-        }
-        if (visibleLocalMute != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "本地屏蔽",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(CoboIcons.Block, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleLocalMute()
-                },
-            )
-        }
-        if (visibleReport != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "举报微博",
-                    alert = true,
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(COUIIcons.Report, null, Modifier.size(18.dp), tint = scheme.error)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleReport()
-                },
-            )
-        }
-        if (visibleEdit != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "编辑微博",
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(COUIIcons.Edit, null, Modifier.size(18.dp), tint = scheme.onSurfaceContainer)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleEdit()
-                },
-            )
-        }
-        if (visibleDelete != null) {
-            DropdownImpl(
-                item = DropdownItem(
-                    text = "删除微博",
-                    alert = true,
-                    icon = { iconModifier ->
-                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                            Icon(COUIIcons.Delete, null, Modifier.size(18.dp), tint = scheme.error)
-                        }
-                    },
-                ),
-                optionSize = optionSize,
-                isSelected = false,
-                index = idx++,
-                groupKey = "status_more_$statusId",
-                onSelectedIndexChange = {
-                    dismiss?.invoke()
-                    onClose()
-                    visibleDelete()
+                    action()
                 },
             )
         }

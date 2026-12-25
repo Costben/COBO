@@ -459,6 +459,21 @@ class WebImFormatTest {
         )
     }
 
+    // C31: 验证微博菜单自定义顺序解析（去重、跳过未知项、补齐未列出枚举项）
+    @Test
+    fun parsesAndNormalizesStatusMoreMenuOrder() {
+        val defaults = com.cobo.app.data.StatusMoreMenuItem.DefaultOrder
+        assertEquals(defaults, com.cobo.app.data.parseStatusMoreMenuOrder(null))
+        assertEquals(defaults, com.cobo.app.data.parseStatusMoreMenuOrder("  "))
+
+        val parsed = com.cobo.app.data.parseStatusMoreMenuOrder("copy_text, unknown, delete, copy_text, share_link")
+        assertEquals(com.cobo.app.data.StatusMoreMenuItem.CopyText, parsed[0])
+        assertEquals(com.cobo.app.data.StatusMoreMenuItem.Delete, parsed[1])
+        assertEquals(com.cobo.app.data.StatusMoreMenuItem.ShareLink, parsed[2])
+        assertEquals(defaults.size, parsed.size)
+        assertEquals(defaults.toSet(), parsed.toSet())
+    }
+
     @Test
     fun prefersSharpChatImagePreviewUrls() {
         val (large, preview, pid) = com.cobo.app.data.extractChatPictureInfos(

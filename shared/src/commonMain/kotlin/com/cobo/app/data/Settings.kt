@@ -172,8 +172,16 @@ enum class StatusMoreMenuItem(
     ;
 
     companion object {
+        val DefaultOrder: List<StatusMoreMenuItem> = entries.toList()
+
         fun fromKey(key: String?): StatusMoreMenuItem? =
             entries.firstOrNull { it.key == key }
+
+        /** C31: 规范化自定义菜单顺序：保留去重后的自定义顺序并补齐新增枚举项。 */
+        fun normalizeOrder(items: List<StatusMoreMenuItem>): List<StatusMoreMenuItem> = buildList(entries.size) {
+            items.forEach { item -> if (item !in this) add(item) }
+            entries.forEach { item -> if (item !in this) add(item) }
+        }
     }
 }
 
@@ -1003,6 +1011,12 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     )
         private set
 
+    /** C31: 微博长按与右上角三点菜单的操作项排列顺序。 */
+    var statusMoreMenuOrder by mutableStateOf(
+        parseStatusMoreMenuOrder(sp.getString("status_more_menu_order", null)),
+    )
+        private set
+
     /** 昵称旁是否显示 VIP / SVIP / VVIP 等级标识。默认开启。 */
     var showVipLevel by mutableStateOf(sp.getBoolean("show_vip_level", true))
         private set
@@ -1803,8 +1817,21 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
     }
 
+    fun applyStatusMoreMenuOrder(order: List<StatusMoreMenuItem>) {
+        val normalized = StatusMoreMenuItem.normalizeOrder(order)
+        statusMoreMenuOrder = normalized
+        if (normalized == StatusMoreMenuItem.DefaultOrder) {
+            sp.edit().remove("status_more_menu_order").apply()
+        } else {
+            sp.edit()
+                .putString("status_more_menu_order", normalized.joinToString(",") { it.key })
+                .apply()
+        }
+    }
+
     fun resetStatusMoreMenuItems() {
         applyHiddenStatusMoreMenuItems(emptySet())
+        applyStatusMoreMenuOrder(StatusMoreMenuItem.DefaultOrder)
     }
 
     fun applyShowVipLevel(value: Boolean) {
@@ -2281,6 +2308,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         statusLongPressMoreMenu = statusLongPressMoreMenu,
         linkLongPressCopy = linkLongPressCopy,
         hiddenStatusMoreMenuKeys = hiddenStatusMoreMenuItems.map { it.key },
+        statusMoreMenuOrderKeys = statusMoreMenuOrder.map { it.key },
         showVipLevel = showVipLevel,
         showFanLevel = showFanLevel,
         showVerifiedBadge = showVerifiedBadge,
@@ -2470,6 +2498,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.hiddenStatusMoreMenuKeys?.let { keys ->
             applyHiddenStatusMoreMenuItems(keys.mapNotNull(StatusMoreMenuItem::fromKey).toSet())
         }
+        backup.statusMoreMenuOrderKeys?.let { keys ->
+            applyStatusMoreMenuOrder(keys.mapNotNull(StatusMoreMenuItem::fromKey))
+        }
         backup.showVipLevel?.let(::applyShowVipLevel)
         backup.showFanLevel?.let(::applyShowFanLevel)
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)
@@ -2578,6 +2609,13 @@ internal fun parseHiddenStatusMoreMenuItems(raw: String?): Set<StatusMoreMenuIte
     return raw.split(',')
         .mapNotNull { StatusMoreMenuItem.fromKey(it.trim()) }
         .toSet()
+}
+
+/** C31: 解析微博菜单操作项顺序；空串或 null 返回默认顺序，同时补齐未列出的枚举项。 */
+internal fun parseStatusMoreMenuOrder(raw: String?): List<StatusMoreMenuItem> {
+    if (raw.isNullOrBlank()) return StatusMoreMenuItem.DefaultOrder
+    val parsed = raw.split(',').mapNotNull { StatusMoreMenuItem.fromKey(it.trim()) }
+    return StatusMoreMenuItem.normalizeOrder(parsed)
 }
 
 /**

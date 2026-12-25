@@ -81,6 +81,8 @@ class LocalBackupTest {
             foldLongText = false,
             statusLongPressMoreMenu = false,
             linkLongPressCopy = false,
+            hiddenStatusMoreMenuKeys = listOf(StatusMoreMenuItem.Report.key),
+            statusMoreMenuOrderKeys = listOf(StatusMoreMenuItem.CopyLink.key, StatusMoreMenuItem.ShareCard.key),
             showVipLevel = false,
             showFanLevel = false,
             showVerifiedBadge = false,
