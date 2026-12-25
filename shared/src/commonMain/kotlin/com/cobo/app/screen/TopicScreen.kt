@@ -95,6 +95,7 @@ import com.cobo.app.data.followedSuperTopicsPage
 import com.cobo.app.data.followedSuperTopicsWebUrl
 import com.cobo.app.data.isIronFanCandidate
 import com.cobo.app.data.prioritizeAndFilterCheckInTargets
+import com.cobo.app.data.requestSuperTopicRiskVerify
 import com.cobo.app.data.superTopicId
 import com.cobo.app.platform.PlatformPrefs
 import com.cobo.app.platform.urlEncode
@@ -237,6 +238,8 @@ data class BatchCheckInSummary(
     val stoppedReason: String? = null,
     val requiresVerify: Boolean = false,
     val authExpired: Boolean = false,
+    val verifyUrl: String? = null,
+    val verifyTopicId: String? = null,
 )
 
 class FollowedSuperTopicsStore(
@@ -352,6 +355,8 @@ class FollowedSuperTopicsStore(
             var stoppedReason: String? = null
             var requiresVerify = false
             var authExpired = false
+            var verifyUrl: String? = null
+            var verifyTopicId: String? = null
             var consecutiveVerifies = 0
 
             for ((index, topic) in targets.withIndex()) {
@@ -403,6 +408,12 @@ class FollowedSuperTopicsStore(
                         }
                         if (result.requiresVerify) {
                             requiresVerify = true
+                            if (verifyTopicId == null || (verifyUrl.isNullOrBlank() && !result.verifyUrl.isNullOrBlank())) {
+                                verifyTopicId = topic.id
+                            }
+                            if (verifyUrl.isNullOrBlank() && !result.verifyUrl.isNullOrBlank()) {
+                                verifyUrl = result.verifyUrl
+                            }
                             consecutiveVerifies++
                             if (stoppedReason == null) stoppedReason = result.message
                             if (consecutiveVerifies >= 2) {
@@ -427,6 +438,8 @@ class FollowedSuperTopicsStore(
                 stoppedReason = stoppedReason,
                 requiresVerify = requiresVerify,
                 authExpired = authExpired,
+                verifyUrl = verifyUrl,
+                verifyTopicId = verifyTopicId,
             )
             batchSummary = summary
             return summary
@@ -654,7 +667,25 @@ fun TopicScreen(nav: NavState, initial: String = "") {
     val allSigned = displayedItems.isNotEmpty() && pendingTargets == 0 && !followedStore.hasMore
     val showTopCheckInAction = loggedIn && query.isBlank() &&
         (followedStore.items.isNotEmpty() || followedStore.checkingIn)
-    fun triggerBatchCheckIn() {
+    lateinit var runBatchCheckIn: (Boolean) -> Unit
+    fun openBatchVerify(summary: BatchCheckInSummary): Boolean {
+        if (!summary.requiresVerify) return false
+        return requestSuperTopicRiskVerify(
+            failure = SuperTopicCheckInResult.Failure(
+                message = summary.stoppedReason ?: "需要安全验证后继续签到",
+                requiresVerify = true,
+                verifyUrl = summary.verifyUrl,
+            ),
+            superTopicId = summary.verifyTopicId,
+            uid = App.repo.currentUidOrNull() ?: activeSession?.uid,
+            onCompleted = {
+                if (!followedStore.checkingIn && !followedStore.loading) {
+                    runBatchCheckIn(false)
+                }
+            },
+        )
+    }
+    runBatchCheckIn = { allowVerifyPrompt ->
         if (followedStore.checkingIn) {
             followedStore.requestStopCheckIn()
         } else if (!followedStore.loading) {
@@ -662,22 +693,28 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                 App.repo.syncSuperTopicCheckInsForToday()
                 val result = followedStore.checkInAll(App.repo.superTopicCheckInOverrides)
                 if (result != null) {
-                    val toast = when {
-                        result.authExpired -> "登录态已失效，请重新登录"
-                        result.requiresVerify && result.newlyCheckedIn > 0 ->
-                            "新签 ${result.newlyCheckedIn} 个，部分超话需网页验证"
-                        result.requiresVerify -> result.stoppedReason ?: "需要网页验证后继续签到"
-                        result.totalTargets == 0 && result.alreadyCheckedIn > 0 -> "当前超话今天已全部签到"
-                        result.newlyCheckedIn > 0 -> "一键签到完成：新签 ${result.newlyCheckedIn} 个"
-                        result.failed > 0 -> "签到结束：成功 ${result.newlyCheckedIn} 个，失败 ${result.failed} 个"
-                        else -> "已完成超话签到"
+                    val prompted = allowVerifyPrompt && openBatchVerify(result)
+                    if (!prompted) {
+                        val toast = when {
+                            result.authExpired -> "登录态已失效，请重新登录"
+                            result.requiresVerify && result.newlyCheckedIn > 0 ->
+                                "新签 ${result.newlyCheckedIn} 个，部分超话需安全验证"
+                            result.requiresVerify -> result.stoppedReason ?: "需要安全验证后继续签到"
+                            result.totalTargets == 0 && result.alreadyCheckedIn > 0 -> "当前超话今天已全部签到"
+                            result.newlyCheckedIn > 0 -> "一键签到完成：新签 ${result.newlyCheckedIn} 个"
+                            result.failed > 0 -> "签到结束：成功 ${result.newlyCheckedIn} 个，失败 ${result.failed} 个"
+                            else -> "已完成超话签到"
+                        }
+                        App.toast(toast)
                     }
-                    App.toast(toast)
                 }
-                AnywhereEngine.onButtonClick(AnywhereButtonTarget.SuperTopicBatchCheckIn)
+                if (allowVerifyPrompt) {
+                    AnywhereEngine.onButtonClick(AnywhereButtonTarget.SuperTopicBatchCheckIn)
+                }
             }
         }
     }
+    fun triggerBatchCheckIn() = runBatchCheckIn(true)
 
     val wallpaperBackdrop = rememberLayerBackdrop()
     val hasWallpaper = LocalActiveFeedWallpaper.current != null
@@ -973,10 +1010,10 @@ fun TopicScreen(nav: NavState, initial: String = "") {
                                                 total = followedStore.checkInProgressTotal,
                                                 summary = followedStore.batchSummary,
                                                 onStop = { followedStore.requestStopCheckIn() },
-                                                onRetry = {
-                                                    scope.launch {
-                                                        followedStore.checkInAll(App.repo.superTopicCheckInOverrides)
-                                                    }
+                                                onRetry = { runBatchCheckIn(true) },
+                                                onVerify = {
+                                                    val summary = followedStore.batchSummary ?: return@TopicBatchCheckInCard
+                                                    openBatchVerify(summary)
                                                 },
                                                 onLogin = { nav.push(Route.SmsLogin()) },
                                                 onOpenOfficial = officialList?.let { url ->
@@ -1763,6 +1800,7 @@ private fun TopicBatchCheckInCard(
     summary: BatchCheckInSummary?,
     onStop: () -> Unit,
     onRetry: () -> Unit,
+    onVerify: (() -> Unit)? = null,
     onLogin: () -> Unit,
     onOpenOfficial: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -1849,8 +1887,8 @@ private fun TopicBatchCheckInCard(
             } else if (summary != null) {
                 val headline = when {
                     summary.authExpired -> "签到中断：登录态已失效"
-                    summary.requiresVerify && (summary.newlyCheckedIn > 0 || summary.alreadyCheckedIn > 0) -> "部分超话需要网页安全验证"
-                    summary.requiresVerify -> "需要网页安全验证"
+                    summary.requiresVerify && (summary.newlyCheckedIn > 0 || summary.alreadyCheckedIn > 0) -> "部分超话需要安全验证"
+                    summary.requiresVerify -> "需要安全验证"
                     summary.totalTargets == 0 && summary.alreadyCheckedIn > 0 -> "今日超话已全部签到"
                     summary.totalTargets == 0 -> summary.stoppedReason ?: "没有需要签到的超话"
                     summary.stoppedReason != null -> summary.stoppedReason
@@ -1896,7 +1934,7 @@ private fun TopicBatchCheckInCard(
                     ) {
                         val actionPill: Pair<String, () -> Unit>? = when {
                             summary.authExpired -> "重新登录" to onLogin
-                            summary.requiresVerify && onOpenOfficial != null -> "网页签到" to onOpenOfficial
+                            summary.requiresVerify -> null
                             summary.failed > 0 -> "重试" to onRetry
                             else -> null
                         }
@@ -1927,6 +1965,48 @@ private fun TopicBatchCheckInCard(
                                 fontSize = 12.sp,
                                 color = scheme.onSurfaceSecondary,
                             )
+                        }
+                    }
+                }
+                if (summary.requiresVerify && (onVerify != null || onOpenOfficial != null)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (onOpenOfficial != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(scheme.onSurface.copy(alpha = if (dark) 0.10f else 0.06f))
+                                    .clickable(onClick = onOpenOfficial)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("topic_batch_checkin_web"),
+                            ) {
+                                Text(
+                                    text = "网页签到",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = scheme.onSurfaceSecondary,
+                                )
+                            }
+                        }
+                        if (onVerify != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(scheme.primary.copy(alpha = 0.12f))
+                                    .clickable(onClick = onVerify)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .testTag("topic_batch_checkin_verify"),
+                            ) {
+                                Text(
+                                    text = "去验证",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.primary,
+                                )
+                            }
                         }
                     }
                 }

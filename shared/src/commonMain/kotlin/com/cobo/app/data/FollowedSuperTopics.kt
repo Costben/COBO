@@ -1,5 +1,6 @@
 package com.cobo.app.data
 
+import com.cobo.app.App
 import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.currentTimeMillis
@@ -35,6 +36,7 @@ sealed interface SuperTopicCheckInResult {
         val message: String,
         val requiresVerify: Boolean = false,
         val authExpired: Boolean = false,
+        val verifyUrl: String? = null,
     ) : SuperTopicCheckInResult
 }
 
@@ -47,6 +49,54 @@ private val SUPERTOPIC_LEVEL_REGEX = Regex("(?:lv\\.?\\s*([0-9]+)|([0-9]+)\\s*�
 internal fun followedSuperTopicsWebUrl(uid: String): String? =
     uid.takeIf { it.matches(Regex("[0-9]+")) }
         ?.let { "https://weibo.com/u/page/follow/$it/$FOLLOWED_SUPERTOPICS_TAB" }
+
+/**
+ * 超话签到触发安全验证且服务端未返回直达验证链接时，按「单超话官方页 → 我关注的超话 → 全局帮助页」顺序兜底。
+ */
+internal fun superTopicCheckInVerifyFallback(
+    superTopicId: String? = null,
+    uid: String? = null,
+): Pair<String, String> {
+    val validTopicId = superTopicId?.let(::superTopicId)
+    if (validTopicId != null) {
+        return "https://m.weibo.cn/p/index?containerid=$validTopicId" to
+            "（微博未返回直达验证链接，已打开对应超话页面，完成验证后点击「已完成验证」）"
+    }
+    val followedUrl = uid?.let(::followedSuperTopicsWebUrl)
+    if (followedUrl != null) {
+        return followedUrl to
+            "（微博未返回直达验证链接，已打开我关注的超话页面，完成验证后点击「已完成验证」）"
+    }
+    return FALLBACK_RISK_VERIFY_URL to DEFAULT_FALLBACK_RISK_VERIFY_HINT
+}
+
+internal fun buildSuperTopicRiskVerifyException(
+    failure: SuperTopicCheckInResult.Failure,
+): ApiException {
+    val normalizedUrl = normalizeRiskVerifyUrl(failure.verifyUrl)
+    return ApiException(
+        message = failure.message.ifBlank { "需要安全验证后再签到" },
+        errno = "388000",
+        verifyUrl = normalizedUrl,
+    )
+}
+
+internal fun requestSuperTopicRiskVerify(
+    failure: SuperTopicCheckInResult.Failure,
+    superTopicId: String? = null,
+    uid: String? = null,
+    onCompleted: (() -> Unit)? = null,
+): Boolean {
+    if (!failure.requiresVerify) return false
+    val (fallbackUrl, fallbackHint) = superTopicCheckInVerifyFallback(superTopicId, uid)
+    return App.requestRiskVerify(
+        error = buildSuperTopicRiskVerifyException(failure),
+        actionLabel = "超话签到",
+        fallbackUrl = fallbackUrl,
+        fallbackHint = fallbackHint,
+        onCompleted = onCompleted,
+    )
+}
 
 internal fun extractSuperTopicLevel(vararg candidates: String): Int? {
     for (text in candidates) {
@@ -355,6 +405,8 @@ internal fun isExtendCheckedIn(root: JSONObject): Boolean {
 /** 解析桌面端超话签到响应（`/ajax_proxy/chaohua/page/checkin` 与 `weibo.com/p/aj/general/button`）。 */
 internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInResult {
     val code = root.str("code").ifBlank { root.opt("code")?.toString().orEmpty() }.trim()
+    val errno = root.str("errno").trim()
+    val effectiveCode = code.ifBlank { errno }
     val ok = root.int("ok", 1)
     val msg = root.str("msg").ifBlank { root.str("errmsg") }.ifBlank { root.str("message") }.trim()
     val dataObj = root.optJSONObject("data")
@@ -371,6 +423,8 @@ internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInR
         msg,
     ).firstOrNull { it.isNotBlank() }.orEmpty()
     val scheme = root.str("scheme").ifBlank { dataObj?.str("scheme").orEmpty() }.trim()
+    val verifyUrl = extractVerifyUrlFromJson(root, effectiveCode.ifBlank { null }, detailMsg.ifBlank { msg })
+        ?: normalizeRiskVerifyUrl(scheme)
 
     if (code == "100003" || ok == -100 || msg == "请先登录") {
         return SuperTopicCheckInResult.Failure("登录态已失效，请重新登录", authExpired = true)
@@ -381,10 +435,11 @@ internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInR
             alreadyCheckedIn = true,
         )
     }
-    if (code == "388000" || msg.contains("验证") || msg.contains("滑块") || isVerificationScheme(scheme)) {
+    if (code in RISK_VERIFY_ERRNOS || errno in RISK_VERIFY_ERRNOS || msg.contains("验证") || msg.contains("滑块") || isVerificationScheme(scheme)) {
         return SuperTopicCheckInResult.Failure(
             message = detailMsg.ifBlank { "需要在微博网页完成验证后再签到" },
             requiresVerify = true,
+            verifyUrl = verifyUrl,
         )
     }
     if (code == "100000") {
@@ -400,26 +455,46 @@ internal fun parseDesktopSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInR
         return SuperTopicCheckInResult.Failure(
             message = detailMsg.ifBlank { "需要在微博网页完成验证后再签到" },
             requiresVerify = true,
+            verifyUrl = verifyUrl,
         )
     }
     return SuperTopicCheckInResult.Failure(detailMsg.ifBlank { "签到失败" })
 }
 
 /** 保留桌面端非 2xx HTTP 响应体中的真实错误提示或状态分类，避免只展示盲码（如 HTTP 400）。 */
-internal fun parseDesktopHttpCheckInResult(httpCode: Int, body: String): SuperTopicCheckInResult {
+internal fun parseDesktopHttpCheckInResult(
+    httpCode: Int,
+    body: String,
+    location: String? = null,
+): SuperTopicCheckInResult {
     val trimmed = body.trim()
     val authHttp = httpCode in setOf(401, 403, 432)
+    val locVerifyUrl = normalizeRiskVerifyUrl(location)?.takeIf(::isRiskVerificationUrl)
     if (trimmed.startsWith("{")) {
         val root = runCatching { JSONObject(trimmed) }.getOrNull()
         if (root != null) {
             val parsed = parseDesktopSuperTopicCheckIn(root)
             if (parsed is SuperTopicCheckInResult.Success) return parsed
             val failure = parsed as SuperTopicCheckInResult.Failure
+            if (failure.requiresVerify) {
+                return if (failure.verifyUrl.isNullOrBlank() && locVerifyUrl != null) {
+                    failure.copy(verifyUrl = locVerifyUrl)
+                } else {
+                    failure
+                }
+            }
+            if (locVerifyUrl != null) {
+                val base = failure.message.takeIf { it != "签到失败" } ?: "需要安全验证后再签到"
+                return SuperTopicCheckInResult.Failure(
+                    message = base,
+                    requiresVerify = true,
+                    verifyUrl = locVerifyUrl,
+                )
+            }
             if (failure.authExpired || authHttp) {
                 val base = failure.message.takeIf { it != "签到失败" } ?: "登录态已失效，请重新登录"
                 return SuperTopicCheckInResult.Failure("$base（HTTP $httpCode）", authExpired = true)
             }
-            if (failure.requiresVerify) return failure
             val detail = failure.message
             return if (detail.isNotBlank() && detail != "签到失败") {
                 SuperTopicCheckInResult.Failure("$detail（HTTP $httpCode）")
@@ -427,6 +502,13 @@ internal fun parseDesktopHttpCheckInResult(httpCode: Int, body: String): SuperTo
                 SuperTopicCheckInResult.Failure("签到失败（HTTP $httpCode）")
             }
         }
+    }
+    if (locVerifyUrl != null) {
+        return SuperTopicCheckInResult.Failure(
+            message = "需要安全验证后再签到（HTTP $httpCode）",
+            requiresVerify = true,
+            verifyUrl = locVerifyUrl,
+        )
     }
     if (authHttp) {
         return SuperTopicCheckInResult.Failure("登录态已失效，请重新登录（HTTP $httpCode）", authExpired = true)
@@ -446,6 +528,8 @@ internal fun parseClientSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInRe
     val errno = ClientLogin.errorCode(root).orEmpty()
     val msg = root.str("msg").ifBlank { root.str("errmsg") }.ifBlank { root.str("message") }.trim()
     val scheme = root.str("scheme").trim()
+    val verifyUrl = extractVerifyUrlFromJson(root, errno.ifBlank { result.ifBlank { null } }, msg)
+        ?: normalizeRiskVerifyUrl(scheme)
 
     if (errno in ContainerApi.AUTH_ERRNOS || result == "-100") {
         return SuperTopicCheckInResult.Failure("登录态已失效，请重新登录", authExpired = true)
@@ -456,10 +540,11 @@ internal fun parseClientSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInRe
             alreadyCheckedIn = true,
         )
     }
-    if (errno == "388000" || result == "388000" || msg.contains("验证") || msg.contains("滑块") || isVerificationScheme(scheme)) {
+    if (errno in RISK_VERIFY_ERRNOS || result in RISK_VERIFY_ERRNOS || msg.contains("验证") || msg.contains("滑块") || isVerificationScheme(scheme)) {
         return SuperTopicCheckInResult.Failure(
             message = msg.ifBlank { "需要安全验证，请在网页完成签到" },
             requiresVerify = true,
+            verifyUrl = verifyUrl,
         )
     }
     if (result == "1") {
@@ -472,6 +557,7 @@ internal fun parseClientSuperTopicCheckIn(root: JSONObject): SuperTopicCheckInRe
         return SuperTopicCheckInResult.Failure(
             message = msg.ifBlank { "需要安全验证，请在网页完成签到" },
             requiresVerify = true,
+            verifyUrl = verifyUrl,
         )
     }
     return SuperTopicCheckInResult.Failure(msg.ifBlank { "签到失败" })
@@ -723,13 +809,33 @@ internal fun pickSuperTopicFailure(
     desktopLegacyOutcome: SuperTopicCheckInResult.Failure?,
 ): SuperTopicCheckInResult.Failure {
     val candidates = listOfNotNull(clientOutcome, desktopProxyOutcome, desktopLegacyOutcome)
-    return candidates.firstOrNull { !it.authExpired && !isSuperTopicPermissionFailure(it) && !isBareHttpFailure(it) }
+    val picked = candidates.firstOrNull { !it.authExpired && !isSuperTopicPermissionFailure(it) && !isBareHttpFailure(it) }
         ?: candidates.firstOrNull { !it.authExpired && !isBareHttpFailure(it) }
         ?: candidates.firstOrNull { !it.authExpired }
         ?: desktopProxyOutcome
         ?: clientOutcome
         ?: desktopLegacyOutcome
         ?: SuperTopicCheckInResult.Failure("签到失败")
+    return if (picked.requiresVerify && picked.verifyUrl.isNullOrBlank()) {
+        val fallbackVerifyUrl = candidates.firstOrNull { it.requiresVerify && !it.verifyUrl.isNullOrBlank() }?.verifyUrl
+        if (fallbackVerifyUrl != null) picked.copy(verifyUrl = fallbackVerifyUrl) else picked
+    } else {
+        picked
+    }
+}
+
+private fun mergeCheckInRetryOutcome(
+    previous: SuperTopicCheckInResult?,
+    retried: SuperTopicCheckInResult.Failure,
+): SuperTopicCheckInResult.Failure {
+    val prevFailure = previous as? SuperTopicCheckInResult.Failure ?: return retried
+    if (retried.requiresVerify && retried.verifyUrl.isNullOrBlank() && !prevFailure.verifyUrl.isNullOrBlank()) {
+        return retried.copy(verifyUrl = prevFailure.verifyUrl)
+    }
+    if (prevFailure.requiresVerify && !retried.requiresVerify && isBareHttpFailure(retried)) {
+        return prevFailure
+    }
+    return retried
 }
 
 /**
@@ -749,11 +855,16 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
+            val extractedVerifyUrl = extractRiskVerifyUrl(e)
             when {
                 e.errno == "382004" || e.message?.contains("已签到") == true ->
                     SuperTopicCheckInResult.Success("今天已签到", alreadyCheckedIn = true)
-                e.errno == "388000" || e.message?.contains("验证") == true || e.message?.contains("滑块") == true ->
-                    SuperTopicCheckInResult.Failure(e.message ?: "需要安全验证", requiresVerify = true)
+                extractedVerifyUrl != null || e.errno in RISK_VERIFY_ERRNOS || e.message?.contains("验证") == true || e.message?.contains("滑块") == true ->
+                    SuperTopicCheckInResult.Failure(
+                        e.message ?: "需要安全验证",
+                        requiresVerify = true,
+                        verifyUrl = extractedVerifyUrl,
+                    )
                 e.errno in ContainerApi.AUTH_ERRNOS ->
                     SuperTopicCheckInResult.Failure("登录态已失效，请重新登录", authExpired = true)
                 else ->
@@ -776,10 +887,19 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiException) {
-            val auth = e.errno in setOf("-100", "401", "403", "432")
-            SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
+            val extractedVerifyUrl = extractRiskVerifyUrl(e)
+            if (extractedVerifyUrl != null || isRiskVerificationRequired(e)) {
+                SuperTopicCheckInResult.Failure(
+                    e.message ?: "需要在微博网页完成验证后再签到",
+                    requiresVerify = true,
+                    verifyUrl = extractedVerifyUrl,
+                )
+            } else {
+                val auth = e.errno in setOf("-100", "401", "403", "432")
+                SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
+            }
         } catch (e: ApiHttpException) {
-            parseDesktopHttpCheckInResult(e.code, e.body)
+            parseDesktopHttpCheckInResult(e.code, e.body, e.location)
         } catch (e: Throwable) {
             SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
         }
@@ -807,10 +927,19 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiException) {
-                val auth = e.errno in setOf("-100", "401", "403", "432")
-                SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
+                val extractedVerifyUrl = extractRiskVerifyUrl(e)
+                if (extractedVerifyUrl != null || isRiskVerificationRequired(e)) {
+                    SuperTopicCheckInResult.Failure(
+                        e.message ?: "需要在微博网页完成验证后再签到",
+                        requiresVerify = true,
+                        verifyUrl = extractedVerifyUrl,
+                    )
+                } else {
+                    val auth = e.errno in setOf("-100", "401", "403", "432")
+                    SuperTopicCheckInResult.Failure(e.message ?: "签到失败", authExpired = auth)
+                }
             } catch (e: ApiHttpException) {
-                parseDesktopHttpCheckInResult(e.code, e.body)
+                parseDesktopHttpCheckInResult(e.code, e.body, e.location)
             } catch (e: Throwable) {
                 SuperTopicCheckInResult.Failure(e.message ?: "签到失败")
             }
@@ -882,7 +1011,7 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
                     if (retried is SuperTopicCheckInResult.Success) {
                         return recordSuccess(retried)
                     }
-                    clientOutcome = retried
+                    clientOutcome = mergeCheckInRetryOutcome(clientOutcome, retried as SuperTopicCheckInResult.Failure)
                 }
             }
             if (proxyFailure?.authExpired != true || extendSucceeded) {
@@ -890,7 +1019,10 @@ internal suspend fun Repo.checkInSuperTopic(containerId: String): SuperTopicChec
                 if (retriedDesktop is SuperTopicCheckInResult.Success) {
                     return recordSuccess(retriedDesktop)
                 }
-                desktopProxyOutcome = retriedDesktop
+                desktopProxyOutcome = mergeCheckInRetryOutcome(
+                    desktopProxyOutcome,
+                    retriedDesktop as SuperTopicCheckInResult.Failure,
+                )
             }
         }
 

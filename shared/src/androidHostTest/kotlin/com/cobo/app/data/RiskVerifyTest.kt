@@ -124,6 +124,35 @@ class RiskVerifyTest {
     }
 
     @Test
+    fun resolvesCustomFallbackUrlOnlyWhenNoExplicitVerifyUrlExists() {
+        val noUrl = ApiException("需要验证", errno = "388000")
+        val fallbackTarget = resolveRiskVerifyTarget(
+            error = noUrl,
+            fallbackUrl = "https://m.weibo.cn/p/index?containerid=100808abc",
+            fallbackHint = "（已打开对应超话页面）",
+        )
+        assertNotNull(fallbackTarget)
+        assertTrue(fallbackTarget!!.isFallbackUrl)
+        assertEquals("https://m.weibo.cn/p/index?containerid=100808abc", fallbackTarget.url)
+        assertEquals("需要验证\n（已打开对应超话页面）", fallbackTarget.message)
+
+        val explicit = ApiException(
+            "需要验证",
+            errno = "388000",
+            verifyUrl = "https://passport.weibo.cn/security/explicit",
+        )
+        val explicitTarget = resolveRiskVerifyTarget(
+            error = explicit,
+            fallbackUrl = "https://m.weibo.cn/p/index?containerid=100808abc",
+            fallbackHint = "（已打开对应超话页面）",
+        )
+        assertNotNull(explicitTarget)
+        assertFalse(explicitTarget!!.isFallbackUrl)
+        assertEquals("https://passport.weibo.cn/security/explicit", explicitTarget.url)
+        assertEquals("需要验证", explicitTarget.message)
+    }
+
+    @Test
     fun localBackupRoundTripsPureBlackMode() {
         val bundle = LocalBackupBundle(
             version = LocalBackupSchemaVersion,

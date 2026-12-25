@@ -93,6 +93,7 @@ import com.cobo.app.data.checkInSuperTopic
 import com.cobo.app.data.cleanSuperTopicTitle
 import com.cobo.app.data.defaultSuperTopicTabs
 import com.cobo.app.data.filterStatusesForSuperTopic
+import com.cobo.app.data.requestSuperTopicRiskVerify
 import com.cobo.app.data.setSuperTopicFollow
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.data.statusMatchesKeywordLocally
@@ -1040,30 +1041,47 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                         }
                         if (loggedIn && followed == true) {
                             val isSigned = checkedInMsg != null
+                            fun performCheckIn(allowVerifyPrompt: Boolean) {
+                                if (checkInBusy) return
+                                checkInBusy = true
+                                scope.launch {
+                                    try {
+                                        when (val res = App.repo.checkInSuperTopic(baseId)) {
+                                            is SuperTopicCheckInResult.Success -> {
+                                                App.toast(res.message)
+                                            }
+                                            is SuperTopicCheckInResult.Failure -> {
+                                                val prompted = allowVerifyPrompt && requestSuperTopicRiskVerify(
+                                                    failure = res,
+                                                    superTopicId = baseId,
+                                                    uid = App.repo.currentUidOrNull(),
+                                                    onCompleted = { performCheckIn(allowVerifyPrompt = false) },
+                                                )
+                                                if (!prompted) {
+                                                    App.toast(res.message)
+                                                }
+                                            }
+                                        }
+                                    } finally {
+                                        checkInBusy = false
+                                    }
+                                    if (allowVerifyPrompt) {
+                                        AnywhereEngine.onButtonClick(
+                                            AnywhereButtonTarget.SuperTopicCheckIn,
+                                            AnywhereContext(
+                                                superTopicId = baseId,
+                                                superTopicTitle = title,
+                                                superTopicUrl = fallbackUrl,
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
                             HighlightedIconButton(
                                 onClick = {
                                     if (!checkInBusy) {
                                         haptic.performToggleFeedback(!isSigned)
-                                        checkInBusy = true
-                                        scope.launch {
-                                            when (val res = App.repo.checkInSuperTopic(baseId)) {
-                                                is SuperTopicCheckInResult.Success -> {
-                                                    App.toast(res.message)
-                                                }
-                                                is SuperTopicCheckInResult.Failure -> {
-                                                    App.toast(res.message)
-                                                }
-                                            }
-                                            checkInBusy = false
-                                            AnywhereEngine.onButtonClick(
-                                                AnywhereButtonTarget.SuperTopicCheckIn,
-                                                AnywhereContext(
-                                                    superTopicId = baseId,
-                                                    superTopicTitle = title,
-                                                    superTopicUrl = fallbackUrl,
-                                                ),
-                                            )
-                                        }
+                                        performCheckIn(allowVerifyPrompt = true)
                                     }
                                 },
                                 modifier = Modifier.couiTopAppBarActionItem().testTag("supertopic_checkin_button"),

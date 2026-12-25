@@ -74,6 +74,22 @@ class WebVerifyLoginTest {
             parseVerifyRedirectAction("sinaweibo://verify?type=close"),
         )
         assertEquals(
+            VerifyRedirectAction.CloseAndRetry,
+            parseVerifyRedirectAction("weibo://browser/close"),
+        )
+        assertEquals(
+            VerifyRedirectAction.CloseAndRetry,
+            parseVerifyRedirectAction("weibo://close"),
+        )
+        assertEquals(
+            VerifyRedirectAction.CloseAndRetry,
+            parseVerifyRedirectAction("weibo://finish"),
+        )
+        assertEquals(
+            VerifyRedirectAction.CloseAndRetry,
+            parseVerifyRedirectAction("weibo://verify?type=close"),
+        )
+        assertEquals(
             VerifyRedirectAction.LoadUrl("https://passport.weibo.cn/signin/secondverify/sms?k=1"),
             parseVerifyRedirectAction("sinaweibo://browser?url=https%3A%2F%2Fpassport.weibo.cn%2Fsignin%2Fsecondverify%2Fsms%3Fk%3D1"),
         )
@@ -87,6 +103,15 @@ class WebVerifyLoginTest {
             VerifyRedirectAction.BridgeTransfer("SCENE_MESSAGEQUEUE", payload),
             parseVerifyRedirectAction("sinaweibo://bridge_transfer_data/SCENE_MESSAGEQUEUE&$b64"),
         )
+    }
+
+    @Test
+    fun `extractBridgeTargetUrl supports scheme href and stringified params`() {
+        val schemeObj = JSONObject("""{"action":"openScheme","params":{"scheme":"sinaweibo://browser/close"}}""")
+        assertEquals("sinaweibo://browser/close", extractBridgeTargetUrl(schemeObj))
+
+        val strParams = JSONObject("""{"action":"openURL","params":"{\"href\":\"weibo://close\"}"}""")
+        assertEquals("weibo://close", extractBridgeTargetUrl(strParams))
     }
 
     @Test
