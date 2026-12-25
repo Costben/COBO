@@ -179,6 +179,7 @@ import com.cobo.app.screen.SuperTopicScreen
 import com.cobo.app.screen.VideoScreen
 import com.cobo.app.screen.VoteScreen
 import com.cobo.app.screen.WebScreen
+import com.cobo.app.ui.components.ComposerBottomSheet
 import com.cobo.app.ui.components.ConfirmDialog
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ImageSaver
@@ -1225,6 +1226,8 @@ fun CoboRoot(
                     LikeConfirmPrompt()
                     // 关注博主后按设置开关自动弹出关注分组编辑框，统一挂在根节点以覆盖主页、卡片与搜索。
                     FollowGroupPrompt()
+                    // 列表卡片评论按钮直接唤起输入框开关开启时，统一在根节点弹出评论面板并自动拉起键盘（C27）。
+                    QuickCommentComposerPrompt()
                     // 正文或卡片里的加群链接统一唤起原生入群弹窗，避免落入内置网页。
                     FanGroupJoinPrompt(nav)
                     // anywhere 多条融合球规则匹配时在根节点弹出原生选择器。
@@ -1530,6 +1533,53 @@ private fun FollowGroupPrompt() {
             uid = prompt.first,
             selection = prompt.second,
             onClose = { activePrompt = null },
+        )
+    }
+}
+
+@Composable
+private fun QuickCommentComposerPrompt() {
+    val request = App.pendingQuickComment ?: return
+    val status = request.status
+    val targetMid = status.mid.ifBlank { status.id }
+    key(request.token) {
+        var alsoRepost by remember { mutableStateOf(false) }
+        ComposerBottomSheet(
+            title = "评论",
+            hint = "写评论",
+            submitText = "发布",
+            maxImages = 1,
+            secondaryOptionLabel = "同时转发",
+            secondaryOptionChecked = alsoRepost,
+            onSecondaryOptionChange = { alsoRepost = it },
+            onDismiss = { App.dismissQuickCommentComposer(request.token) },
+            onSubmit = { text, images, _ ->
+                if (App.repo.guest) {
+                    App.toast("请先登录后评论")
+                    false
+                } else {
+                    try {
+                        val picIds = images.map { App.repo.uploadImage(it) }
+                        App.repo.comment(
+                            id = status.id,
+                            mid = targetMid,
+                            text = text,
+                            picIds = picIds,
+                            alsoRepost = alsoRepost,
+                        )
+                        App.toast("评论成功")
+                        App.requestDetailRefresh(status.id)
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        if (!App.requestRiskVerify(t, "评论")) {
+                            App.toast(t.message ?: "评论失败")
+                        }
+                        false
+                    }
+                }
+            },
         )
     }
 }

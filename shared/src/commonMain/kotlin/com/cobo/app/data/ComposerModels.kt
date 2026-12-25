@@ -190,6 +190,28 @@ fun applyComposerReplacement(
     return next to (start + token.length)
 }
 
+/** 点击微博列表卡片评论按钮时的目标动作。 */
+enum class CommentButtonAction {
+    OpenDetailComments,
+    OpenComposer,
+}
+
+/** 根据开关状态与只读、访客、已删除或禁评保护条件决定列表评论按钮行为（C27）。 */
+fun resolveListCommentButtonAction(
+    directOpenComposer: Boolean,
+    readOnly: Boolean,
+    isGuest: Boolean,
+    statusId: String,
+    isDeleted: Boolean = false,
+    commentsDisabled: Boolean = false,
+): CommentButtonAction {
+    if (!directOpenComposer) return CommentButtonAction.OpenDetailComments
+    if (readOnly || isGuest || isDeleted || commentsDisabled || statusId.isBlank()) {
+        return CommentButtonAction.OpenDetailComments
+    }
+    return CommentButtonAction.OpenComposer
+}
+
 fun parseHotspotTopics(root: JSONObject?): List<TopicSuggestion> {
     if (root == null || root.optInt("ok", 0) != 1) return emptyList()
     val arr = root.optJSONArray("data") ?: return emptyList()

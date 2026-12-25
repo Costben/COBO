@@ -952,10 +952,12 @@ private fun StatusFeedList(
                             )
                         },
                         onComment = {
-                            nav.push(
-                                Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Comments),
-                                origin,
-                            )
+                            if (!App.maybeOpenQuickCommentComposer(status, readOnly = store.readOnly)) {
+                                nav.push(
+                                    Route.Detail(status.id, status.mid, store.readOnly, DetailInitialSection.Comments),
+                                    origin,
+                                )
+                            }
                         },
                         actionsEnabled = !store.readOnly,
                         onOpenQuoted = { quoted, quotedOrigin ->

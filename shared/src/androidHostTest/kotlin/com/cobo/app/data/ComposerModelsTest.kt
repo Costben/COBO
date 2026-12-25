@@ -159,4 +159,78 @@ class ComposerModelsTest {
             buildRepostInitialText(reposted, comment),
         )
     }
+
+    @Test
+    fun resolveListCommentButtonActionRespectsToggleAndGuards() {
+        // C27: 默认关闭时始终维持原有跳转详情页评论区的行为。
+        assertEquals(
+            CommentButtonAction.OpenDetailComments,
+            resolveListCommentButtonAction(
+                directOpenComposer = false,
+                readOnly = false,
+                isGuest = false,
+                statusId = "5001",
+            ),
+        )
+
+        // 开启且状态合法时直接唤起评论输入框。
+        assertEquals(
+            CommentButtonAction.OpenComposer,
+            resolveListCommentButtonAction(
+                directOpenComposer = true,
+                readOnly = false,
+                isGuest = false,
+                statusId = "5001",
+            ),
+        )
+
+        // 只读、访客、已删除、禁评或缺失微博 ID 时仍遵循保护逻辑回退。
+        assertEquals(
+            CommentButtonAction.OpenDetailComments,
+            resolveListCommentButtonAction(
+                directOpenComposer = true,
+                readOnly = true,
+                isGuest = false,
+                statusId = "5001",
+            ),
+        )
+        assertEquals(
+            CommentButtonAction.OpenDetailComments,
+            resolveListCommentButtonAction(
+                directOpenComposer = true,
+                readOnly = false,
+                isGuest = true,
+                statusId = "5001",
+            ),
+        )
+        assertEquals(
+            CommentButtonAction.OpenDetailComments,
+            resolveListCommentButtonAction(
+                directOpenComposer = true,
+                readOnly = false,
+                isGuest = false,
+                statusId = "   ",
+            ),
+        )
+        assertEquals(
+            CommentButtonAction.OpenDetailComments,
+            resolveListCommentButtonAction(
+                directOpenComposer = true,
+                readOnly = false,
+                isGuest = false,
+                statusId = "5001",
+                isDeleted = true,
+            ),
+        )
+        assertEquals(
+            CommentButtonAction.OpenDetailComments,
+            resolveListCommentButtonAction(
+                directOpenComposer = true,
+                readOnly = false,
+                isGuest = false,
+                statusId = "5001",
+                commentsDisabled = true,
+            ),
+        )
+    }
 }

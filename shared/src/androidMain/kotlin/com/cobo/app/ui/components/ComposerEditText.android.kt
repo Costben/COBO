@@ -151,10 +151,16 @@ internal actual fun PlatformComposerEditText(
                     if (focused) currentOnFocused?.invoke()
                 }
                 editTextRegistry[state] = this
+                state.requestFocusAction = { requestFocusAndShowKeyboard() }
                 state.clearFocusAction = {
+                    cancelPendingFocus()
                     clearFocus()
                     val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
                     imm?.hideSoftInputFromWindow(windowToken, 0)
+                }
+                if (state.pendingFocusRequest) {
+                    state.pendingFocusRequest = false
+                    requestFocusAndShowKeyboard()
                 }
             }
         },
@@ -184,12 +190,18 @@ internal actual fun PlatformComposerEditText(
                 view.reRenderMentions(mentionColor)
             }
             editTextRegistry[state] = view
+            state.requestFocusAction = { view.requestFocusAndShowKeyboard() }
+            if (state.pendingFocusRequest) {
+                state.pendingFocusRequest = false
+                view.requestFocusAndShowKeyboard()
+            }
         },
     )
 
     DisposableEffect(state) {
         onDispose {
-            editTextRegistry.remove(state)
+            editTextRegistry.remove(state)?.cancelPendingFocus()
+            state.requestFocusAction = null
             state.clearFocusAction = null
         }
     }
@@ -330,6 +342,52 @@ internal class EmojiSpanEditText(context: Context) : EditText(context) {
     var onSelectionUpdated: ((Int, Int) -> Unit)? = null
     var lastMentionColor: Int = 0
     var isSyncingFromState: Boolean = false
+    private var focusRequested: Boolean = false
+    private var focusRetryCount: Int = 0
+    private val showKeyboardRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!focusRequested || !isAttachedToWindow || !isFocusableInTouchMode) return
+            if (!hasFocus()) {
+                requestFocus()
+            }
+            if (!hasWindowFocus()) return
+            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            val shown = imm?.showSoftInput(this@EmojiSpanEditText, InputMethodManager.SHOW_IMPLICIT) == true
+            if (shown || focusRetryCount >= 3) {
+                focusRequested = false
+                focusRetryCount = 0
+            } else {
+                focusRetryCount++
+                postDelayed(this, 60L)
+            }
+        }
+    }
+
+    fun requestFocusAndShowKeyboard() {
+        focusRequested = true
+        focusRetryCount = 0
+        removeCallbacks(showKeyboardRunnable)
+        post(showKeyboardRunnable)
+    }
+
+    fun cancelPendingFocus() {
+        focusRequested = false
+        focusRetryCount = 0
+        removeCallbacks(showKeyboardRunnable)
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && focusRequested) {
+            removeCallbacks(showKeyboardRunnable)
+            post(showKeyboardRunnable)
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelPendingFocus()
+        super.onDetachedFromWindow()
+    }
 
     fun reRenderEmoji(sizePx: Int) {
         renderEmojiSpans(text, sizePx)

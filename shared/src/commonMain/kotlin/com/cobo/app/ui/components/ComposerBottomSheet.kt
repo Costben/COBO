@@ -149,7 +149,9 @@ class ComposerInputState internal constructor(
     initialCursor: Int = initialText.length,
 ) {
     internal val focusRequester = FocusRequester()
+    internal var requestFocusAction: (() -> Unit)? = null
     internal var clearFocusAction: (() -> Unit)? = null
+    internal var pendingFocusRequest: Boolean = false
 
     private val clampedInitialCursor = initialCursor.coerceIn(0, initialText.length)
 
@@ -203,10 +205,18 @@ class ComposerInputState internal constructor(
     }
 
     fun focus() {
-        runCatching { focusRequester.requestFocus() }
+        val action = requestFocusAction
+        if (action != null) {
+            pendingFocusRequest = false
+            action()
+        } else {
+            pendingFocusRequest = true
+            runCatching { focusRequester.requestFocus() }
+        }
     }
 
     fun clearFocus() {
+        pendingFocusRequest = false
         clearFocusAction?.invoke()
     }
 }

@@ -872,6 +872,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var mergeTimeCommentReplies by mutableStateOf(sp.getBoolean("merge_time_comment_replies", true))
         private set
 
+    /** 点击微博列表与详情页评论按钮时是否直接唤起评论输入框并弹出键盘。默认关（C27）。 */
+    var commentButtonOpensComposer by mutableStateOf(sp.getBoolean("comment_button_opens_composer", false))
+        private set
+
     /** 使用内置浏览器打开外部网页：开启后在应用内 WebView 打开，关闭后直接跳转系统浏览器。默认开。 */
     var inAppBrowser by mutableStateOf(sp.getBoolean("in_app_browser", true))
         private set
@@ -1625,6 +1629,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("merge_time_comment_replies", value).apply()
     }
 
+    fun applyCommentButtonOpensComposer(value: Boolean) {
+        commentButtonOpensComposer = value
+        sp.edit().putBoolean("comment_button_opens_composer", value).apply()
+    }
+
     fun applyInAppBrowser(value: Boolean) {
         inAppBrowser = value
         sp.edit().putBoolean("in_app_browser", value).apply()
@@ -2316,6 +2325,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         confirmLike = confirmLike,
         autoPromptFollowGroup = autoPromptFollowGroup,
         mergeTimeCommentReplies = mergeTimeCommentReplies,
+        commentButtonOpensComposer = commentButtonOpensComposer,
         inAppBrowser = inAppBrowser,
         messagesShowNotifications = messagesShowNotifications,
         messagesAggregatePage = messagesAggregatePage,
@@ -2508,6 +2518,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.confirmLike?.let(::applyConfirmLike)
         backup.autoPromptFollowGroup?.let(::applyAutoPromptFollowGroup)
         backup.mergeTimeCommentReplies?.let(::applyMergeTimeCommentReplies)
+        backup.commentButtonOpensComposer?.let(::applyCommentButtonOpensComposer)
         backup.inAppBrowser?.let(::applyInAppBrowser)
         backup.messagesShowNotifications?.let(::applyMessagesShowNotifications)
         backup.messagesAggregatePage?.let(::applyMessagesAggregatePage)

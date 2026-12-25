@@ -165,10 +165,12 @@ fun ContainerScreen(nav: NavState, cid: String, title: String) {
                                 )
                             },
                             onComment = {
-                                nav.push(
-                                    Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
-                                    origin,
-                                )
+                                if (!App.maybeOpenQuickCommentComposer(status)) {
+                                    nav.push(
+                                        Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
+                                        origin,
+                                    )
+                                }
                             },
                         )
                     }

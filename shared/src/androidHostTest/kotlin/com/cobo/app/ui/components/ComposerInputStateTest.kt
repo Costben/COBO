@@ -1,6 +1,8 @@
 package com.cobo.app.ui.components
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** C1 */
@@ -59,5 +61,27 @@ class ComposerInputStateTest {
         state.insert("哈哈")
         assertEquals("哈哈//@转发者B:内容", state.text)
         assertEquals(2, state.cursor)
+    }
+
+    @Test
+    fun focusUsesPlatformActionOrQueuesPendingRequestAndClearCancelsIt() {
+        val state = ComposerInputState("")
+        assertFalse(state.pendingFocusRequest)
+
+        state.focus()
+        assertTrue(state.pendingFocusRequest)
+
+        var cleared = 0
+        state.clearFocusAction = { cleared++ }
+        state.clearFocus()
+        assertFalse(state.pendingFocusRequest)
+        assertEquals(1, cleared)
+
+        var focused = 0
+        state.requestFocusAction = { focused++ }
+        state.pendingFocusRequest = true
+        state.focus()
+        assertFalse(state.pendingFocusRequest)
+        assertEquals(1, focused)
     }
 }
