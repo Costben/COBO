@@ -3483,7 +3483,52 @@ enum class HotBoard(
 
     /** 只勾选这一个榜时在标签栏位置显示的小标题。 */
     val singleTitle: String
-        get() = if (label.endsWith("热搜")) label else "${label}热搜"
+        get() = if (label.endsWith("热搜") || label.endsWith("榜")) label else "${label}热搜"
+}
+
+/**
+ * 搜索页与热搜页标签栏里的单个榜单：既可以是标准 `106003` 热搜榜，
+ * 也可以是 `232992` 下的单个独立垂类榜（如「电影榜」「动漫榜」「手机品牌榜」），
+ * 两者可在热搜榜单设置页内平级混排、自由拖拽排序，并在标签栏里独立展示。
+ */
+sealed interface HotBoardTab {
+    /** 持久化与去重用的稳定键：标准榜直接用 `filterType`，垂类榜用 `vertical:<key>`。 */
+    val storageKey: String
+    val label: String
+    val isVertical: Boolean
+    val singleTitle: String
+        get() = if (label.endsWith("热搜") || label.endsWith("榜")) label else "${label}热搜"
+
+    data class Standard(val board: HotBoard) : HotBoardTab {
+        override val storageKey: String get() = board.filterType
+        override val label: String get() = board.label
+        override val isVertical: Boolean get() = false
+        override val singleTitle: String get() = board.singleTitle
+    }
+
+    data class Vertical(val key: String) : HotBoardTab {
+        override val storageKey: String get() = "$VerticalKeyPrefix$key"
+        override val label: String get() = verticalBoardDisplayName(key)
+        override val isVertical: Boolean get() = true
+    }
+
+    companion object {
+        const val VerticalKeyPrefix = "vertical:"
+        val DefaultTabs: List<HotBoardTab> =
+            HotBoard.entries.filter { it.defaultEnabled }.map(::Standard)
+        val AllStandardTabs: List<HotBoardTab.Standard> =
+            HotBoard.entries.map(::Standard)
+
+        fun fromStorageKey(raw: String): HotBoardTab? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            if (trimmed.startsWith(VerticalKeyPrefix)) {
+                val key = trimmed.removePrefix(VerticalKeyPrefix).trim()
+                return key.takeIf { it.isNotEmpty() }?.let(::Vertical)
+            }
+            return HotBoard.entries.firstOrNull { it.filterType == trimmed }?.let(::Standard)
+        }
+    }
 }
 
 /** 搜索「话题 / 超话 / 地点」分类的一条结果。标题去掉了两侧的 #，[desc1]/[desc2] 是阅读、讨论或打卡数。 */
@@ -5167,6 +5212,8 @@ data class Account(
     /** 客户端登录拿到的会话 id；网页登录的账号为空，不能静默续期。 */
     val gsid: String = "",
     val gsidAt: Long = 0L,
+    /** 签发该账号 `gsid` 的客户端渠道号（如 `10GC295010`）；留空表示升级前的旧版 `10B6395010` 账号。 */
+    val clientFrom: String = "",
 )
 
 data class Draft(val text: String, val time: Long)
@@ -5204,9 +5251,15 @@ data class Session(
     val loginType: Int = 0,
     /** 域名 → 该域名下的 cookie（`\n` 分隔），见 [CookieVault]。 */
     val cookies: Map<String, String> = emptyMap(),
+    /** 签发当前 `gsid` 的客户端渠道号（如 `10GC295010`）；留空表示升级前的旧版 `10B6395010` 会话。 */
+    val clientFrom: String = "",
 ) {
     /** 有没有 `SUB` 才是真的登录了；只剩 `XSRF-TOKEN` 这类 cookie 的会话是过期的空壳。 */
     val loggedIn: Boolean get() = cookie.contains("SUB=")
+
+    /** 当前客户端会话实际生效的协议版本（旧会话无 `clientFrom` 时回落 11.6.3 避免掉登）。 */
+    val effectiveClientProtocol: WeiboClientProtocol
+        get() = WeiboClientProtocol.resolveSessionProtocol(clientFrom)
 }
 
 data class Config(val uid: String, val st: String, val loggedIn: Boolean)
@@ -5423,37 +5476,75 @@ private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = n
         }
     }
 
-    val cards: JSONArray? = data?.optJSONArray("cards")
-    if (cards != null) {
-        for (i in 0 until cards.length()) {
-            val card = cards.optJSONObject(i) ?: continue
-            if (card.str("itemid").contains("is_ad_pos") || card.str("card_type_name").trim() in PromotedTypeNames) {
-                continue
+    fun collectCardNode(card: JSONObject) {
+        if (card.str("itemid").contains("is_ad_pos") || card.str("card_type_name").trim() in PromotedTypeNames) {
+            return
+        }
+        card.optJSONObject("mblog")?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
+            ?.let { Status.from(it)?.let(items::add) }
+        collectCardUsers(card)
+        collectSubCardsMblogs(card)
+        val group = card.optJSONArray("card_group")
+        if (group != null) {
+            for (j in 0 until group.length()) {
+                val g = group.optJSONObject(j) ?: continue
+                if (g.str("itemid").contains("is_ad_pos") || g.str("card_type_name").trim() in PromotedTypeNames) {
+                    continue
+                }
+                g.optJSONObject("mblog")
+                    ?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
+                    ?.let { Status.from(it)?.let(items::add) }
+                collectCardUsers(g)
+                collectSubCardsMblogs(g)
             }
-            card.optJSONObject("mblog")?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
-                ?.let { Status.from(it)?.let(items::add) }
-            collectCardUsers(card)
-            collectSubCardsMblogs(card)
-            val group = card.optJSONArray("card_group")
-            if (group != null) {
-                for (j in 0 until group.length()) {
-                    val g = group.optJSONObject(j) ?: continue
-                    if (g.str("itemid").contains("is_ad_pos") || g.str("card_type_name").trim() in PromotedTypeNames) {
-                        continue
-                    }
-                    g.optJSONObject("mblog")
-                        ?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
+        }
+    }
+
+    /** 兼容微博 16.12.2 Search v3 / `container_timeline` 的 `items[]` 树结构（`feed` / `card` / `group`）。 */
+    fun collectV3Items(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val node = arr.optJSONObject(i) ?: continue
+            val category = node.str("category").lowercase()
+            val payload = node.optJSONObject("data")
+            when (category) {
+                "feed" -> {
+                    val mblog = payload?.optJSONObject("mblog") ?: payload
+                    mblog?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
                         ?.let { Status.from(it)?.let(items::add) }
-                    collectCardUsers(g)
-                    collectSubCardsMblogs(g)
+                }
+                "card" -> if (payload != null) collectCardNode(payload)
+                "group" -> {
+                    if (payload != null) collectCardNode(payload)
+                    collectV3Items(node.optJSONArray("items"))
+                }
+                else -> {
+                    if (payload != null) collectCardNode(payload)
+                    collectV3Items(node.optJSONArray("items"))
                 }
             }
         }
     }
+
+    val cards: JSONArray? = data?.optJSONArray("cards")
+    if (cards != null) {
+        for (i in 0 until cards.length()) {
+            val card = cards.optJSONObject(i) ?: continue
+            collectCardNode(card)
+        }
+    }
+    collectV3Items(data?.optJSONArray("items"))
     val cardlistInfo = data?.optJSONObject("cardlistInfo")
-    val since = cardlistInfo?.str("since_id")
-        ?.trim()
-        ?.takeIf { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+    val loadedInfo = data?.optJSONObject("loadedInfo")
+    val pageData = data?.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
+    val since = listOf(
+        cardlistInfo?.str("since_id").orEmpty(),
+        loadedInfo?.str("since_id").orEmpty(),
+        pageData?.str("since_id").orEmpty(),
+        pageData?.str("next_cursor").orEmpty(),
+        data?.str("since_id").orEmpty(),
+    ).map { it.trim() }
+        .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
     return FeedPage(items, since, recommended.values.toList(), featured.values.toList())
 }
 
@@ -5464,12 +5555,20 @@ internal fun extractContainerPageFallbackCursor(
 ): String? {
     if (!hasItems || root == null) return null
     val data = root.optJSONObject("data") ?: root
-    val info = data.optJSONObject("cardlistInfo") ?: return null
-    val since = info.str("since_id").trim()
-    if (since.isNotBlank() && since != "0" && !since.equals("null", ignoreCase = true)) {
-        return since
-    }
-    val nextPage = info.int("page", 0)
+    val info = data.optJSONObject("cardlistInfo")
+    val loadedInfo = data.optJSONObject("loadedInfo")
+    val pageData = data.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
+    val since = listOf(
+        info?.str("since_id").orEmpty(),
+        loadedInfo?.str("since_id").orEmpty(),
+        pageData?.str("since_id").orEmpty(),
+        pageData?.str("next_cursor").orEmpty(),
+    ).map { it.trim() }
+        .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+    if (since != null) return since
+    val nextPage = info?.int("page", 0)
+        ?: pageData?.int("page", 0)
+        ?: 0
     return if (nextPage > currentPage) "pg:$nextPage" else null
 }
 
@@ -5568,18 +5667,39 @@ internal fun filterRecommendedSearchUsers(
  * 「粉丝：58.8万」这种展示串，user 上没有对应字段时用它们补。
  */
 fun parseUserCards(root: JSONObject?): List<User> {
-    val data = root?.optJSONObject("data") ?: return emptyList()
+    val data = root?.optJSONObject("data") ?: root ?: return emptyList()
     val users = LinkedHashMap<String, User>()
-    val cards = data.optJSONArray("cards") ?: return emptyList()
-    for (i in 0 until cards.length()) {
-        val card = cards.optJSONObject(i) ?: continue
-        searchUserOf(card)?.let { if (it.id !in users) users[it.id] = it }
-        val group = card.optJSONArray("card_group") ?: continue
-        for (j in 0 until group.length()) {
-            val item = group.optJSONObject(j) ?: continue
-            searchUserOf(item)?.let { if (it.id !in users) users[it.id] = it }
+    val cards = data.optJSONArray("cards")
+    if (cards != null) {
+        for (i in 0 until cards.length()) {
+            val card = cards.optJSONObject(i) ?: continue
+            searchUserOf(card)?.let { if (it.id !in users) users[it.id] = it }
+            val group = card.optJSONArray("card_group") ?: continue
+            for (j in 0 until group.length()) {
+                val item = group.optJSONObject(j) ?: continue
+                searchUserOf(item)?.let { if (it.id !in users) users[it.id] = it }
+            }
         }
     }
+    fun collectV3UserItems(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val node = arr.optJSONObject(i) ?: continue
+            val payload = node.optJSONObject("data")
+            if (payload != null) {
+                searchUserOf(payload)?.let { if (it.id !in users) users[it.id] = it }
+                val group = payload.optJSONArray("card_group")
+                if (group != null) {
+                    for (j in 0 until group.length()) {
+                        val item = group.optJSONObject(j) ?: continue
+                        searchUserOf(item)?.let { if (it.id !in users) users[it.id] = it }
+                    }
+                }
+            }
+            collectV3UserItems(node.optJSONArray("items"))
+        }
+    }
+    collectV3UserItems(data.optJSONArray("items"))
     return users.values.toList()
 }
 
@@ -5624,7 +5744,7 @@ fun parseRelationUsers(root: JSONObject?): List<User> {
  * 名字在 `title_sub`（形如 `#话题#`），阅读/讨论数在 `desc1` / `desc2`。
  */
 fun parseTopicCards(root: JSONObject?): List<TopicItem> {
-    val data = root?.optJSONObject("data") ?: return emptyList()
+    val data = root?.optJSONObject("data") ?: root ?: return emptyList()
     val topics = LinkedHashMap<String, TopicItem>()
     fun collectTopic(item: JSONObject) {
         val title = item.str("title_sub").trim('#', ' ', '\u00a0')
@@ -5643,15 +5763,36 @@ fun parseTopicCards(root: JSONObject?): List<TopicItem> {
             pic = pic,
         )
     }
-    val cards = data.optJSONArray("cards") ?: return emptyList()
-    for (i in 0 until cards.length()) {
-        val card = cards.optJSONObject(i) ?: continue
-        collectTopic(card)
-        val group = card.optJSONArray("card_group") ?: continue
-        for (j in 0 until group.length()) {
-            val item = group.optJSONObject(j) ?: continue
-            collectTopic(item)
+    val cards = data.optJSONArray("cards")
+    if (cards != null) {
+        for (i in 0 until cards.length()) {
+            val card = cards.optJSONObject(i) ?: continue
+            collectTopic(card)
+            val group = card.optJSONArray("card_group") ?: continue
+            for (j in 0 until group.length()) {
+                val item = group.optJSONObject(j) ?: continue
+                collectTopic(item)
+            }
         }
     }
+    fun collectV3TopicItems(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val node = arr.optJSONObject(i) ?: continue
+            val payload = node.optJSONObject("data")
+            if (payload != null) {
+                collectTopic(payload)
+                val group = payload.optJSONArray("card_group")
+                if (group != null) {
+                    for (j in 0 until group.length()) {
+                        val item = group.optJSONObject(j) ?: continue
+                        collectTopic(item)
+                    }
+                }
+            }
+            collectV3TopicItems(node.optJSONArray("items"))
+        }
+    }
+    collectV3TopicItems(data.optJSONArray("items"))
     return topics.values.toList()
 }

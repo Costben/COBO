@@ -730,9 +730,52 @@ fun isWeiboWboxLink(raw: String): Boolean {
         "https", "http" ->
             (host == "m.weibo.cn" && (path == "/c/wbox" || path.startsWith("/c/wbox/"))) ||
                 host == "wbox.h5.weibo.cn"
-        "sinaweibo" -> host == "wbox" || host == "mpdialog"
+        "sinaweibo" -> host == "wbox" || host == "mpdialog" ||
+            (host == "mppopupwindow" &&
+                com.cobo.app.platform.parseUrlQueryParam(raw.trim(), "scheme")?.let { isWeiboWboxLink(it) } != false)
         else -> false
     }
+}
+
+/**
+ * 将各种形态的微博小程序链接（`sinaweibo://wbox`、`mpdialog`、`mppopupwindow`、
+ * `https://m.weibo.cn/c/wbox?...`、`https://wbox.h5.weibo.cn/...`）归一化为官方微博可直接唤起的 `sinaweibo://` scheme。
+ */
+fun toOfficialWeiboWboxScheme(raw: String): String? {
+    val trimmed = raw.trim()
+    if (!isWeiboWboxLink(trimmed)) return null
+    val uri = runCatching { ParsedUri(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    val host = uri.host?.lowercase() ?: return null
+    return when (scheme) {
+        "sinaweibo" -> {
+            if (host == "mppopupwindow") {
+                val inner = com.cobo.app.platform.parseUrlQueryParam(trimmed, "scheme")?.trim().orEmpty()
+                if (inner.startsWith("sinaweibo://", ignoreCase = true) && isWeiboWboxLink(inner)) {
+                    inner
+                } else {
+                    trimmed
+                }
+            } else {
+                trimmed
+            }
+        }
+        "http", "https" -> {
+            val query = uri.rawQuery.orEmpty()
+            if (query.isNotBlank()) "sinaweibo://wbox?$query" else "sinaweibo://wbox"
+        }
+        else -> null
+    }
+}
+
+/** 尝试唤起官方微博打开微博小程序；若设备未安装官方微博则弹提示。 */
+fun openWeiboWboxInOfficialApp(raw: String): Boolean {
+    val target = toOfficialWeiboWboxScheme(raw) ?: return false
+    val launched = com.cobo.app.platform.launchOfficialWeiboScheme(target)
+    if (!launched) {
+        com.cobo.app.App.toast("未检测到官方微博客户端，无法打开微博小程序")
+    }
+    return launched
 }
 
 /**

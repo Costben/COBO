@@ -67,6 +67,7 @@ class Store(
                 source = o.optString("source", "web"),
                 loginType = loginType,
                 cookies = cookies,
+                clientFrom = o.optString("clientFrom"),
             )
         }.getOrNull()
     }
@@ -86,7 +87,7 @@ class Store(
         write("session.json", o, secret = true)
     }
 
-    /** 客户端登录的完整会话：cookie 之外还有能换新 cookie 的 gsid。 */
+    /** 客户端登录的完整会话：cookie 之外还有能换新 cookie 的 gsid 与对应协议渠道号。 */
     fun saveClientSession(
         uid: String,
         gsid: String,
@@ -95,6 +96,7 @@ class Store(
         expires: Long,
         cookies: Map<String, String> = CookieVault.seed(cookie),
         gsidAt: Long = currentTimeMillis(),
+        clientFrom: String = "",
     ) {
         val now = currentTimeMillis()
         val o = JSONObject()
@@ -108,6 +110,7 @@ class Store(
             .put("savedAt", now)
             .put("loginType", 4)
             .put("cookies", cookies.toJson())
+        if (clientFrom.isNotBlank()) o.put("clientFrom", clientFrom)
         write("session.json", o, secret = true)
     }
 
@@ -118,6 +121,7 @@ class Store(
         accessToken: String,
         expires: Long,
         cookies: Map<String, String> = CookieVault.seed(cookie),
+        clientFrom: String = "",
     ) {
         val o = readObject("session.json", secret = true) ?: JSONObject()
         o.put("source", "client")
@@ -128,6 +132,7 @@ class Store(
         o.put("gsidAt", currentTimeMillis())
         if (accessToken.isNotBlank()) o.put("accessToken", accessToken)
         if (expires > 0) o.put("expires", expires)
+        if (clientFrom.isNotBlank()) o.put("clientFrom", clientFrom)
         write("session.json", o, secret = true)
     }
 
@@ -167,29 +172,49 @@ class Store(
     @Volatile
     private var cachedClientAid: String? = null
 
-    /** 持久化 Share 客户端通路的 `aid` 与 `did`，避免每次请求重领 `guest/login`。 */
-    fun clientAid(): String {
-        cachedClientAid?.let { return it }
+    @Volatile
+    private var cachedV16ClientAid: String? = null
+
+    /** 持久化客户端通路的 `aid`（16.12.2 与旧版 11.6.3 独立存放，互不覆盖），避免每次请求重领 `guest/login`。 */
+    fun clientAid(from: String = WeiboClientProtocol.FROM_V16): String {
+        val useV16 = WeiboClientProtocol.forFrom(from).signVersion >= 3
+        if (useV16) {
+            cachedV16ClientAid?.let { return it }
+        } else {
+            cachedClientAid?.let { return it }
+        }
         val f = file("device.json")
         if (!f.exists()) return ""
         val aid = runCatching {
             val obj = JSONObject(f.readTextOrNull() ?: "")
-            if (obj.optInt("aidV", 1) < 2) "" else obj.optString("aid")
+            if (useV16) {
+                obj.optString("aidV16")
+            } else {
+                if (obj.optInt("aidV", 1) < 2) "" else obj.optString("aid")
+            }
         }.getOrDefault("")
-        if (aid.isNotBlank()) cachedClientAid = aid
+        if (aid.isNotBlank()) {
+            if (useV16) cachedV16ClientAid = aid else cachedClientAid = aid
+        }
         return aid
     }
 
-    fun saveClientAid(aid: String) {
+    fun saveClientAid(aid: String, from: String = WeiboClientProtocol.FROM_V16) {
         if (aid.isBlank()) return
-        cachedClientAid = aid
+        val useV16 = WeiboClientProtocol.forFrom(from).signVersion >= 3
+        if (useV16) cachedV16ClientAid = aid else cachedClientAid = aid
         val f = file("device.json")
         val obj = if (f.exists()) {
             runCatching { JSONObject(f.readTextOrNull() ?: "") }.getOrDefault(JSONObject())
         } else {
             JSONObject()
         }
-        write("device.json", obj.put("aid", aid).put("aidV", 2))
+        if (useV16) {
+            obj.put("aidV16", aid)
+        } else {
+            obj.put("aid", aid).put("aidV", 2)
+        }
+        write("device.json", obj)
     }
 
     fun clientDid(): String {
@@ -246,6 +271,7 @@ class Store(
                     cookie = cookie,
                     gsid = o.optString("gsid"),
                     gsidAt = o.optLong("gsidAt"),
+                    clientFrom = o.optString("clientFrom"),
                 )
             )
         }
@@ -262,6 +288,7 @@ class Store(
             .put("cookie", account.cookie)
             .put("gsid", account.gsid)
             .put("gsidAt", account.gsidAt)
+        if (account.clientFrom.isNotBlank()) o.put("clientFrom", account.clientFrom)
         out.put(o)
         for (i in 0 until arr.length()) {
             val old = arr.optJSONObject(i) ?: continue

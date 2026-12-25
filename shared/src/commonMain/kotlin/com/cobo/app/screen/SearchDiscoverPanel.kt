@@ -79,7 +79,7 @@ import androidx.compose.ui.unit.sp
 import com.cobo.app.App
 import com.cobo.app.data.ContentFilterRules
 import com.cobo.app.data.ContentFilters
-import com.cobo.app.data.HotBoard
+import com.cobo.app.data.HotBoardTab
 import com.cobo.app.data.HotLink
 import com.cobo.app.data.Membership
 import com.cobo.app.data.SearchSuggestEntry
@@ -115,23 +115,26 @@ import kotlinx.coroutines.launch
 
 @Stable
 class SearchDiscoverState {
-    /** 设置里勾选的榜，按声明顺序；空表示整个热搜区块隐藏。 */
-    val boards: List<HotBoard>
-        get() = App.settings.hotBoards.let { enabled -> HotBoard.entries.filter { it in enabled } }
+    /** 设置里勾选并排好序的热搜榜（标准榜 + 单个垂类榜混排）；空表示整个热搜区块隐藏。 */
+    val boards: List<HotBoardTab>
+        get() = App.settings.hotBoardTabs
 
     /** 用户点过的榜。它被设置页关掉之后要退回可见的第一个，所以单独存一个可空的「心愿」。 */
-    private var pickedBoard by mutableStateOf<HotBoard?>(null)
+    private var pickedBoard by mutableStateOf<HotBoardTab?>(null)
 
     /** 当前显示的榜；一个都没勾时是 null，调用方据此整块不渲染。 */
-    val hotBoard: HotBoard?
+    val hotBoard: HotBoardTab?
         get() = pickedBoard?.takeIf { it in boards } ?: boards.firstOrNull()
 
-    /** 每个榜各存一份，来回切不用重拉。 */
-    private val hotBoards = HotBoard.entries.associateWith { board ->
-        HotListContent { force -> App.repo.hotSections(board, force) }
-    }
+    /** 每个榜按 storageKey 独立缓存，来回切不用重拉。 */
+    private val boardContents = mutableMapOf<String, HotListContent>()
 
-    internal val currentList: HotListContent? get() = page?.content ?: hotBoard?.let(hotBoards::getValue)
+    private fun contentFor(tab: HotBoardTab): HotListContent =
+        boardContents.getOrPut(tab.storageKey) {
+            HotListContent { force -> App.repo.hotSections(tab, force) }
+        }
+
+    internal val currentList: HotListContent? get() = page?.content ?: hotBoard?.let(::contentFor)
 
     private val pages = androidx.compose.runtime.mutableStateListOf<HotListPage>()
     val page: HotListPage? get() = pages.lastOrNull()
@@ -150,7 +153,7 @@ class SearchDiscoverState {
         internal set
     var editingHistoryItem by mutableStateOf<String?>(null)
 
-    fun selectHotBoard(board: HotBoard) {
+    fun selectHotBoard(board: HotBoardTab) {
         if (board == pickedBoard) return
         pickedBoard = board
     }
@@ -160,7 +163,7 @@ class SearchDiscoverState {
     }
 
     suspend fun ensureHotLoaded() {
-        hotBoard?.let { hotBoards.getValue(it).load() }
+        hotBoard?.let { contentFor(it).load() }
     }
 }
 
@@ -326,7 +329,7 @@ fun LazyListScope.searchDiscoverItems(
  * 热搜区块头部：勾了多个榜时显示迷你标签栏（COUI `SegmentButton.Tiny` 那一档）；
  * 只勾一个榜时没有可切的东西，在标签栏位置显示「`<榜单名>`热搜」小标题，样式同「搜索历史」。
  *
- * 标签里切的是 [HotBoard]：只换热搜容器的 `filter_type`，列表整块重来，不续看。
+ * 标签里切的是 [HotBoardTab]：标准榜切 `106003` 的 `filter_type`，垂类榜直接拉取对应单个垂类分榜。
  */
 @Composable
 private fun HotSearchSectionHeader(state: SearchDiscoverState) {

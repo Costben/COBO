@@ -4,6 +4,7 @@ import com.cobo.app.platform.putIfAbsent
 
 import com.cobo.app.platform.PickedMediaRegistry
 import com.cobo.app.platform.PlatformContext
+import com.cobo.app.platform.PlatformHttp
 import com.cobo.app.platform.PlatformUri
 import com.cobo.app.platform.SavedChatFile
 import com.cobo.app.platform.SynchronizedMap
@@ -1274,6 +1275,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 accessToken = "",
                 expires = 0L,
                 gsidAt = account.gsidAt.takeIf { it > 0L } ?: currentTimeMillis(),
+                clientFrom = account.clientFrom,
             )
         } else {
             store.saveSession(account.cookie, account.uid)
@@ -1507,6 +1509,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     internal fun isClientChannel(): Boolean =
         session?.let { it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() && it.uid.isNotBlank() } == true
 
+    /** 当前活跃会话对应的客户端协议版本；非客户端登录时默认返回最新 16.12.2 协议。 */
+    internal fun activeClientProtocol(): WeiboClientProtocol =
+        session?.takeIf { it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() }
+            ?.effectiveClientProtocol
+            ?: WeiboClientProtocol.V16
+
     /** 会话被拒/被风控的错误：客户端容器通道与网页接口的几种常见返回。 */
     private fun isAuthRejection(e: Throwable): Boolean = when (e) {
         is ApiHttpException -> e.code in setOf(401, 403, 418, 432)
@@ -1526,19 +1534,22 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     private suspend fun <T> withContainerAuth(
-        block: suspend (uid: String, gsid: String, aid: String) -> T,
+        block: suspend (uid: String, gsid: String, aid: String, clientFrom: String) -> T,
     ): T {
         val active = session?.takeIf {
             it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() && it.uid.isNotBlank()
         } ?: throw ApiException(LOGIN_REQUIRED, errno = "-100")
-        val aid = ClientLogin.ensureAid()
+        val protocol = active.effectiveClientProtocol
+        val aid = ClientLogin.ensureAid(protocol)
         suspend fun retryWithRefreshedSession(): T {
             val refreshed = session?.takeIf { it.gsid.isNotBlank() && it.uid.isNotBlank() }
                 ?: throw ApiException(LOGIN_REQUIRED, errno = "-100")
-            return block(refreshed.uid, refreshed.gsid, aid)
+            val refreshedProtocol = refreshed.effectiveClientProtocol
+            val refreshedAid = ClientLogin.ensureAid(refreshedProtocol)
+            return block(refreshed.uid, refreshed.gsid, refreshedAid, refreshedProtocol.from)
         }
         return try {
-            block(active.uid, active.gsid, aid)
+            block(active.uid, active.gsid, aid, protocol.from)
         } catch (e: ApiException) {
             if (e.errno in ContainerApi.AUTH_ERRNOS && refreshClientSession(force = true, bypassCooldown = true)) {
                 retryWithRefreshedSession()
@@ -1555,14 +1566,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     internal suspend fun containerGet(path: String, extra: Map<String, String?> = emptyMap()): JSONObject =
-        withContainerAuth { uid, gsid, aid ->
+        withContainerAuth { uid, gsid, aid, clientFrom ->
             try {
-                ContainerApi.get(path, uid, gsid, aid, extra)
+                ContainerApi.get(path, uid, gsid, aid, extra, clientFrom = clientFrom)
             } catch (e: ApiHttpException) {
                 // 部分热搜在登录后仍会触发 searchall 432，综合/最新/最热搜索先用当前会话请求 cardlist。
                 if (!shouldFallbackSearchallToCardlist(e.code, path, extra["containerid"])) throw e
                 try {
-                    ContainerApi.get("cardlist", uid, gsid, aid, extra)
+                    ContainerApi.get("cardlist", uid, gsid, aid, extra, clientFrom = clientFrom)
                 } catch (fallback: Exception) {
                     if (fallback is CancellationException) throw fallback
                     throw e // 沿用原有的会话续签和网页回退流程。
@@ -1570,8 +1581,40 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
 
+    /** 客户端搜索（16.12.2 走 POST `searchv3` 拆参，11.6.3 走 GET；432 仍尝试回退 `cardlist`）。 */
+    internal suspend fun containerSearchAll(extra: Map<String, String?> = emptyMap()): JSONObject =
+        withContainerAuth { uid, gsid, aid, clientFrom ->
+            try {
+                ContainerApi.searchAll(uid, gsid, aid, extra, clientFrom = clientFrom)
+            } catch (e: ApiHttpException) {
+                if (!shouldFallbackSearchallToCardlist(e.code, "searchall", extra["containerid"])) throw e
+                try {
+                    ContainerApi.get("cardlist", uid, gsid, aid, extra, clientFrom = clientFrom)
+                } catch (fallback: Exception) {
+                    if (fallback is CancellationException) throw fallback
+                    throw e
+                }
+            }
+        }
+
+    /** 拉取仅对 16.12.2 放行的公开容器（如 `cardlist?containerid=232992`），兼容所有登录方式与游客态。 */
+    internal suspend fun containerGetV16Public(
+        path: String,
+        extra: Map<String, String?> = emptyMap(),
+    ): JSONObject {
+        val active = session?.takeIf {
+            it.loginType == LOGIN_TYPE_CLIENT && it.gsid.isNotBlank() && it.uid.isNotBlank()
+        }
+        if (active != null && active.effectiveClientProtocol.isV16) {
+            return containerGet(path, extra)
+        }
+        return ContainerApi.getV16Public(path, extra)
+    }
+
     private suspend fun containerGetRaw(path: String, extra: Map<String, String?> = emptyMap()): String =
-        withContainerAuth { uid, gsid, aid -> ContainerApi.getRaw(path, uid, gsid, aid, extra) }
+        withContainerAuth { uid, gsid, aid, clientFrom ->
+            ContainerApi.getRaw(path, uid, gsid, aid, extra, clientFrom = clientFrom)
+        }
 
     /** 向官方推荐流提交「不感兴趣」负反馈，对应官方客户端的 `statuses/filter_create`。 */
     suspend fun submitNotInterested(status: Status) {
@@ -1590,16 +1633,16 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         path: String,
         form: Map<String, String> = emptyMap(),
         queryExtra: Map<String, String?> = emptyMap(),
-    ): JSONObject = withContainerAuth { uid, gsid, aid ->
-        ContainerApi.post(path, uid, gsid, aid, form, queryExtra)
+    ): JSONObject = withContainerAuth { uid, gsid, aid, clientFrom ->
+        ContainerApi.post(path, uid, gsid, aid, form, queryExtra, clientFrom = clientFrom)
     }
 
     private suspend fun containerPostMultipart(
         path: String,
         parts: Map<String, String> = emptyMap(),
         queryExtra: Map<String, String?> = emptyMap(),
-    ): JSONObject = withContainerAuth { uid, gsid, aid ->
-        ContainerApi.postMultipart(path, uid, gsid, aid, parts, queryExtra)
+    ): JSONObject = withContainerAuth { uid, gsid, aid, clientFrom ->
+        ContainerApi.postMultipart(path, uid, gsid, aid, parts, queryExtra, clientFrom = clientFrom)
     }
 
     private suspend fun finishClientLogin(result: ClientLogin.Result): Account {
@@ -1607,9 +1650,18 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         var effectiveCookies = if (result.cookies.isNotEmpty()) result.cookies else CookieVault.seed(result.cookie)
         var effectiveGsid = result.gsid
         var effectiveCookie = result.cookie
-        val aid = ClientLogin.ensureAid()
+        var effectiveClientFrom = result.clientFrom.ifBlank { ClientLogin.FROM }
+        val loginProtocol = WeiboClientProtocol.forFrom(effectiveClientFrom)
+        val aid = ClientLogin.ensureAid(loginProtocol)
         val containerUser = runCatching {
-            val prof = ContainerApi.get("profile", result.uid, effectiveGsid, aid, mapOf("uid" to result.uid))
+            val prof = ContainerApi.get(
+                path = "profile",
+                uid = result.uid,
+                gsid = effectiveGsid,
+                aid = aid,
+                extra = mapOf("uid" to result.uid),
+                clientFrom = effectiveClientFrom,
+            )
             User.from(prof.optJSONObject("userInfo"))
         }.getOrNull()
 
@@ -1633,7 +1685,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
         if (!cfg.loggedIn && containerUser == null) {
-            val refreshed = runCatching { ClientLogin.refresh(result.uid, result.gsid) }.getOrNull()
+            val refreshed = runCatching {
+                ClientLogin.refresh(result.uid, result.gsid, clientFrom = effectiveClientFrom)
+            }.getOrNull()
             if (refreshed != null && refreshed.cookie.isNotBlank()) {
                 val refCfg = runCatching { configFor(refreshed.cookie, force = true) }.getOrNull()
                 if (refCfg?.loggedIn == true) {
@@ -1641,6 +1695,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     effectiveCookie = refreshed.cookie
                     if (refreshed.gsid.isNotBlank()) effectiveGsid = refreshed.gsid
                     if (refreshed.cookies.isNotEmpty()) effectiveCookies = refreshed.cookies
+                    if (refreshed.clientFrom.isNotBlank()) effectiveClientFrom = refreshed.clientFrom
                 }
             }
         }
@@ -1685,6 +1740,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             expires = result.expires,
             cookies = effectiveCookies,
             gsidAt = now,
+            clientFrom = effectiveClientFrom,
         )
         session = store.session()
         syncLikeAccountState()
@@ -1700,6 +1756,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             cookie = effectiveCookie,
             gsid = effectiveGsid,
             gsidAt = now,
+            clientFrom = effectiveClientFrom,
         )
         store.saveAccount(account)
         withContext(Dispatchers.Main.immediate) {
@@ -1718,7 +1775,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /**
-     * Share 方案核心：拿 `gsid` 调 `account/login` 换回一整套新四域 Cookie，
+     * 拿 `gsid` 调 `account/login` 换回一整套新四域 Cookie，
      * 原地替换本地 `session.json` / `accounts.json` 并灌回 WebView。
      */
     private suspend fun refreshClientSession(force: Boolean, bypassCooldown: Boolean = false): Boolean =
@@ -1732,7 +1789,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (!bypassCooldown && now - lastClientRefreshFailAt < CLIENT_REFRESH_COOLDOWN_MS) {
                 return@withLock false
             }
-            val attempt = runCatching { ClientLogin.refresh(active.uid, active.gsid) }
+            val attempt = runCatching {
+                ClientLogin.refresh(active.uid, active.gsid, clientFrom = active.clientFrom)
+            }
             val result = attempt.getOrNull()
             if (result == null || (result.cookie.isBlank() && result.gsid.isBlank())) {
                 lastClientRefreshFailAt = currentTimeMillis()
@@ -1751,7 +1810,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val gsid = result.gsid.ifBlank { active.gsid }
         val cookie = result.cookie.ifBlank { active.cookie }
         val cookies = if (result.cookies.isEmpty()) active.cookies else result.cookies
-        store.updateClientSession(gsid, cookie, result.accessToken, result.expires, cookies)
+        val effectiveFrom = result.clientFrom.ifBlank { active.clientFrom }
+        store.updateClientSession(gsid, cookie, result.accessToken, result.expires, cookies, clientFrom = effectiveFrom)
         session = store.session()
         syncLikeAccountState()
         App.cache.clear()
@@ -1766,6 +1826,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     cookie = cookie,
                     gsid = gsid,
                     gsidAt = currentTimeMillis(),
+                    clientFrom = effectiveFrom,
                 )
             )
         }
@@ -2100,9 +2161,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 params["containerid"] = cid
                 if (!sinceId.isNullOrBlank()) params["since_id"] = sinceId
                 extra.forEach { (k, v) -> params[k] = v }
-                val endpoint = if (cid.startsWith("100103")) "searchall" else "cardlist"
                 val root = try {
-                    containerGet(endpoint, params)
+                    if (cid.startsWith("100103")) {
+                        containerSearchAll(params)
+                    } else {
+                        containerGet("cardlist", params)
+                    }
                 } catch (e: Throwable) {
                     // 客户端会话被风控拦截时，公开容器回落到下面按网页/访客身份读取。
                     if (isPrivateContainerId(cid) || !isAuthRejection(e)) throw e
@@ -2733,7 +2797,15 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 } else if (!sinceId.isNullOrBlank()) {
                     params["since_id"] = sinceId
                 }
-                val root = ContainerApi.get("profile/statuses", account.uid, account.gsid, ClientLogin.ensureAid(), params)
+                val accountProtocol = WeiboClientProtocol.resolveSessionProtocol(account.clientFrom)
+                val root = ContainerApi.get(
+                    path = "profile/statuses",
+                    uid = account.uid,
+                    gsid = account.gsid,
+                    aid = ClientLogin.ensureAid(accountProtocol),
+                    extra = params,
+                    clientFrom = accountProtocol.from,
+                )
                 val cardParsed = applyContainerPageFallback(parseContainerCards(root, preserveAuthorUid = uid), root)
                 if (cardParsed.items.isNotEmpty() || root.optJSONArray("statuses") == null) {
                     cardParsed
@@ -2992,11 +3064,236 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return FeedPage(items, next.ifBlank { null })
     }
 
+    @Volatile
+    private var cachedVerticalHotRoot: JSONObject? = null
+
+    @Volatile
+    private var cachedVerticalHotAtMs: Long = 0L
+
+    /** 拉取（或复用 5 分钟内缓存的）232992 垂类榜原始数据。 */
+    internal suspend fun fetchVerticalHotRoot(force: Boolean = false): JSONObject {
+        val now = currentTimeMillis()
+        val cached = cachedVerticalHotRoot
+        if (!force && cached != null && now - cachedVerticalHotAtMs < 5 * 60 * 1000L) {
+            return cached
+        }
+        val root = containerGetV16Public("cardlist", mapOf("containerid" to "232992"))
+        cachedVerticalHotRoot = root
+        cachedVerticalHotAtMs = now
+        return root
+    }
+
+    /** 拉取 232992 当前可用的全部垂类子榜清单（供设置页自动发现与排序）。 */
+    suspend fun fetchVerticalHotBoardOptions(force: Boolean = false): List<VerticalHotBoardOption> =
+        parseVerticalHotBoardOptions(fetchVerticalHotRoot(force))
+
+    /** 同步读取最近一次已缓存的垂类子榜清单，便于设置页无闪烁初始化。 */
+    fun cachedVerticalHotBoardOptions(): List<VerticalHotBoardOption> =
+        parseVerticalHotBoardOptions(cachedVerticalHotRoot)
+
     suspend fun hot(board: HotBoard = HotBoard.Realtime, force: Boolean = false): List<HotItem> =
         hotSections(board, force).flatMap { it.items }
 
     suspend fun hotSections(board: HotBoard, force: Boolean = false): List<HotSection> =
         hotSections("106003type=25&t=3&disable_hot=1&filter_type=${board.filterType}", "", force)
+
+    suspend fun hotSections(tab: HotBoardTab, force: Boolean = false): List<HotSection> = when (tab) {
+        is HotBoardTab.Standard -> hotSections(tab.board, force)
+        is HotBoardTab.Vertical -> {
+            val full = runCatching { fetchVerticalHotFullSection(tab.key) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (full != null && full.items.isNotEmpty()) {
+                listOf(full)
+            } else {
+                val root = fetchVerticalHotRoot(force)
+                listOfNotNull(parseVerticalHotSection(root, tab.key))
+            }
+        }
+    }
+
+    private suspend fun httpGetJsonOrNull(url: String, headers: Map<String, String>): JSONObject? {
+        val resp = PlatformHttp.get(url, headers = headers)
+        if (!resp.isSuccessful || resp.bodyText.isBlank()) return null
+        return runCatching { JSONObject(resp.bodyText) }.getOrNull()
+    }
+
+    /**
+     * 拉取单个垂类分榜的真实完整榜单（Top 20–50+），对应官方微博各垂类小程序后端接口：
+     * - `wbindex.sina.com.cn/ranking/...`：电影/剧集/综艺/音乐/演员/短剧/演出/文娱热议 + 全部 `cei_*` 品牌榜（无需登录）；
+     * - `shop.sc.weibo.com/aj/h5/store/rank/info`：好物推荐榜 Top 50（无需登录）；
+     * - `api.weibo.cn/2/!/brandengine/brand_star_ranking_v2`：星品榜完整榜；
+     * - `games.weibo.cn/api/{hotdiscuss,gamecenter}/getrankdata`：动漫/潮玩/游戏热榜/热游影响力榜（登录态带 Cookie + HMAC-SHA1）。
+     * 拉取不到或为空时由调用方回落至 `232992` 聚合摘要的前 5 条。
+     */
+    private suspend fun fetchVerticalHotFullSection(key: String): HotSection? {
+        val wbindexHeaders = mapOf(
+            "User-Agent" to "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Weibo",
+            "Referer" to "https://wbox.h5.weibo.cn/",
+        )
+        val cachedHeaderLink = parseVerticalHotSection(cachedVerticalHotRoot, key)?.headerLink
+
+        suspend fun fetchWbIndex(path: String, query: Map<String, String> = emptyMap(), rankingTime: String = ""): HotSection? {
+            val qs = buildMap {
+                putAll(query)
+                put("pageNum", "1")
+                put("pageSize", "50")
+            }.entries.joinToString("&") { (k, v) -> "${urlEncode(k)}=${urlEncode(v)}" }
+            val root = httpGetJsonOrNull("https://wbindex.sina.com.cn/ranking/$path?$qs", wbindexHeaders) ?: return null
+            val rows = root.optJSONObject("data")?.optJSONArray("result") ?: return null
+            return parseVerticalFullBoardSection(
+                key = key,
+                rows = rows,
+                rankingTime = rankingTime,
+                headerLink = cachedHeaderLink,
+            )
+        }
+
+        if (key.startsWith("cei_")) {
+            val code = key.removePrefix("cei_").trim()
+            if (code.isEmpty()) return null
+            val cachedBoard = cachedVerticalHotRoot?.optJSONObject("data")?.optJSONObject(key)
+            var timeType = cachedBoard?.str("time_type").orEmpty().trim()
+            var rankingTime = cachedBoard?.str("ranking_time").orEmpty().trim()
+            if (timeType.isEmpty() || rankingTime.isEmpty()) {
+                val cfg = httpGetJsonOrNull("https://wbindex.sina.com.cn/ranking/ceiBrandCfg", wbindexHeaders)
+                val industries = cfg?.optJSONObject("data")?.optJSONArray("industry_list")
+                if (industries != null) {
+                    for (i in 0 until industries.length()) {
+                        val item = industries.optJSONObject(i) ?: continue
+                        if (item.str("industry_code") == code) {
+                            val def = item.optJSONObject("calendar")?.optJSONObject("default")
+                            timeType = def?.str("time_type").orEmpty().trim()
+                            rankingTime = def?.str("ranking_time").orEmpty().trim()
+                            break
+                        }
+                    }
+                }
+            }
+            if (timeType.isEmpty() || rankingTime.isEmpty()) return null
+            return fetchWbIndex(
+                path = "ceiBrandData",
+                query = mapOf(
+                    "industry_code" to code,
+                    "timeType" to timeType,
+                    "timeRange" to rankingTime,
+                ),
+                rankingTime = rankingTime,
+            )
+        }
+
+        return when (key) {
+            "movie" -> fetchWbIndex("movieHot")
+            "tv" -> fetchWbIndex("tvHot")
+            "show" -> fetchWbIndex("showHot")
+            "music" -> fetchWbIndex("musicMainland")
+            "drama" -> fetchWbIndex("dramaHot")
+            "actor" -> {
+                val cfg = httpGetJsonOrNull("https://wbindex.sina.com.cn/ranking/actorCfg", wbindexHeaders)
+                val def = cfg?.optJSONObject("data")?.optJSONObject("hotCalendar")?.optJSONObject("default")
+                val timeType = def?.str("time_type").orEmpty().ifBlank { "hour" }
+                val timeRange = def?.str("ranking_time").orEmpty().ifBlank { "realtime" }
+                fetchWbIndex(
+                    path = "actorHotData",
+                    query = mapOf("timeType" to timeType, "timeRange" to timeRange, "gender" to "0"),
+                )
+            }
+            "performance" -> {
+                val cfg = httpGetJsonOrNull("https://wbindex.sina.com.cn/ranking/performanceCfg", wbindexHeaders)
+                val def = cfg?.optJSONObject("data")?.optJSONObject("hotCalendar")?.optJSONObject("default")
+                val timeType = def?.str("time_type").orEmpty().ifBlank { "day" }
+                val timeRange = def?.str("ranking_time").orEmpty().trim()
+                if (timeRange.isEmpty()) return null
+                fetchWbIndex(
+                    path = "performanceHotData",
+                    query = mapOf("timeType" to timeType, "timeRange" to timeRange),
+                    rankingTime = timeRange,
+                )
+            }
+            "starIp2" -> {
+                val cfg = httpGetJsonOrNull("https://wbindex.sina.com.cn/ranking/starIpCfg", wbindexHeaders)
+                val def = cfg?.optJSONObject("data")?.optJSONObject("calendar")?.optJSONObject("default")
+                val timeType = def?.str("peroid").orEmpty().ifBlank { def?.str("time_type").orEmpty() }.ifBlank { "day" }
+                val timeRange = def?.str("day").orEmpty().ifBlank { def?.str("ranking_time").orEmpty() }.trim()
+                if (timeRange.isEmpty()) return null
+                fetchWbIndex(
+                    path = "starIpData",
+                    query = mapOf("timeType" to timeType, "timeRange" to timeRange),
+                    rankingTime = timeRange,
+                )
+            }
+            "eShopAbility" -> {
+                val shopHeaders = mapOf(
+                    "User-Agent" to "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Weibo",
+                    "Referer" to "https://shop.sc.weibo.com/h5/store/newRankrule",
+                    "X-Requested-With" to "XMLHttpRequest",
+                )
+                val nowMs = currentTimeMillis()
+                for (daysAgo in listOf(1L, 0L, 2L)) {
+                    val dateStr = formatEpochMillis(nowMs - daysAgo * 86_400_000L, "yyyy-MM-dd")
+                    val url = "https://shop.sc.weibo.com/aj/h5/store/rank/info?direcdt=index&num=50&is_get_trend=1&get_trend_days=7&date=$dateStr"
+                    val root = httpGetJsonOrNull(url, shopHeaders) ?: continue
+                    val rows = root.optJSONArray("data") ?: continue
+                    if (rows.length() > 0) {
+                        return parseVerticalFullBoardSection(
+                            key = key,
+                            rows = rows,
+                            rankingTime = dateStr,
+                            headerLink = cachedHeaderLink,
+                        )
+                    }
+                }
+                null
+            }
+            "starBrand2", "starBrand" -> {
+                val nowSec = (currentTimeMillis() / 1000L).toString()
+                val root = containerGetV16Public(
+                    "!/brandengine/brand_star_ranking_v2",
+                    mapOf("type" to "4", "start_time" to nowSec, "size" to "50"),
+                )
+                val data = root.optJSONObject("data")
+                val rows = data?.optJSONArray("item_list") ?: return null
+                parseVerticalFullBoardSection(
+                    key = key,
+                    rows = rows,
+                    rankingTime = data.str("newest_data_date").trim(),
+                    headerLink = cachedHeaderLink,
+                )
+            }
+            "acgnAnimation", "acgnToy", "acgnGame", "gameInfluence" -> {
+                val authCookie = cookie().orEmpty().trim()
+                if (authCookie.isEmpty()) return null
+                val uid = session?.uid.orEmpty().ifBlank { "0" }
+                val ts = (currentTimeMillis() / 1000L).toString()
+                val gameSecret = "b8E9S2O6lUt8sW941q1z"
+                val url = when (key) {
+                    "acgnAnimation", "acgnToy" -> {
+                        val type = if (key == "acgnAnimation") "2" else "5"
+                        val sign = hmacSha1Hex(gameSecret, "c=applet&theme_id=1&ts=$ts&type=$type")
+                        "https://games.weibo.cn/api/hotdiscuss/getrankdata?current_uid=${urlEncode(uid)}&c=applet&theme_id=1&ts=$ts&type=$type&rank_type=1&time_tag=day&sign=$sign&version=discover&page=1&pageSize=50"
+                    }
+                    else -> {
+                        val rankType = if (key == "gameInfluence") "2" else "1"
+                        val sign = hmacSha1Hex(gameSecret, "c=applet&rank_type=$rankType&tag_id=0&ts=$ts&type=1")
+                        "https://games.weibo.cn/api/gamecenter/getrankdata?current_uid=${urlEncode(uid)}&c=applet&rank_type=$rankType&tag_id=0&ts=$ts&type=1&sign=$sign&source=search&page=1&pageSize=50"
+                    }
+                }
+                val root = httpGetJsonOrNull(url, wbindexHeaders + ("Cookie" to authCookie)) ?: return null
+                if (root.optInt("code", -1) != 1000) return null
+                val data = root.optJSONObject("data") ?: return null
+                val rows = data.optJSONObject("rank_data")?.optJSONArray("list")
+                    ?: data.optJSONArray("rank_data")
+                    ?: data.optJSONArray("list")
+                    ?: return null
+                parseVerticalFullBoardSection(
+                    key = key,
+                    rows = rows,
+                    headerLink = cachedHeaderLink,
+                )
+            }
+            else -> null
+        }
+    }
 
     suspend fun hotSections(cid: String, extparam: String, force: Boolean): List<HotSection> {
         val params = buildMap {
@@ -3397,7 +3694,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         params["page"] = page.coerceAtLeast(1).toString()
         if (isClientChannel()) {
             val root = try {
-                containerGet("searchall", params)
+                containerSearchAll(params)
             } catch (e: Throwable) {
                 // 同 [container]：客户端搜索被风控拦下时，回落到下面的访客身份读取。
                 if (!isAuthRejection(e)) throw e
@@ -4295,7 +4592,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     params["max_id"] = maxId
                     params["max_id_type"] = maxIdType.toString()
                 }
-                val root = containerGet("comments/build_comments", params)
+                // 微博 16.12.2 下 `comments/build_comments` 仅支持 POST（GET 会回 errno=10021），
+                // 旧版 11.6.3 同样完整支持 POST，因此双版本统一走 POST。
+                val root = containerPost("comments/build_comments", queryExtra = params)
                 val arr = root.optJSONArray("root_comments") ?: JSONArray()
                 val items = ArrayList<Comment>(arr.length())
                 for (i in 0 until arr.length()) {
@@ -4520,7 +4819,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             params["max_id_type"] = maxIdType.toString()
             var clientError: Throwable? = null
             try {
-                val root = containerGet("comments/build_comments", params)
+                val root = containerPost("comments/build_comments", queryExtra = params)
                 val arr = root.optJSONArray("comments") ?: JSONArray()
                 val items = ArrayList<Comment>(arr.length())
                 for (i in 0 until arr.length()) {
@@ -4600,7 +4899,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val q = urlEncode(name)
         val root = if (isClientChannel()) {
             val clientRaw = try {
-                containerGet("searchall", mapOf("containerid" to "100103type=3&q=$q"))
+                containerSearchAll(mapOf("containerid" to "100103type=3&q=$q"))
             } catch (e: Throwable) {
                 if (e is CancellationException || !isAuthRejection(e)) throw e
                 null
@@ -5682,7 +5981,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         if (asLivePhoto && motionParts != null && isClientChannel()) {
             val videoFileName = if (motionParts.videoMime.contains("mp4", ignoreCase = true)) "live.mp4" else "live.mov"
-            val uploaded = withContainerAuth { uid, gsid, aid ->
+            val uploaded = withContainerAuth { uid, gsid, aid, clientFrom ->
                 ContainerApi.uploadLivePhoto(
                     uid = uid,
                     gsid = gsid,
@@ -5691,6 +5990,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     videoBytes = motionParts.videoBytes,
                     stillFileName = name,
                     videoFileName = videoFileName,
+                    clientFrom = clientFrom,
                 )
             }
             uploadedContainerMedia[uploaded.fid] = uploaded
@@ -5699,8 +5999,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val uploadBytes = motionParts?.stillBytes ?: bytes
         if (isClientChannel()) {
             val md5Hex = ContainerApi.md5Hex(uploadBytes)
-            val uploaded = withContainerAuth { uid, gsid, aid ->
-                ContainerApi.uploadPic(uid, gsid, aid, uploadBytes, name, md5Hex)
+            val uploaded = withContainerAuth { uid, gsid, aid, clientFrom ->
+                ContainerApi.uploadPic(uid, gsid, aid, uploadBytes, name, md5Hex, clientFrom = clientFrom)
             }
             uploadedContainerMedia[uploaded.fid] = uploaded
             return uploaded.fid
@@ -7847,13 +8147,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         var parsedUser: User? = null
         if (isClientChannel()) {
             val clientResp = runCatching {
-                withContainerAuth { authUid, gsid, aid ->
+                withContainerAuth { authUid, gsid, aid, clientFrom ->
                     ContainerApi.updateProfileBasic(
                         uid = authUid,
                         gsid = gsid,
                         aid = aid,
                         screenName = trimmedName,
                         description = description?.trim(),
+                        clientFrom = clientFrom,
                     )
                 }
             }
@@ -7910,7 +8211,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             throw ProfileWebFallbackException("当前登录方式暂不支持直接上传头像，请前往微博网页版更换")
         }
         val uid = ownUid()
-        val root = withContainerAuth { authUid, gsid, aid ->
+        val root = withContainerAuth { authUid, gsid, aid, clientFrom ->
             ContainerApi.uploadAvatar(
                 uid = authUid,
                 gsid = gsid,
@@ -7919,6 +8220,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 fileName = fileName,
                 mimeType = mimeType,
                 cropWidth = cropWidth,
+                clientFrom = clientFrom,
             )
         }
         val fromResp = User.from(root.optJSONObject("user") ?: root)
@@ -7935,8 +8237,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     /** 拉取当前账号全部已上传的主页背景图（含 `pid`），供应用内浏览、排序与删除。 */
     suspend fun myProfileCovers(): List<ContainerApi.ProfileCoverItem> {
         if (guest || !isClientChannel()) return emptyList()
-        return withContainerAuth { authUid, gsid, aid ->
-            ContainerApi.getCovers(uid = authUid, gsid = gsid, aid = aid)
+        return withContainerAuth { authUid, gsid, aid, clientFrom ->
+            ContainerApi.getCovers(uid = authUid, gsid = gsid, aid = aid, clientFrom = clientFrom)
         }
     }
 
@@ -7947,8 +8249,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             throw ApiException("当前登录方式暂不支持直接管理背景图，请使用客户端登录")
         }
         val uid = ownUid()
-        val updatedItems = withContainerAuth { authUid, gsid, aid ->
-            ContainerApi.setPureCovers(uid = authUid, gsid = gsid, aid = aid, pids = pids)
+        val updatedItems = withContainerAuth { authUid, gsid, aid, clientFrom ->
+            ContainerApi.setPureCovers(uid = authUid, gsid = gsid, aid = aid, pids = pids, clientFrom = clientFrom)
         }
         val fresh = runCatching { profile(uid, force = true) }.getOrNull()
         val synced = fresh?.let { syncUpdatedProfile(uid, it) }
@@ -7965,13 +8267,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             throw ProfileWebFallbackException("当前登录方式暂不支持直接更换背景图，请前往微博网页版修改")
         }
         val uid = ownUid()
-        val resp = withContainerAuth { authUid, gsid, aid ->
+        val resp = withContainerAuth { authUid, gsid, aid, clientFrom ->
             ContainerApi.updateCover(
                 uid = authUid,
                 gsid = gsid,
                 aid = aid,
                 bytes = bytes,
                 fileName = fileName,
+                clientFrom = clientFrom,
             )
         }
         val fresh = runCatching { profile(uid, force = true) }.getOrNull()

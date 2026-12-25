@@ -43,6 +43,7 @@ import com.cobo.app.App
 import com.cobo.app.data.Account
 import com.cobo.app.data.Api
 import com.cobo.app.data.ClientLogin
+import com.cobo.app.data.WeiboClientProtocol
 import com.cobo.app.data.CookieVault
 import com.cobo.app.data.Repo
 import com.cobo.app.ui.NavState
@@ -850,9 +851,10 @@ private fun WebAltVerifyView(
     fun handleBridgeAction(wv: PlatformWebViewHandle, item: JSONObject) {
         val action = item.optString("action")
         val cbId = item.optString("__callback_id")
+        val protocol = WeiboClientProtocol.V16
         when (action) {
-            "getAid" -> replyBridge(wv, cbId, action, JSONObject().put("aid", App.store.clientAid()))
-            "getWM" -> replyBridge(wv, cbId, action, JSONObject().put("wm", "2468_1001"))
+            "getAid" -> replyBridge(wv, cbId, action, JSONObject().put("aid", App.store.clientAid(protocol.from)))
+            "getWM" -> replyBridge(wv, cbId, action, JSONObject().put("wm", protocol.wm))
             "getNetworkType" -> {
                 val netType = when (Api.networkType()) {
                     "wifi" -> "wifi"
@@ -867,12 +869,12 @@ private fun WebAltVerifyView(
                 cbId,
                 action,
                 JSONObject()
-                    .put("clientVersion", "11.6.3")
+                    .put("clientVersion", protocol.versionName)
                     .put("browserType", "normal")
-                    .put("from", ClientLogin.FROM)
-                    .put("wm", "2468_1001")
+                    .put("from", protocol.from)
+                    .put("wm", protocol.wm)
                     .put("oldwm", Api.oldWm())
-                    .put("ua", Api.clientUa())
+                    .put("ua", Api.clientUa(protocol))
                     .put("c", "android")
                     .put("uid", "")
                     .put("lang", "zh_CN")

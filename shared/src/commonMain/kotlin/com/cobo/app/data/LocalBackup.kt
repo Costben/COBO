@@ -67,6 +67,7 @@ data class SettingsBackup(
     val feedTopBarStyleKey: String? = null,
     val feedTopBarAvatar: Boolean? = null,
     val hotBoardKeys: List<String>? = null,
+    val addVerticalHotBoards: Boolean? = null,
     val searchAutoFocus: Boolean? = null,
     val searchHistoryEnabled: Boolean? = null,
     val foldSearchHistory: Boolean? = null,
@@ -541,6 +542,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
         keys.forEach(arr::put)
         put("hotBoardKeys", arr)
     }
+    s.addVerticalHotBoards?.let { put("addVerticalHotBoards", it) }
     s.searchAutoFocus?.let { put("searchAutoFocus", it) }
     s.searchHistoryEnabled?.let { put("searchHistoryEnabled", it) }
     s.foldSearchHistory?.let { put("foldSearchHistory", it) }
@@ -698,6 +700,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         feedTopBarStyleKey = optStrOrNull("feedTopBarStyleKey"),
         feedTopBarAvatar = optBoolOrNull("feedTopBarAvatar"),
         hotBoardKeys = hotBoardKeys,
+        addVerticalHotBoards = optBoolOrNull("addVerticalHotBoards"),
         searchAutoFocus = optBoolOrNull("searchAutoFocus"),
         searchHistoryEnabled = optBoolOrNull("searchHistoryEnabled"),
         foldSearchHistory = optBoolOrNull("foldSearchHistory"),

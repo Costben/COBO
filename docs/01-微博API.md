@@ -37,23 +37,23 @@
 
 ## 2. 公共请求参数
 
-统一注入到每个请求：
+统一注入到每个请求（默认使用微博 Android 16.12.2 协议；历史上已保存的 11.6.3 会话按会话记录的 `clientFrom` 透传旧参数，不强退）：
 
-| 参数 | 值 / 来源 | 说明 |
-| :--- | :--- | :--- |
-| `lang` | `zh_CN` / 系统 locale | |
-| `networktype` | `wifi` / `4g` / … | |
-| `c` | `android` | 客户端平台 |
-| `from` | `10B63950` + `60`（鸿蒙）/`10`（其它） | 微博渠道号 |
-| `wm` | `2468_1001` | 微博机型编码 |
-| `oldwm` | 按厂商映射（见下表） | 旧版机型编码 |
-| `ua` | `MANUFACTURER-MODEL__weibo__11.6.3__android__android<RELEASE>` | **伪装成微博官方 11.6.3** |
-| `v_p` | `89` | 版本协议号 |
-| `android_id` | `Settings.Secure.ANDROID_ID` | |
-| `wb_version` | `5005` | |
-| `skin` | `default` | |
-| `v_f` | `2` | |
-| `gsid` | 登录后下发 | 会话 ID |
+| 参数 | 16.12.2 默认值 | 11.6.3 兼容值 | 说明 |
+| :--- | :--- | :--- | :--- |
+| `lang` | `zh_CN` | `zh_CN` | 系统 locale |
+| `networktype` | `wifi` / `4g` / … | `wifi` / `4g` / … | 网络类型 |
+| `c` | `android` | `android` | 客户端平台 |
+| `from` | `10GC295010`（鸿蒙 `10GC295060`） | `10B6395010` | 微博渠道号 |
+| `wm` | `3333_1001` | `2468_1001` | 微博机型编码 |
+| `oldwm` | 按厂商映射（见下表） | 按厂商映射 | 旧版机型编码 |
+| `ua` | `MANUFACTURER-MODEL__weibo__16.12.2__android__android15` | `…__weibo__11.6.3__android__android13` | 随渠道号配套 |
+| `v_p` | `93` | `89` | 版本协议号 |
+| `android_id` | `Settings.Secure.ANDROID_ID` | 同左 | |
+| `wb_version` | `8323` | `5005` | 对应客户端 `versionCode` |
+| `skin` | `default` | `default` | |
+| `v_f` | `2` | `2` | |
+| `gsid` | 登录后下发 | 登录后下发 | 会话 ID（与签发渠道号绑定） |
 
 `oldwm` 映射：
 
@@ -71,13 +71,13 @@
 
 ## 3. 签名与风控
 
-容器端（`api.weibo.cn/2/`）除公共参数外，还会校验三个客户端私有值：
+容器端（`api.weibo.cn/2/`）除公共参数外，还会校验三个客户端私有值（均已在 `commonMain` 纯 Kotlin 实现，Android 与 iOS 共用，无原生 `.so` 依赖）：
 
 | 参数 | 作用 | 说明 |
 | :--- | :--- | :--- |
-| `s` | 用户级签名 | 与 uid 绑定，换账号需重新计算，不能跨账号复用 |
-| `i` | 设备指纹 | 与设备/安装态相关 |
-| `cum` | URL 级反爬签名 | 输入是请求 URL 的 path 部分，服务端按接口校验 |
+| `s` | 用户级签名 | 与 uid 及渠道号绑定：`16.12.2`（`10GC295010`）走 `s` v3（对应 `libslib.so` `newCalculateS(info, 3)`，PIN=`5l0WXnhiY4pJ794KIJ7Rw5F45VXg9sjo`，盐值取当前 `from`）；旧版 `11.6.3`（`10B6395010`）保留 v1 算法 |
+| `i` | 设备指纹 | 微博 16.12.2 已下沉至纯 Java，算法与 `WeiboNativePure.i()` 一致 |
+| `cum` | URL 级反爬签名 | 输入是请求 URL 的 path + 完整编码 query 串；微博 16.12.2 已下沉至纯 Java（全 0 IV SHA-256 + DES-ECB），与 `WeiboNativePure.cumFrom()` 一致 |
 
 请求头同时带：
 
@@ -122,7 +122,8 @@
 
 | 方法 | 路径 |
 | :--- | :--- |
-| GET | `comments/show`、`comments/hot_timeline`、`comments/build_comments` |
+| GET | `comments/show`、`comments/hot_timeline` |
+| POST | `comments/build_comments`（16.12.2 禁用 GET，返回 `errno=10021`；POST 在 11.6.3 与 16.12.2 均通用） |
 | GET | `comments/mentions`、`comments/to_me`、`comments/by_me` |
 | GET | `comments/approval_list` |
 | POST | `comments/create`、`comments/reply`、`comments/destroy` |
@@ -382,12 +383,15 @@ access_token / gsid / s / i / aid  ...
 ## 7. 接入注意事项
 
 1. **两条通道并存（双通道路由）**：
-   - **客户端登录（`LOGIN_TYPE_CLIENT`）**：走 `api.weibo.cn/2/` 容器协议，用 Share 3.9.6 渠道号 `10B6395010` + `WeiboSpoofContext` + `libwbutil.so` 计算 `s`/`i`/`cum` 并携带 `gsid`。实测 2026-11 业务读写接口（`statuses/friends/timeline`、`statuses/unread_hot_timeline`、`groups/timeline`、`page`、`cardlist`、`searchall`、`statuses/show`、`comments/build_comments`、`profile`、`direct_messages/*`、`like/*`、`comments/*`、`statuses/send` 等）全部可用，且不依赖 `m.weibo.cn` / `weibo.com` 的网页 `SUB` Cookie。
+   - **客户端登录（`LOGIN_TYPE_CLIENT`）**：走 `api.weibo.cn/2/` 容器协议，默认使用微博 16.12.2 渠道号 `10GC295010` + `WeiboNativePure`（`s` v3 / `i` / `cum` 纯 Kotlin 实现）并携带 `gsid`。对升级前已持久化的旧版 `10B6395010` 会话，按会话记录的 `clientFrom` 自动沿用旧版协议参数与 `s` v1 签名，不触发强制重新登录；新旧两版 `aid` 独立持久化（`aidV16` / `aid`），互不覆盖。
    - **网页登录（`LOGIN_TYPE_WEB`）与游客模式**：完整保留 `m.weibo.cn` Web API（及既有 `weibo.com/ajax/*` 能力），只使用 Cookie 会话与 `st` 令牌，两侧凭证不混用。
-2. **渠道号与 `libwbutil.so` 说明**：
-   - 早期用新版 `10GB195010`（微博 16.11.1）测试时因新版已切到 `libslib.so`（`libsoshell` 加固壳）导致 `-105`；而 Share 3.9.6 对应的 `10B6395010` + `libwbutil.so` + `WeiboSpoofContext`（伪装 `com.sina.weibo` 包名与官方签名摘要）在 `api.weibo.cn/2/` 仍被服务端完整放行。
-   - `gsid` 与签发它的渠道号绑定，换渠道号使用会回 `-100`。
-3. **`cum` 由 `libwbutil.so` 计算**：输入是「`/2/` + path + `?` + 全部其它参数的编码串」，顺序不能变。`s` 按 uid 算，`i` 是固定设备号，响应头的 `X-Validator` 随会话缓存透传。
+2. **16.12.2 协议差异与接口适配**：
+   - **签名算法**：16.12.2 的 `i` 与 `cum` 已移至纯 Java，与 COBO 现有 `WeiboNativePure` 100% 一致；`s` 切到 `libslib.so` 的 v3 算法（`type=3`），复用同一组 PIN（`5l0WXnhiY4pJ794KIJ7Rw5F45VXg9sjo`）与当前 `from` 盐值，因此已完整复现为纯 Kotlin `WeiboSign.s(info, from)`。
+   - **`comments/build_comments`**：16.12.2 服务端拒绝 `GET`（`errno=10021`），需统一改为 `POST`（查询参数照常参与 `cum` 签名，11.6.3 与 16.12.2 均兼容）。
+   - **`searchall`**：16.12.2 对 `GET /2/searchall` 返回熔断响应（`mi_fuse`）；新版客户端改为 `POST /2/searchall` 并将 `containerid` / `extparam` / `fid` / `flowId` 等放入 POST 表单，同时返回 Search v3 `items[]`（`category = feed | card | group`）结构。解析层同时兼容 `cards[]` 与 `items[]`，遇 `mi_fuse` 或无结果的 `gateway_cache` 时回退网页端搜索。
+   - **新版门禁公开容器**：如 `cardlist?containerid=232992` 仅放行 `16.12.2` 渠道（含 V16 访客会话），通过 `ContainerApi.getV16Public` / `Repo.containerGetV16Public` 接入。
+   - `gsid` 与签发它的渠道号绑定，换渠道号使用会回 `-100`，因此所有续签与请求必须遵循会话对应的 `clientFrom`。
+3. **`cum` 计算规则**：输入是「`/2/` + path + `?` + 全部其它参数的编码串」，顺序不能变。`s` 按 `uid` 与 `from` 算，`i` 是固定设备号，响应头的 `X-Validator` 随会话缓存透传。
 4. **Cookie 要按域名存**：`.weibo.cn`、`.weibo.com`、`passport.weibo.cn` 各一份，同名 cookie 在域名之间不共用。网页端每次响应都可能用 `Set-Cookie` 滚动 `SUB` / `ALF` / `_T_WM`，收到就要落盘，否则手里那份只会慢慢过期。
 5. **分片上传可简化**：小文件直接用 `statuses/upload.json` 即可，不必实现 MSS。
 6. **卡片协议是最大的工作量**：真正决定信息流观感的是 `card_type` 的渲染覆盖度，而不是列表控件本身。

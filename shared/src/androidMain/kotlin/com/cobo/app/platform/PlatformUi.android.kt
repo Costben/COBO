@@ -192,6 +192,77 @@ actual fun launchExternalAppLink(url: String): Boolean {
     }.getOrDefault(false)
 }
 
+/**
+ * 定向唤起官方微博客户端打开 `sinaweibo://` 微博小程序链接：
+ * - 官方微博 Android 16.x 未对外导出 `sinaweibo://wbox` Activity，但对 `https://m.weibo.cn/c/wbox?...`
+ *   导出了路由并直接拉起 `WBXPageActivity`；
+ * - 显式通过 `setPackage("com.sina.weibo" / "com.sina.weibog3")` 排除 COBO 自身包名，避免自循环。
+ */
+actual fun launchOfficialWeiboScheme(url: String): Boolean {
+    val ctx = AndroidPlatformHolder.currentActivity() ?: AndroidPlatformHolder.appContext ?: return false
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("sinaweibo://", ignoreCase = true) &&
+        !trimmed.startsWith("https://", ignoreCase = true) &&
+        !trimmed.startsWith("http://", ignoreCase = true)
+    ) {
+        return false
+    }
+    val pm = ctx.packageManager
+    val preferredPackages = listOf("com.sina.weibo", "com.sina.weibog3")
+    val installedWeiboPackages = preferredPackages.filter { pkg ->
+        pkg != ctx.packageName && runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess
+    }
+    val candidateUrls = buildList {
+        if (trimmed.startsWith("sinaweibo://wbox", ignoreCase = true)) {
+            val query = trimmed.substringAfter('?', "")
+            add(if (query.isNotBlank()) "https://m.weibo.cn/c/wbox?$query" else "https://m.weibo.cn/c/wbox")
+        }
+        add(trimmed)
+    }.distinct()
+
+    for (candidateUrl in candidateUrls) {
+        val uri = Uri.parse(candidateUrl)
+        for (pkg in installedWeiboPackages) {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                setPackage(pkg)
+                if (ctx !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val resolved = runCatching {
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }.getOrNull()
+            if (resolved != null && resolved.activityInfo?.packageName == pkg) {
+                if (runCatching { ctx.startActivity(intent); true }.getOrDefault(false)) {
+                    return true
+                }
+            }
+        }
+    }
+
+    // 兜底：若设备装了其它非 COBO 的微博客户端（如国际版/第三方兼容包），尝试匹配其导出的非浏览器 Activity。
+    for (candidateUrl in candidateUrls) {
+        if (!candidateUrl.startsWith("sinaweibo://", ignoreCase = true)) continue
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse(candidateUrl)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        val otherPkg = runCatching {
+            pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+        }.getOrDefault(emptyList())
+            .mapNotNull { it.activityInfo?.packageName }
+            .firstOrNull { it.isNotBlank() && it != ctx.packageName }
+            ?: continue
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(candidateUrl)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            setPackage(otherPkg)
+            if (ctx !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { ctx.startActivity(intent); true }.getOrDefault(false)) {
+            return true
+        }
+    }
+    return false
+}
+
 actual fun shareText(text: String, title: String) {
     val ctx = AndroidPlatformHolder.currentActivity() ?: AndroidPlatformHolder.appContext ?: return
     runCatching {

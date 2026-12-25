@@ -1,7 +1,9 @@
 package com.cobo.app.data
 
 import com.cobo.app.json.JSONArray
+import com.cobo.app.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class HotSearchTest {
@@ -84,5 +86,110 @@ class HotSearchTest {
         assertEquals(HotMarker.Pinned, items[0].marker)
         assertEquals(1, items[1].rank)
         assertEquals("https://example.com/wb_search_img_search_1.png#rank", items[1].markerUrl)
+    }
+
+    @Test
+    fun parsesVerticalHotSectionsFrom232992Payload() {
+        val root = JSONObject(
+            """
+            {
+              "data": {
+                "movie": {
+                  "name": "电影榜",
+                  "mapp_scheme": "sinaweibo://wbox?id=aewe4s7baz&page=pages/rank/rank",
+                  "list": [
+                    {"film_name": "复仇者联盟5", "index_value": 29570698, "sort": 1}
+                  ]
+                },
+                "music": {
+                  "list": [
+                    {"songname": "梦", "artist": [{"artistname": "时代少年团"}], "index_value": 33322758, "sort": 1}
+                  ]
+                },
+                "acgnAnimation": {
+                  "rank_url": "sinaweibo://wbox?id=d7m0w4ekto&theme_id=1&type=2",
+                  "rank_data": [
+                    {"name": "喜羊羊与灰太狼", "evaluation_score": "9.9", "show_score": "4,517", "show_score_units": "万", "rank": 1}
+                  ]
+                },
+                "cei_phone": {
+                  "industry_name": "手机",
+                  "list": [
+                    {"brand_name": "小米", "index_value": 96595168, "sort": 1}
+                  ]
+                },
+                "beauty": null,
+                "starBrand2": {"item_list": []}
+              }
+            }
+            """.trimIndent(),
+        )
+        val sections = parseVerticalHotSections(root)
+        assertEquals(listOf("电影榜", "音乐榜", "动漫榜", "手机品牌榜"), sections.map { it.title })
+
+        val movie = sections[0]
+        assertEquals("完整榜 · 微博打开", movie.subtitle)
+        assertNotNull(movie.headerLink)
+        assertEquals("sinaweibo://wbox?id=aewe4s7baz&page=pages/rank/rank", movie.headerLink?.scheme)
+        assertEquals("复仇者联盟5", movie.items.single().title)
+        assertEquals("2957万", movie.items.single().detail)
+
+        assertEquals("梦 - 时代少年团", sections[1].items.single().title)
+        assertEquals("喜羊羊与灰太狼", sections[2].items.single().title)
+        assertEquals("9.9分 · 4517万", sections[2].items.single().detail)
+        assertEquals("小米", sections[3].items.single().title)
+
+        // 自动发现可用垂类子榜清单
+        val options = parseVerticalHotBoardOptions(root)
+        assertEquals(
+            listOf(
+                VerticalHotBoardOption("movie", "电影榜"),
+                VerticalHotBoardOption("music", "音乐榜"),
+                VerticalHotBoardOption("acgnAnimation", "动漫榜"),
+                VerticalHotBoardOption("cei_phone", "手机品牌榜"),
+            ),
+            options,
+        )
+
+        // 单个垂类分榜独立解析（供独立标签页直接加载）
+        val singleMovie = parseVerticalHotSection(root, "movie")
+        assertNotNull(singleMovie)
+        assertEquals("电影榜", singleMovie?.title)
+        assertEquals("在微博打开完整电影榜", singleMovie?.links?.single()?.title)
+        assertEquals("复仇者联盟5", singleMovie?.items?.single()?.title)
+        assertEquals(null, parseVerticalHotSection(root, "beauty"))
+
+        // 按用户自定义筛选与排序输出
+        val customOrdered = parseVerticalHotSections(root, selectedKeys = listOf("cei_phone", "acgnAnimation"))
+        assertEquals(listOf("手机品牌榜", "动漫榜"), customOrdered.map { it.title })
+        assertEquals(emptyList<HotSection>(), parseVerticalHotSections(root, selectedKeys = emptyList()))
+    }
+
+    @Test
+    fun parsesFullVerticalBoardPayloadAndComputesRfc2202HmacSha1() {
+        // RFC 2202 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+        assertEquals(
+            "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79",
+            hmacSha1Hex("Jefe", "what do ya want for nothing?"),
+        )
+
+        val rows = JSONArray(
+            """
+            [
+              {"brand_name": "心相印", "star_name": "成毅", "total_score": 6877.38, "rank": 1},
+              {"brand_name": "趣多多", "star_name": "王安宇", "total_score": 36580727, "rank": 2}
+            ]
+            """.trimIndent(),
+        )
+        val section = parseVerticalFullBoardSection(
+            key = "starBrand2",
+            rows = rows,
+            rankingTime = "2026-12-25",
+        )
+        assertNotNull(section)
+        assertEquals("星品榜", section?.title)
+        assertEquals("2026-12-25 · 共 2 条", section?.subtitle)
+        assertEquals(listOf("心相印 · 成毅", "趣多多 · 王安宇"), section?.items?.map { it.title })
+        assertEquals(listOf("6877", "3658万"), section?.items?.map { it.detail })
     }
 }

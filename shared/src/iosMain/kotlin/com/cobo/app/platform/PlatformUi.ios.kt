@@ -161,6 +161,18 @@ actual fun launchExternalAppLink(url: String): Boolean {
     return true
 }
 
+actual fun launchOfficialWeiboScheme(url: String): Boolean {
+    val trimmed = url.trim()
+    if (!trimmed.startsWith("sinaweibo://", ignoreCase = true)) return false
+    val nsUrl = NSURL.URLWithString(trimmed) ?: return false
+    val canOpen = runCatching { UIApplication.sharedApplication.canOpenURL(nsUrl) }.getOrDefault(false)
+    if (!canOpen) return false
+    dispatch_async(dispatch_get_main_queue()) {
+        UIApplication.sharedApplication.openURL(nsUrl, options = emptyMap<Any?, Any>(), completionHandler = null)
+    }
+    return true
+}
+
 internal fun findKeyWindow(): UIWindow? {
     val windows = UIApplication.sharedApplication.windows
     return windows.firstOrNull { (it as? UIWindow)?.isKeyWindow() == true } as? UIWindow

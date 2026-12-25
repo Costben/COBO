@@ -3332,7 +3332,7 @@ private fun rememberLinkHandler(
                     }
                 }
                 isWeiboWboxLink(url) ->
-                    App.toast("微博小程序（wbox）依赖官方客户端内核，第三方客户端暂不支持打开")
+                    openWeiboWboxInOfficialApp(url)
                 url.contains("containerid=231601_", ignoreCase = true) ->
                     App.toast("该微博卡片详情暂不支持在第三方客户端打开，可直接查看上方卡片图")
                 statusId != null -> if (current is Route.Detail && run {

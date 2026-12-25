@@ -6,37 +6,119 @@ import com.cobo.app.platform.sha512Hex
 import kotlin.concurrent.Volatile
 
 /**
- * 原生签名后端抽象：Android 宿主可在启动时注入原版 `libwbutil.so` 实现；
- * 未注入时（包括 iOS 与 JVM 单测）默认走纯 Kotlin 的 [WeiboNativePure]。
+ * 微博客户端协议配置（跨端纯 Kotlin，Android 与 iOS 共用）：
+ * - [V16]：官方微博 Android `16.12.2`（`from=10GC295010`，`SLib.newCalculateS(..., 3)` v3 签名，
+ *   `v_p=93`，`wb_version=8323`，`wm=3333_1001`），所有新登录与新版容器接口默认使用；
+ * - [LEGACY_V11]：旧版 `11.6.3`（`from=10B6395010`，v1 签名，`v_p=89`，`wb_version=5005`），
+ *   仅用于无感兼容升级前已落盘且未标注 `clientFrom` 的存量客户端会话，避免触发 `-100` 掉登。
+ */
+data class WeiboClientProtocol(
+    val from: String,
+    val versionName: String,
+    val vP: String,
+    val wbVersion: String,
+    val wm: String,
+    val uaAndroidRelease: String,
+    val signVersion: Int,
+) {
+    val isV16: Boolean get() = signVersion >= 3 && from.startsWith("10G")
+
+    companion object {
+        const val FROM_V16 = "10GC295010"
+        const val FROM_V16_HARMONY = "10GC295060"
+        const val FROM_LEGACY_V11 = "10B6395010"
+
+        val V16 = WeiboClientProtocol(
+            from = FROM_V16,
+            versionName = "16.12.2",
+            vP = "93",
+            wbVersion = "8323",
+            wm = "3333_1001",
+            uaAndroidRelease = "15",
+            signVersion = 3,
+        )
+
+        val LEGACY_V11 = WeiboClientProtocol(
+            from = FROM_LEGACY_V11,
+            versionName = "11.6.3",
+            vP = "89",
+            wbVersion = "5005",
+            wm = "2468_1001",
+            uaAndroidRelease = "13",
+            signVersion = 1,
+        )
+
+        /** 按渠道号解析协议配置：空值默认返回当前最新版 [V16]。 */
+        fun forFrom(from: String?): WeiboClientProtocol {
+            val trimmed = from?.trim().orEmpty()
+            return when {
+                trimmed.isEmpty() || trimmed == FROM_V16 -> V16
+                trimmed == FROM_LEGACY_V11 -> LEGACY_V11
+                trimmed == FROM_V16_HARMONY -> V16.copy(from = FROM_V16_HARMONY)
+                else -> V16.copy(from = trimmed)
+            }
+        }
+
+        /**
+         * 解析已持久化客户端会话对应的协议版本：
+         * - 升级前落盘的旧会话不含 `clientFrom`（为空），回落至 [LEGACY_V11] 保证旧 `gsid` 不掉登；
+         * - 新登录落盘的会话携带明确 `clientFrom`（如 `10GC295010`），按其对应协议执行。
+         */
+        fun resolveSessionProtocol(clientFrom: String?): WeiboClientProtocol {
+            val trimmed = clientFrom?.trim().orEmpty()
+            return if (trimmed.isEmpty()) LEGACY_V11 else forFrom(trimmed)
+        }
+    }
+}
+
+/**
+ * 原生签名后端抽象：未注入时（包括 Android、iOS 与 JVM 单测）默认走纯 Kotlin 的 [WeiboNativePure]。
  */
 interface WeiboNativeBackend {
     val available: Boolean
     fun s(uid: String): String?
+    fun s(uid: String, from: String): String? =
+        if (from == WeiboClientProtocol.FROM_V16) s(uid) else WeiboNativePure.s(uid, from)
     fun i(): String?
     fun cumFrom(unsigned: String): String?
 }
 
 /**
- * 原版 `libwbutil.so`（Share 3.9.6 / `10B6395010`）签名算法的跨平台纯 Kotlin 实现，
- * 与 Android 端 `WeiboApplication.newCalculateS`、`WeiboApplication.getIValue` 及
- * `NetCheckUtils.getParam`（`wb_mapi_getparam`）逐字节一致。
+ * 微博客户端 `s` / `i` / `cum` 签名算法的跨平台纯 Kotlin 实现：
+ * - `16.12.2`（`10GC295010` 等新版渠道）：`s` 走 `SLib.newCalculateS(..., 3)`（[WeiboSign.s]）；
+ * - `11.6.3`（`10B6395010` 存量兼容）：`s` 走原版 `libwbutil.so` 的 v1 算法；
+ * - `i`（`RequestParamUtils`）与 `cum`（`NetCheckUtils` 全 0 IV SHA-256 + DES-ECB）在 11.6.3 与 16.12.2 中完全一致。
  */
 object WeiboNativePure : WeiboNativeBackend {
-    const val FROM = "10B6395010"
+    const val FROM = WeiboClientProtocol.FROM_V16
+    const val LEGACY_FROM = WeiboClientProtocol.FROM_LEGACY_V11
 
-    private const val PIN = "5l0WXnhiY4pJ794KIJ7Rw5F45VXg9sjo"
+    private const val PIN = WeiboSign.PIN
     private const val I_INPUT = "000000000000000"
 
-    private val sIndices: IntArray by lazy { computeSIndices(FROM) }
+    private val legacySIndices: IntArray by lazy { computeSIndices(LEGACY_FROM) }
     private val cachedI: String by lazy { computeIValue(I_INPUT) }
 
     override val available: Boolean get() = true
 
-    override fun s(uid: String): String {
-        val orig = sha512Hex(PIN + uid + FROM)
-        val out = CharArray(sIndices.size)
-        for (i in sIndices.indices) {
-            out[i] = orig[sIndices[i]]
+    override fun s(uid: String): String = s(uid, FROM)
+
+    override fun s(uid: String, from: String): String {
+        val protocol = WeiboClientProtocol.forFrom(from)
+        return if (protocol.signVersion == 1) {
+            sLegacy(uid, protocol.from)
+        } else {
+            WeiboSign.s(uid, protocol.from)
+        }
+    }
+
+    /** 兼容旧版 `10B6395010`（11.6.3 / Share 3.9.6）的 v1 `s` 算法。 */
+    internal fun sLegacy(uid: String, from: String = LEGACY_FROM): String {
+        val indices = if (from == LEGACY_FROM) legacySIndices else computeSIndices(from)
+        val orig = sha512Hex(PIN + uid + from)
+        val out = CharArray(indices.size)
+        for (i in indices.indices) {
+            out[i] = orig[indices[i]]
         }
         return out.concatToString()
     }
@@ -228,6 +310,7 @@ object WeiboNativePure : WeiboNativeBackend {
 
 object WeiboNative {
     const val FROM = WeiboNativePure.FROM
+    const val LEGACY_FROM = WeiboNativePure.LEGACY_FROM
 
     @Volatile
     var backend: WeiboNativeBackend? = null
@@ -237,6 +320,8 @@ object WeiboNative {
     val available: Boolean get() = active().available
 
     fun s(uid: String): String? = active().s(uid)
+
+    fun s(uid: String, from: String): String? = active().s(uid, from)
 
     fun i(): String? = active().i()
 

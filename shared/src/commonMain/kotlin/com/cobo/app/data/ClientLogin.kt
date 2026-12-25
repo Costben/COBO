@@ -14,23 +14,21 @@ import kotlin.concurrent.Volatile
 import com.cobo.app.json.JSONObject
 
 /**
- * Share 3.9.6 客户端登录与长期续签实现：
- * - 第一步：`u` + RSA(`p`) + native `s` 调 `POST /2/account/login`；
+ * 微博客户端（16.12.2 / `10GC295010`，并向后兼容存量 `10B6395010` 会话）登录与长期续签实现：
+ * - 第一步：`u` + RSA(`p`) + `s`（16.12.2 使用 v3 签名算法）调 `POST /2/account/login`；
  * - 若触发登录保护（`-1007`）：调 `account/login_smsverify` 下发一次短信，再用 `smsverifycode` 复提 `account/login`；
  * - 也兼容 `-1005` 图形验证码与 `errurl`/`error_url`（`loginWithALT` JSBridge -> `alt`），以及直接手机号短信登录；
- * - 成功后持久化 `gsid` 与四域 Cookie 表，后台每 6 小时静默换新 Cookie。
+ * - 成功后持久化 `gsid`、`clientFrom` 与四域 Cookie 表，后台每 6 小时静默换新 Cookie。
  */
 object ClientLogin {
 
-    const val FROM = WeiboNative.FROM
+    const val FROM = WeiboClientProtocol.FROM_V16
+    const val LEGACY_FROM = WeiboClientProtocol.FROM_LEGACY_V11
     const val FALLBACK_SMS_FROM = "1885396090"
-    private val SEND_CHANNELS = listOf(FROM, FALLBACK_SMS_FROM, "10EA095060")
-    private val REFRESH_CHANNELS = listOf(FROM, FALLBACK_SMS_FROM)
+    private val SEND_CHANNELS = listOf(FROM, FALLBACK_SMS_FROM, "10EA095060", LEGACY_FROM)
+    private val REFRESH_CHANNELS = listOf(FROM, LEGACY_FROM, FALLBACK_SMS_FROM)
     private val RETRYABLE_CHANNEL_ERRNOS = setOf(8513, 8517, 8599, -105)
 
-    private const val WM = "2468_1001"
-    private const val V_P = "89"
-    private const val WB_VERSION = "5005"
     private const val SKIN = "default"
     private const val V_F = "2"
     private const val SHARE_APPKEY = "7501641714"
@@ -45,13 +43,22 @@ object ClientLogin {
             "q3cPi+GSn9oeAwQbPZR75JB7Netm0HtBVVbtPhzT7UO2p1JhFUKWqrqoYuAjkgMVPmA0sFrQohns5EE44Y86XQopD4ZO+dE5KjUZFE6vrPO3rWW3np2BqlgKpjnYZri6TJApmIpGcQg9/G/3zQIDAQAB"
 
     @Volatile
-    private var smsChannel: String = FALLBACK_SMS_FROM
+    private var smsChannel: String = FROM
 
     @Volatile
     private var xValidator: String = ""
 
     @Volatile
     private var xValidatorLoaded: Boolean = false
+
+    @Volatile
+    private var cachedV16Visitor: V16VisitorSession? = null
+
+    data class V16VisitorSession(
+        val uid: String,
+        val gsid: String,
+        val aid: String,
+    )
 
     data class Result(
         val uid: String,
@@ -60,8 +67,10 @@ object ClientLogin {
         val cookie: String,
         val accessToken: String,
         val expires: Long,
-        /** 服务端按域名下发的 cookie 表，与 Share 账号表对齐。 */
+        /** 服务端按域名下发的 cookie 表。 */
         val cookies: Map<String, String> = emptyMap(),
+        /** 签发该 `gsid` 的客户端渠道号（如 `10GC295010`）。 */
+        val clientFrom: String = FROM,
     )
 
     data class VerifyPhone(
@@ -99,7 +108,7 @@ object ClientLogin {
         data class Challenge(val outcome: Outcome) : ParsedResponse
     }
 
-    /** 账号（手机号/邮箱）+ 密码首步登录，完整复刻 Share `WeiboWebAuthorizeActivity`。 */
+    /** 账号（手机号/邮箱）+ 密码首步登录，默认走新版 16.12.2 客户端通道。 */
     suspend fun loginWithPassword(
         account: String,
         password: String,
@@ -107,12 +116,13 @@ object ClientLogin {
         cptCode: String? = null,
         alt: String? = null,
     ): Outcome {
-        val aid = ensureAid()
+        val protocol = WeiboClientProtocol.V16
+        val aid = ensureAid(protocol)
         val query = linkedMapOf<String, String?>()
         if (!alt.isNullOrBlank()) {
             query["alt"] = alt
         } else {
-            query["s"] = signInfo(account + password)
+            query["s"] = signInfo(account + password, protocol.from)
             query["u"] = account
             query["p"] = encryptPassword(password)
         }
@@ -122,30 +132,32 @@ object ClientLogin {
             query["cpt"] = cpt
             query["cptcode"] = cptCode
         }
-        putCommonParams(query, FROM)
-        val resp = signedPost("account/login", query, commonFormParams(), aid)
-        val parsed = parseResponse(resp.json, resp.setCookie)
-        return resolveOutcome(parsed)
+        putCommonParams(query, protocol)
+        val resp = signedPost("account/login", query, commonFormParams(), aid, protocol)
+        val parsed = parseResponse(resp.json, resp.setCookie, protocol.from)
+        return resolveOutcome(parsed, protocol.from)
     }
 
-    /** 登录保护（`-1007`）发送短信验证码，对应 Share `WeiboSafetyVerifyActivity` -> `account/login_smsverify`。 */
+    /** 登录保护（`-1007`）发送短信验证码，`account/login_smsverify`。 */
     suspend fun sendSafetyVerifyCode(phone: VerifyPhone, retcode: String): SafetySmsSent {
-        val aid = ensureAid()
+        val protocol = WeiboClientProtocol.V16
+        val aid = ensureAid(protocol)
         val i = iValue()
         val query = linkedMapOf<String, String?>(
             "c" to "android",
-            "from" to FROM,
+            "from" to protocol.from,
             "i" to i,
             "phone" to phone.phone,
             "retcode" to retcode,
             "code" to phone.code,
         )
+        putCommonParams(query, protocol)
         val form = linkedMapOf(
             "phone" to phone.phone,
             "retcode" to retcode,
             "code" to phone.code,
         )
-        val resp = signedPost("account/login_smsverify", query, form, aid)
+        val resp = signedPost("account/login_smsverify", query, form, aid, protocol)
         val errno = errorCode(resp.json)
         if (errno != null && errno != "0") {
             throw ApiException(errorMessage(resp.json), errno)
@@ -155,7 +167,7 @@ object ClientLogin {
         return SafetySmsSent(number = number, message = msg)
     }
 
-    /** 登录保护（`-1007`）回填短信验证码，对应 Share `WeiboSmsVerifyActivity`。 */
+    /** 登录保护（`-1007`）回填短信验证码。 */
     suspend fun submitSafetyVerifyCode(
         account: String,
         password: String,
@@ -164,38 +176,40 @@ object ClientLogin {
         number: String,
         smsCode: String,
     ): Outcome {
-        val aid = ensureAid()
+        val protocol = WeiboClientProtocol.V16
+        val aid = ensureAid(protocol)
         val query = linkedMapOf<String, String?>(
             "c" to "android",
-            "from" to FROM,
+            "from" to protocol.from,
             "i" to iValue(),
             "u" to account,
             "p" to encryptPassword(password),
-            "s" to signInfo(account + password),
+            "s" to signInfo(account + password, protocol.from),
             "phone" to phone.phone,
             "number" to number,
             "code" to phone.code,
             "retcode" to retcode,
             "smsverifycode" to smsCode,
         )
-        putCommonParams(query, FROM)
-        val resp = signedPost("account/login", query, commonFormParams(), aid)
-        val parsed = parseResponse(resp.json, resp.setCookie)
-        return resolveOutcome(parsed)
+        putCommonParams(query, protocol)
+        val resp = signedPost("account/login", query, commonFormParams(), aid, protocol)
+        val parsed = parseResponse(resp.json, resp.setCookie, protocol.from)
+        return resolveOutcome(parsed, protocol.from)
     }
 
     /** 兜底通道：直接发手机号短信验证码（不输密码）。 */
     suspend fun sendCode(phone: String, area: String = "") {
-        val aid = ensureAid()
         var failure: Exception? = null
         val reqPhone = if (area.isBlank() || area == "86" || area == "0086") phone else "$area$phone"
         val reqArea = if (area == "86") "" else area
         for (from in SEND_CHANNELS) {
+            val protocol = WeiboClientProtocol.forFrom(from)
+            val aid = ensureAid(protocol)
             val query = linkedMapOf<String, String?>(
                 "c" to "android",
-                "from" to from,
+                "from" to protocol.from,
             )
-            putCommonParams(query, from)
+            putCommonParams(query, protocol)
             query["phone"] = reqPhone
             query["area"] = reqArea
             query["getuser"] = "1"
@@ -208,7 +222,7 @@ object ClientLogin {
                 "phone" to reqPhone,
             )
             val resp = try {
-                signedPost("account/login_sendcode", query, form, aid)
+                signedPost("account/login_sendcode", query, form, aid, protocol)
             } catch (e: Exception) {
                 failure = e
                 continue
@@ -217,7 +231,7 @@ object ClientLogin {
             val sendsms = root.optBoolean("sendsms", false)
             val errno = errorCode(root)?.toIntOrNull() ?: 0
             if (sendsms) {
-                smsChannel = from
+                smsChannel = protocol.from
                 return
             }
             if (errno !in RETRYABLE_CHANNEL_ERRNOS) throw ApiException(errorMessage(root), errno.toString())
@@ -228,22 +242,23 @@ object ClientLogin {
 
     /** 兜底通道：直接用短信验证码完成登录。 */
     suspend fun verify(phone: String, area: String = "", code: String): Result {
-        val aid = ensureAid()
+        val protocol = WeiboClientProtocol.forFrom(smsChannel)
+        val aid = ensureAid(protocol)
         val reqPhone = if (area.isBlank() || area == "86" || area == "0086") phone else "$area$phone"
         val reqArea = if (area == "86") "" else area
         val query = linkedMapOf<String, String?>(
             "c" to "android",
-            "from" to smsChannel,
+            "from" to protocol.from,
             "i" to iValue(),
             "phone" to reqPhone,
             "number" to reqPhone,
             "code" to reqArea,
             "smscode" to code,
         )
-        putCommonParams(query, smsChannel)
-        val resp = signedPost("account/login", query, commonFormParams(), aid)
-        val parsed = parseResponse(resp.json, resp.setCookie)
-        return when (val out = resolveOutcome(parsed)) {
+        putCommonParams(query, protocol)
+        val resp = signedPost("account/login", query, commonFormParams(), aid, protocol)
+        val parsed = parseResponse(resp.json, resp.setCookie, protocol.from)
+        return when (val out = resolveOutcome(parsed, protocol.from)) {
             is Outcome.Success -> out.result
             is Outcome.Captcha -> throw ApiException(out.challenge.message)
             is Outcome.SafetyVerify -> throw ApiException(out.challenge.message)
@@ -251,18 +266,29 @@ object ClientLogin {
         }
     }
 
+    internal fun buildRefreshChannels(clientFrom: String): List<String> {
+        val preferred = WeiboClientProtocol.resolveSessionProtocol(clientFrom).from
+        val out = LinkedHashSet<String>()
+        out.add(preferred)
+        REFRESH_CHANNELS.forEach(out::add)
+        return out.toList()
+    }
+
     /**
-     * 用现存 `gsid` 换一份全新四域 Cookie（对应 Share `C0484Lf.O00000oO()`）。
+     * 用现存 `gsid` 换一份全新四域 Cookie；优先沿用签发该 `gsid` 的协议渠道，
+     * 避免存量 11.6.3 会话与新版 16.12.2 会话跨渠道续签报错。
      */
     suspend fun refresh(
         uid: String,
         gsid: String,
-        channels: List<String> = REFRESH_CHANNELS,
+        clientFrom: String = "",
+        channels: List<String> = buildRefreshChannels(clientFrom),
     ): Result {
-        val aid = ensureAid()
         var failure: Exception? = null
         for (from in channels) {
-            val s = if (from == FROM) signInfo(uid) else WeiboSign.s(uid)
+            val protocol = WeiboClientProtocol.forFrom(from)
+            val aid = ensureAid(protocol)
+            val s = signInfo(uid, protocol.from)
             val query = linkedMapOf<String, String?>(
                 "c" to "android",
                 "s" to s,
@@ -270,11 +296,11 @@ object ClientLogin {
                 "gsid" to gsid,
                 "uid" to uid,
             )
-            putCommonParams(query, from)
-            val resp = signedPost("account/login", query, commonFormParams(), aid)
+            putCommonParams(query, protocol)
+            val resp = signedPost("account/login", query, commonFormParams(), aid, protocol)
             val root = resp.json
             val errno = errorCode(root)?.toIntOrNull() ?: 0
-            val parsed = if (errno == 0) parse(root, resp.setCookie) else null
+            val parsed = if (errno == 0) parse(root, resp.setCookie, protocol.from) else null
             if (errno != 0) {
                 val err = ApiException(errorMessage(root), errno.toString())
                 if (errno == -105 || errno == 8599) {
@@ -289,12 +315,12 @@ object ClientLogin {
         throw failure ?: ApiException("续签失败")
     }
 
-    private suspend fun resolveOutcome(parsed: ParsedResponse): Outcome = when (parsed) {
+    private suspend fun resolveOutcome(parsed: ParsedResponse, clientFrom: String): Outcome = when (parsed) {
         is ParsedResponse.Challenge -> parsed.outcome
         is ParsedResponse.Done -> {
             val res = parsed.result
             if (res.cookie.isBlank() && res.gsid.isNotBlank() && res.uid.isNotBlank()) {
-                val refreshed = refresh(res.uid, res.gsid)
+                val refreshed = refresh(res.uid, res.gsid, clientFrom = clientFrom)
                 Outcome.Success(
                     refreshed.copy(
                         uid = refreshed.uid.ifBlank { res.uid },
@@ -302,6 +328,7 @@ object ClientLogin {
                         sut = refreshed.sut.ifBlank { res.sut },
                         accessToken = refreshed.accessToken.ifBlank { res.accessToken },
                         expires = if (refreshed.expires > 0L) refreshed.expires else res.expires,
+                        clientFrom = refreshed.clientFrom.ifBlank { clientFrom },
                     ),
                 )
             } else {
@@ -310,47 +337,85 @@ object ClientLogin {
         }
     }
 
-    /** 对应 Share `OP.java`：用原版 `"1".."20"` 设备指纹向 `guest/login` 领一次 `aid` 并落盘复用。 */
-    internal suspend fun ensureAid(): String {
-        val cached = App.store.clientAid()
+    private suspend fun requestGuestLogin(protocol: WeiboClientProtocol): JSONObject {
+        val did = App.store.clientDid()
+        val checkToken = md5Hex("/$did/obiew")
+        val (screenW, screenH) = platformScreenSizePx()
+        val sdkUa = "${platformDeviceManufacturer()}-${platformDeviceModel()}__weibosdk__0041005000__android__android${protocol.uaAndroidRelease}"
+        val mfpJson = JSONObject()
+            .put("1", "Android ${protocol.uaAndroidRelease}")
+            .apply {
+                val aidStr = Api.androidId()
+                if (aidStr.isNotBlank()) put("10", aidStr)
+            }
+            .put("13", "arm64-v8a")
+            .put("14", platformDeviceModel())
+            .put("15", "137438953472")
+            .put("16", "${screenW}*${screenH}")
+            .put("17", "<unknown ssid>")
+            .put("18", platformDeviceManufacturer())
+            .put("19", Api.networkType())
+            .put("20", sdkUa)
+            .toString()
+        val mfp = "01" + encryptRsaBase64(mfpJson.encodeToByteArray(), RSA_AID_PUBKEY)
+        val query = linkedMapOf<String, String?>()
+        putCommonParams(query, protocol)
+        query["s"] = signInfo("", protocol.from)
+        val iVal = iValue()
+        if (iVal.isNotBlank()) query["i"] = iVal
+        val form = linkedMapOf(
+            "did" to did,
+            "device_name" to Api.deviceName(),
+            "checktoken" to checkToken,
+            "key_hash" to SHARE_KEY_HASH,
+            "appkey" to SHARE_APPKEY,
+            "mfp" to mfp,
+            "packagename" to "com.sina.weibo",
+        )
+        val resp = signedPost("guest/login", query, form, aid = "", protocol = protocol)
+        return resp.json
+    }
+
+    /** 按协议版本向 `guest/login` 领取一次 `aid` 并落盘复用。 */
+    internal suspend fun ensureAid(protocol: WeiboClientProtocol = WeiboClientProtocol.V16): String {
+        val cached = App.store.clientAid(protocol.from)
         if (cached.isNotBlank()) return cached
         return runCatching {
-            val did = App.store.clientDid()
-            val checkToken = md5Hex("/$did/obiew")
-            val (screenW, screenH) = platformScreenSizePx()
-            val sdkUa = "${platformDeviceManufacturer()}-${platformDeviceModel()}__weibosdk__0041005000__android__android${platformOsVersion()}"
-            val mfpJson = JSONObject()
-                .put("1", "iOS ${platformOsVersion()}")
-                .apply {
-                    val aidStr = Api.androidId()
-                    if (aidStr.isNotBlank()) put("10", aidStr)
+            val json = requestGuestLogin(protocol)
+            val aid = json.optString("aid")
+            if (aid.isNotBlank()) App.store.saveClientAid(aid, protocol.from)
+            if (protocol.isV16) {
+                val uid = json.optString("uid")
+                val gsid = json.optString("gsid")
+                if (uid.isNotBlank() && gsid.isNotBlank() && aid.isNotBlank()) {
+                    cachedV16Visitor = V16VisitorSession(uid = uid, gsid = gsid, aid = aid)
                 }
-                .put("13", "arm64-v8a")
-                .put("14", platformDeviceModel())
-                .put("15", "137438953472")
-                .put("16", "${screenW}*${screenH}")
-                .put("17", "<unknown ssid>")
-                .put("18", platformDeviceManufacturer())
-                .put("19", Api.networkType())
-                .put("20", sdkUa)
-                .toString()
-            val mfp = "01" + encryptRsaBase64(mfpJson.encodeToByteArray(), RSA_AID_PUBKEY)
-            val query = linkedMapOf<String, String?>()
-            putCommonParams(query, FROM)
-            val form = linkedMapOf(
-                "did" to did,
-                "device_name" to Api.deviceName(),
-                "checktoken" to checkToken,
-                "key_hash" to SHARE_KEY_HASH,
-                "appkey" to SHARE_APPKEY,
-                "mfp" to mfp,
-                "packagename" to "com.sina.weibo",
-            )
-            val resp = signedPost("guest/login", query, form, aid = "")
-            val aid = resp.json.optString("aid")
-            if (aid.isNotBlank()) App.store.saveClientAid(aid)
+            }
             aid
         }.getOrDefault("")
+    }
+
+    /**
+     * 获取可复用的 16.12.2 访客会话（用于 `232992` 等仅对 16.12.2 放行的公开只读容器，
+     * 使存量 11.6.3 登录、网页登录与游客模式均可无感拉取）。
+     */
+    internal suspend fun ensureV16Visitor(forceRefresh: Boolean = false): V16VisitorSession {
+        if (!forceRefresh) {
+            cachedV16Visitor?.let { return it }
+        }
+        val json = requestGuestLogin(WeiboClientProtocol.V16)
+        val errno = errorCode(json)
+        if (errno != null) throw ApiException(errorMessage(json), errno)
+        val uid = json.optString("uid")
+        val gsid = json.optString("gsid")
+        val aid = json.optString("aid").ifBlank { App.store.clientAid(FROM) }
+        if (uid.isBlank() || gsid.isBlank()) throw ApiException("初始化 16.12.2 访客会话失败")
+        if (aid.isNotBlank()) App.store.saveClientAid(aid, FROM)
+        return V16VisitorSession(uid = uid, gsid = gsid, aid = aid).also { cachedV16Visitor = it }
+    }
+
+    internal fun clearV16Visitor() {
+        cachedV16Visitor = null
     }
 
     private suspend fun signedPost(
@@ -358,10 +423,11 @@ object ClientLogin {
         query: LinkedHashMap<String, String?>,
         form: Map<String, String>,
         aid: String,
+        protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
     ): Api.ContainerResponse {
         signQuery(path, query, aid)
         val headers = validatorHeaders(App.repo.session?.uid.orEmpty())
-        val resp = Api.containerPostShare(path, query, form, headers)
+        val resp = Api.containerPostShare(path, query, form, headers, ua = Api.clientHeaderUa(protocol))
         recordValidator(resp.xValidator)
         return resp
     }
@@ -416,19 +482,26 @@ object ClientLogin {
         xValidatorLoaded = false
     }
 
-    internal fun putCommonParams(query: LinkedHashMap<String, String?>, from: String) {
+    internal fun putCommonParams(
+        query: LinkedHashMap<String, String?>,
+        protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
+    ) {
         query.putIfAbsent("lang", "zh_CN")
         query.putIfAbsent("networktype", Api.networkType())
         query.putIfAbsent("c", "android")
-        query["from"] = from
-        query.putIfAbsent("wm", WM)
+        query["from"] = protocol.from
+        query.putIfAbsent("wm", protocol.wm)
         query.putIfAbsent("oldwm", Api.oldWm())
-        query.putIfAbsent("ua", Api.clientUa())
-        query.putIfAbsent("v_p", V_P)
+        query.putIfAbsent("ua", Api.clientUa(protocol))
+        query.putIfAbsent("v_p", protocol.vP)
         query.putIfAbsent("android_id", Api.androidId())
-        query.putIfAbsent("wb_version", WB_VERSION)
+        query.putIfAbsent("wb_version", protocol.wbVersion)
         query.putIfAbsent("skin", SKIN)
         query.putIfAbsent("v_f", V_F)
+    }
+
+    internal fun putCommonParams(query: LinkedHashMap<String, String?>, from: String) {
+        putCommonParams(query, WeiboClientProtocol.forFrom(from))
     }
 
     private fun commonFormParams(): Map<String, String> = linkedMapOf(
@@ -438,7 +511,8 @@ object ClientLogin {
         "device_name" to Api.deviceName(),
     )
 
-    internal fun signInfo(info: String): String = WeiboNative.s(info) ?: WeiboSign.s(info)
+    internal fun signInfo(info: String, from: String = FROM): String =
+        WeiboNative.s(info, from) ?: WeiboSign.s(info, from)
 
     internal fun iValue(): String = WeiboNative.i().orEmpty()
 
@@ -448,12 +522,16 @@ object ClientLogin {
     internal fun encryptRsaBase64(plain: ByteArray, publicKeyBase64: String): String =
         rsaEncryptPkcs1Base64(plain, publicKeyBase64)
 
-    internal fun parseResponse(root: JSONObject, setCookie: List<String> = emptyList()): ParsedResponse {
+    internal fun parseResponse(
+        root: JSONObject,
+        setCookie: List<String> = emptyList(),
+        clientFrom: String = FROM,
+    ): ParsedResponse {
         val code = errorCode(root)
         val errUrl = root.optString("errurl").ifBlank { root.optString("error_url") }
         val msg = errorMessage(root)
         if (code == null || code == "0") {
-            val parsed = parse(root, setCookie)
+            val parsed = parse(root, setCookie, clientFrom)
             if (parsed != null) return ParsedResponse.Done(parsed)
             if (errUrl.isNotBlank()) return ParsedResponse.Challenge(Outcome.WebVerify(errUrl, msg))
             throw ApiException(msg)
@@ -505,7 +583,11 @@ object ClientLogin {
     fun maskPhone(raw: String): String =
         if (raw.length >= 7) raw.take(3) + "*****" + raw.takeLast(3) else "*****"
 
-    internal fun parse(root: JSONObject, setCookie: List<String> = emptyList()): Result? {
+    internal fun parse(
+        root: JSONObject,
+        setCookie: List<String> = emptyList(),
+        clientFrom: String = FROM,
+    ): Result? {
         val gsid = root.optString("gsid")
         val cookies = domainMap(root.opt("cookie"), setCookie)
         val cookie = CookieVault.authHeader(cookies, "m.weibo.cn")
@@ -519,6 +601,7 @@ object ClientLogin {
             accessToken = oauth?.optString("access_token").orEmpty(),
             expires = oauth?.optLong("expires") ?: 0L,
             cookies = cookies,
+            clientFrom = clientFrom,
         )
     }
 

@@ -1894,7 +1894,7 @@ private fun BigPicCard(
                 when {
                     isWbox -> {
                         if (isNotEmpty()) append(" · ")
-                        append("小程序预览图")
+                        append("用微博打开小程序")
                     }
                     isSuperTopicScheme && targetUrl != null -> {
                         if (isNotEmpty()) append(" · ")
@@ -1909,7 +1909,7 @@ private fun BigPicCard(
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color.Black.copy(alpha = 0.56f))
                     .then(
-                        if (!isWbox && targetUrl != null) {
+                        if (isWbox || targetUrl != null) {
                             Modifier.clickable { linkHandler(bigPic.scheme) }
                         } else {
                             Modifier

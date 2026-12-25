@@ -5,11 +5,17 @@ import com.cobo.app.platform.sha512Hex
 
 object WeiboSign {
     private const val SALT = "10EA095010"
-    private const val KEY = "5l0WXnhiY4pJ794KIJ7Rw5F45VXg9sjo"
+    internal const val PIN = "5l0WXnhiY4pJ794KIJ7Rw5F45VXg9sjo"
 
-    fun s(info: String): String {
-        val first = sha512(md5(KEY) + md5(SALT) + md5(info)).encodeToByteArray()
-        val second = sha512(md5(SALT) + md5(info)).encodeToByteArray()
+    /**
+     * 微博客户端 `SLib.newCalculateS(info, 3)`（v3 签名算法，适用于 14.x / 16.12.2 等新版渠道）：
+     * - `first = sha512(md5(PIN) + md5(from) + md5(info))`
+     * - `second = sha512(md5(from) + md5(info))`
+     * - 循环 8 次：`index = second[15 * i + index].code and 0xF; out[i] = first[15 * i + index]`
+     */
+    fun s(info: String, salt: String = SALT): String {
+        val first = sha512(md5(PIN) + md5(salt) + md5(info)).encodeToByteArray()
+        val second = sha512(md5(salt) + md5(info)).encodeToByteArray()
         val out = CharArray(8)
         var index = 0
         for (i in 0 until 8) {

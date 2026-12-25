@@ -1231,12 +1231,19 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         private set
 
     /**
-     * 搜索面板里显示哪些热搜榜，按 [HotBoard] 的声明顺序保存。
+     * 搜索面板与热搜页里用户保存的热搜榜及排序（可混合标准 `106003` 榜与单个 `232992` 垂类榜）。
      *
-     * 没存过键时是全部五个榜；存成空串表示一个都不选，此时整个热搜区块都不显示。
+     * 没存过键时是默认 5 个标准榜；存成空串表示一个都不选，此时整个热搜区块都不显示。
      */
-    var hotBoards by mutableStateOf(parseHotBoards(sp.getString("hot_boards", null)))
+    private var savedHotBoardTabs by mutableStateOf(parseHotBoardTabs(sp.getString("hot_boards", null)))
+
+    /** 是否开启「添加垂类榜」开关：关闭时热搜标签栏与设置列表隐藏垂类分榜。按 C27 默认关闭。 */
+    var addVerticalHotBoards by mutableStateOf(sp.getBoolean("add_vertical_hot_boards", false))
         private set
+
+    /** 当前生效的热搜标签栏榜单（按用户自定义顺序）；「添加垂类榜」关闭时自动过滤掉垂类分榜。 */
+    val hotBoardTabs: List<HotBoardTab>
+        get() = if (addVerticalHotBoards) savedHotBoardTabs else savedHotBoardTabs.filterNot { it.isVertical }
 
     /** 进入搜索/热搜页时是否自动聚焦输入框并弹出键盘。默认开启。 */
     var searchAutoFocus by mutableStateOf(sp.getBoolean("search_auto_focus", true))
@@ -2089,11 +2096,26 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         applyImageTopBarShowCounter(true)
     }
 
-    /** [value] 为空时热搜区块整个隐藏，所以空集合也要落盘（存成空串），不能靠删键。 */
-    fun applyHotBoards(value: Set<HotBoard>) {
-        val ordered = HotBoard.entries.filter { it in value }.toSet()
-        hotBoards = ordered
-        sp.edit().putString("hot_boards", ordered.joinToString(",") { it.filterType }).apply()
+    /** [value] 为空时热搜区块整个隐藏，所以空列表也要落盘（存成空串），不能靠删键。 */
+    fun applyHotBoardTabs(value: List<HotBoardTab>) {
+        val ordered = value.distinctBy { it.storageKey }
+        savedHotBoardTabs = ordered
+        sp.edit().putString("hot_boards", ordered.joinToString(",") { it.storageKey }).apply()
+    }
+
+    fun applyAddVerticalHotBoards(value: Boolean) {
+        addVerticalHotBoards = value
+        sp.edit().putBoolean("add_vertical_hot_boards", value).apply()
+    }
+
+    fun resetHotBoards() {
+        savedHotBoardTabs = HotBoardTab.DefaultTabs
+        addVerticalHotBoards = false
+        sp.edit()
+            .remove("hot_boards")
+            .remove("vertical_hot_boards")
+            .putBoolean("add_vertical_hot_boards", false)
+            .apply()
     }
 
     fun applySearchAutoFocus(value: Boolean) {
@@ -2242,7 +2264,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         minimalTopBar = minimalTopBar,
         feedTopBarStyleKey = feedTopBarStyle.key,
         feedTopBarAvatar = feedTopBarAvatar,
-        hotBoardKeys = HotBoard.entries.filter { it in hotBoards }.map { it.filterType },
+        hotBoardKeys = savedHotBoardTabs.map { it.storageKey },
+        addVerticalHotBoards = addVerticalHotBoards,
         searchAutoFocus = searchAutoFocus,
         searchHistoryEnabled = searchHistoryEnabled,
         foldSearchHistory = foldSearchHistory,
@@ -2423,10 +2446,13 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
             backup.minimalTopBar != null -> applyMinimalTopBar(backup.minimalTopBar)
         }
         backup.feedTopBarAvatar?.let(::applyFeedTopBarAvatar)
-        backup.hotBoardKeys?.let { keys ->
-            val keySet = keys.toSet()
-            applyHotBoards(HotBoard.entries.filter { it.filterType in keySet }.toSet())
+        val restoredHotTabs = backup.hotBoardKeys?.let { keys ->
+            keys.mapNotNull(HotBoardTab::fromStorageKey).distinctBy { it.storageKey }
         }
+        restoredHotTabs?.let(::applyHotBoardTabs)
+        val restoredAddVertical = backup.addVerticalHotBoards
+            ?: restoredHotTabs?.any { it.isVertical }?.takeIf { it }
+        restoredAddVertical?.let(::applyAddVerticalHotBoards)
         backup.searchAutoFocus?.let(::applySearchAutoFocus)
         backup.searchHistoryEnabled?.let(::applySearchHistoryEnabled)
         backup.foldSearchHistory?.let(::applyFoldSearchHistory)
@@ -2554,12 +2580,16 @@ internal fun parseHiddenStatusMoreMenuItems(raw: String?): Set<StatusMoreMenuIte
         .toSet()
 }
 
-/** `null` 表示从没设置过（默认显示 [HotBoard.defaultEnabled] 为 true 的榜单，新增分类按 C27 默认关闭）；空串表示用户明确全不勾，热搜区块隐藏。 */
-internal fun parseHotBoards(raw: String?): Set<HotBoard> {
-    if (raw == null) return HotBoard.entries.filter { it.defaultEnabled }.toSet()
-    if (raw.isBlank()) return emptySet()
-    val keys = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-    return HotBoard.entries.filter { it.filterType in keys }.toSet()
+/**
+ * `null` 表示从没设置过（默认显示 [HotBoard.defaultEnabled] 为 true 的标准榜，新增分类按 C27 默认关闭）；
+ * 空串表示用户明确全不勾，热搜区块隐藏；非空时严格保留用户排序（支持标准榜与 `vertical:<key>` 混排）。
+ */
+internal fun parseHotBoardTabs(raw: String?): List<HotBoardTab> {
+    if (raw == null) return HotBoardTab.DefaultTabs
+    if (raw.isBlank()) return emptyList()
+    return raw.split(',')
+        .mapNotNull(HotBoardTab::fromStorageKey)
+        .distinctBy { it.storageKey }
 }
 
 internal fun parseSearchHistoryJson(raw: String?): List<String> {

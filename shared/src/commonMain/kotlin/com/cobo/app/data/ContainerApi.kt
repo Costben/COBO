@@ -10,8 +10,10 @@ import com.cobo.app.platform.md5Hex
 import kotlin.concurrent.Volatile
 
 /**
- * Share 3.9.6 客户端容器协议通道（`https://api.weibo.cn/2/`）。
+ * 微博客户端容器协议通道（`https://api.weibo.cn/2/`）。
  *
+ * 默认采用微博 Android `16.12.2`（`from=10GC295010`，`v3` 签名），并按账号 `clientFrom`
+ * 无感兼容存量 `11.6.3`（`from=10B6395010`，`v1` 签名）会话；
  * 所有客户端登录账号（`LOGIN_TYPE_CLIENT`）的业务读/写请求优先走这一层：
  * 用 `gsid` + `s` + `i` + `aid` + `cum` 签名认证，不依赖 `m.weibo.cn` 或 `weibo.com`
  * 的网页 `SUB` Cookie，因此网页侧会话被风控/踢出时仍可稳定使用。
@@ -19,6 +21,17 @@ import kotlin.concurrent.Volatile
 object ContainerApi {
 
     val AUTH_ERRNOS = setOf("-100", "21327", "21315", "21301", "50113002")
+
+    /** 微博 16.12.2 `POST /2/searchall`（`searchv3.flow.e`）要求移入 POST 表单体的参数键。 */
+    internal val SEARCHALL_V16_POST_KEYS = setOf(
+        "extparam",
+        "lcardid",
+        "fid",
+        "containerid",
+        "source_code",
+        "fromlog",
+        "flowId",
+    )
 
     private const val SHARE_SOURCE = "7501641714"
     private const val PIC_DISCOVERY_TTL_MS = 180_000L
@@ -83,10 +96,11 @@ object ContainerApi {
         gsid: String,
         aid: String,
         extra: Map<String, String?>,
+        protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
     ): LinkedHashMap<String, String?> {
         val query = linkedMapOf<String, String?>()
-        ClientLogin.putCommonParams(query, ClientLogin.FROM)
-        query["s"] = ClientLogin.signInfo(uid)
+        ClientLogin.putCommonParams(query, protocol)
+        query["s"] = ClientLogin.signInfo(uid, protocol.from)
         val iVal = ClientLogin.iValue()
         if (iVal.isNotBlank()) query["i"] = iVal
         query["gsid"] = gsid
@@ -99,15 +113,65 @@ object ContainerApi {
         uid: String,
         gsid: String,
         extra: Map<String, String> = emptyMap(),
+        protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
     ): LinkedHashMap<String, String> {
         val common = linkedMapOf<String, String?>()
-        ClientLogin.putCommonParams(common, ClientLogin.FROM)
+        ClientLogin.putCommonParams(common, protocol)
         val parts = linkedMapOf<String, String>()
         common.forEach { (k, v) -> if (v != null) parts[k] = v }
-        parts["s"] = ClientLogin.signInfo(uid)
+        parts["s"] = ClientLogin.signInfo(uid, protocol.from)
         parts["gsid"] = gsid
         extra.forEach { (k, v) -> parts[k] = v }
         return parts
+    }
+
+    /**
+     * 将 `searchall` 的参数按 16.12.2 官方协议（`com.sina.weibo.search.searchv3.flow.e`）
+     * 拆分为 `(queryExtra, postForm)`：`containerid`/`extparam`/`flowId` 等移入 POST 表单体。
+     */
+    internal fun splitSearchAllV16Params(
+        extra: Map<String, String?>,
+    ): Pair<LinkedHashMap<String, String?>, LinkedHashMap<String, String>> {
+        val queryExtra = LinkedHashMap<String, String?>()
+        val form = LinkedHashMap<String, String>()
+        extra.forEach { (k, v) ->
+            if (v == null) return@forEach
+            if (k in SEARCHALL_V16_POST_KEYS) {
+                form[k] = v
+            } else {
+                queryExtra[k] = v
+            }
+        }
+        val cid = form["containerid"].orEmpty()
+        if (cid.isNotBlank() && !form.containsKey("flowId")) {
+            form["flowId"] = cid
+        }
+        return queryExtra to form
+    }
+
+    /** 识别 16.12.2 `searchall` 的服务端熔断（`mi/mi_fuse.json`）、空兜底网关缓存（`q=gateway_cache`）或空对象响应（`{}`）。 */
+    internal fun isSearchAllFusedOrGatewayCache(root: JSONObject): Boolean {
+        if (root.length() == 0) return true
+        val action = root.str("action")
+        val msg = root.str("msg")
+        if (action.contains("mi_fuse", ignoreCase = true) ||
+            (action.isNotBlank() && msg.equals("inner error!", ignoreCase = true))
+        ) {
+            return true
+        }
+        val pageCid = root.optJSONObject("pageData")?.str("containerid").orEmpty()
+        if (pageCid.contains("q=gateway_cache", ignoreCase = true)) {
+            return true
+        }
+        return false
+    }
+
+    internal fun hasSearchResults(root: JSONObject): Boolean {
+        val cards = root.optJSONArray("cards")
+        if (cards != null && cards.length() > 0) return true
+        val items = root.optJSONArray("items")
+        if (items != null && items.length() > 0) return true
+        return false
     }
 
     internal fun checkSuccess(root: JSONObject): JSONObject {
@@ -146,12 +210,91 @@ object ContainerApi {
         gsid: String,
         aid: String = "",
         extra: Map<String, String?> = emptyMap(),
+        clientFrom: String = ClientLogin.FROM,
     ): JSONObject {
-        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid() }
-        val query = buildQuery(path, uid, gsid, resolvedAid, extra)
-        val resp = Api.containerGetShare(path, query, ClientLogin.validatorHeaders(uid))
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
+        val query = buildQuery(path, uid, gsid, resolvedAid, extra, protocol)
+        val resp = Api.containerGetShare(
+            path = path,
+            query = query,
+            headers = ClientLogin.validatorHeaders(uid),
+            ua = Api.clientHeaderUa(protocol),
+        )
         ClientLogin.recordValidator(resp.xValidator)
         return checkResponseSuccess(resp, path)
+    }
+
+    /**
+     * 发起客户端搜索请求（`searchall`）：
+     * - 16.12.2（`10GC295010`）：按官方 `searchv3` 走 `POST /2/searchall` 并将 `containerid` 等移入 POST 表单体；
+     *   若命中服务端熔断、`gateway_cache` 空兜底或非综合搜索（`type=3/38/63/64/98/92`）返回空对象 `{}`，
+     *   先在同套 16.12.2 凭据下自动回退至 `GET /2/page`（综合/用户/话题/视频/超话/地点首尾页均可正常返回）；
+     *   若 `page` 首页仍无结果（如图片搜索 `type=63`）则抛出可回落的 `errno="432"` 交由网页端兜底；
+     * - 旧版 11.6.3（`10B6395010`）：沿用 `GET /2/searchall`。
+     */
+    suspend fun searchAll(
+        uid: String,
+        gsid: String,
+        aid: String = "",
+        extra: Map<String, String?> = emptyMap(),
+        clientFrom: String = ClientLogin.FROM,
+    ): JSONObject {
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        if (!protocol.isV16) {
+            return get("searchall", uid, gsid, aid, extra, clientFrom = protocol.from)
+        }
+        val (queryExtra, form) = splitSearchAllV16Params(extra)
+        val root = post(
+            path = "searchall",
+            uid = uid,
+            gsid = gsid,
+            aid = aid,
+            form = form,
+            queryExtra = queryExtra,
+            clientFrom = protocol.from,
+        )
+        if (!isSearchAllFusedOrGatewayCache(root)) {
+            return root
+        }
+        val pageRoot = runCatching {
+            get("page", uid, gsid, aid, extra, clientFrom = protocol.from)
+        }.getOrNull()
+        val reqPage = extra["page"]?.trim()?.toIntOrNull() ?: 1
+        if (pageRoot != null && (hasSearchResults(pageRoot) || (reqPage > 1 && pageRoot.length() > 0))) {
+            return pageRoot
+        }
+        throw ApiException("新版搜索通道受限，已自动回落", errno = "432")
+    }
+
+    /**
+     * 请求仅对 16.12.2 放行的公开容器（如 `cardlist?containerid=232992`）：
+     * 若当前账号已是 16.12.2 会话则直接复用；否则自动使用可缓存的 16.12.2 访客会话拉取。
+     */
+    suspend fun getV16Public(
+        path: String,
+        extra: Map<String, String?> = emptyMap(),
+        uid: String = "",
+        gsid: String = "",
+        aid: String = "",
+        clientFrom: String = "",
+    ): JSONObject {
+        val sessionProtocol = if (uid.isNotBlank() && gsid.isNotBlank()) {
+            WeiboClientProtocol.resolveSessionProtocol(clientFrom)
+        } else {
+            null
+        }
+        if (sessionProtocol?.isV16 == true) {
+            return get(path, uid, gsid, aid, extra, clientFrom = sessionProtocol.from)
+        }
+        val visitor = ClientLogin.ensureV16Visitor()
+        return try {
+            get(path, visitor.uid, visitor.gsid, visitor.aid, extra, clientFrom = ClientLogin.FROM)
+        } catch (e: ApiException) {
+            if (e.errno !in AUTH_ERRNOS && e.errno != "-105") throw e
+            val refreshed = ClientLogin.ensureV16Visitor(forceRefresh = true)
+            get(path, refreshed.uid, refreshed.gsid, refreshed.aid, extra, clientFrom = ClientLogin.FROM)
+        }
     }
 
     suspend fun getRaw(
@@ -160,10 +303,17 @@ object ContainerApi {
         gsid: String,
         aid: String = "",
         extra: Map<String, String?> = emptyMap(),
+        clientFrom: String = ClientLogin.FROM,
     ): String {
-        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid() }
-        val query = buildQuery(path, uid, gsid, resolvedAid, extra)
-        val (text, validator) = Api.containerGetRawShare(path, query, ClientLogin.validatorHeaders(uid))
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
+        val query = buildQuery(path, uid, gsid, resolvedAid, extra, protocol)
+        val (text, validator) = Api.containerGetRawShare(
+            path = path,
+            query = query,
+            headers = ClientLogin.validatorHeaders(uid),
+            ua = Api.clientHeaderUa(protocol),
+        )
         ClientLogin.recordValidator(validator)
         return text
     }
@@ -175,10 +325,18 @@ object ContainerApi {
         aid: String = "",
         form: Map<String, String> = emptyMap(),
         queryExtra: Map<String, String?> = emptyMap(),
+        clientFrom: String = ClientLogin.FROM,
     ): JSONObject {
-        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid() }
-        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra)
-        val resp = Api.containerPostShare(path, query, form, ClientLogin.validatorHeaders(uid))
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
+        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra, protocol)
+        val resp = Api.containerPostShare(
+            path = path,
+            query = query,
+            form = form,
+            headers = ClientLogin.validatorHeaders(uid),
+            ua = Api.clientHeaderUa(protocol),
+        )
         ClientLogin.recordValidator(resp.xValidator)
         return checkResponseSuccess(resp, path)
     }
@@ -191,15 +349,18 @@ object ContainerApi {
         parts: Map<String, String> = emptyMap(),
         queryExtra: Map<String, String?> = emptyMap(),
         includeAuthInBody: Boolean = true,
+        clientFrom: String = ClientLogin.FROM,
     ): JSONObject {
-        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid() }
-        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra)
-        val body = if (includeAuthInBody) buildBodyParts(uid, gsid, parts) else parts
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
+        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra, protocol)
+        val body = if (includeAuthInBody) buildBodyParts(uid, gsid, parts, protocol) else parts
         val resp = Api.containerPostShare(
             path = path,
             query = query,
             form = body,
             headers = ClientLogin.validatorHeaders(uid),
+            ua = Api.clientHeaderUa(protocol),
             multipart = true,
         )
         ClientLogin.recordValidator(resp.xValidator)
@@ -218,10 +379,12 @@ object ContainerApi {
         mimeType: String = "image/jpeg",
         queryExtra: Map<String, String?> = emptyMap(),
         includeAuthInBody: Boolean = true,
+        clientFrom: String = ClientLogin.FROM,
     ): JSONObject {
-        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid() }
-        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra)
-        val body = if (includeAuthInBody) buildBodyParts(uid, gsid, parts) else parts
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
+        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra, protocol)
+        val body = if (includeAuthInBody) buildBodyParts(uid, gsid, parts, protocol) else parts
         val resp = Api.containerPostFileShare(
             path = path,
             query = query,
@@ -231,12 +394,13 @@ object ContainerApi {
             bytes = bytes,
             mimeType = mimeType,
             headers = ClientLogin.validatorHeaders(uid),
+            ua = Api.clientHeaderUa(protocol),
         )
         ClientLogin.recordValidator(resp.xValidator)
         return checkResponseSuccess(resp, path)
     }
 
-    /** 上传并更换头像：走 Share 容器通道 `account/avatar_upload`。 */
+    /** 上传并更换头像：走客户端容器通道 `account/avatar_upload`。 */
     suspend fun uploadAvatar(
         uid: String,
         gsid: String,
@@ -245,6 +409,7 @@ object ContainerApi {
         fileName: String = "avatar.jpg",
         mimeType: String = "image/jpeg",
         cropWidth: Int = 720,
+        clientFrom: String = ClientLogin.FROM,
     ): JSONObject {
         if (bytes.isEmpty()) throw ApiException("图片内容为空")
         val parts = mapOf(
@@ -263,6 +428,7 @@ object ContainerApi {
                 fileName = fileName,
                 bytes = bytes,
                 mimeType = mimeType,
+                clientFrom = clientFrom,
             )
         } catch (e: ApiException) {
             val msg = e.message.orEmpty()
@@ -280,17 +446,19 @@ object ContainerApi {
                 fileName = fileName,
                 bytes = bytes,
                 mimeType = mimeType,
+                clientFrom = clientFrom,
             )
         }
     }
 
-    /** 更新昵称 / 个人简介：走 Share 容器通道 `users/update`。 */
+    /** 更新昵称 / 个人简介：走客户端容器通道 `users/update`。 */
     suspend fun updateProfileBasic(
         uid: String,
         gsid: String,
         aid: String = "",
         screenName: String? = null,
         description: String? = null,
+        clientFrom: String = ClientLogin.FROM,
     ): JSONObject {
         val form = LinkedHashMap<String, String>()
         if (screenName != null) form["screen_name"] = screenName
@@ -302,6 +470,7 @@ object ContainerApi {
             gsid = gsid,
             aid = aid,
             form = form,
+            clientFrom = clientFrom,
         )
     }
 
@@ -351,6 +520,7 @@ object ContainerApi {
         uid: String,
         gsid: String,
         aid: String = "",
+        clientFrom: String = ClientLogin.FROM,
     ): List<ProfileCoverItem> {
         return try {
             val root = get(
@@ -359,6 +529,7 @@ object ContainerApi {
                 gsid = gsid,
                 aid = aid,
                 extra = mapOf("uid" to uid),
+                clientFrom = clientFrom,
             )
             checkCoversResponse(root)
             val parsed = parseProfileCovers(root)
@@ -380,6 +551,7 @@ object ContainerApi {
         gsid: String,
         aid: String = "",
         pids: List<String>,
+        clientFrom: String = ClientLogin.FROM,
     ): List<ProfileCoverItem> {
         val cleaned = pids.map { it.trim() }.filter { it.isNotEmpty() }
         if (cleaned.isEmpty()) throw ApiException("至少保留 1 张主页背景图")
@@ -394,6 +566,7 @@ object ContainerApi {
                     "uid" to uid,
                     "pids" to joined,
                 ),
+                clientFrom = clientFrom,
             )
             checkCoversResponse(root)
             val parsed = parseProfileCovers(root)
@@ -415,6 +588,7 @@ object ContainerApi {
         aid: String = "",
         bytes: ByteArray,
         fileName: String = "cover.jpg",
+        clientFrom: String = ClientLogin.FROM,
     ): JSONObject {
         val uploaded = uploadPic(
             uid = uid,
@@ -423,8 +597,9 @@ object ContainerApi {
             bytes = bytes,
             fileName = fileName,
             md5Hex = md5Hex(bytes),
+            clientFrom = clientFrom,
         )
-        val existingPids = runCatching { getCovers(uid, gsid, aid).map { it.pid } }
+        val existingPids = runCatching { getCovers(uid, gsid, aid, clientFrom = clientFrom).map { it.pid } }
             .getOrDefault(emptyList())
             .filter { it.isNotBlank() && it != uploaded.fid }
         val mergedPids = (listOf(uploaded.fid) + existingPids).joinToString(";")
@@ -444,6 +619,7 @@ object ContainerApi {
                     "covers" to uploaded.fid,
                     "pic_id" to uploaded.fid,
                 ),
+                clientFrom = clientFrom,
             )
             logDebug(
                 "CoboCovers",
@@ -642,7 +818,12 @@ object ContainerApi {
         )
     }
 
-    private suspend fun discoverUploadEndpoints(uid: String, gsid: String, aid: String): MediaDiscovery {
+    private suspend fun discoverUploadEndpoints(
+        uid: String,
+        gsid: String,
+        aid: String,
+        clientFrom: String = ClientLogin.FROM,
+    ): MediaDiscovery {
         val now = currentTimeMillis()
         val cached = mediaDiscoveryCache
         if (cached != null && cached.uid == uid && now - cached.fetchedAtMs < PIC_DISCOVERY_TTL_MS) {
@@ -659,6 +840,7 @@ object ContainerApi {
                 "version" to "3",
                 "auth_accept" to "video",
             ),
+            clientFrom = clientFrom,
         )
         val info = parseMediaDiscovery(root)
         mediaDiscoveryCache = MediaDiscoveryCache(uid = uid, fetchedAtMs = now, info = info)
@@ -680,10 +862,11 @@ object ContainerApi {
         aid: String,
         includeGsid: Boolean,
         includeSource: Boolean,
+        protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
     ): LinkedHashMap<String, String?> {
         val query = linkedMapOf<String, String?>()
-        ClientLogin.putCommonParams(query, ClientLogin.FROM)
-        query["s"] = ClientLogin.signInfo(uid)
+        ClientLogin.putCommonParams(query, protocol)
+        query["s"] = ClientLogin.signInfo(uid, protocol.from)
         if (includeGsid) query["gsid"] = gsid
         if (includeSource) {
             query["source"] = SHARE_SOURCE
@@ -706,7 +889,10 @@ object ContainerApi {
         fileName: String,
         md5Hex: String,
         ori: String = "0",
+        clientFrom: String = ClientLogin.FROM,
     ): String {
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val ua = Api.clientHeaderUa(protocol)
         val initProps = JSONObject().put("ori", ori).toString()
         val initQuery = buildUploadQueryBase(
             uid = uid,
@@ -714,6 +900,7 @@ object ContainerApi {
             aid = aid,
             includeGsid = true,
             includeSource = false,
+            protocol = protocol,
         ).apply {
             put("type", uploadType)
             put("check", md5Hex)
@@ -721,7 +908,7 @@ object ContainerApi {
             put("length", bytes.size.toString())
             put("mediaprops", initProps)
         }
-        val initResp = Api.containerUrlGetShare(endpoint.initUrl, initQuery, ClientLogin.validatorHeaders(uid))
+        val initResp = Api.containerUrlGetShare(endpoint.initUrl, initQuery, ClientLogin.validatorHeaders(uid), ua = ua)
         ClientLogin.recordValidator(initResp.xValidator)
         val plan = parseUploadInit(initResp.json, endpoint.uploadUrl)
 
@@ -742,6 +929,7 @@ object ContainerApi {
                 aid = aid,
                 includeGsid = plan.auth.isBlank(),
                 includeSource = true,
+                protocol = protocol,
             )
             val targetUrl = when (plan) {
                 is PicUploadInit.Mss -> {
@@ -783,6 +971,7 @@ object ContainerApi {
                 query = uploadQuery,
                 bytes = chunk,
                 headers = headers,
+                ua = ua,
             )
             ClientLogin.recordValidator(resp.xValidator)
             checkSuccess(resp.json)
@@ -821,10 +1010,12 @@ object ContainerApi {
         bytes: ByteArray,
         fileName: String,
         md5Hex: String,
+        clientFrom: String = ClientLogin.FROM,
     ): UploadedMedia {
         if (bytes.isEmpty()) throw ApiException("图片内容为空")
-        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid() }
-        val discovery = discoverUploadEndpoints(uid, gsid, resolvedAid)
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
+        val discovery = discoverUploadEndpoints(uid, gsid, resolvedAid, clientFrom = protocol.from)
         val fid = uploadFile(
             uid = uid,
             gsid = gsid,
@@ -835,6 +1026,7 @@ object ContainerApi {
             fileName = fileName,
             md5Hex = md5Hex,
             ori = "0",
+            clientFrom = protocol.from,
         )
         return UploadedMedia(fid = fid, md5 = md5Hex, bypass = discovery.pic.bypass)
     }
@@ -848,11 +1040,13 @@ object ContainerApi {
         stillFileName: String = "pic.jpg",
         videoFileName: String = "live.mov",
         subtype: String = "livephoto",
+        clientFrom: String = ClientLogin.FROM,
     ): UploadedMedia {
         if (stillBytes.isEmpty()) throw ApiException("图片内容为空")
         if (videoBytes.isEmpty()) throw ApiException("实况视频内容为空")
-        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid() }
-        val discovery = discoverUploadEndpoints(uid, gsid, resolvedAid)
+        val protocol = WeiboClientProtocol.forFrom(clientFrom)
+        val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
+        val discovery = discoverUploadEndpoints(uid, gsid, resolvedAid, clientFrom = protocol.from)
         val liveEndpoint = discovery.livePhoto ?: throw ApiException("获取实况图上传配置失败")
         val stillMd5 = md5Hex(stillBytes)
         val videoMd5 = md5Hex(videoBytes)
@@ -866,6 +1060,7 @@ object ContainerApi {
             fileName = stillFileName,
             md5Hex = stillMd5,
             ori = "1",
+            clientFrom = protocol.from,
         )
         val videoUsid = uploadFile(
             uid = uid,
@@ -877,6 +1072,7 @@ object ContainerApi {
             fileName = videoFileName,
             md5Hex = videoMd5,
             ori = "1",
+            clientFrom = protocol.from,
         )
         return UploadedMedia(
             fid = picFid,
