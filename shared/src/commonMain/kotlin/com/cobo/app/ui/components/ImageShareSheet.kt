@@ -1,5 +1,16 @@
 package com.cobo.app.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -46,7 +57,6 @@ import com.cobo.app.platform.shareImageBytes
 import io.github.suqi8.coui.kmp.basic.Button
 import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.CircularProgressIndicator
-import io.github.suqi8.coui.kmp.basic.HorizontalDivider
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextField
@@ -62,6 +72,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private const val RecentShareConversationLimit = 8
+private val ShareSheetExpandEasing = CubicBezierEasing(0.3f, 0f, 0.1f, 1f)
 
 private data class DownloadedImagePayload(
     val bytes: ByteArray,
@@ -249,11 +260,15 @@ internal fun ImageShareSheet(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (showAllContacts) {
+                AnimatedVisibility(
+                    visible = showAllContacts,
+                    enter = fadeIn(tween(200)) + expandHorizontally(tween(260, easing = ShareSheetExpandEasing)),
+                    exit = fadeOut(tween(150)) + shrinkHorizontally(tween(220, easing = ShareSheetExpandEasing)),
+                ) {
                     Box(
                         modifier = Modifier
+                            .padding(end = 8.dp)
                             .size(32.dp)
                             .clip(CircleShape)
                             .clickable(enabled = !busy) { showAllContacts = false }
@@ -282,6 +297,7 @@ internal fun ImageShareSheet(
                     else -> null
                 }
                 if (statusLabel != null) {
+                    Spacer(Modifier.width(8.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -298,7 +314,26 @@ internal fun ImageShareSheet(
 
             Spacer(Modifier.height(12.dp))
 
-            if (showAllContacts) {
+            AnimatedContent(
+                targetState = showAllContacts,
+                transitionSpec = {
+                    (fadeIn(tween(220, delayMillis = 60)) togetherWith fadeOut(tween(140)))
+                        .using(
+                            SizeTransform(clip = true) { _, _ ->
+                                tween(durationMillis = 320, easing = ShareSheetExpandEasing)
+                            },
+                        )
+                },
+                label = "imageShareSheetContent",
+            ) { allContacts ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(
+                            animationSpec = tween(durationMillis = 260, easing = ShareSheetExpandEasing),
+                        ),
+                ) {
+                    if (allContacts) {
                 TextField(
                     value = query,
                     onValueChange = { query = it },
@@ -439,9 +474,7 @@ internal fun ImageShareSheet(
                     }
                 }
 
-                Spacer(Modifier.height(14.dp))
-                HorizontalDivider(color = scheme.dividerLine.copy(alpha = 0.55f))
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(18.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -482,11 +515,13 @@ internal fun ImageShareSheet(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = if (externalSharing) "准备中…" else "分享到外部应用",
+                            text = if (externalSharing) "准备中…" else "分享到外部",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                }
+            }
                 }
             }
         }
