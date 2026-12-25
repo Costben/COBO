@@ -721,6 +721,166 @@ class WebImFormatTest {
     }
 
     @Test
+    fun locatesLongTextQuoteAcrossTruncationWhitespaceAndBrackets() {
+        val nameOf: (ChatMessage) -> String = { if (it.senderId == "u2") "阿夏" else "小林" }
+
+        // A: 长多行文本含空行、制表符、全角空格与「」，且引用摘要保留超过 40 字并折叠空白。
+        val longMultiline = ChatMessage(
+            id = "m_long_multi",
+            text = "第一段关于「设计规范」的说明\r\n\r\n第二段包含\t制表符\u3000全角空格以及超过四十个字的详细解释用来验证长文字定位不会误报未找到",
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+        )
+        val longReply = ChatMessage(id = "m_reply_1", text = "收到", senderId = "u1", recipientId = "g1", createdAt = "")
+        val longQuoteFromOtherClient = ChatQuote(
+            name = "阿夏",
+            snippet = "第一段关于「设计规范」的说明 第二段包含 制表符 全角空格以及超过四十个字的详细解释用来验证长文字…",
+            reply = "收到",
+        )
+        assertEquals(
+            1,
+            chatQuoteTargetIndex(longQuoteFromOtherClient, listOf(longReply, longMultiline), nameOf, fromIndex = 1),
+        )
+        assertFalse(chatQuoteSnippet(longMultiline).contains('\r'))
+
+        // B: 被引用消息本身是回复，正文超 40 字且含右直角引号「」」，外部引用摘要长于 40 字且保留「」」。
+        val longNestedReplyText = "这是一段被再次引用的超长回复内容里面带有「重要结论」并且总长度明显超过四十个字符限制测试"
+        val longNestedMsg = ChatMessage(
+            id = "m_long_nested",
+            text = buildChatQuoteText("小林", "前面的话题", longNestedReplyText),
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+        )
+        val nestedQuote = ChatQuote(
+            name = "阿夏",
+            snippet = "这是一段被再次引用的超长回复内容里面带有「重要结论」并且总长度明显超过四十个字符",
+            reply = "同意",
+        )
+        assertEquals(
+            1,
+            chatQuoteTargetIndex(nestedQuote, listOf(longReply, longNestedMsg), nameOf, fromIndex = 1),
+        )
+
+        // C: 未截断的短文本不应反向前缀误匹配更长摘要。
+        val shortMsg = ChatMessage(
+            id = "m_short",
+            text = "今天天气真不错，适合出门散步拍照",
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+        )
+        assertEquals(
+            -1,
+            chatQuoteTargetIndex(
+                ChatQuote(name = "阿夏", snippet = "今天天气真不错，适合出门散步拍照并且去喝咖啡", reply = "好"),
+                listOf(longReply, shortMsg),
+                nameOf,
+                fromIndex = 1,
+            ),
+        )
+
+        // D: 双省略号等常见结尾省略符号应可正常匹配。
+        assertEquals(
+            1,
+            chatQuoteTargetIndex(
+                ChatQuote(name = "阿夏", snippet = "第一段关于「设计规范」的说明……", reply = "嗯"),
+                listOf(longReply, longMultiline),
+                nameOf,
+                fromIndex = 1,
+            ),
+        )
+        assertEquals(
+            1,
+            chatQuoteTargetIndex(
+                ChatQuote(name = "阿夏", snippet = "第一段关于「设计规范」的说明⋯", reply = "嗯"),
+                listOf(longReply, longMultiline),
+                nameOf,
+                fromIndex = 1,
+            ),
+        )
+
+        // E: 表情代理对刚好跨第 40 个 UTF-16 字符边界时不得劈断，并兼容历史 U+FFFD / 孤立高代理摘要。
+        val emojiBoundaryText = "a".repeat(39) + "😀后面还有文字内容"
+        val emojiBoundaryMsg = ChatMessage(
+            id = "m_emoji_boundary",
+            text = emojiBoundaryText,
+            senderId = "u2",
+            recipientId = "g1",
+            createdAt = "",
+        )
+        val builtSnippet = chatQuoteSnippet(emojiBoundaryMsg)
+        assertEquals("a".repeat(39) + "…", builtSnippet)
+        assertFalse(builtSnippet.any { it.isHighSurrogate() || it.isLowSurrogate() })
+        assertEquals(
+            1,
+            chatQuoteTargetIndex(
+                ChatQuote(name = "阿夏", snippet = "a".repeat(39) + "\uFFFD…", reply = "嗯"),
+                listOf(longReply, emojiBoundaryMsg),
+                nameOf,
+                fromIndex = 1,
+            ),
+        )
+        assertEquals(
+            1,
+            chatQuoteTargetIndex(
+                ChatQuote(name = "阿夏", snippet = "a".repeat(39) + "\uD83D…", reply = "嗯"),
+                listOf(longReply, emojiBoundaryMsg),
+                nameOf,
+                fromIndex = 1,
+            ),
+        )
+
+        // F: 发送方昵称为空时生成与解析均不应把 "@：" 混入摘要，且时间或链接不会被误拆为昵称。
+        val blankNameQuote = buildChatQuoteText("", "12:30开会", "收到")
+        assertEquals("12:30开会", parseChatQuote(blankNameQuote)?.snippet)
+        val blankNameUrlQuote = buildChatQuoteText("", "https://example.com/a/b", "收到")
+        assertEquals("https://example.com/a/b", parseChatQuote(blankNameUrlQuote)?.snippet)
+        val legacyBlankName = "「@：12:30开会」\n$ChatQuoteDivider\n收到"
+        assertEquals("12:30开会", parseChatQuote(legacyBlankName)?.snippet)
+    }
+
+    @Test
+    fun mergesQuoteDetailSourceAndRecomputesStartIndexAfterListShift() {
+        val baseQuote = ChatQuote(name = "", snippet = "原消息", reply = "收到", id = "", source = null)
+        val sourceOnlyDetail = ChatMessage(
+            id = "m_reply",
+            text = "收到",
+            senderId = "u1",
+            recipientId = "g1",
+            createdAt = "",
+            quoteText = "完整的引用正文内容",
+            quoteSource = com.cobo.app.data.ChatQuoteSource(
+                id = "m_orig_99",
+                sender = "阿夏",
+                text = "完整的引用正文内容",
+            ),
+        )
+        val mergedWithId = mergeChatQuoteDetail(baseQuote, sourceOnlyDetail)
+        assertEquals("m_orig_99", mergedWithId.id)
+        assertEquals("阿夏", mergedWithId.name)
+        assertEquals("完整的引用正文内容", mergedWithId.snippet)
+        assertNotNull(mergedWithId.source)
+
+        val sourceWithoutIdDetail = sourceOnlyDetail.copy(
+            quoteSource = com.cobo.app.data.ChatQuoteSource(id = "", sender = "阿夏", text = "仅含源文本"),
+        )
+        val mergedSourceOnly = mergeChatQuoteDetail(baseQuote, sourceWithoutIdDetail)
+        assertEquals("", mergedSourceOnly.id)
+        assertNotNull(mergedSourceOnly.source)
+
+        val messages = listOf(
+            ChatMessage(id = "m_new", text = "最新", senderId = "u1", recipientId = "g1", createdAt = ""),
+            ChatMessage(id = "m_reply", text = "回复", senderId = "u1", recipientId = "g1", createdAt = ""),
+            ChatMessage(id = "m_orig", text = "原消息", senderId = "u2", recipientId = "g1", createdAt = ""),
+        )
+        // 删除消息导致 fallbackIndex 偏大时，按 replyMessageId 重算仍能定位到紧邻的原消息。
+        assertEquals(2, chatQuoteSearchStartIndex(messages, replyMessageId = "m_reply", fallbackIndex = 3))
+        assertEquals(3, chatQuoteSearchStartIndex(messages, replyMessageId = "m_missing", fallbackIndex = 3))
+    }
+
+    @Test
     fun controlsChatScrollToBottomVisibility() {
         assertFalse(shouldShowChatScrollToBottom(firstVisibleItemIndex = 10, messageCount = 0))
         assertFalse(shouldShowChatScrollToBottom(firstVisibleItemIndex = 0, messageCount = 40))

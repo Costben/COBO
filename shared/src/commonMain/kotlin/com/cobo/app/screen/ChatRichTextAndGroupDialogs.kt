@@ -759,6 +759,7 @@ internal data class ChatQuotePreviewData(
     val linkCards: List<ChatLinkCard> = emptyList(),
     val quote: ChatQuote,
     val fromIndex: Int,
+    val replyMessageId: String = "",
 )
 
 @Composable
