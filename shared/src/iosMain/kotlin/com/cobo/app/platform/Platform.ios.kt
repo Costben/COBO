@@ -125,6 +125,8 @@ import platform.Foundation.CFBridgingRetain
 actual class PlatformContext actual constructor()
 
 actual val ioDispatcher: CoroutineDispatcher = Dispatchers.Default
+// C1: COUI 的 Skiko 匹配缓存是普通 HashMap，筛选和高亮须在同一线程访问。
+internal actual val searchMatcherDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 
 actual fun currentTimeMillis(): Long = (NSDate().timeIntervalSince1970 * 1000.0).toLong()
 

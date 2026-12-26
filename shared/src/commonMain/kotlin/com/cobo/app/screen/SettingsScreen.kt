@@ -49,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -143,6 +144,7 @@ import com.cobo.app.platform.rememberJsonImportLauncher
 import com.cobo.app.platform.rememberNotificationPermissionLauncher
 import com.cobo.app.platform.rememberPhotoPicker
 import com.cobo.app.platform.requestIgnoreBatteryOptimizations
+import com.cobo.app.platform.searchMatcherDispatcher
 import com.cobo.app.platform.supportsBackgroundNotifications
 import com.cobo.app.platform.triggerImmediateBackgroundNotificationCheck
 import com.cobo.app.ui.AccentHueCycle
@@ -155,7 +157,9 @@ import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.wallpaperCardColors
 import com.cobo.app.ui.rememberFeedWallpaperBitmap
 import com.cobo.app.ui.DefaultAccentSwatchColor
+import com.cobo.app.ui.LocalCurrentNavEntry
 import com.cobo.app.ui.NavState
+import com.cobo.app.ui.platformUsesNativeOffscreenLayerCache
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
 import com.cobo.app.ui.LocalVerticalRailActive
@@ -234,6 +238,8 @@ import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
@@ -479,6 +485,24 @@ private fun rememberSettingsUiState(): SettingsUiState {
 }
 
 @Composable
+private fun rememberSettingsSlideDisplayOnly(nav: NavState): Boolean {
+    val entry = LocalCurrentNavEntry.current
+    val eligible = platformUsesNativeOffscreenLayerCache &&
+        (entry?.route is Route.Settings ||
+            entry?.route is Route.SettingsDetail ||
+            entry?.route is Route.SettingsSubDetail) &&
+        entry.progress.value == 0f && !entry.exiting && !nav.wide
+    var displayOnly by remember(entry) { mutableStateOf(eligible) }
+    if (displayOnly && entry != null) {
+        LaunchedEffect(entry) {
+            snapshotFlow { entry.progress.value >= 1f }.first { it }
+            displayOnly = false
+        }
+    }
+    return displayOnly
+}
+
+@Composable
 fun SettingsScreen(
     nav: NavState,
     initialSearchExpanded: Boolean = false,
@@ -487,8 +511,10 @@ fun SettingsScreen(
     val context = App.context
     val scope = rememberCoroutineScope()
     val state = rememberSettingsUiState()
+    val displayOnly = rememberSettingsSlideDisplayOnly(nav)
 
     val groups = buildAllSettingsGroups(
+        displayOnly = displayOnly,
         nav = nav,
         state = state,
         scope = scope,
@@ -501,6 +527,7 @@ fun SettingsScreen(
         title = "设置",
         state = state,
         groups = groups,
+        displayOnly = displayOnly,
         searchGroupsProvider = {
             buildAllSearchableSettingsGroups(
                 nav = nav,
@@ -516,13 +543,14 @@ fun SettingsScreen(
         enableLocalBackup = true,
         enableFullBackup = App.labUnlocked,
         footerContent = {
+            if (displayOnly) return@SettingsScaffold
             if (state.message.isNotBlank()) {
                 item(key = "settings-message") {
                     Text(
                         state.message,
                         fontSize = 12.sp,
                         color = COUITheme.colorScheme.onSurfaceSecondary,
-                        modifier = Modifier.padding(horizontal = 6.dp),
+                        modifier = Modifier.padding(horizontal = 6.dp).padding(bottom = 8.dp),
                     )
                 }
             }
@@ -547,9 +575,10 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
     val context = App.context
     val scope = rememberCoroutineScope()
     val state = rememberSettingsUiState()
+    val displayOnly = rememberSettingsSlideDisplayOnly(nav)
 
     val groups = when (group) {
-        SettingsGroup.Display -> displayOverviewSections(nav = nav, state = state)
+        SettingsGroup.Display -> displayOverviewSections(nav = nav, state = state, firstScreenOnly = displayOnly)
         SettingsGroup.Feed -> feedOverviewSections(nav = nav, state = state)
         SettingsGroup.Media -> mediaOverviewSections(nav = nav, state = state)
         SettingsGroup.AccountAndContent -> accountOverviewSections(
@@ -575,6 +604,7 @@ fun SettingsGroupScreen(nav: NavState, group: SettingsGroup) {
         title = group.title,
         state = state,
         groups = groups,
+        displayOnly = displayOnly,
         searchGroupsProvider = {
             when (group) {
                 SettingsGroup.Display -> listOf(
@@ -676,6 +706,7 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
     }
     val scope = rememberCoroutineScope()
     val state = rememberSettingsUiState()
+    val displayOnly = rememberSettingsSlideDisplayOnly(nav)
 
     val groups = when (page) {
         SettingsSubPage.ProfileHeaderStyle,
@@ -754,6 +785,7 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
         title = page.title,
         state = state,
         groups = groups,
+        displayOnly = displayOnly,
         searchGroupsProvider = {
             listOf(
                 SettingsGroupSection(
@@ -770,6 +802,7 @@ fun SettingsSubPageScreen(nav: NavState, page: SettingsSubPage) {
 
 @Composable
 private fun buildAllSettingsGroups(
+    displayOnly: Boolean,
     nav: NavState,
     state: SettingsUiState,
     scope: CoroutineScope,
@@ -781,7 +814,11 @@ private fun buildAllSettingsGroups(
             add(section.copy(group = group))
         }
     }
-    addGroupSections(SettingsGroup.Display, displayOverviewSections(nav = nav, state = state))
+    addGroupSections(
+        SettingsGroup.Display,
+        displayOverviewSections(nav = nav, state = state, firstScreenOnly = displayOnly),
+    )
+    if (displayOnly) return@buildList
     addGroupSections(SettingsGroup.Feed, feedOverviewSections(nav = nav, state = state))
     addGroupSections(SettingsGroup.Media, mediaOverviewSections(nav = nav, state = state))
     addGroupSections(
@@ -1020,21 +1057,59 @@ private fun SettingsScaffold(
     title: String,
     state: SettingsUiState,
     groups: List<SettingsGroupSection>,
-    searchGroupsProvider: (@Composable () -> List<SettingsGroupSection>)? = null,
+    searchGroupsProvider: @Composable () -> List<SettingsGroupSection>,
     showGroupHeaders: Boolean,
+    displayOnly: Boolean = false,
     initialSearchExpanded: Boolean = false,
     popOnSearchCancel: Boolean = false,
     enableLocalBackup: Boolean = false,
     enableFullBackup: Boolean = false,
     footerContent: LazyListScope.() -> Unit = {},
 ) {
-    if (enableLocalBackup) {
+    if (!displayOnly && enableLocalBackup) {
         SettingsLocalBackupBridge(state)
     }
-    if (enableFullBackup) {
+    if (!displayOnly && enableFullBackup) {
         SettingsFullBackupBridge(state)
     }
 
+    var searchExpanded by rememberSaveable(title, initialSearchExpanded) {
+        mutableStateOf(initialSearchExpanded)
+    }
+    val searchGroups = if (searchExpanded) {
+        var ready by remember { mutableStateOf(initialSearchExpanded) }
+        if (!ready) LaunchedEffect(Unit) { ready = true }
+        if (ready) searchGroupsProvider() else emptyList()
+    } else emptyList()
+    SettingsPage(
+        nav = nav,
+        title = title,
+        state = state,
+        groups = groups,
+        searchGroups = searchGroups,
+        searchExpanded = searchExpanded,
+        onExpandedChange = { searchExpanded = it },
+        showGroupHeaders = showGroupHeaders,
+        displayOnly = displayOnly,
+        popOnSearchCancel = popOnSearchCancel,
+        footerContent = footerContent,
+    )
+}
+
+@Composable
+private fun SettingsPage(
+    nav: NavState,
+    title: String,
+    state: SettingsUiState,
+    groups: List<SettingsGroupSection>,
+    searchGroups: List<SettingsGroupSection>,
+    searchExpanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    showGroupHeaders: Boolean,
+    displayOnly: Boolean,
+    popOnSearchCancel: Boolean,
+    footerContent: LazyListScope.() -> Unit,
+) {
     // 顶栏玻璃要有东西可采样：把列表录进 backdrop，顶栏浮在上面做渐变模糊。
     val backdrop = rememberLayerBackdrop()
     val topBarHeight = pinnedHeight(TopAppBarDefaults.SmallTopAppBarCenterHeight)
@@ -1042,32 +1117,36 @@ private fun SettingsScaffold(
     val searchListState = rememberLazyListState()
     val mainOverscroll = rememberTopBarOverscrollTracker(mainListState)
     val searchOverscroll = rememberTopBarOverscrollTracker(searchListState)
+    val primaryColor = COUITheme.colorScheme.primary
 
     var searchQuery by rememberSaveable(title) { mutableStateOf("") }
-    var searchExpanded by rememberSaveable(title, initialSearchExpanded) {
-        mutableStateOf(initialSearchExpanded)
-    }
     val trimmedQuery = searchQuery.trim()
-    val inSearchResults = trimmedQuery.isNotEmpty()
-    val searchTerms = remember(trimmedQuery) { parseSettingsSearchTerms(trimmedQuery) }
-    val lastFilteredGroupsRef = remember(title) { arrayOf<List<SettingsGroupSection>>(emptyList()) }
-    val filteredGroups = if (inSearchResults) {
-        val searchGroups = searchGroupsProvider?.invoke() ?: groups
-        filterSettingsGroups(searchGroups, searchTerms).also { lastFilteredGroupsRef[0] = it }
-    } else {
-        lastFilteredGroupsRef[0]
+    val results = if (searchExpanded && searchGroups.isNotEmpty() && trimmedQuery.isNotEmpty()) {
+        var snapshot by remember(title) { mutableStateOf<SettingsSearchSnapshot?>(null) }
+        LaunchedEffect(trimmedQuery, searchGroups, primaryColor, title) {
+            val next = withContext(searchMatcherDispatcher) {
+                buildSettingsSearchSnapshot(
+                    groups = searchGroups,
+                    trimmedQuery = trimmedQuery,
+                    parentTitle = title,
+                    primaryColor = primaryColor,
+                ) { ensureActive() }
+            }
+            if (snapshot?.query != next.query) searchListState.requestScrollToItem(0)
+            snapshot = next
+        }
+        snapshot
+    } else null
+    var searchLayerMounted by remember { mutableStateOf(searchExpanded) }
+    if (searchExpanded || results != null) {
+        searchLayerMounted = true
     }
+    val inSearchResults = results != null
     val searchTransition = rememberTopAppBarSearchState(active = inSearchResults)
 
     val activeListState = if (inSearchResults) searchListState else mainListState
     val activeOverscroll = if (inSearchResults) searchOverscroll else mainOverscroll
     BindScrollToTop(activeListState)
-
-    LaunchedEffect(trimmedQuery) {
-        if (inSearchResults && (searchListState.firstVisibleItemIndex != 0 || searchListState.firstVisibleItemScrollOffset != 0)) {
-            searchListState.scrollToItem(0)
-        }
-    }
 
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
@@ -1082,7 +1161,7 @@ private fun SettingsScaffold(
 
     PlatformBackHandler(enabled = searchExpanded && !popOnSearchCancel) {
         searchQuery = ""
-        searchExpanded = false
+        onExpandedChange(false)
     }
 
     Box(Modifier.fillMaxSize().background(pageSurfaceColor())) {
@@ -1105,37 +1184,34 @@ private fun SettingsScaffold(
                         end = 12.dp,
                         bottom = 24.dp + navBottomPadding(),
                     ),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     val shownHeaders = HashSet<String>()
                     groups.forEachIndexed { index, group ->
                         if (showGroupHeaders && group.title.isNotBlank() && shownHeaders.add(group.headerGroupKey)) {
                             val isFirstItem = index == 0 && shownHeaders.size == 1
-                            item(key = "${group.headerGroupKey}-title") {
+                            item(key = "${group.headerGroupKey}-title", contentType = "section_title") {
                                 SectionTitle(
                                     text = group.title,
                                     topPadding = if (isFirstItem) 4.dp else 14.dp,
+                                    bottomPadding = 8.dp,
                                 )
                             }
                         }
-                        item(key = group.key) {
-                            SettingsGroupCard(entries = group.entries)
-                        }
+                        settingsGroupRows(group)
                     }
                     footerContent()
                 }
             }
 
-            SettingsSearchResultsLayer(
-                visible = inSearchResults,
-                query = trimmedQuery,
-                terms = searchTerms,
-                filteredGroups = filteredGroups,
-                parentTitle = title,
-                listState = searchListState,
-                topBarHeight = topBarHeight,
-                overscroll = searchOverscroll,
-            )
+            if (!displayOnly && searchLayerMounted) {
+                SettingsSearchResultsLayer(
+                    results = results,
+                    searchExpanded = searchExpanded,
+                    listState = searchListState,
+                    topBarHeight = topBarHeight,
+                    overscroll = searchOverscroll,
+                )
+            }
         }
 
         CompositionLocalProvider(
@@ -1148,7 +1224,7 @@ private fun SettingsScaffold(
                 query = searchQuery,
                 expanded = searchExpanded,
                 onQueryChange = { searchQuery = it },
-                onExpandedChange = { searchExpanded = it },
+                onExpandedChange = onExpandedChange,
                 onBack = nav::pop,
                 listState = activeListState,
                 modifier = Modifier.align(Alignment.TopCenter),
@@ -1164,7 +1240,9 @@ private fun SettingsScaffold(
         }
     }
 
-    SettingsDialogs(nav = nav, state = state)
+    if (!displayOnly) {
+        SettingsDialogs(nav = nav, state = state)
+    }
 }
 
 @Composable
@@ -1194,6 +1272,7 @@ private fun displayCoreEntries(
             id = "dark_mode",
             title = "深色模式",
             keywords = "暗黑 夜间 黑夜 主题 浅色 日间 跟随系统 dark theme night",
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             SettingsDropdownRow(
                 items = listOf("跟随系统", "浅色", "深色"),
@@ -1212,6 +1291,7 @@ private fun displayCoreEntries(
             title = "纯黑模式",
             summary = "深色模式下使用纯黑背景",
             keywords = "黑屏 纯黑 黑色 背景 OLED 省电 深色 夜间 pure black amoled",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.pureBlackMode,
@@ -1292,6 +1372,7 @@ private fun displayCoreEntries(
             title = "「我」页图标样式",
             summary = state.meIconStyle.label,
             keywords = "彩色 单色 主题色 图标 页面样式 icon",
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             SettingsDropdownRow(
                 items = MeIconStyle.entries.map { it.label },
@@ -1315,6 +1396,7 @@ private fun displayCoreEntries(
                 "我的 ${App.settings.selfProfileHeaderStyle.label} · 博主 ${App.settings.profileHeaderStyle.label}"
             },
             keywords = "个人主页 头部 样式 布局 头像 统计 关注 居中 预览 profile header",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             val headerStyleSummary = if (App.settings.selfProfileHeaderStyle == App.settings.profileHeaderStyle) {
                 App.settings.profileHeaderStyle.label
@@ -1334,6 +1416,7 @@ private fun displayCoreEntries(
             title = "模糊效果",
             summary = "关闭后顶栏与玻璃面改为纯色",
             keywords = "毛玻璃 高斯 透明 玻璃 省电 blur glass",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.blurEffects,
@@ -1352,6 +1435,7 @@ private fun displayCoreEntries(
             title = "自定义背景",
             summary = wallpaperSummary,
             keywords = "壁纸 自定义背景 微博背景 页面背景 主题 图片 模糊 透明度 wallpaper background",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "自定义背景",
@@ -1374,6 +1458,7 @@ private fun displayAppearanceSubEntries(
             title = "宽屏布局",
             summary = "开启后支持横屏与宽屏排版",
             keywords = "宽屏 横屏 允许横屏 旋转 竖屏 双页 分栏 瀑布流 平板 landscape wide rotate",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.allowLandscape,
@@ -1394,6 +1479,7 @@ private fun displayAppearanceSubEntries(
             title = "折叠屏模式",
             summary = "外屏竖屏禁用横屏，展开恢复宽屏",
             keywords = "折叠屏 外屏 内屏 展开 宽屏 竖屏 禁用横屏 双屏 foldable fold",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.foldableMode,
@@ -1418,6 +1504,7 @@ private fun displayAppearanceSubEntries(
                 LandscapeLayoutMode.DualPane -> "左侧列表、右侧正文"
             },
             keywords = "宽屏 横屏 布局 瀑布流 双栏 分栏 平板 landscape wide waterfall dual pane split",
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             val modeSummary = when (state.landscapeLayoutMode) {
                 LandscapeLayoutMode.Waterfall -> "多列瀑布流，详情左右分栏"
@@ -1448,6 +1535,7 @@ private fun displayAppearanceSubEntries(
             keywords = "宽屏 横屏 瀑布流 列数 双列 三列 四列 排版 网格 columns waterfall grid",
             visible = showWaterfallOptions,
             animateVisibility = true,
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             val columnOptions = remember {
                 (MinLandscapeFeedColumns..MaxLandscapeFeedColumns).map { "${it} 列" }
@@ -1477,6 +1565,7 @@ private fun displayAppearanceSubEntries(
             keywords = "宽屏 横屏 瀑布流 消息 我 双栏 单栏 分栏 平板 折叠屏 waterfall dual pane single pane messages profile",
             visible = showWaterfallOptions,
             animateVisibility = true,
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.waterfallSinglePaneOtherTabs,
@@ -1498,6 +1587,7 @@ private fun displayAppearanceSubEntries(
             title = "宽屏底栏始终居中",
             summary = "双栏模式下底栏保持全窗居中（聊天与正文页自动避让）",
             keywords = "宽屏 横屏 双栏 底栏 居中 导航栏 平板 折叠屏 wide bottom bar center",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.wideBottomBarAlwaysCentered,
@@ -1524,6 +1614,7 @@ private fun displayPinchColumnsSubEntries(
         title = "双指缩放列数",
         summary = "在宽屏瀑布流页面使用双指捏合切换列数",
         keywords = "双指 捏合 缩放 列数 瀑布流 手势 pinch zoom columns waterfall",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.pinchZoomEnabled,
@@ -1545,6 +1636,7 @@ private fun displayPinchColumnsSubEntries(
         keywords = "双指 捏合 缩放 卡片 重排 动画 pinch reflow",
         visible = state.pinchZoomEnabled,
         animateVisibility = true,
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.pinchCardReflowEnabled,
@@ -1566,6 +1658,7 @@ private fun displayPinchColumnsSubEntries(
         keywords = "双指 捏合 缩放 切换模式 单次 连续 pinch step mode",
         visible = state.pinchZoomEnabled,
         animateVisibility = true,
+        rowType = SettingsRowType.Dropdown,
     ) { pos ->
         SettingsDropdownRow(
             items = PinchStepMode.entries.map { it.label },
@@ -1638,6 +1731,7 @@ private fun displayTopBarSubEntries(
         title = "顶栏样式",
         summary = state.feedTopBarStyle.label,
         keywords = "顶栏样式 极简顶栏 顶栏融合 迷你 标准 双行 分段 标签栏 融合 顶栏",
+        rowType = SettingsRowType.Dropdown,
     ) { pos ->
         SettingsDropdownRow(
             items = FeedTopBarStyle.entries.map { it.label },
@@ -1657,6 +1751,7 @@ private fun displayTopBarSubEntries(
         title = "顶栏显示登录头像",
         summary = "点击主页左上角头像可切号",
         keywords = "顶栏 头像 登录 账号 cobo 徽标 个人 avatar",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.feedTopBarAvatar,
@@ -1685,6 +1780,7 @@ private fun displayTabPresentationSubEntries(
                     title = "消息聚合页",
                     summary = "赞、评论、通知与展开的私信聚合在同一页",
                     keywords = "消息 聚合 赞 评论 通知 私信 Share 微博 aggregate hub",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.messagesAggregatePage,
@@ -1705,6 +1801,7 @@ private fun displayTabPresentationSubEntries(
                     title = "切到消息时自动刷新",
                     summary = "切换到消息页后自动刷新未读与列表",
                     keywords = "消息 切换 自动刷新 refresh messages",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.autoRefreshOnMessagesSwitch,
@@ -1725,6 +1822,7 @@ private fun displayTabPresentationSubEntries(
                     title = "底栏「消息」显示内容",
                     summary = if (state.messagesAggregatePage) "已开启消息聚合页" else tabContent.label,
                     keywords = "消息 通知 私信 底栏 显示 直接 切换 messages notifications",
+                    rowType = SettingsRowType.Dropdown,
                 ) { pos ->
                     SettingsDropdownRow(
                         items = MessagesTabContent.entries.map { it.label },
@@ -1750,6 +1848,7 @@ private fun displayTabPresentationSubEntries(
                 id = "profile_tab_avatar",
                 title = "底栏「我」显示头像",
                 keywords = "头像 底栏 个人 avatar",
+                rowType = SettingsRowType.Switch,
             ) { pos ->
                 SettingsSwitchRow(
                     checked = state.profileTabAvatar,
@@ -1768,6 +1867,7 @@ private fun displayTabPresentationSubEntries(
                 id = "quick_switch_account",
                 title = "长按「我」切换账号",
                 keywords = "快捷 切号 多账号 switch account",
+                rowType = SettingsRowType.Switch,
             ) { pos ->
                 SettingsSwitchRow(
                     checked = state.quickSwitchAccount,
@@ -1787,6 +1887,7 @@ private fun displayTabPresentationSubEntries(
                 title = "「我」页展示我的微博",
                 summary = "关闭时展示互动与设置入口",
                 keywords = "个人主页 互动中心 设置入口 布局 profile",
+                rowType = SettingsRowType.Switch,
             ) { pos ->
                 SettingsSwitchRow(
                     checked = state.profileShowStatuses,
@@ -1836,6 +1937,7 @@ private fun displayFusionBallSubEntries(): List<SettingsEntry> = listOf(
         title = "首页左下角融合球",
         summary = "关闭后隐藏左侧快捷圆钮",
         keywords = "底栏 左下角 融合球 刷新 左侧 圆钮 隐藏 显示 关闭 首页 home bottom left ball",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.showHomeBottomLeftBall,
@@ -1851,6 +1953,7 @@ private fun displayFusionBallSubEntries(): List<SettingsEntry> = listOf(
         title = "消息页左下角融合球",
         summary = "关闭后隐藏更多菜单圆钮",
         keywords = "底栏 左下角 融合球 消息页 更多 左侧 圆钮 隐藏 显示 关闭 messages bottom left ball",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.showMessagesBottomLeftBall,
@@ -1866,6 +1969,7 @@ private fun displayFusionBallSubEntries(): List<SettingsEntry> = listOf(
         title = "始终显示右下角融合球",
         summary = "通知页与「我」页也保留发微博球",
         keywords = "底栏 右下角 融合球 发微博 始终显示 常驻 不收起 bottom end ball",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.alwaysShowBottomEndBall,
@@ -1881,6 +1985,7 @@ private fun displayFusionBallSubEntries(): List<SettingsEntry> = listOf(
         title = "「我」页左下角快捷搜索融合球",
         summary = "点击快速搜索设置项",
         keywords = "底栏 左下角 融合球 我页 快捷搜索 设置搜索 profile search ball",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.profileBottomLeftSearch,
@@ -1905,6 +2010,7 @@ private fun displayBarsSubEntries(
             title = "底栏自定义",
             summary = bottomOrderSummary,
             keywords = "底栏 顺序 内容 自定义 定制 设置 导航 调整 排序 交换 消息 微博 我 发微博 加号 搜索 收藏夹 稍后再看 历史 赞过 草稿 通知 热搜 超话 附近 账号 bottom bar order",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "底栏自定义",
@@ -1919,6 +2025,7 @@ private fun displayBarsSubEntries(
             title = SettingsSubPage.FusionBallSettings.title,
             summary = "控制首页、消息页与「我」页融合球显示",
             keywords = "融合球 融合球设置 左下角 右下角 消息页 更多 快捷搜索 圆钮 显示 隐藏 fusion ball",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.FusionBallSettings.title,
@@ -1933,6 +2040,7 @@ private fun displayBarsSubEntries(
             title = "底栏左下角按钮",
             summary = App.settings.bottomLeftAction.label,
             keywords = "底部 悬浮栏 快捷 按钮 搜索 刷新 bottom",
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             SettingsDropdownRow(
                 items = BottomLeftAction.entries.map { it.label },
@@ -1951,6 +2059,7 @@ private fun displayBarsSubEntries(
             title = "滑动自动隐藏浮动栏",
             summary = "下滑收起顶栏与底栏，上滑恢复",
             keywords = "顶栏 底栏 工具栏 沉浸 隐藏 收起 float bar",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.autoHideFloatingBars,
@@ -1969,6 +2078,7 @@ private fun displayBarsSubEntries(
             title = "底栏「微博」点击行为",
             summary = state.feedTabTapAction.label,
             keywords = "底栏 微博 按钮 单击 双击 回顶 返回 原位置 刷新 自定义 feed tab top return refresh",
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             SettingsDropdownRow(
                 items = FeedTabTapAction.entries.map { it.label },
@@ -1998,6 +2108,7 @@ private fun displayGesturesSubEntries(
             title = "预测性返回手势设置",
             summary = predictiveSummary,
             keywords = "侧滑 返回 手势 轨迹 模糊 阴影 压暗 遮罩 跟手 背景过渡 底层 COUI 风格 predictive back gesture scrim blur",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "预测性返回手势设置",
@@ -2012,6 +2123,7 @@ private fun displayGesturesSubEntries(
             title = "动画速度",
             summary = App.settings.animationSpeed.label,
             keywords = "快慢 动效 展开 切换 速度 animation speed",
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             SettingsDropdownRow(
                 items = AnimationSpeed.entries.map { it.label },
@@ -2030,6 +2142,7 @@ private fun displayGesturesSubEntries(
             title = "搜索面板动画",
             summary = state.searchPanelAnimation.label,
             keywords = "搜索 弹出 动效 样式 search animation",
+            rowType = SettingsRowType.Dropdown,
         ) { pos ->
             SettingsDropdownRow(
                 items = SearchPanelAnimation.entries.map { it.label },
@@ -2056,6 +2169,7 @@ private fun mediaTopBarEntries(
         title = "媒体顶栏",
         summary = "视频 ${App.settings.videoTopBarButtons.size} 项 · 看图 ${App.settings.imageTopBarButtons.size} 项",
         keywords = "媒体顶栏 视频顶栏 顶栏 按钮 排序 视频 看图 原图 保存 分享 小窗 画中画 下载 浏览器 默认隐藏 隐藏顶栏 沉浸 topbar",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = "媒体顶栏",
@@ -2076,6 +2190,7 @@ private fun mediaImageEntries(
         title = "无图浏览模式",
         summary = "信息流隐藏配图，点进详情正常加载",
         keywords = "无图 省流 浏览 模式 图片 视频 封面 媒体 no image data saver",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.noImageMode,
@@ -2091,6 +2206,7 @@ private fun mediaImageEntries(
         title = "浏览图片画质选择",
         summary = state.imageBrowseQuality.label,
         keywords = "浏览图片 画质 原图 高清 缩略图 流量 省流 看图 image quality",
+        rowType = SettingsRowType.Dropdown,
     ) { pos ->
         SettingsDropdownRow(
             items = ImageBrowseQuality.entries.map { it.label },
@@ -2109,6 +2225,7 @@ private fun mediaImageEntries(
         id = "single_image_square_crop",
         title = "单图裁剪为正方形",
         keywords = "单图 裁剪 正方形 四宫格 方图 缩略图 尺寸 图片 single image square crop",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.singleImageSquareCrop,
@@ -2123,6 +2240,7 @@ private fun mediaImageEntries(
         title = "超过 9 张图片显示方式",
         summary = state.overNineImageDisplayMode.label,
         keywords = "超过9张 九图 超九图 多图 折叠 展开 蒙版 剩余数量 图片 over nine multi image",
+        rowType = SettingsRowType.Dropdown,
     ) { pos ->
         SettingsDropdownRow(
             items = OverNineImageDisplayMode.entries.map { it.label },
@@ -2142,6 +2260,7 @@ private fun mediaImageEntries(
         title = "转发图片显示压缩",
         summary = "转发配图按九宫格缩略图显示",
         keywords = "转发 图片 压缩 缩略图 九宫格 尺寸 缩小 retweet image compact",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.retweetImageCompact,
@@ -2157,6 +2276,7 @@ private fun mediaImageEntries(
         title = "实况图自动播放",
         summary = "进入时自动播一次，长按可重播",
         keywords = "实况 动态图 播放 live photo livephoto",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.livePhotoAutoPlay,
@@ -2171,6 +2291,7 @@ private fun mediaImageEntries(
         id = "live_photo_sound",
         title = "实况图播放声音",
         keywords = "实况 静音 音频 音量 声音 live photo sound",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.livePhotoSound,
@@ -2185,6 +2306,7 @@ private fun mediaImageEntries(
         title = "自动播放 GIF",
         summary = "开启后在微博正文与评论区自动播放动图，关闭可减少卡顿",
         keywords = "gif 动图 自动播放 卡顿 流畅 省流量",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.gifAutoPlay,
@@ -2206,6 +2328,7 @@ private fun mediaVideoEntries(
         title = "视频默认清晰度",
         summary = state.videoDefaultQuality.label,
         keywords = "视频 默认 清晰度 画质 自动 原画 高清 标清 1080p 720p 网络 video quality",
+        rowType = SettingsRowType.Dropdown,
     ) { pos ->
         SettingsDropdownRow(
             items = VideoDefaultQuality.entries.map { it.label },
@@ -2226,6 +2349,7 @@ private fun mediaVideoEntries(
         title = "信息流视频自动播放",
         summary = "仅 Wi-Fi 下静音预览",
         keywords = "视频 自动播放 静音 wifi 预览 video autoplay",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.feedVideoAutoPlay,
@@ -2241,6 +2365,7 @@ private fun mediaVideoEntries(
         title = "视频播放时返回自动悬浮",
         summary = "返回进小窗，切后台进画中画",
         keywords = "小窗 画中画 悬浮窗 后台 播放 video pip",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.videoAutoFloatOnBack,
@@ -2256,6 +2381,7 @@ private fun mediaVideoEntries(
         title = "视频播完后",
         summary = state.videoCompleteAction.label,
         keywords = "播放结束 自动关闭 退出 循环播放 什么都不做 video loop complete",
+        rowType = SettingsRowType.Dropdown,
     ) { pos ->
         SettingsDropdownRow(
             items = VideoCompleteAction.entries.map { it.label },
@@ -2275,6 +2401,7 @@ private fun mediaVideoEntries(
         title = "视频中区滑动手势",
         summary = "上滑小窗/画中画，下滑关闭",
         keywords = "小窗 画中画 上滑 下滑 手势 video pip gesture",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.videoCenterSwipeActions,
@@ -2290,6 +2417,7 @@ private fun mediaVideoEntries(
         title = "关闭双击快进快退",
         summary = "双击视频任意区域仅暂停或播放",
         keywords = "视频 双击 快进 快退 暂停 播放 5秒 误触 关闭 禁用 手势 video double tap seek pause",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.videoDisableDoubleTapSeek,
@@ -2305,6 +2433,7 @@ private fun mediaVideoEntries(
         title = "隐藏快进/快退按钮",
         summary = "隐藏播放器底栏的 -5s 与 +5s 按钮",
         keywords = "视频 隐藏 快进 快退 -5s +5s 按钮 误触 暂停 播放 控制栏 video seek buttons",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.videoHideSeekButtons,
@@ -2320,6 +2449,7 @@ private fun mediaVideoEntries(
         title = "亮度与音量滑动震动",
         summary = "滑动调节亮度或音量时震动反馈",
         keywords = "震动 触觉 反馈 亮度 音量 滑动 手势 视频 haptic vibrate",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.videoGestureHaptic,
@@ -2335,6 +2465,7 @@ private fun mediaVideoEntries(
         title = "横屏切换时带着控件一起旋转",
         summary = "关闭后切横屏时自动收起控件",
         keywords = "横屏 竖屏 旋转 控件 控制栏 随画面 video rotate controls landscape",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.videoRotateControlsOnLandscape,
@@ -2389,6 +2520,7 @@ private fun displayLinkOpenEntries(
         id = "in_app_browser",
         title = "使用内置浏览器打开外部网页",
         keywords = "外链 网页 浏览器 系统浏览器 web browser",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.inAppBrowser,
@@ -2405,6 +2537,7 @@ private fun displayLinkOpenEntries(
         id = "clipboard_link_detect",
         title = "识别剪贴板微博链接",
         keywords = "剪贴板 链接 自动识别 跳转 复制 clipboard",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.clipboardLinkDetect,
@@ -2424,6 +2557,7 @@ private fun displayLinkOpenEntries(
 private fun displayOverviewSections(
     nav: NavState,
     state: SettingsUiState,
+    firstScreenOnly: Boolean = false,
 ): List<SettingsGroupSection> {
     val wideModeSummary = when {
         !state.allowLandscape -> "已关闭"
@@ -2435,6 +2569,7 @@ private fun displayOverviewSections(
         title = SettingsSubPage.AppearanceLayout.title,
         summary = wideModeSummary,
         keywords = "宽屏 横屏 折叠屏 布局 瀑布流 双栏 分栏 平板 wide landscape foldable",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = SettingsSubPage.AppearanceLayout.title,
@@ -2450,6 +2585,7 @@ private fun displayOverviewSections(
             title = SettingsSubPage.BarsAndNavigation.title,
             summary = "顶栏、底栏、融合球与标签页",
             keywords = "顶栏 底栏 导航 融合球 浮动栏 回顶 头像 切号",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.BarsAndNavigation.title,
@@ -2464,6 +2600,7 @@ private fun displayOverviewSections(
             title = SettingsSubPage.GesturesAndMotion.title,
             summary = "预测性返回与动画速度",
             keywords = "手势 返回 动画 速度 搜索",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.GesturesAndMotion.title,
@@ -2476,7 +2613,7 @@ private fun displayOverviewSections(
         anywhereOverviewEntry(nav),
     )
 
-    return listOf(
+    val firstTwo = listOf(
         SettingsGroupSection(
             key = "display_visual",
             title = "外观",
@@ -2489,12 +2626,13 @@ private fun displayOverviewSections(
             entries = navAndGestureEntries,
             group = SettingsGroup.Display,
         ),
-        SettingsGroupSection(
-            key = "display_links",
-            title = "链接打开",
-            entries = displayLinkOpenEntries(state),
-            group = SettingsGroup.Display,
-        ),
+    )
+    if (firstScreenOnly) return firstTwo
+    return firstTwo + SettingsGroupSection(
+        key = "display_links",
+        title = "链接打开",
+        entries = displayLinkOpenEntries(state),
+        group = SettingsGroup.Display,
     )
 }
 
@@ -2541,6 +2679,7 @@ private fun displayAllSearchableEntries(
             title = "多封面自动轮播",
             summary = "个人主页及博主主页有多张封面时自动切换；需客户端登录，网页登录下可能仅返回 1 张封面",
             keywords = "封面 多封面 轮播 自动轮播 个人主页 博主主页 背景 cover carousel",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.profileCoverCarousel,
@@ -2574,6 +2713,7 @@ private fun feedTabsSubEntries(
         title = "微博左侧栏",
         summary = state.feedLeftTab.label,
         keywords = "主页 分栏 顶栏 标签 关注 推荐 好友圈 tab",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = "微博左侧栏",
@@ -2588,6 +2728,7 @@ private fun feedTabsSubEntries(
         title = "微博中间栏",
         summary = state.feedCenterTab.label,
         keywords = "主页 分栏 顶栏 标签 关注 推荐 全部 tab",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = "微博中间栏",
@@ -2602,6 +2743,7 @@ private fun feedTabsSubEntries(
         title = "编辑中间栏列表",
         summary = formatCenterMenuSummary(),
         keywords = "中间栏 列表 编辑 分组 删除 隐藏 排序 全部 好友圈 推荐 本地关注 原创 特别关注 悄悄关注 收藏 附近 center menu",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = "编辑中间栏列表",
@@ -2616,6 +2758,7 @@ private fun feedTabsSubEntries(
         title = "微博右侧栏",
         summary = state.feedRightTab.label,
         keywords = "主页 分栏 顶栏 标签 关注 推荐 附近 tab",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = "微博右侧栏",
@@ -2630,6 +2773,7 @@ private fun feedTabsSubEntries(
         title = "收纳关注分组",
         summary = "收进中间栏二级菜单",
         keywords = "分组 折叠 二级菜单 菜单 group",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.collapseFollowGroups,
@@ -2648,6 +2792,7 @@ private fun feedTabsSubEntries(
         title = "切换分组自动刷新",
         summary = "关闭后仅在无内容时加载",
         keywords = "分组 切换 自动刷新 刷新 菜单 group refresh",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.autoRefreshOnGroupSwitch,
@@ -2665,6 +2810,7 @@ private fun feedTabsSubEntries(
         id = "show_feed_center_arrow",
         title = "显示中间栏箭头",
         keywords = "中间栏 箭头 图标 下拉 筛选 arrow",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.showFeedCenterArrow,
@@ -2689,6 +2835,7 @@ private fun feedCardAppearanceSubEntries(
             title = "首页卡片外框",
             summary = "关闭后去掉卡片底色与圆角",
             keywords = "卡片 边框 圆角 扁平 对齐 card frame",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.feedCardFrame,
@@ -2707,6 +2854,7 @@ private fun feedCardAppearanceSubEntries(
             title = "详情页卡片外框",
             summary = "关闭后去掉主贴与热评外框",
             keywords = "正文 评论 边框 圆角 扁平 card frame",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.detailCardFrame,
@@ -2725,6 +2873,7 @@ private fun feedCardAppearanceSubEntries(
             title = "长文折叠",
             summary = "长微博与较长简介默认折叠",
             keywords = "展开全文 收纳 截断 简介 超话 话题 fold long text",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.foldLongText,
@@ -2752,6 +2901,7 @@ private fun feedCardActionSubEntries(
             title = "长按微博弹出更多菜单",
             summary = "关闭后长按直接复制链接",
             keywords = "长按 卡片 更多 菜单 复制 链接 long press menu copy",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.statusLongPressMoreMenu,
@@ -2770,6 +2920,7 @@ private fun feedCardActionSubEntries(
             title = "长按链接复制",
             summary = "关闭后长按话题、@用户和链接不再复制",
             keywords = "长按 链接 话题 用户 艾特 复制 误触 link topic mention copy",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.linkLongPressCopy,
@@ -2788,6 +2939,7 @@ private fun feedCardActionSubEntries(
             title = "自定义微博菜单",
             summary = formatStatusMoreMenuSummary(),
             keywords = "自定义 长按 三点 更多 菜单 隐藏 精简 显示 分享 复制 收藏 关注 屏蔽 举报 编辑 删除 menu customize",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "自定义微博菜单",
@@ -2802,6 +2954,7 @@ private fun feedCardActionSubEntries(
             title = "隐藏转发预览",
             summary = "编辑框不预填 //@ 转发链",
             keywords = "转发 预览 隐藏 转发链 //@ repost preview",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.hideRepostPreview,
@@ -2845,6 +2998,7 @@ private fun feedUserBadgesSubEntries(
         id = "show_vip_level",
         title = "显示 VIP 等级",
         keywords = "会员 svip vvip 标识 勋章 badge",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.showVipLevel,
@@ -2862,6 +3016,7 @@ private fun feedUserBadgesSubEntries(
         title = "显示粉丝等级",
         summary = "评论区显示铁粉、金粉、钻粉",
         keywords = "铁粉 金粉 钻粉 挚爱粉 评论 标识 fan",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.showFanLevel,
@@ -2879,6 +3034,7 @@ private fun feedUserBadgesSubEntries(
         id = "show_verified_badge",
         title = "显示认证 V 标",
         keywords = "金v 蓝v 黄v 认证 头像 verified",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.showVerifiedBadge,
@@ -2896,6 +3052,7 @@ private fun feedUserBadgesSubEntries(
         title = "显示性别标识",
         summary = "控制个人主页与群成员中的男女标识",
         keywords = "性别 男女 男 女 标识 徽章 gender",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.showGenderBadge,
@@ -2928,6 +3085,7 @@ private fun feedSearchHotSubEntries(
             title = "搜索页热搜榜单",
             summary = hotBoardsSummary,
             keywords = "热搜 榜单 实时 文娱 垂类榜 电影 剧集 动漫 游戏 品牌 排序 隐藏 hot board vertical",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "搜索页热搜榜单",
@@ -2942,6 +3100,7 @@ private fun feedSearchHotSubEntries(
             title = "搜索自动弹出键盘",
             summary = "进入搜索与热搜页面时自动聚焦输入框",
             keywords = "搜索 热搜 自动 弹出 键盘 输入法 聚焦 search auto focus keyboard",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.searchAutoFocus,
@@ -2960,6 +3119,7 @@ private fun feedSearchHotSubEntries(
             title = "搜索历史",
             summary = "记录并展示手动搜索的关键词",
             keywords = "搜索历史 历史记录 记录 开关 search history enable",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.searchHistoryEnabled,
@@ -2980,6 +3140,7 @@ private fun feedSearchHotSubEntries(
             keywords = "搜索历史 折叠 展开 收起 箭头 search history fold",
             visible = state.searchHistoryEnabled,
             animateVisibility = true,
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.foldSearchHistory,
@@ -2997,6 +3158,7 @@ private fun feedSearchHotSubEntries(
             id = "show_hot_detail",
             title = "显示热搜热度",
             keywords = "热搜 热度 次数 数量 万次 hot detail count",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.showHotDetail,
@@ -3013,6 +3175,7 @@ private fun feedSearchHotSubEntries(
             id = "show_hot_badge",
             title = "显示热搜徽标",
             keywords = "热搜 徽标 标签 角标 新 热 爆 沸 hot badge tag",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.showHotBadge,
@@ -3037,6 +3200,7 @@ private fun feedReadingInteractionEntries(
         title = "启动时自动刷新",
         summary = "重启应用恢复快照后自动刷新当前内容",
         keywords = "启动 重启 自动刷新 刷新 冷启动 首页 信息流 launch startup refresh",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.autoRefreshOnLaunch,
@@ -3055,6 +3219,7 @@ private fun feedReadingInteractionEntries(
         title = "显示刷新新增条数提示",
         summary = "首页刷新有新增时，在顶栏下方弹出数量浮条",
         keywords = "刷新 新增 数量 条数 浮条 胶囊 提示 refresh count banner",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.showFeedRefreshCountBanner,
@@ -3073,6 +3238,7 @@ private fun feedReadingInteractionEntries(
         title = "倒序浏览",
         summary = "刷新先回顶，新微博补在上方，便于向上补看",
         keywords = "时间线 回顶 不回顶 补看 新微博 reverse",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.reverseBrowse,
@@ -3090,6 +3256,7 @@ private fun feedReadingInteractionEntries(
         id = "confirm_like",
         title = "点赞前确认",
         keywords = "防误触 手滑 点赞 确认 like confirm",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.confirmLike,
@@ -3106,6 +3273,7 @@ private fun feedReadingInteractionEntries(
         id = "auto_prompt_follow_group",
         title = "自动弹出关注分组编辑菜单",
         keywords = "关注 分组 弹窗 弹框 自动 弹出 编辑 菜单 follow group",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.autoPromptFollowGroup,
@@ -3123,6 +3291,7 @@ private fun feedReadingInteractionEntries(
         title = "按时间评论合并楼中楼",
         summary = "关闭后平铺展示全部评论与回复",
         keywords = "评论 按时间 时间排序 楼中楼 回复 合并 折叠 平铺 comment time merge",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.mergeTimeCommentReplies,
@@ -3141,6 +3310,7 @@ private fun feedReadingInteractionEntries(
         title = "评论按钮直接唤起输入",
         summary = "开启后点击列表和详情页的评论按钮直接打开输入框并弹出键盘",
         keywords = "评论 回复 按钮 键盘 输入框 唤起 弹起 直达 快捷 comment reply keyboard composer",
+        rowType = SettingsRowType.Switch,
     ) { pos ->
         SettingsSwitchRow(
             checked = state.commentButtonOpensComposer,
@@ -3168,6 +3338,7 @@ private fun feedFilterCoreEntries(
             title = "内容屏蔽",
             summary = filterSummary,
             keywords = "屏蔽 过滤 关键词 正则 话题 静音 拉黑 filter mute",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "内容屏蔽",
@@ -3182,6 +3353,7 @@ private fun feedFilterCoreEntries(
             title = "过滤看过的推荐微博",
             summary = "实验性 · 本地隐藏已看推荐",
             keywords = "推荐 过滤 去重 看过 已看 重复 实验 recommend seen filter",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.filterSeenRecommend,
@@ -3223,6 +3395,7 @@ private fun feedFilterCoreEntries(
                         title = "推荐已看记录保留时长",
                         summary = retention.label,
                         keywords = "推荐 已看 保留 时长 天数 recommend seen retention",
+                        rowType = SettingsRowType.Dropdown,
                     ) { pos ->
                         SettingsDropdownRow(
                             items = RecommendSeenRetention.entries.map { it.label },
@@ -3249,6 +3422,7 @@ private fun feedFilterCoreEntries(
                         title = "清空已看推荐记录",
                         summary = clearSummary,
                         keywords = "清空 重置 推荐 已看 记录 recommend seen clear",
+                        rowType = SettingsRowType.Arrow,
                     ) { pos ->
                         SettingsArrowRow(
                             title = "清空已看推荐记录",
@@ -3288,6 +3462,7 @@ private fun feedOverviewSections(
             title = SettingsSubPage.FeedTabs.title,
             summary = "左/中/右栏位与中间栏列表",
             keywords = "主页 分栏 左侧栏 中间栏 右侧栏 分组 箭头 tab",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.FeedTabs.title,
@@ -3302,6 +3477,7 @@ private fun feedOverviewSections(
             title = SettingsSubPage.FeedCardStyle.title,
             summary = "外框、长文折叠、长按菜单与转发",
             keywords = "卡片 正文 外框 长文 折叠 长按 三点 菜单 自定义 转发 预览",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.FeedCardStyle.title,
@@ -3316,6 +3492,7 @@ private fun feedOverviewSections(
             title = SettingsSubPage.UserBadges.title,
             summary = "已开启 $badgeCount/4",
             keywords = "VIP 会员 铁粉 认证 V标 性别 男女 标识",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = SettingsSubPage.UserBadges.title,
@@ -3331,6 +3508,7 @@ private fun feedOverviewSections(
         title = SettingsSubPage.SearchAndHot.title,
         summary = "热搜榜单、历史与标签",
         keywords = "搜索 热搜 榜单 历史 热度 徽标 hot search",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = SettingsSubPage.SearchAndHot.title,
@@ -3387,6 +3565,7 @@ private fun notificationsForegroundSubEntries(
             id = "foreground_unread_polling",
             title = "前台自动刷新未读数",
             keywords = "未读 角标 轮询 前台 同步 通知 评论 赞 unread polling",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.foregroundUnreadPolling,
@@ -3410,6 +3589,7 @@ private fun notificationsForegroundSubEntries(
                 title = "前台同步间隔",
                 summary = "每 ${intervalOption.label}",
                 keywords = "间隔 频率 秒 分钟 轮询 unread interval",
+                rowType = SettingsRowType.Dropdown,
             ) { pos ->
                 SettingsDropdownRow(
                     items = ForegroundUnreadInterval.entries.map { it.label },
@@ -3454,6 +3634,7 @@ private fun notificationsBackgroundSubEntries(
                 title = "后台消息通知提醒",
                 summary = "后台定期检查新消息并推送",
                 keywords = "推送 通知 后台 WorkManager 评论 点赞 私信 background notification",
+                rowType = SettingsRowType.Switch,
             ) { pos ->
                 SettingsSwitchRow(
                     checked = state.backgroundNotifications,
@@ -3483,6 +3664,7 @@ private fun notificationsBackgroundSubEntries(
                     id = "battery_optimization_whitelist",
                     title = "后台保活与省电白名单",
                     keywords = "省电 白名单 电池 优化 完全允许后台 杀后台 ColorOS battery optimization",
+                    rowType = SettingsRowType.Arrow,
                 ) { pos ->
                     val lifecycleOwner = LocalLifecycleOwner.current
                     var ignoringBatteryOpt by remember { mutableStateOf(isIgnoringBatteryOptimizations()) }
@@ -3514,6 +3696,7 @@ private fun notificationsBackgroundSubEntries(
                     title = "后台常驻保活",
                     summary = "静默前台服务防冻结（推荐 ColorOS）",
                     keywords = "保活 常驻 前台服务 墓碑 冻结 ColorOS 通知 keep alive",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.backgroundKeepAlive,
@@ -3534,6 +3717,7 @@ private fun notificationsBackgroundSubEntries(
                     title = "亮屏时检查一次",
                     summary = "解锁亮屏后检查增量",
                     keywords = "亮屏 解锁 检查 及时 省电 screen on",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.notifyOnScreenOn,
@@ -3553,6 +3737,7 @@ private fun notificationsBackgroundSubEntries(
                     id = "notify_comment",
                     title = "通知：收到的评论",
                     keywords = "通知 评论 回复 comment",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.notifyComment,
@@ -3571,6 +3756,7 @@ private fun notificationsBackgroundSubEntries(
                     id = "notify_mention",
                     title = "通知：@我的微博与评论",
                     keywords = "通知 @ 提及 mention",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.notifyMention,
@@ -3589,6 +3775,7 @@ private fun notificationsBackgroundSubEntries(
                     id = "notify_like",
                     title = "通知：收到的赞",
                     keywords = "通知 赞 点赞 like",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.notifyLike,
@@ -3607,6 +3794,7 @@ private fun notificationsBackgroundSubEntries(
                     id = "notify_dm",
                     title = "通知：私信消息",
                     keywords = "通知 私信 聊天 dm",
+                    rowType = SettingsRowType.Switch,
                 ) { pos ->
                     SettingsSwitchRow(
                         checked = state.notifyDm,
@@ -3651,6 +3839,7 @@ private fun notificationsBackgroundSubEntries(
                     title = "立即检查新消息",
                     summary = checkSummary.orEmpty(),
                     keywords = "检查 测试 通知 立即 check unread now",
+                    rowType = SettingsRowType.Arrow,
                 ) { pos ->
                     SettingsArrowRow(
                         title = "立即检查新消息",
@@ -3785,6 +3974,7 @@ private fun localContentDataSubEntries(
             title = "本地关注使用账号",
             summary = localFollowSummary,
             keywords = "本地关注 特别关注 悄悄关注 取数 follow",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "本地关注使用账号",
@@ -3799,6 +3989,7 @@ private fun localContentDataSubEntries(
             title = "同步本地收藏",
             summary = syncFavSummary,
             keywords = "云端收藏 微博收藏 复制 同步 favorite sync",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "同步本地收藏",
@@ -3831,6 +4022,7 @@ private fun localBackupAndCacheEntries(
             title = "导出本地备份",
             summary = "导出设置与本地数据（不含凭据）",
             keywords = "备份 导出 json 数据 迁移 backup export",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "导出本地备份",
@@ -3845,6 +4037,7 @@ private fun localBackupAndCacheEntries(
             title = "导入本地备份",
             summary = "从 JSON 备份恢复并合并",
             keywords = "恢复 导入 json 数据 迁移 restore import",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "导入本地备份",
@@ -3859,6 +4052,7 @@ private fun localBackupAndCacheEntries(
             title = "清理缓存",
             summary = state.message,
             keywords = "清除 图片缓存 磁盘 空间 释放 cache clear storage",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             val coilCtx = LocalPlatformContext.current
             SettingsArrowRow(
@@ -3916,6 +4110,7 @@ private fun contentLibrarySubEntries(
                 title = "草稿箱",
                 summary = draftsSummary,
                 keywords = "草稿 未发布 draft",
+                rowType = SettingsRowType.Arrow,
             ) { pos ->
                 SettingsArrowRow(
                     title = "草稿箱",
@@ -3932,6 +4127,7 @@ private fun contentLibrarySubEntries(
                 title = "浏览历史",
                 summary = historySummary,
                 keywords = "历史记录 看过 history",
+                rowType = SettingsRowType.Arrow,
             ) { pos ->
                 SettingsArrowRow(
                     title = "浏览历史",
@@ -3948,6 +4144,7 @@ private fun contentLibrarySubEntries(
                 title = "稍后再看",
                 summary = readLaterSummary,
                 keywords = "稍后再看 离线 快照 书签 阅读 read later",
+                rowType = SettingsRowType.Arrow,
             ) { pos ->
                 SettingsArrowRow(
                     title = "稍后再看",
@@ -3965,6 +4162,7 @@ private fun contentLibrarySubEntries(
                 title = "收藏",
                 summary = favoritesSummary,
                 keywords = "本地收藏 书签 favorite",
+                rowType = SettingsRowType.Arrow,
             ) { pos ->
                 SettingsArrowRow(
                     title = "收藏",
@@ -3980,6 +4178,7 @@ private fun contentLibrarySubEntries(
                 id = "topic",
                 title = "话题 / 超话",
                 keywords = "超话 话题 广场 topic supertopic",
+                rowType = SettingsRowType.Arrow,
             ) { pos ->
                 SettingsArrowRow(
                     title = "话题 / 超话",
@@ -3995,6 +4194,7 @@ private fun contentLibrarySubEntries(
                     id = "nearby",
                     title = "附近",
                     keywords = "同城 定位 位置 nearby location",
+                    rowType = SettingsRowType.Arrow,
                 ) { pos ->
                     SettingsArrowRow(
                         title = "附近",
@@ -4013,6 +4213,7 @@ private fun accountsManagementEntry(nav: NavState): SettingsEntry = SettingsEntr
     id = "accounts",
     title = "账号管理",
     keywords = "切号 多账号 添加 登录 account",
+    rowType = SettingsRowType.Arrow,
 ) { pos ->
     SettingsArrowRow(
         title = "账号管理",
@@ -4038,6 +4239,7 @@ private fun accountOverviewSections(
                     title = SettingsSubPage.NotificationsAndReminders.title,
                     summary = if (state.backgroundNotifications) "后台提醒已开启" else "前台同步与后台提醒",
                     keywords = "通知 提醒 未读 角标 推送 评论 赞 私信",
+                    rowType = SettingsRowType.Arrow,
                 ) { pos ->
                     SettingsArrowRow(
                         title = SettingsSubPage.NotificationsAndReminders.title,
@@ -4068,6 +4270,7 @@ private fun accountOverviewSections(
                     title = SettingsSubPage.ContentLibrary.title,
                     summary = "草稿箱、浏览历史、收藏与话题广场",
                     keywords = "草稿 历史 收藏 话题 超话 附近",
+                    rowType = SettingsRowType.Arrow,
                 ) { pos ->
                     SettingsArrowRow(
                         title = SettingsSubPage.ContentLibrary.title,
@@ -4123,6 +4326,7 @@ private fun updateSettingsEntries(
             title = "检查更新",
             summary = updateSummary,
             keywords = "新版本 升级 版本号 update version",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "检查更新",
@@ -4136,6 +4340,7 @@ private fun updateSettingsEntries(
             id = "changelog",
             title = "更新日志",
             keywords = "版本历史 改动 changelog",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "更新日志",
@@ -4148,6 +4353,7 @@ private fun updateSettingsEntries(
             id = "auto_update",
             title = "自动检查更新",
             keywords = "启动 检查 升级 auto update",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.autoCheckUpdate,
@@ -4164,6 +4370,7 @@ private fun updateSettingsEntries(
             id = "prerelease",
             title = "接收预发布版本",
             keywords = "测试版 预览版 pre beta prerelease",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.acceptPrerelease,
@@ -4180,6 +4387,7 @@ private fun updateSettingsEntries(
             id = "in_app_update",
             title = "应用内更新",
             keywords = "下载 安装 apk 升级 in app update",
+            rowType = SettingsRowType.Switch,
         ) { pos ->
             SettingsSwitchRow(
                 checked = state.inAppUpdate,
@@ -4208,6 +4416,7 @@ private fun communityAndAboutEntries(
             title = "更新频道",
             summary = "https://t.me/coui_unofficial_release",
             keywords = "telegram tg 频道 更新 发布 channel release",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "更新频道",
@@ -4222,6 +4431,7 @@ private fun communityAndAboutEntries(
             title = "讨论群",
             summary = "https://t.me/coui_unofficial",
             keywords = "telegram tg 讨论 群 交流 反馈 group chat",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "讨论群",
@@ -4236,6 +4446,7 @@ private fun communityAndAboutEntries(
             title = "关于",
             summary = aboutSummary,
             keywords = "版本 开源 致谢 协议 许可证 about",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "关于",
@@ -4355,6 +4566,7 @@ private fun hiddenFullBackupEntries(state: SettingsUiState): List<SettingsEntry>
         title = "导出本地备份",
         summary = "含登录 Cookie，请妥善保管",
         keywords = "全量 全部 登录 凭据 cookie 备份 导出 full backup export",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = "导出本地备份",
@@ -4369,6 +4581,7 @@ private fun hiddenFullBackupEntries(state: SettingsUiState): List<SettingsEntry>
         title = "导入本地备份",
         summary = "恢复凭据与全部数据（将覆盖）",
         keywords = "全量 全部 登录 凭据 cookie 恢复 导入 full backup restore import",
+        rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
             title = "导入本地备份",
@@ -4391,6 +4604,7 @@ private fun logoutSettingsEntries(
             title = "退出纯本地模式",
             summary = "保留本地关注名单",
             keywords = "登出 注销 登录 退出 logout exit",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "退出纯本地模式",
@@ -4410,6 +4624,7 @@ private fun logoutSettingsEntries(
             id = "logout",
             title = "退出登录",
             keywords = "登出 注销 退出 账号 logout exit",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
             SettingsArrowRow(
                 title = "退出登录",
