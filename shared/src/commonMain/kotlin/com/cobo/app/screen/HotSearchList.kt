@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
@@ -72,7 +73,6 @@ import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
 import com.cobo.app.ui.components.ErrorState
-import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.components.withMinimumRefreshDuration
 import com.cobo.app.ui.components.CoboFullPagePullToRefresh
@@ -234,8 +234,18 @@ internal fun LazyListScope.hotSectionItems(
     locationGranted: Boolean,
     onSearch: (String) -> Unit,
     onLink: (HotLink) -> Unit,
+    revealState: HotSearchRevealState? = null,
+    rowSpacing: Dp = 0.dp,
 ) {
+    val showDetail = App.settings.showHotDetail
+    val showBadge = App.settings.showHotBadge
+    val fadeContentModifier = if (revealState != null && revealState.crossfading) {
+        Modifier.graphicsLayer { alpha = revealState.revealAlpha().coerceIn(0f, 1f) }
+    } else {
+        Modifier
+    }
     var hasContent = false
+    var rowCursor = 0
     sections.forEachIndexed { sectionIndex, source ->
         val section = source.visibleForLocationPermission(locationGranted) ?: return@forEachIndexed
         val visible = section.items.filterNot { shouldFilterHotItem(it, rules) }
@@ -247,6 +257,7 @@ internal fun LazyListScope.hotSectionItems(
                 val link = section.headerLink
                 Row(
                     modifier = Modifier.fillMaxWidth()
+                        .then(fadeContentModifier)
                         .then(if (link != null) Modifier.clickable { onLink(link) } else Modifier)
                         .semantics { heading() }
                         .padding(horizontal = searchHorizontalPadding(), vertical = 7.dp),
@@ -259,27 +270,52 @@ internal fun LazyListScope.hotSectionItems(
                 }
             }
         }
+        val sectionStartRow = rowCursor
+        rowCursor += visible.size
         itemsIndexed(
             visible,
             key = { index, row -> "hot_${sectionIndex}_${index}_${row.title}" },
             contentType = { _, _ -> "hot_topic" },
-        ) { _, row ->
-            HotSearchRow(
-                row,
-                showDetail = App.settings.showHotDetail,
-                showBadge = App.settings.showHotBadge,
+        ) { index, row ->
+            HotSearchRowRevealCrossfade(
+                rowIndex = sectionStartRow + index,
+                revealState = revealState,
+                showDetail = showDetail,
+                showBadge = showBadge,
             ) {
-                onSearch(row.title)
+                HotSearchRow(
+                    row,
+                    showDetail = showDetail,
+                    showBadge = showBadge,
+                ) {
+                    onSearch(row.title)
+                }
             }
         }
         itemsIndexed(section.links, key = { i, _ -> "hot_more_${sectionIndex}_$i" }, contentType = { _, _ -> "hot_more" }) { _, link ->
-            Box(Modifier.fillMaxWidth().clickable { onLink(link) }.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.fillMaxWidth().then(fadeContentModifier).clickable { onLink(link) }.padding(vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
                 Text(link.title, color = COUITheme.colorScheme.primary, fontSize = 14.sp)
             }
         }
     }
+    if (revealState != null && revealState.crossfading && rowCursor < HotSearchSkeletonSpecs.size) {
+        item(key = "hot_skeleton_tail_fade", contentType = "hot_skeleton_tail_fade") {
+            HotSearchSkeletonFadeOutStack(
+                specs = HotSearchSkeletonSpecs.drop(rowCursor),
+                revealState = revealState,
+                rowSpacing = rowSpacing,
+                showDetail = showDetail,
+                showBadge = showBadge,
+            )
+        }
+    }
     if (!hasContent) item {
-        EmptyState(if (sections.any { it.items.isNotEmpty() }) "当前热搜均已被屏蔽规则隐藏" else "这个榜单暂时没有内容")
+        Box(Modifier.fillMaxWidth().then(fadeContentModifier)) {
+            EmptyState(if (sections.any { it.items.isNotEmpty() }) "当前热搜均已被屏蔽规则隐藏" else "这个榜单暂时没有内容")
+        }
     }
 }
 
@@ -631,6 +667,11 @@ fun HotSearchScreen(
     }
     val locationGranted = remember(nav.current) { hasLocationPermission() }
     val filterRules = ContentFilters.rules
+    val showHotSkeleton = activeContent.sections == null && activeContent.error == null
+    val hotRevealState = rememberHotSearchRevealState(
+        showSkeleton = showHotSkeleton,
+        resetKey = activeContent,
+    )
 
     PlatformBackHandler(enabled = subPages.isNotEmpty() && !(startsInCustomSubPage && subPages.size == 1)) {
         subPages.removeAt(subPages.lastIndex)
@@ -684,13 +725,34 @@ fun HotSearchScreen(
 
                         val sections = activeContent.sections
                         if (sections == null || (sections.isEmpty() && activeContent.error != null)) {
-                            item(key = "hot_search_state") {
-                                val error = activeContent.error
-                                if (error == null) {
-                                    LoadingState()
-                                } else {
-                                    ErrorState(error) {
-                                        scope.launch { activeContent.refresh() }
+                            val error = activeContent.error
+                            if (error == null) {
+                                hotSearchSkeletonItems(revealState = hotRevealState)
+                            } else {
+                                item(key = "hot_search_state") {
+                                    Box(Modifier.fillMaxWidth()) {
+                                        if (hotRevealState.crossfading) {
+                                            HotSearchSkeletonFadeOutStack(
+                                                specs = HotSearchSkeletonSpecs,
+                                                revealState = hotRevealState,
+                                                rowSpacing = 0.dp,
+                                            )
+                                        }
+                                        Box(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer {
+                                                    alpha = if (hotRevealState.crossfading) {
+                                                        hotRevealState.revealAlpha().coerceIn(0f, 1f)
+                                                    } else {
+                                                        1f
+                                                    }
+                                                },
+                                        ) {
+                                            ErrorState(error) {
+                                                scope.launch { activeContent.refresh() }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -718,6 +780,8 @@ fun HotSearchScreen(
                                         resolveWeiboLink(link.scheme)?.let { nav.push(Route.Web(it, link.title)) }
                                     }
                                 },
+                                revealState = hotRevealState,
+                                rowSpacing = 0.dp,
                             )
                         }
                     }

@@ -1309,6 +1309,9 @@ private fun SuperTopicInSearchContent(
         }
     }
 
+    val showSubmittedSkeleton = showingSubmitted &&
+        visibleSubmitted.isEmpty() &&
+        (store.loading || store.refreshing)
     CoboFullPagePullToRefresh(
         isRefreshing = store.refreshing,
         onRefresh = {
@@ -1323,6 +1326,19 @@ private fun SuperTopicInSearchContent(
         refreshTexts = FullPageRefreshTexts,
         completeHoldDurationMillis = FullPageRefreshHoldMillis,
     ) {
+        SearchSkeletonCrossfadeContainer(
+            showSkeleton = showSubmittedSkeleton,
+            resetKey = Triple(showingSubmitted, store.submitted, store.sort),
+            modifier = Modifier.fillMaxSize(),
+            skeleton = {
+                SearchResultsSkeleton(
+                    tab = SearchTab.Weibo,
+                    horizontalPadding = horizontalPadding,
+                    topPadding = topBarHeight + 6.dp,
+                    bottomPadding = 16.dp + navBottomPadding(),
+                )
+            },
+        ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -1534,7 +1550,7 @@ private fun SuperTopicInSearchContent(
                     item(key = "search_result_state") {
                         Box(Modifier.padding(horizontal = 12.dp)) {
                             when {
-                                store.loading || store.refreshing -> LoadingState()
+                                store.loading || store.refreshing -> Unit
                                 store.error != null -> Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -1640,6 +1656,7 @@ private fun SuperTopicInSearchContent(
                     }
                 }
             }
+        }
         }
     }
 }

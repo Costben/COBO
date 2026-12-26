@@ -88,7 +88,6 @@ import com.cobo.app.data.buildSearchSuggestEntries
 import com.cobo.app.data.visibleSearchHistory
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.ErrorState
-import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.MemberBadge
 import com.cobo.app.ui.components.fmtCount
 import io.github.suqi8.coui.kmp.anim.COUIInEase
@@ -229,6 +228,7 @@ fun LazyListScope.searchDiscoverItems(
     filterRules: ContentFilterRules = ContentFilters.rules,
     query: String = "",
     onSelectHotKeyword: (String) -> Unit = onSelectKeyword,
+    hotRevealState: HotSearchRevealState? = null,
 ) {
     val foldHistory = App.settings.foldSearchHistory
     val displayedHistory = visibleSearchHistory(history, App.settings.searchHistoryEnabled)
@@ -316,12 +316,47 @@ fun LazyListScope.searchDiscoverItems(
     val list = state.currentList ?: return
     val sections = list.sections
     if (sections == null || (sections.isEmpty() && list.error != null)) {
-        item(key = "hot_search_state") {
-            val error = list.error
-            if (error == null) LoadingState() else ErrorState(error, onRetry = onRetryHot)
+        val error = list.error
+        if (error == null && hotRevealState != null) {
+            hotSearchSkeletonItems(revealState = hotRevealState)
+        } else {
+            item(key = "hot_search_state") {
+                Box(Modifier.fillMaxWidth()) {
+                    if (hotRevealState != null && hotRevealState.crossfading) {
+                        HotSearchSkeletonFadeOutStack(
+                            specs = HotSearchSkeletonSpecs,
+                            revealState = hotRevealState,
+                            rowSpacing = 8.dp,
+                        )
+                    }
+                    if (error != null) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    alpha = if (hotRevealState != null && hotRevealState.crossfading) {
+                                        hotRevealState.revealAlpha().coerceIn(0f, 1f)
+                                    } else {
+                                        1f
+                                    }
+                                },
+                        ) {
+                            ErrorState(error, onRetry = onRetryHot)
+                        }
+                    }
+                }
+            }
         }
     } else {
-        hotSectionItems(sections, filterRules, locationGranted, onSelectHotKeyword, onOpenLink)
+        hotSectionItems(
+            sections = sections,
+            rules = filterRules,
+            locationGranted = locationGranted,
+            onSearch = onSelectHotKeyword,
+            onLink = onOpenLink,
+            revealState = hotRevealState,
+            rowSpacing = 8.dp,
+        )
     }
 }
 
