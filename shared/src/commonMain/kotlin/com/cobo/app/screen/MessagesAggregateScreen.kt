@@ -78,6 +78,7 @@ import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.rememberOffscreenCachedLayerBackdrop
 import com.cobo.app.ui.listScrollAlpha
 import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
@@ -102,6 +103,7 @@ import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -537,12 +539,14 @@ fun MessagesAggregateScreen(
     @Suppress("UNUSED_PARAMETER") topInset: Dp,
     state: MessagesTabState = remember { MessagesTabState() },
     embeddedInMainBar: Boolean = true,
+    contentBackdrop: LayerBackdrop? = null,
 ) {
     val blur = blurEffectsEnabled()
     val pageColor = pageContainerColor()
     val surfaceColor = pageSurfaceColor()
     val scheme = COUITheme.colorScheme
-    val backdrop = rememberLayerBackdrop()
+    val ownBackdrop = rememberOffscreenCachedLayerBackdrop(blur && contentBackdrop == null)
+    val backdrop = contentBackdrop ?: ownBackdrop
     val pullState = rememberFullPagePullToRefreshState()
     val manualRefresh = remember { kotlinx.coroutines.flow.MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
 

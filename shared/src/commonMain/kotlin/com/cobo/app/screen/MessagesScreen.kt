@@ -83,6 +83,7 @@ import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.glassBarContentTop
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.rememberOffscreenCachedLayerBackdrop
 import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.LocalExpandedInlineHeader
@@ -122,6 +123,7 @@ import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -318,12 +320,14 @@ fun MessagesScreen(
     nav: NavState,
     @Suppress("UNUSED_PARAMETER") topInset: Dp,
     state: MessagesTabState = remember { MessagesTabState() },
+    contentBackdrop: LayerBackdrop? = null,
 ) {
     MessagesTwoRowScaffold(
         nav = nav,
         state = state,
         embeddedInMainBar = true,
         guest = false,
+        contentBackdrop = contentBackdrop,
     )
 }
 
@@ -368,12 +372,14 @@ private fun MessagesTwoRowScaffold(
     state: MessagesTabState,
     embeddedInMainBar: Boolean,
     guest: Boolean,
+    contentBackdrop: LayerBackdrop? = null,
 ) {
     val scope = rememberCoroutineScope()
     val blur = blurEffectsEnabled()
     val pageColor = pageContainerColor()
     val surfaceColor = pageSurfaceColor()
-    val backdrop = rememberLayerBackdrop()
+    val ownBackdrop = rememberOffscreenCachedLayerBackdrop(blur && contentBackdrop == null)
+    val backdrop = contentBackdrop ?: ownBackdrop
     val horizontalPadding = searchHorizontalPadding()
     val expandedInlineHeader = LocalExpandedInlineHeader.current
     val firstRowHeight = if (embeddedInMainBar) FeedTitleRowHeight else TwoRowTopAppBarDefaults.FirstRowHeight

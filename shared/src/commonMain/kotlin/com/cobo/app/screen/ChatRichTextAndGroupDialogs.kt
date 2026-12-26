@@ -83,13 +83,21 @@ internal fun buildChatRichHtml(
     knownUsers: Map<String, User> = emptyMap(),
 ): String {
     if (rawHtmlOrText.isBlank()) return rawHtmlOrText
-    val nameToUid = buildMap<String, String> {
-        knownUsers.values.forEach { user ->
-            val n = user.name.trim()
-            if (n.isNotBlank() && user.id.isNotBlank() && !containsKey(n)) put(n, user.id)
-        }
+    val hasMention = rawHtmlOrText.contains('@')
+    if (!hasMention && !rawHtmlOrText.contains("[/") && !rawHtmlOrText.contains("http", ignoreCase = true)) {
+        return rawHtmlOrText
     }
-    val sortedNames = nameToUid.keys.sortedByDescending { it.length }
+    val nameToUid = if (hasMention && knownUsers.isNotEmpty()) {
+        buildMap<String, String> {
+            knownUsers.values.forEach { user ->
+                val n = user.name.trim()
+                if (n.isNotBlank() && user.id.isNotBlank() && !containsKey(n)) put(n, user.id)
+            }
+        }
+    } else {
+        emptyMap()
+    }
+    val sortedNames = if (nameToUid.isNotEmpty()) nameToUid.keys.sortedByDescending { it.length } else emptyList()
     val out = StringBuilder(rawHtmlOrText.length + 32)
     var cursor = 0
     HtmlTagOrAnchorRegex.findAll(rawHtmlOrText).forEach { tagMatch ->

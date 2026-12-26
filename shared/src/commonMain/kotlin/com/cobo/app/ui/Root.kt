@@ -189,6 +189,7 @@ import com.cobo.app.ui.components.SaveImageItem
 import com.cobo.app.ui.components.SaveImagesMenu
 import com.cobo.app.ui.components.UpdateDialog
 import com.cobo.app.ui.components.rememberImageSaveState
+import io.github.suqi8.coui.kmp.basic.LocalPlatformAppBarMaterialEnabled
 import io.github.suqi8.coui.kmp.basic.LocalPlatformBottomBarMaterialEnabled
 import io.github.suqi8.coui.kmp.basic.PreciseClickState
 import io.github.suqi8.coui.kmp.basic.Scaffold
@@ -528,6 +529,9 @@ fun CoboRoot(
                 }
             }
             CompositionLocalProvider(
+                // C30 & C32: 全局禁用 ColorOS 原生顶栏/底栏材质，全部由前端库绘制。
+                LocalPlatformAppBarMaterialEnabled provides false,
+                LocalPlatformBottomBarMaterialEnabled provides false,
                 LocalConsumedSideSafePadding provides consumedSideSafe,
                 LocalVerticalRailActive provides verticalRailActive,
                 LocalVerticalRailCameraCenterY provides railCameraCenterY,

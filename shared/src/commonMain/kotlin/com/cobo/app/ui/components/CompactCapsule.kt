@@ -9,6 +9,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -29,10 +30,14 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.ui.blurEffectsEnabled
@@ -46,6 +51,7 @@ import io.github.suqi8.coui.kmp.blur.isBlurEnabled
 import io.github.suqi8.coui.kmp.blur.textureBlur
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import kotlin.math.ceil
 import kotlin.math.max
 
 private val ChipTabCheckedSurfaceLight = Color(0xFFF5F6F7)
@@ -258,31 +264,42 @@ internal fun Modifier.inputCapsuleGlass(
     val pillShape = remember(squircleEnabled, cornerRadius) {
         CapsuleOutlineShape(cornerRadius = cornerRadius, squircleEnabled = squircleEnabled)
     }
+    val shadowShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val density = LocalDensity.current
     val blurActive = blurEffectsEnabled() && isBlurEnabled() && backdrop != null
-    val blurRadiusDp = remember(density) { with(density) { GlassChipDefaults.BlurRadiusPx.toDp().value } }
+    val blurRadiusDp = remember(density) {
+        with(density) { GlassChipDefaults.BlurRadiusPx.coerceAtMost(38.5f).toDp().value }
+    }
     val blurColors = remember(isDark, blurActive) {
         if (blurActive) GlassChipDefaults.blurColors(isDark, fraction = 1f) else null
     }
     val surfaceStops = if (isDark) ChipTabSurfaceStopsDark else ChipTabSurfaceStopsLight
+    val rimLayer = rememberGraphicsLayer()
 
     return this
-        .dropShadow(pillShape) {
-            val shadow = ChipTabDefaults.CheckedShadow
-            radius = shadow.radius.toPx()
-            color = shadow.color
-            offset = Offset(shadow.offset.x.toPx(), shadow.offset.y.toPx())
-            alpha = shadow.alpha
-        }
+        .then(
+            if (!isDark) {
+                Modifier.dropShadow(shadowShape) {
+                    val shadow = ChipTabDefaults.CheckedShadow
+                    radius = shadow.radius.toPx()
+                    color = shadow.color
+                    offset = Offset(shadow.offset.x.toPx(), shadow.offset.y.toPx())
+                    alpha = shadow.alpha
+                }
+            } else {
+                Modifier
+            },
+        )
         .then(if (isDark) Modifier.chipTabCausticLight() else Modifier)
         .then(
             if (blurColors != null) {
                 val targetBackdrop = backdrop!!
                 Modifier.textureBlur(
                     backdrop = targetBackdrop,
-                    shape = pillShape,
+                    shape = shadowShape,
                     blurRadius = blurRadiusDp,
                     colors = blurColors,
+                    noiseCoefficient = 0f,
                 )
             } else {
                 Modifier
@@ -291,15 +308,29 @@ internal fun Modifier.inputCapsuleGlass(
         .drawWithCache {
             val outline = pillShape.createOutline(size, layoutDirection, this@drawWithCache)
             val silhouette = Path().apply { addOutline(outline) }
-            val surfaceBrush = Brush.verticalGradient(colorStops = surfaceStops, startY = 0f, endY = size.height)
-            onDrawWithContent {
-                if (blurColors == null) {
+            val surfaceBrush = if (blurColors == null) {
+                Brush.verticalGradient(colorStops = surfaceStops, startY = 0f, endY = size.height)
+            } else {
+                null
+            }
+            val cacheSize = IntSize(
+                width = ceil(size.width).toInt().coerceAtLeast(1),
+                height = ceil(size.height).toInt().coerceAtLeast(1),
+            )
+            rimLayer.compositingStrategy = CompositingStrategy.Offscreen
+            rimLayer.record(size = cacheSize) {
+                if (surfaceBrush != null) {
                     drawPath(path = silhouette, brush = surfaceBrush)
                 }
                 clipPath(silhouette) {
                     drawChipTabCheckedRim(silhouette = silhouette, isDark = isDark)
                 }
-                clipPath(silhouette) { this@onDrawWithContent.drawContent() }
+            }
+            onDrawWithContent {
+                if (!rimLayer.isReleased) {
+                    drawLayer(rimLayer)
+                }
+                this@onDrawWithContent.drawContent()
             }
         }
 }
