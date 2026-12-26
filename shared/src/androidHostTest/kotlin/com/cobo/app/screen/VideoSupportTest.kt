@@ -7,6 +7,7 @@ import com.cobo.app.data.VideoInfo
 import com.cobo.app.data.VideoTopBarButton
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.CutoutRectDp
+import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.platform.ScreenCornerRadiiDp
 import com.cobo.app.platform.resolveVideoChromeInsets
 import org.junit.Assert.assertEquals
@@ -642,5 +643,277 @@ class VideoSupportTest {
         )
         assertEquals("https://weibo.com/", publicCdn["Referer"])
         assertNull(publicCdn["Cookie"])
+    }
+
+    @Test
+    fun largeDisplayKeepsAppOrientationWithoutSeamlessStageOrTiltSensor() {
+        assertFalse(
+            shouldUseVideoSeamlessStage(
+                supportsAppDrivenSeamlessRotation = true,
+                isLargeDisplay = true,
+            ),
+        )
+        assertTrue(
+            shouldUseVideoSeamlessStage(
+                supportsAppDrivenSeamlessRotation = true,
+                isLargeDisplay = false,
+            ),
+        )
+        assertFalse(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = true,
+                isWideVideo = true,
+                orientationOverride = null,
+                isLandscapeView = true,
+                seamlessStage = false,
+                prefersExplicitTiltOrientation = true,
+            ),
+        )
+        assertFalse(
+            shouldApplyVideoOrientation(
+                isLargeDisplay = true,
+                orientationOverride = null,
+                hasModifiedOrientation = false,
+            ),
+        )
+        assertTrue(
+            shouldApplyVideoOrientation(
+                isLargeDisplay = true,
+                orientationOverride = PlatformOrientation.Portrait,
+                hasModifiedOrientation = false,
+            ),
+        )
+        // 折叠屏从竖屏态展开为大屏时，此前已改过方向，需要再次下发以解除竖屏锁定。
+        assertTrue(
+            shouldApplyVideoOrientation(
+                isLargeDisplay = true,
+                orientationOverride = null,
+                hasModifiedOrientation = true,
+            ),
+        )
+
+        // 大屏元数据未就绪、竖屏视频、横屏视频在未手动覆盖时均保持 appOrientation，不强锁竖屏。
+        assertEquals(
+            PlatformOrientation.Unspecified,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = true,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = false,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = 0,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Unspecified,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = true,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = 0,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = true,
+                appOrientation = PlatformOrientation.Portrait,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = false,
+                sensorTiltSide = 1,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = true,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = PlatformOrientation.Portrait,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = 1,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Landscape,
+            resolveVideoManualToggleOrientation(
+                isLandscapeView = false,
+                isLargeDisplay = true,
+                useExplicitLandscapeSide = true,
+                sensorTiltSide = 1,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoManualToggleOrientation(
+                isLandscapeView = true,
+                isLargeDisplay = true,
+                useExplicitLandscapeSide = true,
+                sensorTiltSide = 1,
+            ),
+        )
+    }
+
+    @Test
+    fun phonePreservesExistingVideoOrientationRules() {
+        assertTrue(
+            shouldApplyVideoOrientation(
+                isLargeDisplay = false,
+                orientationOverride = null,
+                hasModifiedOrientation = false,
+            ),
+        )
+        assertTrue(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = false,
+                isWideVideo = true,
+                orientationOverride = null,
+                isLandscapeView = false,
+                seamlessStage = true,
+                prefersExplicitTiltOrientation = true,
+            ),
+        )
+        assertFalse(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = false,
+                isWideVideo = false,
+                orientationOverride = null,
+                isLandscapeView = false,
+                seamlessStage = true,
+                prefersExplicitTiltOrientation = true,
+            ),
+        )
+        assertFalse(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = false,
+                isWideVideo = true,
+                orientationOverride = PlatformOrientation.Portrait,
+                isLandscapeView = false,
+                seamlessStage = true,
+                prefersExplicitTiltOrientation = true,
+            ),
+        )
+        assertTrue(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = false,
+                isWideVideo = true,
+                orientationOverride = PlatformOrientation.LandscapeLeft,
+                isLandscapeView = true,
+                seamlessStage = true,
+                prefersExplicitTiltOrientation = true,
+            ),
+        )
+
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = false,
+                prefersExplicitTiltOrientation = false,
+                sensorTiltSide = 1,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Sensor,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = false,
+                sensorTiltSide = 0,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = 0,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.LandscapeLeft,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = 1,
+                landscapeForSide = { side ->
+                    if (side < 0) PlatformOrientation.LandscapeRight else PlatformOrientation.LandscapeLeft
+                },
+            ),
+        )
+        // iOS 方向映射：side=1 对应 LandscapeRight，side=-1 对应 LandscapeLeft。
+        val iosLandscapeForSide: (Int) -> PlatformOrientation = { side ->
+            if (side < 0) PlatformOrientation.LandscapeLeft else PlatformOrientation.LandscapeRight
+        }
+        assertEquals(
+            PlatformOrientation.LandscapeRight,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = 1,
+                landscapeForSide = iosLandscapeForSide,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.LandscapeLeft,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Unspecified,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = -1,
+                landscapeForSide = iosLandscapeForSide,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.LandscapeRight,
+            resolveVideoManualToggleOrientation(
+                isLandscapeView = false,
+                isLargeDisplay = false,
+                useExplicitLandscapeSide = true,
+                sensorTiltSide = -1,
+                landscapeForSide = { side ->
+                    if (side < 0) PlatformOrientation.LandscapeRight else PlatformOrientation.LandscapeLeft
+                },
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.LandscapeLeft,
+            resolveVideoManualToggleOrientation(
+                isLandscapeView = false,
+                isLargeDisplay = false,
+                useExplicitLandscapeSide = true,
+                sensorTiltSide = 0,
+                landscapeForSide = { side ->
+                    if (side < 0) PlatformOrientation.LandscapeRight else PlatformOrientation.LandscapeLeft
+                },
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Landscape,
+            resolveVideoManualToggleOrientation(
+                isLandscapeView = false,
+                isLargeDisplay = false,
+                useExplicitLandscapeSide = false,
+                sensorTiltSide = 1,
+            ),
+        )
     }
 }

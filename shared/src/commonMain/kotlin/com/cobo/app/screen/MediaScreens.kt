@@ -2960,8 +2960,19 @@ fun VideoScreen(
             val videoTransition = LocalRouteTransition.current
             val stageScope = rememberCoroutineScope()
             VideoWindowRotationEffect()
-            val seamlessStage = supportsAppDrivenSeamlessRotation
+            val appOrientation = resolveAppOrientation(
+                allowLandscape = App.settings.allowLandscape,
+                foldableMode = App.settings.foldableMode,
+                isLargeDisplay = screenConfig.isLargeDisplay,
+            )
+            val seamlessStage = shouldUseVideoSeamlessStage(
+                supportsAppDrivenSeamlessRotation = supportsAppDrivenSeamlessRotation,
+                isLargeDisplay = screenConfig.isLargeDisplay,
+            )
+            var hasModifiedOrientation by remember { mutableStateOf(false) }
             fun restoreAppOrientation() {
+                if (!hasModifiedOrientation) return
+                hasModifiedOrientation = false
                 setScreenOrientation(
                     resolveAppOrientation(
                         allowLandscape = App.settings.allowLandscape,
@@ -2973,6 +2984,7 @@ fun VideoScreen(
             // 播放器单独跟随重力感应自动横竖屏，不受「允许横屏」设置与系统自动旋转开关限制；
             // 点旋转按钮时锁定到指定方向，直到再次切换或退出播放器。
             // 竖屏内容只按竖屏播放；只有画面本身是宽比高大的视频才允许重力感应横屏。
+            // 大屏/平板未手动覆盖时保持当前/应用级方向，居中缩放显示，不强转竖屏。
             val isWideVideo = player.videoWidth > 0 && player.videoWidth > player.videoHeight
             val currentIsLandscape by rememberUpdatedState(isLandscapeView)
             // C1, C2: 触发横竖屏切换时直接收起播放控件，避免旋转完成后横屏再弹出一遍遮挡画面。
@@ -2980,12 +2992,18 @@ fun VideoScreen(
             val liveWindowSide = rememberLiveWindowLandscapeSide()
             val currentLiveWindowSide by rememberUpdatedState(liveWindowSide)
             val sensorTiltSide = rememberDeviceOrientationSide(
-                enabled = isWideVideo &&
-                    (orientationOverride == null || (isLandscapeView && orientationOverride != PlatformOrientation.Portrait)) &&
-                    (seamlessStage || prefersExplicitTiltOrientation),
+                enabled = shouldEnableVideoTiltSensor(
+                    isLargeDisplay = screenConfig.isLargeDisplay,
+                    isWideVideo = isWideVideo,
+                    orientationOverride = orientationOverride,
+                    isLandscapeView = isLandscapeView,
+                    seamlessStage = seamlessStage,
+                    prefersExplicitTiltOrientation = prefersExplicitTiltOrientation,
+                ),
             )
-            LaunchedEffect(sensorTiltSide, isLandscapeView) {
-                if (isLandscapeView &&
+            LaunchedEffect(sensorTiltSide, isLandscapeView, screenConfig.isLargeDisplay) {
+                if (!screenConfig.isLargeDisplay &&
+                    isLandscapeView &&
                     orientationOverride != null &&
                     orientationOverride != PlatformOrientation.Portrait &&
                     (sensorTiltSide == 1 || sensorTiltSide == -1)
@@ -3142,18 +3160,14 @@ fun VideoScreen(
                 }
             }
 
-            val resolvedTargetOrientation = orientationOverride ?: if (isWideVideo) {
-                if (prefersExplicitTiltOrientation) {
-                    when (sensorTiltSide) {
-                        1, -1 -> landscapeOrientationForSide(sensorTiltSide)
-                        else -> PlatformOrientation.Portrait
-                    }
-                } else {
-                    PlatformOrientation.Sensor
-                }
-            } else {
-                PlatformOrientation.Portrait
-            }
+            val resolvedTargetOrientation = resolveVideoTargetOrientation(
+                isLargeDisplay = screenConfig.isLargeDisplay,
+                appOrientation = appOrientation,
+                orientationOverride = orientationOverride,
+                isWideVideo = isWideVideo,
+                prefersExplicitTiltOrientation = prefersExplicitTiltOrientation,
+                sensorTiltSide = sensorTiltSide,
+            )
 
             LaunchedEffect(resolvedTargetOrientation, isLandscapeView) {
                 val targetIsLandscape = when (resolvedTargetOrientation) {
@@ -3173,8 +3187,29 @@ fun VideoScreen(
                 }
             }
 
-            LaunchedEffect(seamlessStage, resolvedTargetOrientation, isLandscapeView) {
+            LaunchedEffect(
+                seamlessStage,
+                resolvedTargetOrientation,
+                isLandscapeView,
+                screenConfig.isLargeDisplay,
+                orientationOverride,
+            ) {
+                if (!shouldApplyVideoOrientation(
+                        isLargeDisplay = screenConfig.isLargeDisplay,
+                        orientationOverride = orientationOverride,
+                        hasModifiedOrientation = hasModifiedOrientation,
+                    )
+                ) {
+                    return@LaunchedEffect
+                }
+                hasModifiedOrientation = true
                 if (!seamlessStage) {
+                    if (stageEntering || stageExiting || stageFlipping) {
+                        portraitStageJob?.cancel()
+                        stageEntering = false
+                        stageExiting = false
+                        stageFlipping = false
+                    }
                     setScreenOrientation(resolvedTargetOrientation)
                     return@LaunchedEffect
                 }
@@ -3842,14 +3877,12 @@ fun VideoScreen(
                             } else {
                                 controlsInteractionTick++
                             }
-                            orientationOverride = if (isLandscapeView) {
-                                PlatformOrientation.Portrait
-                            } else if (supportsAppDrivenSeamlessRotation || prefersExplicitTiltOrientation) {
-                                val preferredSide = if (sensorTiltSide != 0) sensorTiltSide else 1
-                                landscapeOrientationForSide(preferredSide)
-                            } else {
-                                PlatformOrientation.Landscape
-                            }
+                            orientationOverride = resolveVideoManualToggleOrientation(
+                                isLandscapeView = isLandscapeView,
+                                isLargeDisplay = screenConfig.isLargeDisplay,
+                                useExplicitLandscapeSide = supportsAppDrivenSeamlessRotation || prefersExplicitTiltOrientation,
+                                sensorTiltSide = sensorTiltSide,
+                            )
                         },
                         size = VideoCompactPillHeight,
                         modifier = Modifier.semantics {
