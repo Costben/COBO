@@ -7,8 +7,10 @@ import com.cobo.app.data.VideoDefaultQuality
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformHttp
+import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.ioDispatcher
+import com.cobo.app.platform.landscapeOrientationForSide
 import com.cobo.app.platform.parseUrlHost
 import com.cobo.app.platform.platformNetworkType
 import com.cobo.app.platform.resolveRelativeUrl
@@ -1324,4 +1326,78 @@ internal fun computePortraitAnchoredStageTransform(
         scale = scale,
         rotationDegrees = stageAngleDegrees * p,
     )
+}
+
+/** 大屏/平板不启用手机端竖屏锚定旋转舞台，避免误触发 90°/180° 旋转动画与等待超时。 */
+internal fun shouldUseVideoSeamlessStage(
+    supportsAppDrivenSeamlessRotation: Boolean,
+    isLargeDisplay: Boolean,
+): Boolean = supportsAppDrivenSeamlessRotation && !isLargeDisplay
+
+/** 是否需要注册设备倾角传感器；大屏交由系统方向管理，不额外监听重力传感器。 */
+internal fun shouldEnableVideoTiltSensor(
+    isLargeDisplay: Boolean,
+    isWideVideo: Boolean,
+    orientationOverride: PlatformOrientation?,
+    isLandscapeView: Boolean,
+    seamlessStage: Boolean,
+    prefersExplicitTiltOrientation: Boolean,
+): Boolean {
+    if (isLargeDisplay) return false
+    return isWideVideo &&
+        (orientationOverride == null || (isLandscapeView && orientationOverride != PlatformOrientation.Portrait)) &&
+        (seamlessStage || prefersExplicitTiltOrientation)
+}
+
+/**
+ * 解析全屏视频播放器的目标屏幕方向。
+ * 大屏/平板在未手动旋转覆盖时保持应用级方向（避免元数据加载前或竖屏视频强转竖屏）；
+ * 普通手机维持既有重力感应与竖屏视频锁定规则。
+ */
+internal fun resolveVideoTargetOrientation(
+    isLargeDisplay: Boolean,
+    appOrientation: PlatformOrientation,
+    orientationOverride: PlatformOrientation?,
+    isWideVideo: Boolean,
+    prefersExplicitTiltOrientation: Boolean,
+    sensorTiltSide: Int,
+    landscapeForSide: (Int) -> PlatformOrientation = ::landscapeOrientationForSide,
+): PlatformOrientation {
+    if (orientationOverride != null) return orientationOverride
+    if (isLargeDisplay) return appOrientation
+    if (!isWideVideo) return PlatformOrientation.Portrait
+    return if (prefersExplicitTiltOrientation) {
+        when (sensorTiltSide) {
+            1, -1 -> landscapeForSide(sensorTiltSide)
+            else -> PlatformOrientation.Portrait
+        }
+    } else {
+        PlatformOrientation.Sensor
+    }
+}
+
+/** 大屏/平板未手动覆盖且播放器未改过方向时，跳过方向请求以保持当前窗口方向。 */
+internal fun shouldApplyVideoOrientation(
+    isLargeDisplay: Boolean,
+    orientationOverride: PlatformOrientation?,
+    hasModifiedOrientation: Boolean,
+): Boolean = !isLargeDisplay || orientationOverride != null || hasModifiedOrientation
+
+/**
+ * 解析点击视频旋转按钮后的手动锁定方向。
+ * 大屏/平板在横屏与竖屏之间直接切换（横屏侧交给系统传感器），手机维持既有方向侧锁定规则。
+ */
+internal fun resolveVideoManualToggleOrientation(
+    isLandscapeView: Boolean,
+    isLargeDisplay: Boolean,
+    useExplicitLandscapeSide: Boolean,
+    sensorTiltSide: Int,
+    landscapeForSide: (Int) -> PlatformOrientation = ::landscapeOrientationForSide,
+): PlatformOrientation {
+    if (isLandscapeView) return PlatformOrientation.Portrait
+    if (!isLargeDisplay && useExplicitLandscapeSide) {
+        val preferredSide = if (sensorTiltSide != 0) sensorTiltSide else 1
+        return landscapeForSide(preferredSide)
+    }
+    return PlatformOrientation.Landscape
 }
