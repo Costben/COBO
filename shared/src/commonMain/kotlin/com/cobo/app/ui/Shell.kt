@@ -400,8 +400,11 @@ fun MainShell(nav: NavState) {
     val blur = blurEffectsEnabled()
     val guest = remember { App.repo.guest }
     val tabUsesOwnBackdrop = tab == 1 && !guest
+    // 首页（tab 0）仅顶栏、分段胶囊与底栏 3 处局部采样，启用整屏离屏缓存反而会在 120Hz 滚动时每帧多光栅化整屏
+    // （其中 70%+ 中段内容从未被模糊采样）；消息页（tab 1）与「我」页（tab 2）顶栏含多颗玻璃组件，
+    // 启用离屏缓存可避免每帧重放列表 DisplayList。
     val backdrop = rememberOffscreenCachedLayerBackdrop(
-        enabled = blur && !tabUsesOwnBackdrop,
+        enabled = blur && tab == 2 && !guest,
     )
     val messagesTabBackdrop = rememberOffscreenCachedLayerBackdrop(
         enabled = blur && tabUsesOwnBackdrop,

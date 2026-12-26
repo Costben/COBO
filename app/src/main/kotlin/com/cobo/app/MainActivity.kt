@@ -119,7 +119,10 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         AndroidPlatformHolder.isAppForeground = true
-        UnreadNotificationManager.syncKeepAliveIfNeeded(this)
+        val appContext = applicationContext
+        activityScope.launch {
+            UnreadNotificationManager.syncKeepAliveIfNeeded(appContext)
+        }
         pendingClipboardCheck = true
     }
 
