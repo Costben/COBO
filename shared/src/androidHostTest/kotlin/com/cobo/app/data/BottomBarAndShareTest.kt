@@ -83,6 +83,55 @@ class BottomBarAndShareTest {
     }
 
     @Test
+    fun bottomLeftActionCoversAllBottomBarItemsAndPreservesLegacyKeys() {
+        assertEquals(BottomLeftAction.Refresh, BottomLeftAction.fromKey(null))
+        assertEquals(BottomLeftAction.Refresh, BottomLeftAction.fromKey(""))
+        assertEquals(BottomLeftAction.Refresh, BottomLeftAction.fromKey("unknown"))
+
+        assertEquals(BottomLeftAction.Refresh, BottomLeftAction.fromKey("refresh"))
+        assertEquals("回到顶部刷新", BottomLeftAction.Refresh.label)
+        assertEquals(BottomLeftAction.Search, BottomLeftAction.fromKey("search"))
+        assertEquals("搜索", BottomLeftAction.Search.label)
+        assertEquals(BottomLeftAction.Favorites, BottomLeftAction.fromKey("favorites"))
+        assertEquals("打开收藏夹", BottomLeftAction.Favorites.label)
+        assertEquals(BottomLeftAction.Anywhere, BottomLeftAction.fromKey("anywhere"))
+        assertEquals("Anywhere", BottomLeftAction.Anywhere.label)
+        assertEquals(BottomBarItem.AnywhereSettings, BottomLeftAction.Anywhere.bottomBarItem)
+        assertEquals("执行已配置的 Anywhere 融合球规则", BottomLeftAction.Anywhere.description)
+
+        val keys = BottomLeftAction.entries.map { it.key }
+        assertEquals(BottomLeftAction.entries.size, keys.distinct().size)
+        assertEquals(BottomBarItem.entries.size, BottomLeftAction.entries.size)
+
+        BottomBarItem.entries.forEach { item ->
+            val mapped = BottomLeftAction.fromBottomBarItem(item)
+            assertEquals(item, mapped.bottomBarItem)
+            assertEquals(item.key, mapped.key)
+            assertEquals(item.category, mapped.category)
+            assertEquals(mapped, BottomLeftAction.fromKey(item.key))
+            assertTrue(mapped.label.isNotBlank())
+            assertTrue(mapped.description.isNotBlank())
+            assertTrue(bottomBarItemIcon(mapped.bottomBarItem).name.isNotBlank())
+        }
+
+        val groupedCategories = BottomLeftAction.groupedEntries.map { it.first }
+        assertEquals(BottomBarCategory.entries, groupedCategories)
+        BottomLeftAction.groupedEntries.forEach { (category, actions) ->
+            assertTrue(actions.isNotEmpty())
+            assertEquals(
+                actions.sortedBy { it.bottomBarItem.ordinal },
+                actions,
+            )
+            actions.forEach { action ->
+                assertEquals(category, action.category)
+            }
+        }
+        val ordered = BottomLeftAction.orderedEntries
+        assertEquals(BottomLeftAction.entries.size, ordered.size)
+        assertEquals(BottomLeftAction.entries.toSet(), ordered.toSet())
+    }
+
+    @Test
     fun profileStatusesCacheRespectsTtlAndLruEviction() {
         val cache = ProfileStatusesCache(maxEntries = 2, ttlMillis = 10_000L)
         val sample = CachedProfileStatuses(

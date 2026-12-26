@@ -161,6 +161,7 @@ import com.cobo.app.data.AnywhereContext
 import com.cobo.app.data.AnywhereEngine
 import com.cobo.app.data.Account
 import com.cobo.app.data.AnimationSpeed
+import com.cobo.app.data.BottomBarCategory
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.FeedPage
@@ -1636,32 +1637,6 @@ fun MainShell(nav: NavState) {
         val quickSwitchAccount = App.settings.quickSwitchAccount
         val bottomLeftAction = App.settings.bottomLeftAction
         val feedTabTapAction = App.settings.feedTabTapAction
-        val triggerBottomLeftAction: (BottomLeftAction) -> Unit = { action ->
-            if (!feedPanelCovering && !bottomBarHidden) {
-                when (action) {
-                    BottomLeftAction.Refresh -> {
-                        if (tab == 1) App.requestMessagesTop()
-                        else {
-                            if (tab != 0) nav.setTab(0)
-                            App.requestFeedTop(FeedTopAction.RefreshFromAccessory)
-                            AnywhereEngine.onButtonClick(AnywhereButtonTarget.RefreshFeed)
-                        }
-                    }
-                    BottomLeftAction.Search -> {
-                        if (tab != 0) nav.setTab(0)
-                        openFeedSearch()
-                    }
-                    BottomLeftAction.Favorites -> {
-                        nav.push(Route.Favorites)
-                    }
-                    BottomLeftAction.Anywhere -> {
-                        AnywhereEngine.onFusionBallClick(
-                            AnywhereContext(route = nav.stack.lastOrNull { !it.exiting }?.route),
-                        )
-                    }
-                }
-            }
-        }
         val dualPaneBottomBarHost = LocalDualPaneBottomBarHost.current
         val bottomBarHeightPxState = remember { mutableIntStateOf(0) }
         val restingBottomBarTopState = remember { mutableFloatStateOf(0f) }
@@ -1688,6 +1663,77 @@ fun MainShell(nav: NavState) {
                     }
                     unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
                     else -> nav.push(Route.Notifications(unreadTab))
+                }
+            }
+        }
+        val triggerBottomBarItemAction: (BottomBarItem) -> Unit = { item ->
+            when (item) {
+                BottomBarItem.Messages -> openMessages()
+                BottomBarItem.Feed -> nav.setTab(0)
+                BottomBarItem.Profile -> nav.setTab(2)
+                BottomBarItem.Publish -> {
+                    if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
+                        nav.push(Route.Publish())
+                        AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
+                    }
+                }
+                BottomBarItem.Refresh -> {
+                    if (tab == 1) App.requestMessagesTop()
+                    else {
+                        if (tab != 0) nav.setTab(0)
+                        App.requestFeedTop(FeedTopAction.RefreshFromAccessory)
+                        AnywhereEngine.onButtonClick(AnywhereButtonTarget.RefreshFeed)
+                    }
+                }
+                BottomBarItem.Search -> {
+                    if (tab != 0) nav.setTab(0)
+                    openFeedSearch()
+                }
+                BottomBarItem.Notifications -> {
+                    if (guest) App.toast("纯本地模式没有消息通知，登录后可用")
+                    else nav.push(Route.Notifications())
+                }
+                BottomBarItem.HotSearch -> nav.push(
+                    Route.Container(
+                        "106003type=25&t=3&disable_hot=1&filter_type=realtimehot",
+                        "热搜榜",
+                    ),
+                )
+                BottomBarItem.Topic -> nav.push(Route.Topic())
+                BottomBarItem.Nearby -> {
+                    if (guest) App.toast("纯本地模式不能查看附近微博，登录后可用")
+                    else nav.push(Route.Nearby)
+                }
+                BottomBarItem.Favorites -> nav.push(Route.Favorites)
+                BottomBarItem.ReadLater -> nav.push(Route.ReadLater)
+                BottomBarItem.History -> nav.push(Route.History)
+                BottomBarItem.MyLikes -> {
+                    if (guest) App.toast("纯本地模式不能查看赞过的微博，登录后可用")
+                    else nav.push(Route.MyLikes)
+                }
+                BottomBarItem.Drafts -> nav.push(Route.Drafts)
+                BottomBarItem.MyStatuses -> {
+                    if (guest) App.toast("纯本地模式没有个人主页，登录后可用")
+                    else nav.push(Route.Profile(null))
+                }
+                BottomBarItem.Accounts -> nav.push(Route.Accounts)
+                BottomBarItem.Settings -> nav.push(Route.Settings)
+                BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
+                BottomBarItem.BottomBarOrderSettings -> nav.push(Route.BottomBarOrderSettings)
+                BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
+                BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
+                BottomBarItem.About -> nav.push(Route.About)
+                BottomBarItem.Changelog -> nav.push(Route.Changelog)
+            }
+        }
+        val triggerBottomLeftAction: (BottomLeftAction) -> Unit = { action ->
+            if (!feedPanelCovering && !bottomBarHidden) {
+                if (action == BottomLeftAction.Anywhere) {
+                    AnywhereEngine.onFusionBallClick(
+                        AnywhereContext(route = nav.stack.lastOrNull { !it.exiting }?.route),
+                    )
+                } else {
+                    triggerBottomBarItemAction(action.bottomBarItem)
                 }
             }
         }
@@ -1772,59 +1818,7 @@ fun MainShell(nav: NavState) {
                             }
                         },
                         onItemAction = { item ->
-                            if (bottomBarActive) {
-                                when (item) {
-                                    BottomBarItem.Messages -> openMessages()
-                                    BottomBarItem.Feed -> nav.setTab(0)
-                                    BottomBarItem.Profile -> nav.setTab(2)
-                                    BottomBarItem.Publish -> {
-                                        if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
-                                            nav.push(Route.Publish())
-                                            AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
-                                        }
-                                    }
-                                    BottomBarItem.Search -> {
-                                        if (tab != 0) nav.setTab(0)
-                                        openFeedSearch()
-                                    }
-                                    BottomBarItem.Notifications -> {
-                                        if (guest) App.toast("纯本地模式没有消息通知，登录后可用")
-                                        else nav.push(Route.Notifications())
-                                    }
-                                    BottomBarItem.HotSearch -> nav.push(
-                                        Route.Container(
-                                            "106003type=25&t=3&disable_hot=1&filter_type=realtimehot",
-                                            "热搜榜",
-                                        ),
-                                    )
-                                    BottomBarItem.Topic -> nav.push(Route.Topic())
-                                    BottomBarItem.Nearby -> {
-                                        if (guest) App.toast("纯本地模式不能查看附近微博，登录后可用")
-                                        else nav.push(Route.Nearby)
-                                    }
-                                    BottomBarItem.Favorites -> nav.push(Route.Favorites)
-                                    BottomBarItem.ReadLater -> nav.push(Route.ReadLater)
-                                    BottomBarItem.History -> nav.push(Route.History)
-                                    BottomBarItem.MyLikes -> {
-                                        if (guest) App.toast("纯本地模式不能查看赞过的微博，登录后可用")
-                                        else nav.push(Route.MyLikes)
-                                    }
-                                    BottomBarItem.Drafts -> nav.push(Route.Drafts)
-                                    BottomBarItem.MyStatuses -> {
-                                        if (guest) App.toast("纯本地模式没有个人主页，登录后可用")
-                                        else nav.push(Route.Profile(null))
-                                    }
-                                    BottomBarItem.Accounts -> nav.push(Route.Accounts)
-                                    BottomBarItem.Settings -> nav.push(Route.Settings)
-                                    BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
-                                    BottomBarItem.BottomBarOrderSettings -> nav.push(Route.BottomBarOrderSettings)
-                                    BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
-                                    BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
-                                    BottomBarItem.About -> nav.push(Route.About)
-                                    BottomBarItem.Changelog -> nav.push(Route.Changelog)
-                                    BottomBarItem.Refresh -> triggerBottomLeftAction(BottomLeftAction.Refresh)
-                                }
-                            }
+                            if (bottomBarActive) triggerBottomBarItemAction(item)
                         },
                         profileAvatarUrl = if (profileTabAvatar && !guest) profileAvatarUrl else null,
                         profileOverflowMenu = if (quickSwitchAccount && bottomBarActive) {
@@ -1936,72 +1930,8 @@ fun MainShell(nav: NavState) {
                             railMessagesMoreOpen = false
                         }
                     }
-                    val openMessagesRail = {
-                        if (messagesAggregate) {
-                            nav.setTab(1)
-                        } else {
-                            val unreadTab = if (!guest && App.isUnreadReady()) unreadState.firstUnreadTab() else null
-                            when {
-                                unreadTab == null -> nav.setTab(1)
-                                messagesAsNotifications -> {
-                                    nav.setTab(1)
-                                    App.requestMessagesNotificationTab(unreadTab)
-                                }
-                                unreadTab == NotificationTab.DirectMessage -> nav.setTab(1)
-                                else -> nav.push(Route.Notifications(unreadTab))
-                            }
-                        }
-                    }
-                    val triggerRailItemAction: (BottomBarItem) -> Unit = { item ->
-                        when (item) {
-                            BottomBarItem.Messages -> openMessagesRail()
-                            BottomBarItem.Feed -> nav.setTab(0)
-                            BottomBarItem.Profile -> nav.setTab(2)
-                            BottomBarItem.Publish -> {
-                                if (guest) App.toast("纯本地模式不能发微博，登录后可用") else {
-                                    nav.push(Route.Publish())
-                                    AnywhereEngine.onButtonClick(AnywhereButtonTarget.PublishButton)
-                                }
-                            }
-                            BottomBarItem.Search -> {
-                                if (tab != 0) nav.setTab(0)
-                                openFeedSearch()
-                            }
-                            BottomBarItem.Notifications -> {
-                                if (guest) App.toast("纯本地模式没有消息通知，登录后可用")
-                                else nav.push(Route.Notifications())
-                            }
-                            BottomBarItem.HotSearch -> nav.push(
-                                Route.Container("106003type=25&t=3&disable_hot=1&filter_type=realtimehot", "热搜榜"),
-                            )
-                            BottomBarItem.Topic -> nav.push(Route.Topic())
-                            BottomBarItem.Nearby -> {
-                                if (guest) App.toast("纯本地模式不能查看附近微博，登录后可用")
-                                else nav.push(Route.Nearby)
-                            }
-                            BottomBarItem.Favorites -> nav.push(Route.Favorites)
-                            BottomBarItem.ReadLater -> nav.push(Route.ReadLater)
-                            BottomBarItem.History -> nav.push(Route.History)
-                            BottomBarItem.MyLikes -> {
-                                if (guest) App.toast("纯本地模式不能查看赞过的微博，登录后可用")
-                                else nav.push(Route.MyLikes)
-                            }
-                            BottomBarItem.Drafts -> nav.push(Route.Drafts)
-                            BottomBarItem.MyStatuses -> {
-                                if (guest) App.toast("纯本地模式没有个人主页，登录后可用")
-                                else nav.push(Route.Profile(null))
-                            }
-                            BottomBarItem.Accounts -> nav.push(Route.Accounts)
-                            BottomBarItem.Settings -> nav.push(Route.Settings)
-                            BottomBarItem.SettingsSearch -> nav.push(Route.SettingsSearch)
-                            BottomBarItem.BottomBarOrderSettings -> nav.push(Route.BottomBarOrderSettings)
-                            BottomBarItem.AnywhereSettings -> nav.push(Route.AnywhereSettings)
-                            BottomBarItem.ContentFilter -> nav.push(Route.ContentFilterSettings)
-                            BottomBarItem.About -> nav.push(Route.About)
-                            BottomBarItem.Changelog -> nav.push(Route.Changelog)
-                            BottomBarItem.Refresh -> triggerBottomLeftAction(BottomLeftAction.Refresh)
-                        }
-                    }
+                    val openMessagesRail = openMessages
+                    val triggerRailItemAction = triggerBottomBarItemAction
                     val railBottomButtons = buildList {
                         // 右侧栏固定槽位从上到下：end (+) / ⚙ → fusion (↻ / ⋮) → [消息 / 微博 / 我]
                         // 「我」页签隐藏 fusion 槽位触发平滑收缩动画，同时把 设置 放进 end 槽位，避免顶栏重复保留右上角图标。
@@ -2162,64 +2092,18 @@ fun MainShell(nav: NavState) {
                     if (railFusionMenuOpen) {
                         OverlayCascadingListPopup(
                             show = true,
-                            entries = listOf(
-                                DropdownEntry(
-                                    items = listOf(
-                                        DropdownItem(
-                                            text = "融合球功能",
-                                            summary = bottomLeftAction.label,
-                                            icon = { iconModifier ->
-                                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                    Icon(bottomLeftActionIcon(bottomLeftAction), null, Modifier.size(20.dp), tint = railIconTint)
-                                                }
-                                            },
-                                            children = BottomLeftAction.entries.map { option ->
-                                                val sel = option == bottomLeftAction
-                                                DropdownItem(
-                                                    text = option.label,
-                                                    selected = sel,
-                                                    icon = { iconModifier ->
-                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                            Icon(bottomLeftActionIcon(option), null, Modifier.size(20.dp), tint = if (sel) railSelectedTint else railIconTint)
-                                                        }
-                                                    },
-                                                    onClick = { App.settings.applyBottomLeftAction(option) },
-                                                )
-                                            },
-                                        ),
-                                    ),
-                                ),
-                                DropdownEntry(
-                                    items = BottomLeftAction.entries.map { option ->
-                                        DropdownItem(
-                                            text = option.label,
-                                            icon = { iconModifier ->
-                                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                    Icon(bottomLeftActionIcon(option), null, Modifier.size(20.dp), tint = railIconTint)
-                                                }
-                                            },
-                                            onClick = { triggerBottomLeftAction(option) },
-                                        )
-                                    },
-                                ),
-                                DropdownEntry(
-                                    items = listOf(
-                                        DropdownItem(
-                                            text = "设置",
-                                            icon = { iconModifier ->
-                                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                    Icon(COUIIcons.Settings, null, Modifier.size(20.dp), tint = railIconTint)
-                                                }
-                                            },
-                                            onClick = { nav.push(Route.Settings) },
-                                        ),
-                                    ),
-                                ),
+                            entries = buildBottomLeftFusionMenuEntries(
+                                bottomLeftAction = bottomLeftAction,
+                                iconTint = railIconTint,
+                                selectedIconTint = railSelectedTint,
+                                onPinSelect = { option -> App.settings.applyBottomLeftAction(option) },
+                                onActionTrigger = { option -> triggerBottomLeftAction(option) },
+                                onOpenSettings = { nav.push(Route.Settings) },
                             ),
                             onDismissRequest = { railFusionMenuOpen = false },
                             popupPositionProvider = remember { verticalRailPopupPositionProvider { railFusionBounds } },
                             alignment = PopupPositionProvider.Align.BottomEnd,
-                            maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                            maxHeight = null,
                             minWidth = NavigationPopupMenuDefaults.MinWidth,
                             collapseOnSelection = true,
                         )
@@ -4822,84 +4706,18 @@ private fun FloatingBottomBar(
                             if (menuEnabled && accessorySpec.showStartAccessory) {
                                 OverlayCascadingListPopup(
                                     show = leftMenuExpanded,
-                                    entries = listOf(
-                                        DropdownEntry(
-                                            items = listOf(
-                                                DropdownItem(
-                                                    text = "融合球功能",
-                                                    summary = bottomLeftAction.label,
-                                                    icon = { iconModifier ->
-                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = bottomLeftActionIcon(bottomLeftAction),
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(20.dp),
-                                                                tint = iconTint,
-                                                            )
-                                                        }
-                                                    },
-                                                    children = BottomLeftAction.entries.map { option ->
-                                                        val isActionSelected = option == bottomLeftAction
-                                                        DropdownItem(
-                                                            text = option.label,
-                                                            selected = isActionSelected,
-                                                            icon = { iconModifier ->
-                                                                Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                                    Icon(
-                                                                        imageVector = bottomLeftActionIcon(option),
-                                                                        contentDescription = null,
-                                                                        modifier = Modifier.size(20.dp),
-                                                                        tint = if (isActionSelected) selectedIconTint else iconTint,
-                                                                    )
-                                                                }
-                                                            },
-                                                            onClick = { onBottomLeftPinSelect(option) },
-                                                        )
-                                                    },
-                                                ),
-                                            ),
-                                        ),
-                                        DropdownEntry(
-                                            items = BottomLeftAction.entries.map { option ->
-                                                DropdownItem(
-                                                    text = option.label,
-                                                    icon = { iconModifier ->
-                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = bottomLeftActionIcon(option),
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(20.dp),
-                                                                tint = iconTint,
-                                                            )
-                                                        }
-                                                    },
-                                                    onClick = { onBottomLeftActionTrigger(option) },
-                                                )
-                                            },
-                                        ),
-                                        DropdownEntry(
-                                            items = listOf(
-                                                DropdownItem(
-                                                    text = "设置",
-                                                    icon = { iconModifier ->
-                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = COUIIcons.Settings,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(20.dp),
-                                                                tint = iconTint,
-                                                            )
-                                                        }
-                                                    },
-                                                    onClick = onOpenSettings,
-                                                ),
-                                            ),
-                                        ),
+                                    entries = buildBottomLeftFusionMenuEntries(
+                                        bottomLeftAction = bottomLeftAction,
+                                        iconTint = iconTint,
+                                        selectedIconTint = selectedIconTint,
+                                        onPinSelect = onBottomLeftPinSelect,
+                                        onActionTrigger = onBottomLeftActionTrigger,
+                                        onOpenSettings = onOpenSettings,
                                     ),
                                     onDismissRequest = { leftMenuExpanded = false },
                                     popupPositionProvider = leftPopupPositionProvider,
                                     alignment = PopupPositionProvider.Align.BottomStart,
-                                    maxHeight = NavigationPopupMenuDefaults.MaxHeight,
+                                    maxHeight = null,
                                     minWidth = NavigationPopupMenuDefaults.MinWidth,
                                     collapseOnSelection = true,
                                 )
@@ -5357,12 +5175,112 @@ private fun ProfileQuickSwitchMenu(
     }
 }
 
-private fun bottomLeftActionIcon(action: BottomLeftAction): ImageVector = when (action) {
-    BottomLeftAction.Refresh -> COUIIcons.Refresh
-    BottomLeftAction.Search -> COUIIcons.Search
-    BottomLeftAction.Favorites -> CoboIcons.Star
-    BottomLeftAction.Anywhere -> CoboIcons.Anywhere
+private fun bottomLeftActionIcon(action: BottomLeftAction): ImageVector =
+    bottomBarItemIcon(action.bottomBarItem)
+
+private fun bottomBarCategoryIcon(category: BottomBarCategory): ImageVector = when (category) {
+    BottomBarCategory.Core -> CoboIcons.FeedOutline
+    BottomBarCategory.Discovery -> COUIIcons.Search
+    BottomBarCategory.Library -> CoboIcons.Star
+    BottomBarCategory.Tools -> COUIIcons.Settings
 }
+
+private fun buildBottomLeftFusionMenuEntries(
+    bottomLeftAction: BottomLeftAction,
+    iconTint: Color,
+    selectedIconTint: Color,
+    onPinSelect: (BottomLeftAction) -> Unit,
+    onActionTrigger: (BottomLeftAction) -> Unit,
+    onOpenSettings: () -> Unit,
+): List<DropdownEntry> = listOf(
+    DropdownEntry(
+        items = listOf(
+            DropdownItem(
+                text = "融合球功能",
+                summary = bottomLeftAction.label,
+                icon = { iconModifier ->
+                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = bottomLeftActionIcon(bottomLeftAction),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = iconTint,
+                        )
+                    }
+                },
+                children = BottomLeftAction.orderedEntries.map { option ->
+                    val isActionSelected = option == bottomLeftAction
+                    DropdownItem(
+                        text = option.label,
+                        selected = isActionSelected,
+                        icon = { iconModifier ->
+                            Box(iconModifier, contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = bottomLeftActionIcon(option),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = if (isActionSelected) selectedIconTint else iconTint,
+                                )
+                            }
+                        },
+                        onClick = { onPinSelect(option) },
+                    )
+                },
+            ),
+        ),
+    ),
+    DropdownEntry(
+        items = BottomLeftAction.groupedEntries.map { (category, actions) ->
+            DropdownItem(
+                text = category.label,
+                icon = { iconModifier ->
+                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = bottomBarCategoryIcon(category),
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = iconTint,
+                        )
+                    }
+                },
+                children = actions.map { option ->
+                    DropdownItem(
+                        text = option.label,
+                        icon = { iconModifier ->
+                            Box(iconModifier, contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = bottomLeftActionIcon(option),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = iconTint,
+                                )
+                            }
+                        },
+                        onClick = { onActionTrigger(option) },
+                    )
+                },
+            )
+        },
+    ),
+    DropdownEntry(
+        items = listOf(
+            DropdownItem(
+                text = "设置",
+                icon = { iconModifier ->
+                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = COUIIcons.Settings,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = iconTint,
+                        )
+                    }
+                },
+                onClick = onOpenSettings,
+            ),
+        ),
+    ),
+)
 
 private fun bottomAccessoryPopupPositionProvider(alignEnd: Boolean): PopupPositionProvider =
     object : PopupPositionProvider {
