@@ -12,6 +12,8 @@ import com.cobo.app.json.JSONArray
 import com.cobo.app.json.JSONObject
 
 
+private const val SECRET_MISSING = "\u0000MISSING"
+
 class Store(
     @Suppress("UNUSED_PARAMETER") private val context: PlatformContext = PlatformContext(),
     private val baseDir: PlatformFile = appFilesDir(),
@@ -21,12 +23,46 @@ class Store(
 
     fun historyImagesDir(): PlatformFile = baseDir.child(HistoryImagesDirName)
 
+    @Volatile
+    private var cachedSessionText: String? = null
+
+    @Volatile
+    private var cachedValidatorText: String? = null
+
+    @Volatile
+    private var cachedVisitorText: String? = null
+
+    private fun cachedSecretSlot(name: String): String? = when (name) {
+        "session.json" -> cachedSessionText
+        "validator.json" -> cachedValidatorText
+        "visitor.json" -> cachedVisitorText
+        else -> null
+    }
+
+    private fun updateSecretSlot(name: String, value: String?) {
+        val stored = value ?: SECRET_MISSING
+        when (name) {
+            "session.json" -> cachedSessionText = stored
+            "validator.json" -> cachedValidatorText = stored
+            "visitor.json" -> cachedVisitorText = stored
+        }
+    }
+
     /** 读文件。`secret` 的文件走 [SecretStore]，没有 `v1:` 前缀的旧明文照读。 */
     private fun readText(name: String, secret: Boolean = false): String? {
+        if (secret) {
+            val cached = cachedSecretSlot(name)
+            if (cached != null) return if (cached == SECRET_MISSING) null else cached
+        }
         val f = file(name)
-        if (!f.exists()) return null
+        if (!f.exists()) {
+            if (secret) updateSecretSlot(name, null)
+            return null
+        }
         val raw = f.readTextOrNull() ?: return null
-        return if (secret) SecretStore.open(raw) else raw
+        val opened = if (secret) SecretStore.open(raw) else raw
+        if (secret) updateSecretSlot(name, opened)
+        return opened
     }
 
     private fun readObject(name: String, secret: Boolean = false): JSONObject? =
@@ -43,6 +79,7 @@ class Store(
             val payload = if (secret) SecretStore.seal(text) else text
             val f = file(name)
             f.writeTextAtomic(payload)
+            if (secret) updateSecretSlot(name, text)
         }
     }
 
@@ -242,6 +279,8 @@ class Store(
     fun clearSession() {
         file("session.json").delete()
         file("validator.json").delete()
+        updateSecretSlot("session.json", null)
+        updateSecretSlot("validator.json", null)
     }
 
     /** 纯本地模式用的访客 cookie（SUB / SUBP），不对应任何账号，单独存一份免得每次启动重领。 */
@@ -606,28 +645,57 @@ class Store(
      * 这里只记本地已读：列表里的未读点只在「最新一条 id 变过」时重新亮起，
      * 和服务端语义一致，也不会因为刷新又把点顶回来。
      */
+    @Volatile
+    private var chatSeenCache: Map<String, String>? = null
+
     private fun readChatSeen(): JSONObject {
         val f = file("chat-seen.json")
         if (!f.exists()) return JSONObject()
         return runCatching { JSONObject(f.readTextOrNull() ?: "") }.getOrDefault(JSONObject())
     }
 
-    fun chatSeen(uid: String): String = readChatSeen().optString(uid)
+    private fun chatSeenMap(): Map<String, String> {
+        chatSeenCache?.let { return it }
+        val o = readChatSeen()
+        val map = LinkedHashMap<String, String>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = o.optString(k)
+            if (v.isNotBlank()) map[k] = v
+        }
+        chatSeenCache = map
+        return map
+    }
+
+    fun preloadChatSeen() {
+        chatSeenMap()
+    }
+
+    fun chatSeen(uid: String): String = chatSeenMap()[uid].orEmpty()
 
     /** token 用会话列表里的预览文字：服务端没有已读接口，只能靠「预览是否变过」判断有没有新消息。 */
     fun markChatSeen(uid: String, token: String) {
         if (uid.isBlank() || token.isBlank()) return
-        val o = readChatSeen()
-        if (o.optString(uid) == token) return
-        o.put(uid, token)
+        val current = chatSeenMap()
+        if (current[uid] == token) return
+        val next = LinkedHashMap(current)
+        next[uid] = token
+        chatSeenCache = next
+        val o = JSONObject()
+        next.forEach { (k, v) -> o.put(k, v) }
         write("chat-seen.json", o)
     }
 
     fun removeChatSeen(uid: String) {
         if (uid.isBlank()) return
-        val o = readChatSeen()
-        if (!o.has(uid)) return
-        o.remove(uid)
+        val current = chatSeenMap()
+        if (!current.containsKey(uid)) return
+        val next = LinkedHashMap(current)
+        next.remove(uid)
+        chatSeenCache = next
+        val o = JSONObject()
+        next.forEach { (k, v) -> o.put(k, v) }
         write("chat-seen.json", o)
     }
 
@@ -794,7 +862,12 @@ class Store(
     internal fun snapshotSession(): JSONObject? = readObject("session.json", secret = true)
 
     internal fun restoreSession(value: JSONObject?) {
-        if (value == null) file("session.json").delete() else write("session.json", value, secret = true)
+        if (value == null) {
+            file("session.json").delete()
+            updateSecretSlot("session.json", null)
+        } else {
+            write("session.json", value, secret = true)
+        }
     }
 
     internal fun snapshotAccounts(): JSONArray = readArray("accounts.json", secret = true)
@@ -807,13 +880,23 @@ class Store(
     internal fun snapshotVisitor(): JSONObject? = readObject("visitor.json", secret = true)
 
     internal fun restoreVisitor(value: JSONObject?) {
-        if (value == null) file("visitor.json").delete() else write("visitor.json", value, secret = true)
+        if (value == null) {
+            file("visitor.json").delete()
+            updateSecretSlot("visitor.json", null)
+        } else {
+            write("visitor.json", value, secret = true)
+        }
     }
 
     internal fun snapshotValidator(): JSONObject? = readObject("validator.json", secret = true)
 
     internal fun restoreValidator(value: JSONObject?) {
-        if (value == null) file("validator.json").delete() else write("validator.json", value, secret = true)
+        if (value == null) {
+            file("validator.json").delete()
+            updateSecretSlot("validator.json", null)
+        } else {
+            write("validator.json", value, secret = true)
+        }
     }
 
     internal fun snapshotPlainObject(name: String): JSONObject? = readObject(name)
@@ -828,6 +911,7 @@ class Store(
     internal fun restorePlainJson(name: String, value: Any?) {
         val f = file(name)
         if (value == null) f.delete() else write(name, value)
+        if (name == "chat-seen.json") chatSeenCache = null
         when (name) {
             "drafts.json" -> draftsCache = null
             "history.json" -> historyCache = null

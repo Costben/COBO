@@ -6,8 +6,14 @@ import com.cobo.app.mcp.McpForegroundService
 import com.cobo.app.notifications.UnreadNotificationManager
 import com.cobo.app.platform.AndroidPlatformHolder
 import com.cobo.app.platform.PlatformContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class CoboApplication : Application() {
+    private val appInitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         AndroidPlatformHolder.initApplication(this)
@@ -37,12 +43,18 @@ class CoboApplication : Application() {
             McpForegroundService.sync(this, running, port, lan)
         }
         App.init(PlatformContext())
-        UnreadNotificationManager.syncSchedule(
-            context = this,
-            enabled = App.settings.backgroundNotifications,
-            screenOnEnabled = App.settings.notifyOnScreenOn,
-            keepAliveEnabled = App.settings.backgroundKeepAlive,
-            specialFollowHighFreq = App.settings.specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq,
-        )
+        val enabled = App.settings.backgroundNotifications
+        val screenOnEnabled = App.settings.notifyOnScreenOn
+        val keepAliveEnabled = App.settings.backgroundKeepAlive
+        val specialFollowHighFreq = App.settings.specialFollowNotifyMode == SpecialFollowNotifyMode.HighFreq
+        appInitScope.launch {
+            UnreadNotificationManager.syncSchedule(
+                context = this@CoboApplication,
+                enabled = enabled,
+                screenOnEnabled = screenOnEnabled,
+                keepAliveEnabled = keepAliveEnabled,
+                specialFollowHighFreq = specialFollowHighFreq,
+            )
+        }
     }
 }

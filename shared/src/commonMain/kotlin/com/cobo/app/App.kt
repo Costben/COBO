@@ -594,6 +594,7 @@ object App {
         CoroutineScope(SupervisorJob() + ioDispatcher).launch {
             runCatching { mcpService.restore() }
             runCatching { store.history() }
+            runCatching { store.preloadChatSeen() }
             runCatching { repo.emotions() }
         }
     }
