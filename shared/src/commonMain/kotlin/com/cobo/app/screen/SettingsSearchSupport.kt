@@ -10,10 +10,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -23,12 +24,15 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -36,27 +40,34 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.roundToIntRect
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import com.cobo.app.App
@@ -84,29 +95,37 @@ import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.rememberListScrollFraction
 import com.cobo.app.ui.topBarOverscroll
 import com.cobo.app.ui.wallpaperCardColors
-import io.github.suqi8.coui.kmp.basic.Card
+import io.github.suqi8.coui.kmp.anim.COUIEase
+import io.github.suqi8.coui.kmp.anim.COUIMoveEase
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.basic.ProvideAppBarMaterialRecorder
 import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
-import io.github.suqi8.coui.kmp.basic.SearchFilterResultsContainer
-import io.github.suqi8.coui.kmp.basic.SearchResultGroupCard
 import io.github.suqi8.coui.kmp.basic.SearchResultGroupCardDefaults
 import io.github.suqi8.coui.kmp.basic.SearchTextMatcher
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TopAppBarSearchBar
-import io.github.suqi8.coui.kmp.blur.LayerBackdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
-import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.OverlayDropdownPreference
+import io.github.suqi8.coui.kmp.preference.SliderPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
+import io.github.suqi8.coui.kmp.squircle.squircleSurface
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
+import kotlinx.coroutines.delay
+
+internal enum class SettingsRowType {
+    Switch,
+    Arrow,
+    Dropdown,
+    Custom,
+}
 
 /** 一条支持搜索过滤的设置项，渲染时按过滤后的实际位置动态分配 [CardListPosition]。 */
 internal class SettingsEntry(
@@ -116,6 +135,7 @@ internal class SettingsEntry(
     val keywords: String = "",
     val visible: Boolean = true,
     val animateVisibility: Boolean = false,
+    val rowType: SettingsRowType = SettingsRowType.Custom,
     val content: @Composable (CardListPosition) -> Unit,
 ) {
     fun matchScore(groupTitle: String, terms: List<String>): Int = SearchTextMatcher.scoreItem(
@@ -137,10 +157,27 @@ internal data class SettingsGroupSection(
     val group: SettingsGroup? = null,
 )
 
+internal class SettingsEntryHighlight(
+    val rawTitle: String,
+    val rawSummary: String,
+    val title: AnnotatedString,
+    val summary: AnnotatedString?,
+)
+
+internal class SettingsSearchGroupMatch(
+    val section: SettingsGroupSection,
+    val headerTitle: AnnotatedString,
+    val breadcrumb: String,
+    val highlightedBreadcrumb: AnnotatedString?,
+    val entryHighlights: Map<String, SettingsEntryHighlight>,
+)
+
 /** 搜索结果渲染上下文：为空时走普通设置项渲染，非空时启用 COUI 关键词高亮与路径副标题。 */
 internal data class SettingsSearchRenderContext(
     val terms: List<String> = emptyList(),
     val breadcrumb: String = "",
+    val highlightedBreadcrumb: AnnotatedString? = null,
+    val currentHighlight: SettingsEntryHighlight? = null,
 ) {
     val isSearchResult: Boolean get() = terms.isNotEmpty()
 }
@@ -168,6 +205,7 @@ internal fun searchResultCardPositionFor(index: Int, total: Int): CardListPositi
 internal fun filterSettingsGroups(
     groups: List<SettingsGroupSection>,
     terms: List<String>,
+    checkActive: () -> Unit = {},
 ): List<SettingsGroupSection> {
     if (terms.isEmpty()) return groups
 
@@ -179,6 +217,7 @@ internal fun filterSettingsGroups(
     val buckets = LinkedHashMap<String, GroupBucket>()
     for (section in groups) {
         for (entry in section.entries) {
+            checkActive()
             if (!entry.visible) continue
             val score = entry.matchScore(section.title, terms)
             if (score > 0) {
@@ -199,83 +238,158 @@ internal fun filterSettingsGroups(
         .map { it.first }
 }
 
-@Composable
-internal fun SettingsGroupCard(
-    entries: List<SettingsEntry>,
-) {
-    val visibleIndices = entries.indices.filter { entries[it].visible }
-    val positionByIndex = HashMap<Int, CardListPosition>(visibleIndices.size)
-    visibleIndices.forEachIndexed { posIdx, entryIdx ->
-        positionByIndex[entryIdx] = cardPositionFor(posIdx, visibleIndices.size)
+internal fun buildSettingsSearchSnapshot(
+    groups: List<SettingsGroupSection>,
+    trimmedQuery: String,
+    parentTitle: String,
+    primaryColor: Color,
+    checkActive: () -> Unit = {},
+): SettingsSearchSnapshot {
+    val terms = parseSettingsSearchTerms(trimmedQuery)
+    val filtered = filterSettingsGroups(groups, terms, checkActive)
+    val matchedGroups = ArrayList<SettingsSearchGroupMatch>(filtered.size)
+    for (group in filtered) {
+        checkActive()
+        val headerTitle = SearchTextMatcher.highlightText(group.title, terms, primaryColor)
+        val breadcrumb = if (parentTitle.isNotBlank() && parentTitle != group.title) {
+            "$parentTitle > ${group.title}"
+        } else {
+            group.title
+        }
+        val highlightedBreadcrumb = breadcrumb.takeIf { it.isNotBlank() }?.let {
+            SearchTextMatcher.highlightText(it, terms, primaryColor)
+        }
+        val entryHighlights = HashMap<String, SettingsEntryHighlight>(group.entries.size)
+        for (entry in group.entries) {
+            checkActive()
+            val hTitle = SearchTextMatcher.highlightText(entry.title, terms, primaryColor)
+            val hSummary = entry.summary.takeIf { it.isNotBlank() }?.let {
+                SearchTextMatcher.highlightText(it, terms, primaryColor)
+            } ?: highlightedBreadcrumb
+            entryHighlights[entry.id] = SettingsEntryHighlight(
+                rawTitle = entry.title,
+                rawSummary = entry.summary,
+                title = hTitle,
+                summary = hSummary,
+            )
+        }
+        matchedGroups.add(
+            SettingsSearchGroupMatch(
+                section = group,
+                headerTitle = headerTitle,
+                breadcrumb = breadcrumb,
+                highlightedBreadcrumb = highlightedBreadcrumb,
+                entryHighlights = entryHighlights,
+            ),
+        )
     }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = CardDefaults.GroupCornerRadius,
-        insideMargin = PaddingValues(0.dp),
-        colors = wallpaperCardColors(),
-        weight = CardDefaults.GroupWeight,
-    ) {
-        entries.forEachIndexed { index, entry ->
-            val currentPos = positionByIndex[index]
+    return SettingsSearchSnapshot(
+        query = trimmedQuery,
+        terms = terms,
+        groups = matchedGroups,
+    )
+}
+
+internal fun LazyListScope.settingsGroupRows(section: SettingsGroupSection) {
+    val entries = section.entries
+    val visibleCount = entries.count { it.visible }
+    var visibleIndex = 0
+    entries.forEach { entry ->
+        if (!entry.visible && !entry.animateVisibility) return@forEach
+        val position = if (entry.visible) cardPositionFor(visibleIndex++, visibleCount) else null
+        item(key = "row-${section.key}-${entry.id}", contentType = entry.rowType) {
             if (entry.animateVisibility) {
-                var lastPos by remember(entry.id) {
-                    mutableStateOf(currentPos ?: cardPositionFor(index, entries.size))
-                }
-                if (currentPos != null) {
-                    lastPos = currentPos
-                }
+                var lastPosition by remember { mutableStateOf(position ?: CardListPosition.Middle) }
+                if (position != null) lastPosition = position
                 AnimatedVisibility(
                     visible = entry.visible,
                     enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
                     exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(150)),
                 ) {
-                    entry.content(currentPos ?: lastPos)
+                    SettingsCardRow(entry, position ?: lastPosition)
                 }
-            } else if (entry.visible) {
-                entry.content(currentPos ?: cardPositionFor(index, entries.size))
+            } else {
+                SettingsCardRow(entry, requireNotNull(position))
             }
         }
     }
 }
 
-/**
- * 复用 COUI [SearchResultGroupCard] 展示 ColorOS 17 设置风格分组搜索结果卡片。
- */
 @Composable
-internal fun SettingsSearchResultGroupCard(
-    section: SettingsGroupSection,
-    terms: List<String>,
-    parentTitle: String,
-    modifier: Modifier = Modifier,
+private fun SettingsCardRow(
+    entry: SettingsEntry,
+    position: CardListPosition,
+    context: SettingsSearchRenderContext = LocalSettingsSearchRenderContext.current,
 ) {
-    val primaryColor = COUITheme.colorScheme.primary
-    val headerText = remember(section.title, terms, primaryColor) {
-        SearchTextMatcher.highlightText(section.title, terms, primaryColor)
+    val colors = wallpaperCardColors()
+    val top = position == CardListPosition.Head || position == CardListPosition.Full
+    val bottom = position == CardListPosition.Tail || position == CardListPosition.Full
+    val radius = CardDefaults.GroupCornerRadius
+    val gap = if (bottom && !context.isSearchResult) 8.dp else 0.dp
+    val modifier = Modifier.fillMaxWidth().padding(bottom = gap)
+    val surface = if (top || bottom) {
+        val topRadius = if (top) radius else 0.dp
+        val bottomRadius = if (bottom) radius else 0.dp
+        modifier.squircleSurface(
+            color = colors.color,
+            topStart = topRadius,
+            topEnd = topRadius,
+            bottomStart = bottomRadius,
+            bottomEnd = bottomRadius,
+            weight = CardDefaults.GroupWeight,
+        )
+    } else {
+        modifier.background(colors.color)
     }
-    val breadcrumb = remember(parentTitle, section.title) {
-        if (parentTitle.isNotBlank() && parentTitle != section.title) {
-            "$parentTitle > ${section.title}"
-        } else {
-            section.title
-        }
-    }
-    val renderContext = remember(terms, breadcrumb) {
-        SettingsSearchRenderContext(terms = terms, breadcrumb = breadcrumb)
-    }
-
-    SearchResultGroupCard(
-        title = headerText,
-        modifier = modifier.testTag("settings_search_group_${section.headerGroupKey}"),
-        colors = SearchResultGroupCardDefaults.colors(cardColors = wallpaperCardColors()),
-        icon = section.group?.let { settingsGroup ->
-            { SettingsSearchGroupIcon(settingsGroup) }
-        },
+    CompositionLocalProvider(
+        LocalContentColor provides colors.contentColor,
+        LocalSettingsSearchRenderContext provides context,
     ) {
-        CompositionLocalProvider(LocalSettingsSearchRenderContext provides renderContext) {
-            section.entries.forEachIndexed { index, entry ->
-                entry.content(searchResultCardPositionFor(index, section.entries.size))
+        Column(surface) { entry.content(position) }
+    }
+}
+
+@Composable
+private fun SettingsSearchHeader(
+    groupMatch: SettingsSearchGroupMatch,
+    modifier: Modifier,
+) {
+    val colors = SearchResultGroupCardDefaults.colors(cardColors = wallpaperCardColors())
+    val section = groupMatch.section
+    Row(
+        modifier = modifier
+            .testTag("settings_search_group_${section.headerGroupKey}")
+            .fillMaxWidth()
+            .squircleSurface(
+                color = colors.cardColors.color,
+                topStart = CardDefaults.GroupCornerRadius,
+                topEnd = CardDefaults.GroupCornerRadius,
+                bottomEnd = 0.dp,
+                bottomStart = 0.dp,
+                weight = CardDefaults.GroupWeight,
+            )
+            .padding(SearchResultGroupCardDefaults.HeaderPadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val settingsGroup = section.group
+        if (settingsGroup != null) {
+            Box(
+                modifier = Modifier.size(SearchResultGroupCardDefaults.HeaderIconSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                SettingsSearchGroupIcon(settingsGroup)
             }
+            Spacer(Modifier.width(SearchResultGroupCardDefaults.HeaderIconSpacing))
         }
+        Text(
+            text = groupMatch.headerTitle,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.headerColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -295,37 +409,129 @@ private fun SettingsSearchGroupIcon(group: SettingsGroup) {
     )
 }
 
-private data class SettingsSearchSnapshot(
+internal data class SettingsSearchSnapshot(
     val query: String,
     val terms: List<String>,
-    val groups: List<SettingsGroupSection>,
+    val groups: List<SettingsSearchGroupMatch>,
 )
 
-/**
- * 复用 COUI [SearchFilterResultsContainer] 驱动 ColorOS 17 设置搜索结果层进退场与空态过渡。
- */
 @Composable
 internal fun SettingsSearchResultsLayer(
-    visible: Boolean,
-    query: String,
-    terms: List<String>,
-    filteredGroups: List<SettingsGroupSection>,
-    parentTitle: String,
+    results: SettingsSearchSnapshot?,
+    searchExpanded: Boolean,
     listState: LazyListState,
     topBarHeight: Dp,
     modifier: Modifier = Modifier,
     overscroll: TopBarOverscrollTracker? = null,
 ) {
-    val snapshot = remember(query, terms, filteredGroups) {
-        SettingsSearchSnapshot(query = query, terms = terms, groups = filteredGroups)
+    val density = LocalDensity.current
+    val risePx = with(density) { SearchResultGroupCardDefaults.RiseDistance.toPx() }
+    val visible = results != null
+    var frozenResults by remember { mutableStateOf(results) }
+    if (results != null) {
+        frozenResults = results
+    }
+    val progress = remember { Animatable(if (visible) 1f else 0f) }
+    var entering by remember { mutableStateOf(visible) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            entering = progress.value <= 0.01f
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = SearchResultGroupCardDefaults.EnterDurationMillis,
+                    easing = COUIMoveEase,
+                ),
+            )
+        } else {
+            entering = false
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = SearchResultGroupCardDefaults.ExitDurationMillis,
+                    easing = COUIEase,
+                ),
+            )
+        }
     }
 
-    SearchFilterResultsContainer(
-        visible = visible,
-        state = snapshot,
-        isEmpty = { it.groups.isEmpty() },
-        modifier = modifier,
-        emptyContent = { current ->
+    var warmStage by remember { mutableIntStateOf(0) }
+    LaunchedEffect(searchExpanded) {
+        if (searchExpanded && warmStage < 4) {
+            delay(90L)
+            for (step in (warmStage + 1)..4) {
+                withFrameNanos { }
+                warmStage = step
+            }
+        }
+    }
+
+    val showingOverlay = visible || progress.value > 0.001f
+    val displayResults = if (visible) results else frozenResults
+    if (!showingOverlay && (!searchExpanded || warmStage == 0)) return
+
+    val hasResults = displayResults != null && displayResults.groups.isNotEmpty()
+    val warmSwitchEntries = remember {
+        List(4) { idx ->
+            SettingsEntry(id = "__warm_switch_$idx", title = " ", summary = " ", rowType = SettingsRowType.Switch) { pos ->
+                SettingsSwitchRow(checked = false, onCheckedChange = {}, title = " ", summary = " ", cardListPosition = pos)
+            }
+        }
+    }
+    val warmArrowEntries = remember {
+        List(3) { idx ->
+            SettingsEntry(id = "__warm_arrow_$idx", title = " ", summary = " ", rowType = SettingsRowType.Arrow) { pos ->
+                SettingsArrowRow(title = " ", summary = " ", cardListPosition = pos)
+            }
+        }
+    }
+    val warmDropdownEntries = remember {
+        List(2) { idx ->
+            SettingsEntry(id = "__warm_dropdown_$idx", title = " ", summary = " ", rowType = SettingsRowType.Dropdown) { pos ->
+                SettingsDropdownRow(
+                    items = listOf(" "),
+                    selectedIndex = 0,
+                    title = " ",
+                    summary = " ",
+                    cardListPosition = pos,
+                    onSelectedIndexChange = {},
+                )
+            }
+        }
+    }
+    val warmGroupMatch = remember {
+        SettingsSearchGroupMatch(
+            section = SettingsGroupSection(key = "__warm", title = " ", entries = emptyList()),
+            headerTitle = AnnotatedString(" "),
+            breadcrumb = " ",
+            highlightedBreadcrumb = AnnotatedString(" "),
+            entryHighlights = emptyMap(),
+        )
+    }
+    val warmContext = remember {
+        SettingsSearchRenderContext(
+            terms = listOf(" "),
+            breadcrumb = " ",
+            highlightedBreadcrumb = AnnotatedString(" "),
+            currentHighlight = SettingsEntryHighlight(" ", " ", AnnotatedString(" "), AnnotatedString(" ")),
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .imePadding()
+            .then(if (!showingOverlay) Modifier.clearAndSetSemantics {} else Modifier)
+            .drawWithContent {
+                if (showingOverlay) drawContent()
+            }
+            .graphicsLayer {
+                val p = progress.value.coerceIn(0f, 1f)
+                alpha = if (showingOverlay) p else 0f
+                translationY = if (showingOverlay && entering) (1f - p) * risePx else 0f
+            },
+    ) {
+        if (showingOverlay && displayResults != null && !hasResults) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -334,43 +540,110 @@ internal fun SettingsSearchResultsLayer(
                         bottom = 24.dp + navBottomPadding(),
                     ),
             ) {
-                EmptyState("未找到与「${current.query}」相关的设置")
+                EmptyState("未找到与「${displayResults.query}」相关的设置")
             }
-        },
-        resultsContent = { current ->
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .topBarOverscroll(overscroll)
-                    .scrollEndHaptic()
-                    .overScrollVertical()
-                    .testTag("settings_search_results_list"),
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    top = glassBarContentTop(topBarHeight, SearchResultGroupCardDefaults.FirstCardTopSpacing),
-                    end = 12.dp,
-                    bottom = 24.dp + navBottomPadding(),
+        }
+
+        val listPlacedOnScreen = showingOverlay && hasResults
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = listPlacedOnScreen,
+            modifier = Modifier
+                .fillMaxSize()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    if (listPlacedOnScreen) {
+                        layout(placeable.width, placeable.height) {
+                            placeable.place(0, 0)
+                        }
+                    } else {
+                        layout(0, 0) {
+                            placeable.place(constraints.maxWidth + 100, 0)
+                        }
+                    }
+                }
+                .then(
+                    if (listPlacedOnScreen) {
+                        Modifier
+                            .topBarOverscroll(overscroll)
+                            .scrollEndHaptic()
+                            .overScrollVertical()
+                            .testTag("settings_search_results_list")
+                    } else {
+                        Modifier.clearAndSetSemantics {}
+                    },
                 ),
-                verticalArrangement = Arrangement.spacedBy(SearchResultGroupCardDefaults.CardSpacing),
-            ) {
-                current.groups.forEach { group ->
-                    item(key = "search-group-${group.headerGroupKey}") {
-                        SettingsSearchResultGroupCard(
-                            section = group,
-                            terms = current.terms,
-                            parentTitle = parentTitle,
-                            modifier = Modifier.animateItem(
-                                fadeInSpec = SearchResultGroupCardDefaults.itemFadeInSpec(),
-                                placementSpec = SearchResultGroupCardDefaults.itemPlacementSpec(),
-                                fadeOutSpec = SearchResultGroupCardDefaults.itemFadeOutSpec(),
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                top = glassBarContentTop(topBarHeight, SearchResultGroupCardDefaults.FirstCardTopSpacing),
+                end = 12.dp,
+                bottom = 24.dp + navBottomPadding(),
+            ),
+        ) {
+            if (listPlacedOnScreen && displayResults != null) {
+                displayResults.groups.forEachIndexed { groupIndex, groupMatch ->
+                    val section = groupMatch.section
+                    item(key = "search-group-${section.headerGroupKey}", contentType = "header") {
+                        SettingsSearchHeader(
+                            groupMatch = groupMatch,
+                            modifier = Modifier.padding(
+                                top = if (groupIndex == 0) 0.dp else SearchResultGroupCardDefaults.CardSpacing,
                             ),
                         )
                     }
+                    itemsIndexed(
+                        items = section.entries,
+                        key = { _, entry -> "search-row-${section.headerGroupKey}-${entry.id}" },
+                        contentType = { _, entry -> entry.rowType },
+                    ) { index, entry ->
+                        val rowContext = SettingsSearchRenderContext(
+                            terms = displayResults.terms,
+                            breadcrumb = groupMatch.breadcrumb,
+                            highlightedBreadcrumb = groupMatch.highlightedBreadcrumb,
+                            currentHighlight = groupMatch.entryHighlights[entry.id],
+                        )
+                        SettingsCardRow(
+                            entry = entry,
+                            position = searchResultCardPositionFor(index, section.entries.size),
+                            context = rowContext,
+                        )
+                    }
+                }
+            } else if (warmStage > 0) {
+                item(key = "__warm_header", contentType = "header") {
+                    SettingsSearchHeader(groupMatch = warmGroupMatch, modifier = Modifier)
+                }
+                val switches = if (warmStage >= 2) 4 else 2
+                itemsIndexed(
+                    items = warmSwitchEntries.subList(0, switches),
+                    key = { _, e -> e.id },
+                    contentType = { _, e -> e.rowType },
+                ) { _, e ->
+                    SettingsCardRow(e, CardListPosition.Middle, warmContext)
+                }
+                if (warmStage >= 2) {
+                    val arrows = if (warmStage >= 3) 3 else 1
+                    itemsIndexed(
+                        items = warmArrowEntries.subList(0, arrows),
+                        key = { _, e -> e.id },
+                        contentType = { _, e -> e.rowType },
+                    ) { _, e ->
+                        SettingsCardRow(e, CardListPosition.Middle, warmContext)
+                    }
+                }
+                if (warmStage >= 4) {
+                    itemsIndexed(
+                        items = warmDropdownEntries,
+                        key = { _, e -> e.id },
+                        contentType = { _, e -> e.rowType },
+                    ) { idx, e ->
+                        val pos = if (idx == warmDropdownEntries.lastIndex) CardListPosition.Tail else CardListPosition.Middle
+                        SettingsCardRow(e, pos, warmContext)
+                    }
                 }
             }
-        },
-    )
+        }
+    }
 }
 
 /** 支持搜索高亮的箭头设置项，直接复用 COUI [ArrowPreference] 的 String / AnnotatedString 重载。 */
@@ -398,12 +671,24 @@ internal fun SettingsArrowRow(
         return
     }
     val primaryColor = COUITheme.colorScheme.primary
-    val resolvedSummary = summary?.takeIf { it.isNotBlank() } ?: searchCtx.breadcrumb.takeIf { it.isNotBlank() }
-    val highlightedTitle = remember(title, searchCtx.terms, primaryColor) {
-        SearchTextMatcher.highlightText(title, searchCtx.terms, primaryColor)
+    val cached = searchCtx.currentHighlight
+    val highlightedTitle = if (cached != null && cached.rawTitle == title) {
+        cached.title
+    } else {
+        remember(title, searchCtx.terms, primaryColor) {
+            SearchTextMatcher.highlightText(title, searchCtx.terms, primaryColor)
+        }
     }
-    val highlightedSummary = remember(resolvedSummary, searchCtx.terms, primaryColor) {
-        resolvedSummary?.let { SearchTextMatcher.highlightText(it, searchCtx.terms, primaryColor) }
+    val nonBlankSummary = summary?.takeIf { it.isNotBlank() }
+    val highlightedSummary = when {
+        nonBlankSummary == null && searchCtx.highlightedBreadcrumb != null -> searchCtx.highlightedBreadcrumb
+        cached != null && nonBlankSummary != null && cached.rawSummary == nonBlankSummary -> cached.summary
+        else -> {
+            val resolvedSummary = nonBlankSummary ?: searchCtx.breadcrumb.takeIf { it.isNotBlank() }
+            remember(resolvedSummary, searchCtx.terms, primaryColor) {
+                resolvedSummary?.let { SearchTextMatcher.highlightText(it, searchCtx.terms, primaryColor) }
+            }
+        }
     }
     ArrowPreference(
         title = highlightedTitle,
@@ -441,12 +726,24 @@ internal fun SettingsSwitchRow(
         return
     }
     val primaryColor = COUITheme.colorScheme.primary
-    val resolvedSummary = summary?.takeIf { it.isNotBlank() } ?: searchCtx.breadcrumb.takeIf { it.isNotBlank() }
-    val highlightedTitle = remember(title, searchCtx.terms, primaryColor) {
-        SearchTextMatcher.highlightText(title, searchCtx.terms, primaryColor)
+    val cached = searchCtx.currentHighlight
+    val highlightedTitle = if (cached != null && cached.rawTitle == title) {
+        cached.title
+    } else {
+        remember(title, searchCtx.terms, primaryColor) {
+            SearchTextMatcher.highlightText(title, searchCtx.terms, primaryColor)
+        }
     }
-    val highlightedSummary = remember(resolvedSummary, searchCtx.terms, primaryColor) {
-        resolvedSummary?.let { SearchTextMatcher.highlightText(it, searchCtx.terms, primaryColor) }
+    val nonBlankSummary = summary?.takeIf { it.isNotBlank() }
+    val highlightedSummary = when {
+        nonBlankSummary == null && searchCtx.highlightedBreadcrumb != null -> searchCtx.highlightedBreadcrumb
+        cached != null && nonBlankSummary != null && cached.rawSummary == nonBlankSummary -> cached.summary
+        else -> {
+            val resolvedSummary = nonBlankSummary ?: searchCtx.breadcrumb.takeIf { it.isNotBlank() }
+            remember(resolvedSummary, searchCtx.terms, primaryColor) {
+                resolvedSummary?.let { SearchTextMatcher.highlightText(it, searchCtx.terms, primaryColor) }
+            }
+        }
     }
     SwitchPreference(
         checked = checked,
@@ -486,12 +783,24 @@ internal fun SettingsDropdownRow(
         return
     }
     val primaryColor = COUITheme.colorScheme.primary
-    val resolvedSummary = summary?.takeIf { it.isNotBlank() } ?: searchCtx.breadcrumb.takeIf { it.isNotBlank() }
-    val highlightedTitle = remember(title, searchCtx.terms, primaryColor) {
-        SearchTextMatcher.highlightText(title, searchCtx.terms, primaryColor)
+    val cached = searchCtx.currentHighlight
+    val highlightedTitle = if (cached != null && cached.rawTitle == title) {
+        cached.title
+    } else {
+        remember(title, searchCtx.terms, primaryColor) {
+            SearchTextMatcher.highlightText(title, searchCtx.terms, primaryColor)
+        }
     }
-    val highlightedSummary = remember(resolvedSummary, searchCtx.terms, primaryColor) {
-        resolvedSummary?.let { SearchTextMatcher.highlightText(it, searchCtx.terms, primaryColor) }
+    val nonBlankSummary = summary?.takeIf { it.isNotBlank() }
+    val highlightedSummary = when {
+        nonBlankSummary == null && searchCtx.highlightedBreadcrumb != null -> searchCtx.highlightedBreadcrumb
+        cached != null && nonBlankSummary != null && cached.rawSummary == nonBlankSummary -> cached.summary
+        else -> {
+            val resolvedSummary = nonBlankSummary ?: searchCtx.breadcrumb.takeIf { it.isNotBlank() }
+            remember(resolvedSummary, searchCtx.terms, primaryColor) {
+                resolvedSummary?.let { SearchTextMatcher.highlightText(it, searchCtx.terms, primaryColor) }
+            }
+        }
     }
     OverlayDropdownPreference(
         items = items,
@@ -591,16 +900,7 @@ internal fun SettingsSearchTopBar(
         val scrollFraction = rememberListScrollFraction(listState, overscroll)
         val blur = com.cobo.app.ui.blurEffectsEnabled()
         val upstream = LocalBackdrop.current
-        val upstreamLayer = upstream as? LayerBackdrop
-        val useRecordedTopBarLayer = com.cobo.app.ui.platformUsesNativeOffscreenLayerCache
-        val barLayer = if (useRecordedTopBarLayer && blur && upstream != null) {
-            if (upstreamLayer != null) rememberLayerBackdrop(upstream = upstreamLayer) else rememberLayerBackdrop()
-        } else {
-            null
-        }
-        val searchBarBackdrop = if (useRecordedTopBarLayer && blur && upstream != null && barLayer != null) {
-            rememberLayeredBackdrop(parent = upstream, overlay = barLayer)
-        } else if (blur && upstream != null) {
+        val searchBarBackdrop = if (blur && upstream != null) {
             rememberAppBarVeiledBackdrop(
                 scrollFraction = scrollFraction,
                 containerColor = pageColor,
@@ -612,7 +912,7 @@ internal fun SettingsSearchTopBar(
         Box(
             modifier.fillMaxWidth(),
         ) {
-            ProvideAppBarMaterialRecorder(barLayer) {
+            ProvideAppBarMaterialRecorder(null) {
                 AppBarSurface(
                     modifier = Modifier.fillMaxWidth(),
                     containerColor = pageColor,
@@ -750,6 +1050,67 @@ private fun SettingsSearchClearButton(onClick: () -> Unit) {
         }
         withTransform({ scale(unit, unit, Offset.Zero) }) {
             drawPath(path, Color.White)
+        }
+    }
+}
+
+@Composable
+internal fun SettingsWarmupProbe(step: Int) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clearAndSetSemantics {}
+            .drawWithContent {}
+            .layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(0, 0) {
+                    placeable.place(constraints.maxWidth + 100, 0)
+                }
+            },
+    ) {
+        if (step == 1) {
+            val e1 = remember {
+                SettingsEntry(id = "__probe_sw", title = " ", summary = " ", rowType = SettingsRowType.Switch) { pos ->
+                    SettingsSwitchRow(checked = false, onCheckedChange = {}, title = " ", summary = " ", cardListPosition = pos)
+                }
+            }
+            val e2 = remember {
+                SettingsEntry(id = "__probe_ar", title = " ", summary = " ", rowType = SettingsRowType.Arrow) { pos ->
+                    SettingsArrowRow(title = " ", summary = " ", cardListPosition = pos)
+                }
+            }
+            SettingsCardRow(e1, CardListPosition.Head)
+            SettingsCardRow(e2, CardListPosition.Tail)
+        } else if (step == 2) {
+            val e3 = remember {
+                SettingsEntry(id = "__probe_dd", title = " ", summary = " ", rowType = SettingsRowType.Dropdown) { pos ->
+                    SettingsDropdownRow(
+                        items = listOf(" "),
+                        selectedIndex = 0,
+                        title = " ",
+                        cardListPosition = pos,
+                        onSelectedIndexChange = {},
+                    )
+                }
+            }
+            SettingsCardRow(e3, CardListPosition.Full)
+            SliderPreference(
+                value = 1f,
+                onValueChange = {},
+                title = " ",
+                valueRange = 0.7f..1.5f,
+                steps = 15,
+            )
+            val probeBackdrop = if (com.cobo.app.ui.blurEffectsEnabled()) rememberLayerBackdrop() else null
+            TopAppBarSearchBar(
+                query = "",
+                onQueryChange = {},
+                expanded = false,
+                onExpandedChange = {},
+                modifier = Modifier.fillMaxWidth(),
+                backdrop = probeBackdrop,
+                gradientColor = Color.Transparent,
+            )
         }
     }
 }

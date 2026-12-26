@@ -15,6 +15,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,6 +40,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.cobo.app.App
 import com.cobo.app.platform.BackDispatcher
+import com.cobo.app.platform.searchMatcherDispatcher
+import io.github.suqi8.coui.kmp.basic.SearchTextMatcher
 import io.github.suqi8.coui.kmp.utils.CardExpandTransitionDefaults
 import io.github.suqi8.coui.kmp.utils.PredictiveBackDragTracker
 import io.github.suqi8.coui.kmp.utils.PredictiveBackMotionDefaults
@@ -47,6 +50,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 private val EdgeSwipeStripWidth = 28.dp
@@ -367,6 +371,8 @@ internal fun ExitSnapshotHost(
 internal class LayerPipelineWarmup {
     var active by mutableStateOf(false)
         internal set
+    var settingsStep by mutableIntStateOf(0)
+        internal set
 }
 
 /** 启动后短暂预热 Metal 离屏圆角裁切与快照图层管线，避免首次进出微博卡片时临时编译着色器掉帧。 */
@@ -377,6 +383,9 @@ internal fun rememberLayerPipelineWarmup(nav: NavState): LayerPipelineWarmup {
     LaunchedEffect(warmup, maxBlurRadiusPx) {
         delay(450L)
         warmupTransitionSnapshotEngine(maxBlurRadiusPx)
+        withContext(searchMatcherDispatcher) {
+            SearchTextMatcher.scoreItem("深色模式", listOf("ss"))
+        }
         if (nav.stack.size != 1) return@LaunchedEffect
         warmup.active = true
         repeat(2) {
@@ -387,6 +396,15 @@ internal fun rememberLayerPipelineWarmup(nav: NavState): LayerPipelineWarmup {
             }
         }
         warmup.active = false
+        for (step in 1..2) {
+            if (nav.stack.size != 1) {
+                warmup.settingsStep = 0
+                return@LaunchedEffect
+            }
+            warmup.settingsStep = step
+            withFrameNanos { }
+        }
+        warmup.settingsStep = 0
     }
     return warmup
 }

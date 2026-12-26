@@ -125,6 +125,7 @@ actual class PlatformContext actual constructor() {
 }
 
 actual val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+internal actual val searchMatcherDispatcher: CoroutineDispatcher = Dispatchers.Default
 
 actual fun currentTimeMillis(): Long = System.currentTimeMillis()
 

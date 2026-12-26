@@ -1181,6 +1181,9 @@ fun CoboRoot(
                         },
                 )
             }
+            if (gpuWarmup.settingsStep > 0) {
+                com.cobo.app.screen.SettingsWarmupProbe(step = gpuWarmup.settingsStep)
+            }
 
             if (platformUsesCustomEdgeSwipeBack) {
                 // 双侧（左边缘向右、右边缘向左）交互式跟手侧滑返回：仅在 iOS 上启用；Android 走系统预测性返回。
@@ -1722,7 +1725,12 @@ private fun RouteLayer(
     // 消除转场期间底层 Feed + 顶栏模糊 + 底部熔球玻璃与前景详情页同时逐帧重绘造成的掉帧。
     // 看图页（growsFromImage）由页面自身驱动黑幕淡出与缩回动画，绝不可冻结成静态黑屏快照。
     val feedAutoPlay = LocalFeedVideoAutoPlay.current
-    val freezeSelf = !entry.growsFromImage && ((entry.expand && entry.animating) || entry.exiting || entry.previewing)
+    val isSettingsSlide = entry.route is Route.Settings ||
+        entry.route is Route.SettingsDetail ||
+        entry.route is Route.SettingsSubDetail
+    val cacheSettingsSlide = platformUsesNativeOffscreenLayerCache && slide && isTop && isSettingsSlide
+    val freezeSelf = !entry.growsFromImage &&
+        (((entry.expand || cacheSettingsSlide) && entry.animating) || entry.exiting || entry.previewing)
     val freezeBelow = belowTop && !inPane && driver != null && driver.belowFrozen
     val freezeSnapshot = freezeSelf || freezeBelow
     val hasActiveNativeSurface = entry.hasNativeInteropView ||

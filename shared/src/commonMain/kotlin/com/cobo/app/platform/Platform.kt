@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 expect class PlatformContext()
 
 expect val ioDispatcher: CoroutineDispatcher
+internal expect val searchMatcherDispatcher: CoroutineDispatcher
 
 expect fun currentTimeMillis(): Long
 expect fun nanoTime(): Long
