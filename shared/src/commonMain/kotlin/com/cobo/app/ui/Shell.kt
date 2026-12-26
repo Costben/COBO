@@ -397,9 +397,17 @@ fun MainShell(nav: NavState) {
         }
     }
     val holder = rememberSaveableStateHolder()
-    val backdrop = rememberLayerBackdrop()
-    val searchBackdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
+    val guest = remember { App.repo.guest }
+    val tabUsesOwnBackdrop = tab == 1 && !guest
+    val backdrop = rememberOffscreenCachedLayerBackdrop(
+        enabled = blur && !tabUsesOwnBackdrop,
+    )
+    val messagesTabBackdrop = rememberOffscreenCachedLayerBackdrop(
+        enabled = blur && tabUsesOwnBackdrop,
+    )
+    val activeBottomBarBackdrop = if (tabUsesOwnBackdrop) messagesTabBackdrop else backdrop
+    val searchBackdrop = rememberLayerBackdrop()
     val scope = rememberCoroutineScope()
     // Both bars float over the three pages, so their edges are reported here and read by
     // anything that has to be placed clear of them (return transitions, popups, snackbars).
@@ -409,7 +417,6 @@ fun MainShell(nav: NavState) {
 
     // 纯本地模式：没有账号可读关注流，首页只剩「本地关注」和「推荐」两段，筛选菜单也收起来。
     // 登录 / 退出都会 reset 导航栈，这个值在整个 MainShell 生命周期里不会变。
-    val guest = remember { App.repo.guest }
     val accountOwner = remember { App.repo.session?.uid.orEmpty() }
     LaunchedEffect(Unit) { App.repo.refreshSessionIfStale() }
     val leftTab = App.settings.feedLeftTab
@@ -1405,7 +1412,7 @@ fun MainShell(nav: NavState) {
                     Modifier
                         .fillMaxSize()
                         .nestedScroll(mainBarScroll.connection)
-                        .layerBackdropIf(blur, backdrop)
+                        .layerBackdropIf(blur && !tabUsesOwnBackdrop, backdrop)
                         .then(if (feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     ExitSnapshotHost(
@@ -1476,6 +1483,7 @@ fun MainShell(nav: NavState) {
                                                     topInset = topBarHeight,
                                                     state = messagesState,
                                                     embeddedInMainBar = true,
+                                                    contentBackdrop = messagesTabBackdrop,
                                                 )
                                             } else if (messagesAsNotifications) {
                                                 NotificationsScreen(
@@ -1484,9 +1492,15 @@ fun MainShell(nav: NavState) {
                                                     messagesState = messagesState,
                                                     onActiveListStateChange = { embeddedNotifListState = it },
                                                     onActiveTabChange = { embeddedNotifTab = it },
+                                                    contentBackdrop = messagesTabBackdrop,
                                                 )
                                             } else {
-                                                MessagesScreen(nav, topBarHeight, state = messagesState)
+                                                MessagesScreen(
+                                                    nav = nav,
+                                                    topInset = topBarHeight,
+                                                    state = messagesState,
+                                                    contentBackdrop = messagesTabBackdrop,
+                                                )
                                             }
                                             else -> if (guest) LocalHome(
                                                 nav = nav,
@@ -1842,7 +1856,7 @@ fun MainShell(nav: NavState) {
                 } else {
                     null
                 }
-                dualPaneBottomBarHost.leftPaneBackdrop = if (blur && !feedPanelCovering) backdrop else null
+                dualPaneBottomBarHost.leftPaneBackdrop = if (blur && !feedPanelCovering) activeBottomBarBackdrop else null
             }
         }
         DisposableEffect(dualPaneBottomBarHost) {
@@ -1854,7 +1868,7 @@ fun MainShell(nav: NavState) {
             }
         }
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur) backdrop else null,
+            LocalBackdrop provides if (blur) activeBottomBarBackdrop else null,
             // C30: 底栏严禁启用 ColorOS 原生材质，避免“更多”菜单开合引起外层 backdrop 录制切换时闪烁。
             LocalPlatformBottomBarMaterialEnabled provides false,
         ) {
@@ -2727,7 +2741,7 @@ private fun MainBarUnderlay(
                     containerColor = pageContainerColor(),
                     backdrop = LocalBackdrop.current,
                     scrollFraction = { (feedWeight.value * feedScrollAlpha()).coerceIn(0f, 1f) },
-                    platformRenderer = true,
+                    platformRenderer = false,
                     secondRow = {
                         Box(
                             modifier = Modifier

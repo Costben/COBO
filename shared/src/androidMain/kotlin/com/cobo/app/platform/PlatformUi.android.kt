@@ -57,7 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
@@ -65,10 +65,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.layer.CompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -93,6 +97,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -1144,32 +1149,46 @@ actual fun Modifier.platformCausticLight(): Modifier {
             shader to ShaderBrush(shader)
         }.getOrNull()
     } ?: return this
+    val cachedLayer = rememberGraphicsLayer()
     val background = COUITheme.colorScheme.background
-    return drawBehind {
+    return drawWithCache {
         val (shader, brush) = shaderState
         val halfW = size.width / 2f
         val halfH = size.height / 2f
-        if (halfW <= 0f || halfH <= 0f) return@drawBehind
-        val bottom = ChipTabCausticBottomOffset.toPx().toInt().toFloat()
-        val sdf = ChipTabCausticSdfWidth.toPx().toInt().toFloat()
-        val cornerPx = (size.minDimension / 2f) * 1.41421356f
-        shader.setFloatUniform("in_half", halfW, halfH)
-        shader.setFloatUniform("in_corner", cornerPx)
-        shader.setFloatUniform("in_bottom", bottom)
-        shader.setFloatUniform("in_sdf", sdf)
-        shader.setFloatUniform(
-            "in_color",
-            ChipTabCausticDark.red,
-            ChipTabCausticDark.green,
-            ChipTabCausticDark.blue,
-            ChipTabCausticDark.alpha,
-        )
-        shader.setFloatUniform("in_background", background.red, background.green, background.blue)
-        drawRect(
-            brush = brush,
-            size = Size(size.width, size.height + bottom),
-            blendMode = BlendMode.Plus,
-        )
+        if (halfW <= 0f || halfH <= 0f) {
+            onDrawBehind {}
+        } else {
+            val bottom = ChipTabCausticBottomOffset.toPx().toInt().toFloat()
+            val sdf = ChipTabCausticSdfWidth.toPx().toInt().toFloat()
+            val cornerPx = (size.minDimension / 2f) * 1.41421356f
+            shader.setFloatUniform("in_half", halfW, halfH)
+            shader.setFloatUniform("in_corner", cornerPx)
+            shader.setFloatUniform("in_bottom", bottom)
+            shader.setFloatUniform("in_sdf", sdf)
+            shader.setFloatUniform(
+                "in_color",
+                ChipTabCausticDark.red,
+                ChipTabCausticDark.green,
+                ChipTabCausticDark.blue,
+                ChipTabCausticDark.alpha,
+            )
+            shader.setFloatUniform("in_background", background.red, background.green, background.blue)
+            val drawSize = Size(size.width, size.height + bottom)
+            val cacheSize = IntSize(
+                width = ceil(drawSize.width).toInt().coerceAtLeast(1),
+                height = ceil(drawSize.height).toInt().coerceAtLeast(1),
+            )
+            cachedLayer.compositingStrategy = CompositingStrategy.Offscreen
+            cachedLayer.blendMode = BlendMode.Plus
+            cachedLayer.record(size = cacheSize) {
+                drawRect(brush = brush, size = drawSize)
+            }
+            onDrawBehind {
+                if (!cachedLayer.isReleased) {
+                    drawLayer(cachedLayer)
+                }
+            }
+        }
     }
 }
 

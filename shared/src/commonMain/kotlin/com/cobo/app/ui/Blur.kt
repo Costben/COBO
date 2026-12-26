@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -58,6 +60,23 @@ fun blurEffectsEnabled(): Boolean = App.settings.blurEffects
 /** 模糊关掉时连 backdrop 的录制一起省掉：没人采样它，这个图层每帧重录就是纯浪费。 */
 fun Modifier.layerBackdropIf(enabled: Boolean, backdrop: LayerBackdrop): Modifier =
     if (enabled) layerBackdrop(backdrop) else this
+
+@Composable
+internal fun rememberOffscreenCachedLayerBackdrop(
+    enabled: Boolean = blurEffectsEnabled(),
+): LayerBackdrop {
+    val backdrop = rememberLayerBackdrop()
+    val cacheOffscreen = enabled && platformUsesNativeOffscreenLayerCache
+    SideEffect {
+        backdrop.graphicsLayer.setOffscreenCaching(cacheOffscreen)
+    }
+    DisposableEffect(backdrop) {
+        onDispose {
+            backdrop.graphicsLayer.setOffscreenCaching(false)
+        }
+    }
+    return backdrop
+}
 
 /**
  * 根据 [LazyListState] 的纵向滚动偏移换算顶栏材质透明度：

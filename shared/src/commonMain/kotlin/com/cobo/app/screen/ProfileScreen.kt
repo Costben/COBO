@@ -189,6 +189,7 @@ import com.cobo.app.ui.TopBarBounds
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.rememberOffscreenCachedLayerBackdrop
 import com.cobo.app.ui.LocalActiveFeedWallpaper
 import com.cobo.app.ui.LocalFeedWallpaperActive
 import com.cobo.app.ui.PinnedBarDensity
@@ -340,7 +341,6 @@ import io.github.suqi8.coui.kmp.blur.Backdrop
 import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.layerBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
-import io.github.suqi8.coui.kmp.blur.rememberLayeredBackdrop
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.suqi8.coui.kmp.basic.Icon
 import io.github.suqi8.coui.kmp.icon.COUIIcons
@@ -437,8 +437,8 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     // 这里只收一份镜像，不参与页面布局。
     var profileUser by remember(uid) { mutableStateOf<User?>(null) }
     var editProfileOpen by remember(uid) { mutableStateOf(false) }
-    val backdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
+    val backdrop = rememberOffscreenCachedLayerBackdrop(blur)
     val barDensity = rememberBarDensity()
     val density = LocalDensity.current
     val firstRowHeight = TopAppBarDefaults.SmallTopAppBarCenterHeight
@@ -746,7 +746,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                     )
                 }
                 if (!useBleedCover) WallpaperBackdropLayer()
-                CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
+                CompositionLocalProvider(LocalBackdrop provides null) {
                     ProfileContent(
                         nav = nav,
                         uid = uid,
@@ -768,18 +768,12 @@ fun ProfileScreen(nav: NavState, uid: String?) {
 
         // 双行连续玻璃顶栏材质（单行 -> 双行零下凹渐进过渡），位于 layerBackdrop 之外，
         // 第二行置空 Spacer 且关闭顶栏默认滚动回顶手势，确保未吸顶时下层封面/关注按钮完全可点。
-        val useRecordedTopBarLayer = com.cobo.app.ui.platformUsesNativeOffscreenLayerCache
-        val topBarLayer = rememberLayerBackdrop(upstream = backdrop)
-        val topBarBackdrop = if (useRecordedTopBarLayer) {
-            rememberLayeredBackdrop(parent = backdrop, overlay = topBarLayer)
-        } else {
-            rememberAppBarVeiledBackdrop(
-                scrollFraction = scrollAlpha,
-                containerColor = pageContainerColor(),
-                backdrop = backdrop,
-            ) ?: backdrop
-        }
-        ProvideAppBarMaterialRecorder(if (useRecordedTopBarLayer && blur) topBarLayer else null) {
+        val row1Backdrop = rememberAppBarVeiledBackdrop(
+            scrollFraction = scrollAlpha,
+            containerColor = pageContainerColor(),
+            backdrop = if (blur) backdrop else null,
+        )
+        ProvideAppBarMaterialRecorder(null) {
             ProfileTwoRowBarUnderlay(
                 tabState = tabState,
                 firstRowHeight = firstRowHeight,
@@ -795,12 +789,12 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         ProfileFloatingTabBar(
             tabState = tabState,
             tabDockedTopPx = tabDockedTopPx,
-            backdrop = if (blur) topBarBackdrop else null,
+            backdrop = if (blur) backdrop else null,
             row1Alpha = scrollAlpha,
         )
 
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur) topBarBackdrop else null,
+            LocalBackdrop provides if (blur) (row1Backdrop ?: backdrop) else null,
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {

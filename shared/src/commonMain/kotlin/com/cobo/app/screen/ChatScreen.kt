@@ -34,6 +34,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -61,6 +62,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.DisposableEffect
@@ -134,6 +136,7 @@ import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.imageOrigin
 import com.cobo.app.ui.isWeiboShortLink
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.rememberOffscreenCachedLayerBackdrop
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
@@ -214,8 +217,8 @@ import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.extended.Undo
 import io.github.suqi8.coui.kmp.icon.line.TopBarMore
 import io.github.suqi8.coui.kmp.overlay.OverlayListPopup
+import io.github.suqi8.coui.kmp.theme.LocalContentColor
 import io.github.suqi8.coui.kmp.theme.LocalDismissState
-import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
@@ -301,7 +304,8 @@ fun ChatScreen(
     val isGroup = gid.isNotBlank()
     val scheme = COUITheme.colorScheme
     val pageColor = pageContainerColor()
-    val backdrop = rememberLayerBackdrop()
+    val blur = blurEffectsEnabled()
+    val backdrop = rememberOffscreenCachedLayerBackdrop(blur)
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     BindScrollToTop(listState)
@@ -995,15 +999,6 @@ fun ChatScreen(
 
     LaunchedEffect(searchQuery) { searchMatchCursor = 0 }
 
-    val showScrollToBottom by remember {
-        derivedStateOf {
-            shouldShowChatScrollToBottom(
-                firstVisibleItemIndex = listState.firstVisibleItemIndex,
-                messageCount = messages.size,
-            )
-        }
-    }
-
     // 停在聊天页时增量取新消息；滚动在最底部才自动跟到底。
     LaunchedEffect(uid, gid) {
         while (true) {
@@ -1237,7 +1232,6 @@ fun ChatScreen(
         if (picked.isVideo) sendVideo(uri, picked) else sendImage(uri, picked)
     }
 
-    val blur = blurEffectsEnabled()
     val imeBottom = WindowInsets.ime.getBottom(density)
     // 键盘弹起时输入栏贴着键盘，不用再补导航条高度；收起时才补。
     val navPad = if (imeBottom > 0) 0.dp else navBottomPadding()
@@ -1333,22 +1327,24 @@ fun ChatScreen(
                                         }
                                     }
                                     val fileKey = resolvedFile?.let { it.fid.ifBlank { it.downloadUrl } }.orEmpty()
-                                    LaunchedEffect(baseFile?.fid) {
-                                        val f = baseFile ?: return@LaunchedEffect
-                                        val fid = f.fid
-                                        if (fid.isNotBlank() &&
-                                            (f.name.isBlank() || f.sizeBytes <= 0L) &&
-                                            !resolvedFileMetas.containsKey(fid)
-                                        ) {
-                                            val meta = runCatching { App.repo.fetchChatFileMeta(fid) }.getOrNull()
-                                            if (meta != null) resolvedFileMetas[fid] = meta
+                                    if (baseFile != null && baseFile.fid.isNotBlank()) {
+                                        LaunchedEffect(baseFile.fid) {
+                                            val fid = baseFile.fid
+                                            if ((baseFile.name.isBlank() || baseFile.sizeBytes <= 0L) &&
+                                                !resolvedFileMetas.containsKey(fid)
+                                            ) {
+                                                val meta = runCatching { App.repo.fetchChatFileMeta(fid) }.getOrNull()
+                                                if (meta != null) resolvedFileMetas[fid] = meta
+                                            }
                                         }
                                     }
-                                    LaunchedEffect(item.collectionPid) {
-                                        val pid = item.collectionPid
-                                        if (pid.isNotBlank() && !item.isImage && !resolvedCollectionUrls.containsKey(pid)) {
-                                            val resolved = runCatching { App.repo.resolveWebImPicUrl(pid) }.getOrNull()
-                                            if (!resolved.isNullOrBlank()) resolvedCollectionUrls[pid] = resolved
+                                    if (item.collectionPid.isNotBlank() && !item.isImage) {
+                                        LaunchedEffect(item.collectionPid) {
+                                            val pid = item.collectionPid
+                                            if (!resolvedCollectionUrls.containsKey(pid)) {
+                                                val resolved = runCatching { App.repo.resolveWebImPicUrl(pid) }.getOrNull()
+                                                if (!resolved.isNullOrBlank()) resolvedCollectionUrls[pid] = resolved
+                                            }
                                         }
                                     }
                                     ChatBubble(
@@ -1593,89 +1589,39 @@ fun ChatScreen(
                     }
                 }
 
-                val topVisibleIndex by remember {
-                    derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
-                }
-                val unreadTargetIndex = chatUnreadTargetIndex(messages, unreadState, unreadAnchorId)
-                LaunchedEffect(topVisibleIndex, unreadTargetIndex, unreadState.count) {
-                    if (shouldDismissChatJumpNewMessages(unreadState.count, topVisibleIndex, unreadTargetIndex)) {
-                        newMessagePillDismissed = true
-                    }
-                }
-                val showJumpNewMessages = shouldShowChatJumpNewMessages(
-                    unreadCount = unreadState.count,
+                ChatUnreadJumpOverlay(
+                    uid = uid,
+                    gid = gid,
+                    listState = listState,
+                    messages = messages,
+                    unreadState = unreadState,
+                    unreadAnchorId = unreadAnchorId,
+                    unreadPromptThreshold = unreadPromptThreshold,
                     dismissed = newMessagePillDismissed,
-                    messageCount = messages.size,
-                    topVisibleIndex = topVisibleIndex,
-                    targetIndex = unreadTargetIndex,
-                    threshold = unreadPromptThreshold,
-                )
-                var lastJumpNewCount by remember(uid, gid) { mutableIntStateOf(0) }
-                var lastJumpNewMore by remember(uid, gid) { mutableStateOf(false) }
-                if (showJumpNewMessages) {
-                    lastJumpNewCount = unreadState.count
-                    lastJumpNewMore = unreadState.hasMore
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showJumpNewMessages,
-                    enter = fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it },
-                    exit = fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { it },
+                    onDismiss = { newMessagePillDismissed = true },
+                    onJump = { jumpToFirstNewMessage() },
+                    backdrop = if (blur) backdrop else null,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = topBarHeight + searchBarExtraTop + 12.dp),
-                ) {
-                    ChatDockedGlassPill(
-                        onClick = { jumpToFirstNewMessage() },
-                        backdrop = if (blur) backdrop else null,
-                        pillTag = "chat_jump_new_messages",
-                    ) {
-                        Icon(
-                            imageVector = CoboIcons.ArrowUp,
-                            contentDescription = null,
-                            tint = scheme.primary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = formatChatJumpNewMessageLabel(lastJumpNewCount, lastJumpNewMore),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = scheme.primary,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
+                )
 
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showScrollToBottom,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
-                    exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+                ChatScrollToBottomOverlay(
+                    listState = listState,
+                    messageCountProvider = { messages.size },
+                    backdrop = if (blur) backdrop else null,
+                    onScrollToBottom = {
+                        scope.launch {
+                            if (listState.firstVisibleItemIndex > 12) {
+                                listState.scrollToItem(12)
+                            }
+                            listState.animateScrollToItem(0)
+                        }
+                    },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = listBottomPadding),
-                ) {
-                    CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
-                        HighlightedIconButton(
-                            onClick = {
-                                scope.launch {
-                                    if (listState.firstVisibleItemIndex > 12) {
-                                        listState.scrollToItem(12)
-                                    }
-                                    listState.animateScrollToItem(0)
-                                }
-                            },
-                            modifier = Modifier.testTag("chat_scroll_to_bottom"),
-                        ) {
-                            Icon(
-                                imageVector = CoboIcons.ArrowDown,
-                                contentDescription = "回到底部",
-                                tint = scheme.onSurface,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
+                )
 
                 androidx.compose.animation.AnimatedVisibility(
                     visible = searchOpen && searchQuery.isNotBlank(),
@@ -1744,7 +1690,7 @@ fun ChatScreen(
         }
 
         CompositionLocalProvider(
-            LocalBackdrop provides if (blurEffectsEnabled()) backdrop else null,
+            LocalBackdrop provides if (blur) backdrop else null,
             // 内容铺到状态栏下面，顶栏玻璃才有东西可采样（COUI 17 规范要求 edgeToEdge）。
             LocalEdgeToEdge provides true,
         ) {
@@ -1800,7 +1746,7 @@ fun ChatScreen(
                             placeholder = "搜索已加载聊天记录",
                             cancelText = "取消",
                             searchButtonContentDescription = "搜索聊天记录",
-                            backdrop = if (blur) backdrop else null,
+                            backdrop = LocalBackdrop.current,
                             gradientColor = Color.Transparent,
                             modifier = Modifier.fillMaxWidth().testTag("chat_search_bar"),
                             titleContent = {
@@ -2084,9 +2030,8 @@ private fun ChatBottomBar(
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        val squircleEnabled = isSquircleEnabled()
-        val composerShape = remember(squircleEnabled, syncedButtonHeight) {
-            CapsuleOutlineShape(cornerRadius = syncedButtonHeight / 2, squircleEnabled = squircleEnabled)
+        val composerClipShape = remember(syncedButtonHeight) {
+            RoundedCornerShape(syncedButtonHeight / 2)
         }
         Row(
             modifier = Modifier
@@ -2107,7 +2052,7 @@ private fun ChatBottomBar(
                     isDark = isDark,
                     cornerRadius = syncedButtonHeight / 2,
                 )
-                .clip(composerShape),
+                .clip(composerClipShape),
         ) {
             ComposerEmoteTextField(
                 value = value,
@@ -2192,7 +2137,7 @@ private fun ChatSearchMatchBar(
 ) {
     val scheme = COUITheme.colorScheme
     Surface(
-        shape = SquircleShape(18.dp, squircleEnabled = isSquircleEnabled()),
+        shape = RoundedCornerShape(18.dp),
         color = scheme.surfaceContainerHigh,
         shadowElevation = 2.dp,
         modifier = Modifier.testTag("chat_search_matches"),
@@ -2294,7 +2239,7 @@ private fun ChatUnreadDivider(count: Int) {
 private fun ChatQuoteBar(name: String, snippet: String, onClear: () -> Unit) {
     val scheme = COUITheme.colorScheme
     Surface(
-        shape = SquircleShape(12.dp, squircleEnabled = isSquircleEnabled()),
+        shape = RoundedCornerShape(12.dp),
         color = scheme.surfaceContainerHigh,
         modifier = Modifier
             .fillMaxWidth()
@@ -2390,7 +2335,7 @@ private fun ChatBubble(
             contentAlignment = Alignment.Center,
         ) {
             Surface(
-                shape = SquircleShape(12.dp, squircleEnabled = squircle),
+                shape = RoundedCornerShape(12.dp),
                 color = if (highlighted) scheme.primary.copy(alpha = 0.2f) else scheme.surfaceContainerHigh,
             ) {
                 if (message.isRecalled && mine && reeditAvailable) {
@@ -2411,7 +2356,7 @@ private fun ChatBubble(
                             fontWeight = FontWeight.Medium,
                             color = scheme.primary,
                             modifier = Modifier
-                                .clip(SquircleShape(6.dp, squircleEnabled = squircle))
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable(onClick = onReedit)
                                 .padding(horizontal = 2.dp)
                                 .testTag("chat_reedit_${message.id}"),
@@ -2431,11 +2376,11 @@ private fun ChatBubble(
         return
     }
 
-    val shape = remember(mine, squircle) {
+    val shape = remember(mine) {
         if (mine) {
-            SquircleShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp, squircleEnabled = squircle)
+            RoundedCornerShape(topStart = 18.dp, topEnd = 6.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
         } else {
-            SquircleShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp, squircleEnabled = squircle)
+            RoundedCornerShape(topStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 18.dp)
         }
     }
     val rawPlainText = remember(message.text) { chatPlainText(message.text).trim() }
@@ -2467,8 +2412,17 @@ private fun ChatBubble(
         !hideBodyForFile &&
         rawBodyHtml.isNotBlank() &&
         !(message.isImage && message.collectionPid.isBlank() && plainText in ImagePlaceholderLabels)
-    val richBodyHtml = remember(rawBodyHtml, knownUsers.size) {
+    val richBodyHtml = remember(rawBodyHtml, if (rawBodyHtml.contains('@')) knownUsers.size else 0) {
         if (showBodyText) buildChatRichHtml(rawBodyHtml, knownUsers) else ""
+    }
+    val isPlainBodyText = remember(richBodyHtml) {
+        richBodyHtml.isNotEmpty() &&
+            !richBodyHtml.contains('<') &&
+            !richBodyHtml.contains('[') &&
+            !richBodyHtml.contains('&') &&
+            !richBodyHtml.contains('#') &&
+            !richBodyHtml.contains('@') &&
+            !richBodyHtml.contains("http", ignoreCase = true)
     }
     val hasOnlyImage = hasImage && !showBodyText && message.linkCards.isEmpty()
     val canCopy = !hasOnlyImage && plainText.isNotBlank()
@@ -2587,46 +2541,48 @@ private fun ChatBubble(
                     )
                 }
                 Box(Modifier.weight(1f, fill = false)) {
-                    Surface(
-                        shape = shape,
-                        color = bubbleBg,
-                        contentColor = bubbleContentColor,
-                        border = bubbleBorder,
-                        modifier = Modifier
-                            .widthIn(max = 278.dp)
-                            .combinedClickable(
-                                enabled = !message.pending,
-                                onClick = {
-                                    when {
-                                        message.failed -> onRetry()
-                                        hasImage -> onOpenImage()
-                                        message.isVideo -> onOpenVideo()
-                                    }
-                                },
-                                onLongClick = if (!message.pending) {
-                                    {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        showRecallInMenu = recallAllowed && canRecallChatMessage(
-                                            message = message,
-                                            currentUid = currentUid,
-                                            nowMs = currentTimeMillis(),
-                                        )
-                                        menuMounted = true
-                                        menuExpanded = true
-                                    }
-                                } else {
-                                    null
-                                },
-                            )
-                            .testTag("chat_bubble_${message.id}"),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(
-                                horizontal = if (hasOnlyImage) 4.dp else 12.dp,
-                                vertical = if (hasOnlyImage) 4.dp else 8.dp,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                    val bubbleInteraction = remember { MutableInteractionSource() }
+                    CompositionLocalProvider(LocalContentColor provides bubbleContentColor) {
+                        Box(
+                            modifier = Modifier
+                                .widthIn(max = 278.dp)
+                                .background(bubbleBg, shape)
+                                .then(if (bubbleBorder != null) Modifier.border(bubbleBorder, shape) else Modifier)
+                                .combinedClickable(
+                                    interactionSource = bubbleInteraction,
+                                    indication = null,
+                                    enabled = !message.pending,
+                                    onClick = {
+                                        when {
+                                            message.failed -> onRetry()
+                                            hasImage -> onOpenImage()
+                                            message.isVideo -> onOpenVideo()
+                                        }
+                                    },
+                                    onLongClick = if (!message.pending) {
+                                        {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            showRecallInMenu = recallAllowed && canRecallChatMessage(
+                                                message = message,
+                                                currentUid = currentUid,
+                                                nowMs = currentTimeMillis(),
+                                            )
+                                            menuMounted = true
+                                            menuExpanded = true
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                                .testTag("chat_bubble_${message.id}"),
                         ) {
+                            Column(
+                                modifier = Modifier.padding(
+                                    horizontal = if (hasOnlyImage) 4.dp else 12.dp,
+                                    vertical = if (hasOnlyImage) 4.dp else 8.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                             if (mentionedStyle) {
                                 TagView(
                                     text = "@提到你",
@@ -2673,7 +2629,7 @@ private fun ChatBubble(
                                                 Modifier
                                             },
                                         )
-                                        .clip(SquircleShape(14.dp, squircleEnabled = squircle))
+                                        .clip(RoundedCornerShape(14.dp))
                                         .background(if (isSticker) Color.Transparent else scheme.surfaceContainer),
                                 ) {
                                     if (isGifImage && App.settings.gifAutoPlay) {
@@ -2709,7 +2665,7 @@ private fun ChatBubble(
                                     Box(
                                         Modifier
                                             .size(width = 196.dp, height = 128.dp)
-                                            .clip(SquircleShape(12.dp, squircleEnabled = squircle))
+                                            .clip(RoundedCornerShape(12.dp))
                                             .background(Color.Black.copy(alpha = 0.25f)),
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -2762,12 +2718,21 @@ private fun ChatBubble(
                                 )
                             }
                             if (showBodyText && richBodyHtml.isNotBlank()) {
-                                WeiboText(
-                                    html = richBodyHtml,
-                                    color = bubbleContentColor,
-                                    linkColor = if (mine && !highlighted) scheme.onPrimary else scheme.primary,
-                                    selectable = false,
-                                )
+                                if (isPlainBodyText) {
+                                    Text(
+                                        text = richBodyHtml,
+                                        fontSize = 15.sp,
+                                        lineHeight = 21.sp,
+                                        color = bubbleContentColor,
+                                    )
+                                } else {
+                                    WeiboText(
+                                        html = richBodyHtml,
+                                        color = bubbleContentColor,
+                                        linkColor = if (mine && !highlighted) scheme.onPrimary else scheme.primary,
+                                        selectable = false,
+                                    )
+                                }
                             }
                             if (message.linkCards.isNotEmpty()) {
                                 message.linkCards.forEachIndexed { cardIndex, card ->
@@ -2779,6 +2744,7 @@ private fun ChatBubble(
                                     )
                                 }
                             }
+                        }
                         }
                     }
                     if (menuMounted) {
@@ -2857,7 +2823,7 @@ private fun ChatBubble(
             }
             if (quote != null) {
                 var quoteCoords by remember(message.id) { mutableStateOf<LayoutCoordinates?>(null) }
-                val quoteShape = remember(squircle) { SquircleShape(8.dp, squircleEnabled = squircle) }
+                val quoteShape = remember { RoundedCornerShape(8.dp) }
                 val quoteColor = if (isDark) {
                     scheme.surfaceContainer
                 } else {
@@ -3028,7 +2994,7 @@ internal fun ChatFileCardView(
     }
     Surface(
         onClick = onClick,
-        shape = SquircleShape(10.dp, squircleEnabled = squircle),
+        shape = RoundedCornerShape(10.dp),
         color = container,
         modifier = Modifier
             .widthIn(min = 196.dp, max = 252.dp)
@@ -3043,7 +3009,7 @@ internal fun ChatFileCardView(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(SquircleShape(9.dp, squircleEnabled = squircle))
+                        .clip(RoundedCornerShape(9.dp))
                         .background(badgeBg),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -3128,7 +3094,7 @@ private fun ChatLinkCardView(
     val summaryColor = if (mine) scheme.onPrimary.copy(alpha = 0.8f) else scheme.onSurfaceSecondary
     Surface(
         onClick = { onOpen(origin) },
-        shape = SquircleShape(10.dp, squircleEnabled = squircle),
+        shape = RoundedCornerShape(10.dp),
         color = container,
         modifier = Modifier.fillMaxWidth().expandOrigin(origin),
     ) {
@@ -3144,7 +3110,7 @@ private fun ChatLinkCardView(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(44.dp)
-                        .clip(SquircleShape(8.dp, squircleEnabled = squircle))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(scheme.surfaceContainerHigh),
                 )
             }
@@ -3166,6 +3132,114 @@ private fun ChatLinkCardView(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatUnreadJumpOverlay(
+    uid: String,
+    gid: String,
+    listState: LazyListState,
+    messages: List<ChatMessage>,
+    unreadState: ChatUnreadState,
+    unreadAnchorId: String?,
+    unreadPromptThreshold: Int,
+    dismissed: Boolean,
+    onDismiss: () -> Unit,
+    onJump: () -> Unit,
+    backdrop: Backdrop?,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = COUITheme.colorScheme
+    val topVisibleIndex by remember(listState) {
+        derivedStateOf { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+    }
+    val unreadTargetIndex = chatUnreadTargetIndex(messages, unreadState, unreadAnchorId)
+    LaunchedEffect(topVisibleIndex, unreadTargetIndex, unreadState.count) {
+        if (shouldDismissChatJumpNewMessages(unreadState.count, topVisibleIndex, unreadTargetIndex)) {
+            onDismiss()
+        }
+    }
+    val showJumpNewMessages = shouldShowChatJumpNewMessages(
+        unreadCount = unreadState.count,
+        dismissed = dismissed,
+        messageCount = messages.size,
+        topVisibleIndex = topVisibleIndex,
+        targetIndex = unreadTargetIndex,
+        threshold = unreadPromptThreshold,
+    )
+    var lastJumpNewCount by remember(uid, gid) { mutableIntStateOf(0) }
+    var lastJumpNewMore by remember(uid, gid) { mutableStateOf(false) }
+    if (showJumpNewMessages) {
+        lastJumpNewCount = unreadState.count
+        lastJumpNewMore = unreadState.hasMore
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showJumpNewMessages,
+        enter = fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it },
+        exit = fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { it },
+        modifier = modifier,
+    ) {
+        ChatDockedGlassPill(
+            onClick = onJump,
+            backdrop = backdrop,
+            pillTag = "chat_jump_new_messages",
+        ) {
+            Icon(
+                imageVector = CoboIcons.ArrowUp,
+                contentDescription = null,
+                tint = scheme.primary,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = formatChatJumpNewMessageLabel(lastJumpNewCount, lastJumpNewMore),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = scheme.primary,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChatScrollToBottomOverlay(
+    listState: LazyListState,
+    messageCountProvider: () -> Int,
+    backdrop: Backdrop?,
+    onScrollToBottom: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scheme = COUITheme.colorScheme
+    val showScrollToBottom by remember(listState) {
+        derivedStateOf {
+            shouldShowChatScrollToBottom(
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                messageCount = messageCountProvider(),
+            )
+        }
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visible = showScrollToBottom,
+        enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+        modifier = modifier,
+    ) {
+        CompositionLocalProvider(LocalBackdrop provides backdrop) {
+            HighlightedIconButton(
+                onClick = onScrollToBottom,
+                modifier = Modifier.testTag("chat_scroll_to_bottom"),
+            ) {
+                Icon(
+                    imageVector = CoboIcons.ArrowDown,
+                    contentDescription = "回到底部",
+                    tint = scheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
             }
         }
     }
