@@ -199,8 +199,11 @@ import com.cobo.app.screen.ProfileTopAppBarSearchBar
 import com.cobo.app.screen.ProfileTwoRowBarUnderlay
 import com.cobo.app.screen.SearchDiscoverState
 import com.cobo.app.screen.SearchFilterMenu
+import com.cobo.app.screen.SearchResultsSkeleton
 import com.cobo.app.screen.SearchResultsState
+import com.cobo.app.screen.SearchSkeletonCrossfadeContainer
 import com.cobo.app.screen.SearchTab
+import com.cobo.app.screen.rememberHotSearchRevealState
 import com.cobo.app.screen.TimelineScreen
 import com.cobo.app.screen.TimelineScrollHolder
 import com.cobo.app.screen.dismissHistoryEditingOnTap
@@ -214,7 +217,6 @@ import com.cobo.app.screen.searchDiscoverItems
 import com.cobo.app.screen.searchHorizontalPadding
 import com.cobo.app.screen.searchResultsItems
 import com.cobo.app.ui.components.Avatar
-import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.ProfileEditDialog
 import com.cobo.app.ui.components.navBottomPadding
 import io.github.suqi8.coui.kmp.anim.COUIInEase
@@ -243,6 +245,7 @@ import io.github.suqi8.coui.kmp.basic.PopupPositionProvider
 import io.github.suqi8.coui.kmp.basic.popupBottomBarrier
 import io.github.suqi8.coui.kmp.basic.SearchBarActionButton
 import io.github.suqi8.coui.kmp.basic.SearchResultContainer
+import io.github.suqi8.coui.kmp.basic.SearchResultContainerDefaults
 import io.github.suqi8.coui.kmp.basic.SearchResultsTransitionState
 import io.github.suqi8.coui.kmp.basic.TabRowDefaults
 import io.github.suqi8.coui.kmp.basic.TabRowWithContour
@@ -823,14 +826,19 @@ fun MainShell(nav: NavState) {
         if (!feedSearchExpanded || searchShowingResults) searchFocusGate.allowed = false
     }
 
-    // 搜索页两种内容的进出场交给 coui 的 SearchResultContainer 统一编排：
-    // 提交后搜索结果从底部上浮，加载指示器跟着一起消散；
-    // 返回搜索页时结果淡出、再淡入热搜与历史，顶栏搜索框本身保持稳住不闪烁。
-    // queryKey 只认提交的关键词：换分类、换排序走的是较轻的「刷新上浮」，换关键词才整段重新上浮。
+    // 搜索页发现/结果模式切换交给 SearchResultContainer 编排（含顶栏筛选行同步显隐）；
+    // 结果页骨架图与真实内容的切换交给 SearchSkeletonCrossfadeContainer 做原位交叉溶解，
+    // 与正文详情/评论区骨架保持一致的零位移 240ms 节奏。
     val searchTransition = rememberSearchResultsTransitionState(
         showingResults = searchShowingResults,
-        loading = homeResultsState.loading,
+        loading = false,
         queryKey = homeResultsState.submitted,
+        spec = SearchResultContainerDefaults.transitionSpec(
+            resultsRiseDistance = 0.dp,
+            resultsRiseMillis = 160,
+            refreshRiseDistance = 0.dp,
+            refreshRiseMillis = 0,
+        ),
     )
 
     val openFeedSearch: () -> Unit = {
@@ -3030,31 +3038,53 @@ private fun HomeSearchOverlay(
                     ),
                 )
                 val listTopPadding = if (transitionState.shownResults) resultsBarTopPadding else baseTopPadding
+                val showHotSkeleton = hotList != null && hotList.sections == null && hotList.error == null
+                val hotRevealState = rememberHotSearchRevealState(
+                    showSkeleton = showHotSkeleton,
+                    resetKey = hotList,
+                )
+                var wasLoadingResults by remember { mutableStateOf(false) }
+                if (showingResults) {
+                    wasLoadingResults = resultsState.loading
+                } else if (!transitionState.shownResults) {
+                    wasLoadingResults = false
+                }
+                val showResultsSkeleton = if (showingResults) resultsState.loading else wasLoadingResults
+                var lastLoadingTab by remember { mutableStateOf(resultsState.tab) }
+                if (resultsState.loading && lastLoadingTab != resultsState.tab) {
+                    lastLoadingTab = resultsState.tab
+                }
+                val skeletonTab = if (resultsState.loading) resultsState.tab else lastLoadingTab
+                val skeletonResetKey = if (showingResults) {
+                    Triple(resultsState.submitted, resultsState.tab, resultsState.sort)
+                } else {
+                    "exiting_results"
+                }
                 if (bodyReady) {
                 SearchResultContainer(
                     state = transitionState,
                     modifier = Modifier.fillMaxSize(),
                     loadingTopPadding = resultsBarTopPadding,
-                    loadingContent = { LoadingState() },
+                    loadingContent = {},
                 ) {
                     val filterRules = com.cobo.app.data.ContentFilters.rules
                     val selfUid = App.repo.session?.uid
-                    HotListRefreshContainer(
-                        target = hotList.takeIf { searchExpanded && showingHotList },
-                        topInset = topBarHeight,
-                    ) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                            contentPadding = PaddingValues(
-                                start = 0.dp,
-                                top = listTopPadding,
-                                end = 0.dp,
-                                bottom = 16.dp + navBottomPadding(),
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                    if (!shownResults) {
+                        HotListRefreshContainer(
+                            target = hotList.takeIf { searchExpanded && showingHotList },
+                            topInset = topBarHeight,
                         ) {
-                            if (!shownResults) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                                contentPadding = PaddingValues(
+                                    start = 0.dp,
+                                    top = listTopPadding,
+                                    end = 0.dp,
+                                    bottom = 16.dp + navBottomPadding(),
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 searchDiscoverItems(
                                     state = discoverState,
                                     suggesting = suggesting,
@@ -3085,8 +3115,35 @@ private fun HomeSearchOverlay(
                                     onSelectUser = { user -> nav.push(Route.Profile(user.id)) },
                                     filterRules = filterRules,
                                     query = searchQuery,
+                                    hotRevealState = hotRevealState,
                                 )
-                            } else if (resultsVisible) {
+                            }
+                        }
+                    } else if (resultsVisible) {
+                        SearchSkeletonCrossfadeContainer(
+                            showSkeleton = showResultsSkeleton,
+                            resetKey = skeletonResetKey,
+                            modifier = Modifier.fillMaxSize(),
+                            skeleton = {
+                                SearchResultsSkeleton(
+                                    tab = skeletonTab,
+                                    horizontalPadding = horizontalPadding,
+                                    topPadding = resultsBarTopPadding,
+                                    bottomPadding = 16.dp + navBottomPadding(),
+                                )
+                            },
+                        ) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                                contentPadding = PaddingValues(
+                                    start = 0.dp,
+                                    top = resultsBarTopPadding,
+                                    end = 0.dp,
+                                    bottom = 16.dp + navBottomPadding(),
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
                                 searchResultsItems(
                                     state = resultsState,
                                     nav = nav,
