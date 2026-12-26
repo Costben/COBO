@@ -37,6 +37,7 @@ internal object MotionPhotoRemuxer {
         MediaFormat.MIMETYPE_VIDEO_AVC,
         MediaFormat.MIMETYPE_VIDEO_HEVC,
         MediaFormat.MIMETYPE_VIDEO_MPEG4,
+        "video/dolby-vision",
         "video/av01",
         MediaFormat.MIMETYPE_VIDEO_VP9,
     )
@@ -100,7 +101,16 @@ internal object MotionPhotoRemuxer {
             (audioMime == null || audioMime in mp4PassthroughAudioMimes)
         if (alreadyCleanMp4) return input
 
-        remuxToMp4(input, output, choice)
+        try {
+            remuxToMp4(input, output, choice, includeAudio = true)
+        } catch (err: Throwable) {
+            if (choice.audioIndex != null) {
+                Log.w(TAG, "带音轨重封装失败，降级为纯视频轨重封装", err)
+                remuxToMp4(input, output, choice, includeAudio = false)
+            } else {
+                throw err
+            }
+        }
         check(output.isFile && output.length() > 0L && AndroidMotionPhotoParser.isIsoBmff(output)) {
             "重封装后的实况 MP4 不可用"
         }
@@ -157,14 +167,20 @@ internal object MotionPhotoRemuxer {
         }
     }
 
-    private fun remuxToMp4(input: File, output: File, choice: TrackChoice) {
+    private fun remuxToMp4(
+        input: File,
+        output: File,
+        choice: TrackChoice,
+        includeAudio: Boolean = true,
+    ) {
         output.parentFile?.mkdirs()
         if (output.exists()) output.delete()
 
-        val audioMime = choice.audioFormat?.getString(MediaFormat.KEY_MIME)
-        val encodedPcmAudio = if (choice.audioIndex != null && audioMime == MediaFormat.MIMETYPE_AUDIO_RAW) {
+        val audioFormat = if (includeAudio) choice.audioFormat else null
+        val audioMime = audioFormat?.getString(MediaFormat.KEY_MIME)
+        val encodedPcmAudio = if (choice.audioIndex != null && audioFormat != null && audioMime == MediaFormat.MIMETYPE_AUDIO_RAW) {
             runCatching {
-                encodePcmToAac(input, choice.audioIndex, choice.audioFormat)
+                encodePcmToAac(input, choice.audioIndex, audioFormat)
             }.onFailure { err ->
                 Log.w(TAG, "PCM 音频转 AAC 失败，回退为无声实况重封装", err)
             }.getOrNull()
@@ -173,6 +189,7 @@ internal object MotionPhotoRemuxer {
         }
 
         val passthroughAudioIndex = if (
+            includeAudio &&
             choice.audioIndex != null &&
             audioMime != null &&
             audioMime in mp4PassthroughAudioMimes

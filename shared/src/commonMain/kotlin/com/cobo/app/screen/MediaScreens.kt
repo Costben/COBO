@@ -219,6 +219,7 @@ import com.cobo.app.ui.components.SaveImageItem
 import com.cobo.app.ui.components.SaveImagesMenu
 import com.cobo.app.ui.components.WeiboWebView
 import com.cobo.app.ui.components.downloadMediaToFile
+import com.cobo.app.ui.components.downloadLiveVideoToFile
 import com.cobo.app.ui.components.liveMediaCacheFile
 import com.cobo.app.ui.components.originalSize
 import com.cobo.app.ui.components.rememberImageSaveState
@@ -1364,7 +1365,7 @@ private fun ZoomableImage(
     }
     LaunchedEffect(live, isCurrent) {
         if (isCurrent && live.isNotBlank() && liveFile == null) {
-            liveFile = downloadMediaToFile(live, liveMediaCacheFile(App.context, live, "mov"))
+            liveFile = downloadLiveVideoToFile(live, liveMediaCacheFile(App.context, live, "mov"))
         }
     }
     val dismissingNow = frame.dismiss.active || frame.dismiss.exiting || transition?.exiting?.invoke() == true

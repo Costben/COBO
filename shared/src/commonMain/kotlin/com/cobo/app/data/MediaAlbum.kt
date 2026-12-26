@@ -982,14 +982,23 @@ internal fun parseProfilePhotoAllPage(
         val resolvedThumb = matchedRich?.thumb?.ifBlank { thumb } ?: thumb
         val resolvedLarge = matchedRich?.large?.ifBlank { big } ?: big
         if (resolvedThumb.isBlank() && resolvedLarge.isBlank()) return
+        val fallbackLive = liveVideoUrl(picObj).ifBlank {
+            val rawVideo = picObj.str("video").ifBlank { picObj.str("videoSrc") }.ifBlank { picObj.str("video_hd") }
+            if (rawVideo.isNotBlank() && !picObj.str("type").equals("gif", ignoreCase = true)) {
+                livePlayUrl(rawVideo)
+            } else {
+                ""
+            }
+        }
         val resolvedPic = matchedRich?.copy(
             thumb = resolvedThumb.ifBlank { resolvedLarge },
             large = resolvedLarge.ifBlank { resolvedThumb },
+            live = matchedRich.live.ifBlank { fallbackLive },
             pid = matchedRich.pid.ifBlank { picId },
         ) ?: Pic(
             thumb = resolvedThumb.ifBlank { resolvedLarge },
             large = resolvedLarge.ifBlank { resolvedThumb },
-            live = picObj.str("video"),
+            live = fallbackLive,
             pid = picId,
         )
         val dedup = "p:" + (picId.ifBlank { resolvedPic.large.ifBlank { resolvedPic.thumb } })
@@ -1067,7 +1076,14 @@ internal fun parseProfileImageWallPage(root: JSONObject?): ProfileMediaPage {
         val pid = entry.str("pid")
         if (pid.isBlank() || !seen.add(pid)) continue
         val mid = entry.str("mid")
-        val live = entry.str("video")
+        val live = liveVideoUrl(entry).ifBlank {
+            val rawVideo = entry.str("video").ifBlank { entry.str("videoSrc") }.ifBlank { entry.str("video_hd") }
+            if (rawVideo.isNotBlank() && !entry.str("type").equals("gif", ignoreCase = true)) {
+                livePlayUrl(rawVideo)
+            } else {
+                ""
+            }
+        }
         val fallbackCreatedAt = entry.str("created_at")
             .ifBlank { epochSecondsToCreatedAt(entry.optLong("time", 0L).takeIf { it > 0L } ?: entry.optLong("timestamp", 0L)) }
         val fallbackMonth = normalizeMediaWallFallbackMonthLabel(

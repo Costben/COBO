@@ -471,20 +471,22 @@ actual fun openSavedChatFile(file: SavedChatFile): Result<Unit> = runCatching {
 actual suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: ByteArray): Result<Unit> =
     runCatching {
         ensurePhotoAddPermission()
-        val ts = currentTimeMillis()
-        val tmpImg = appCacheDir().child("live_$ts.jpg")
-        val tmpMov = appCacheDir().child("live_$ts.mov")
-        require(tmpImg.writeBytes(imageBytes)) { "写入实况图片失败" }
-        require(tmpMov.writeBytes(videoBytes)) { "写入实况视频失败" }
-        val imgUrl = NSURL.fileURLWithPath(tmpImg.path)
-        val movUrl = NSURL.fileURLWithPath(tmpMov.path)
+        val prepared = prepareIosLivePhotoPair(imageBytes, videoBytes)
+        val imgUrl = NSURL.fileURLWithPath(prepared.photoFile.path)
+        val movUrl = NSURL.fileURLWithPath(prepared.videoFile.path)
         try {
             suspendCancellableCoroutine<Unit> { cont ->
                 PHPhotoLibrary.sharedPhotoLibrary().performChanges(
                     changeBlock = {
                         val req = PHAssetCreationRequest.creationRequestForAsset()
-                        req.addResourceWithType(PHAssetResourceTypePhoto, fileURL = imgUrl, options = null)
-                        req.addResourceWithType(PHAssetResourceTypePairedVideo, fileURL = movUrl, options = null)
+                        val photoOpts = PHAssetResourceCreationOptions().apply {
+                            shouldMoveFile = false
+                        }
+                        val videoOpts = PHAssetResourceCreationOptions().apply {
+                            shouldMoveFile = false
+                        }
+                        req.addResourceWithType(PHAssetResourceTypePhoto, fileURL = imgUrl, options = photoOpts)
+                        req.addResourceWithType(PHAssetResourceTypePairedVideo, fileURL = movUrl, options = videoOpts)
                     },
                     completionHandler = { success, error ->
                         if (!cont.isActive) return@performChanges
@@ -496,8 +498,7 @@ actual suspend fun saveLivePhotoToGallery(imageBytes: ByteArray, videoBytes: Byt
                 )
             }
         } finally {
-            tmpImg.delete()
-            tmpMov.delete()
+            prepared.cleanup()
         }
     }
 

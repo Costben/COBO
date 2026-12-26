@@ -561,20 +561,109 @@ internal fun videoPicsMissingCovers(pics: List<Pic>): Boolean {
 }
 
 // 实况视频地址：m.weibo.cn 放在 videoSrc，weibo.com 的 pic_infos 放在 video。
-internal fun liveVideoUrl(pic: JSONObject): String {
-    if (!pic.str("type").equals("livephoto", ignoreCase = true)) return ""
-    val raw = pic.str("videoSrc").ifBlank { pic.str("video") }.ifBlank { pic.str("video_hd") }
+internal fun liveVideoUrl(pic: JSONObject, fallbackType: String = ""): String {
+    val type = pic.str("type")
+        .ifBlank { pic.str("pic_type") }
+        .ifBlank { pic.str("object_type") }
+        .ifBlank { fallbackType }
+        .trim()
+        .lowercase()
+    if (type == "gif" || type == "video") return ""
+    val nestedLive = pic.optJSONObject("livephoto") ?: pic.optJSONObject("live_photo")
+    val raw = pic.str("videoSrc")
+        .ifBlank { pic.str("video") }
+        .ifBlank { pic.str("video_hd") }
+        .ifBlank { pic.str("live_photo") }
+        .ifBlank { pic.str("livephoto") }
+        .ifBlank { nestedLive?.str("videoSrc").orEmpty() }
+        .ifBlank { nestedLive?.str("video").orEmpty() }
+        .ifBlank { nestedLive?.str("url").orEmpty() }
+        .trim()
+    if (raw.isBlank()) return ""
+    val declaredLive = type == "livephoto" || type == "live_photo" || type == "live"
+    val path = raw.substringBefore('?').substringBefore('#').lowercase()
+    val looksLikeLiveMov = raw.contains("livephoto=", ignoreCase = true) ||
+        raw.contains("livephoto.", ignoreCase = true) ||
+        path.endsWith(".mov")
+    if (!declaredLive && !looksLikeLiveMov) return ""
     return unwrapLivePhoto(raw)
 }
 
-// 裸 mov 直接请求 403，要先走 video.weibo.com 的播放页拿签名地址。已签名的原样返回。
+private fun upgradeWeiboMediaScheme(url: String): String {
+    val trimmed = url.trim()
+    if (trimmed.isBlank()) return ""
+    val absolute = if (trimmed.startsWith("//")) "https:$trimmed" else trimmed
+    if (!absolute.startsWith("http://", ignoreCase = true)) return absolute
+    val host = absolute.substringAfter("://").substringBefore('/').substringBefore(':').lowercase()
+    return if (
+        host.endsWith("sinaimg.cn") ||
+        host.endsWith("sinaimg.com") ||
+        host.endsWith("weibo.com") ||
+        host.endsWith("weibo.cn") ||
+        host.endsWith("weibocdn.com")
+    ) {
+        "https://" + absolute.substring("http://".length)
+    } else {
+        absolute
+    }
+}
+
+// 裸 mov 直接请求 403，要先走 video.weibo.com 的播放页拿签名地址。已签名的原样返回（统一 https）。
 internal fun livePlayUrl(raw: String): String {
-    if (raw.isBlank()) return ""
-    if (raw.contains("livephoto=") || raw.contains("Expires=") || raw.contains("ssig=")) return raw
-    val absolute = if (raw.startsWith("//")) "https:$raw" else raw
-    if (!absolute.contains("sinaimg.cn") || !absolute.substringBefore('?').endsWith(".mov")) return absolute
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return ""
+    val normalized = upgradeWeiboMediaScheme(trimmed)
+    if (normalized.contains("livephoto=", ignoreCase = true)) {
+        val rawParam = normalized.substringAfter("livephoto=").substringBefore('&')
+        val decoded = runCatching { urlDecode(rawParam) }.getOrDefault(rawParam)
+        val upgradedInner = upgradeWeiboMediaScheme(decoded)
+        if (upgradedInner.isNotBlank() && upgradedInner != decoded) {
+            return "https://video.weibo.com/media/play?livephoto=" + urlEncode(upgradedInner)
+        }
+        return normalized
+    }
+    if (normalized.contains("Expires=", ignoreCase = true) || normalized.contains("ssig=", ignoreCase = true)) {
+        return normalized
+    }
+    val path = normalized.substringBefore('?').substringBefore('#').lowercase()
+    if (!normalized.contains("sinaimg.cn", ignoreCase = true) || !path.endsWith(".mov")) return normalized
     return "https://video.weibo.com/media/play?livephoto=" +
-        urlEncode(absolute)
+        urlEncode(normalized)
+}
+
+/**
+ * 为实况视频下载构造候选地址列表：优先规范化后的主地址；当已带 `Expires`/`ssig` 的地址过期返回 403 时，
+ * 自动剥离旧签名并通过 `video.weibo.com/media/play?livephoto=...` 重新获取签名地址，同时兼容
+ * `us.sinaimg.cn` 与 `livephoto.us.sinaimg.cn` 互切。
+ */
+internal fun refreshableLivePlayUrls(raw: String): List<String> {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) return emptyList()
+    val out = LinkedHashSet<String>()
+    val primary = livePlayUrl(trimmed)
+    if (primary.isNotBlank()) out.add(primary)
+
+    val innerRaw = if (primary.contains("livephoto=", ignoreCase = true)) {
+        val param = primary.substringAfter("livephoto=").substringBefore('&')
+        runCatching { urlDecode(param) }.getOrDefault(param)
+    } else {
+        primary
+    }
+    val cleanInner = upgradeWeiboMediaScheme(innerRaw).substringBefore('?').substringBefore('#')
+    if (cleanInner.contains("sinaimg.cn", ignoreCase = true) && cleanInner.endsWith(".mov", ignoreCase = true)) {
+        out.add("https://video.weibo.com/media/play?livephoto=" + urlEncode(cleanInner))
+        val altHost = when {
+            cleanInner.contains("://livephoto.us.sinaimg.cn/", ignoreCase = true) ->
+                cleanInner.replace("://livephoto.us.sinaimg.cn/", "://us.sinaimg.cn/", ignoreCase = true)
+            cleanInner.contains("://us.sinaimg.cn/", ignoreCase = true) ->
+                cleanInner.replace("://us.sinaimg.cn/", "://livephoto.us.sinaimg.cn/", ignoreCase = true)
+            else -> ""
+        }
+        if (altHost.isNotBlank()) {
+            out.add("https://video.weibo.com/media/play?livephoto=" + urlEncode(altHost))
+        }
+    }
+    return out.toList()
 }
 
 private fun unwrapLivePhoto(raw: String): String = livePlayUrl(raw)
@@ -597,10 +686,29 @@ internal fun picsOf(o: JSONObject): List<Pic> {
         // `pics` 可能整组都是占位项（图片评论的客户端通道就是这样），此时继续看 `pic_ids` / `pic_infos`。
         if (parsed.isNotEmpty()) {
             // 信息流接口可能只在 `pics[]` 中返回前 9 张，完整列表则放在 `pic_ids[]`
-            // 或 `pic_infos{}` 中。把两种来源都合并，保证信息流与正文页拿到同样的图片数量。
-            val seenPids = parsed.mapNotNull { it.pid.takeIf(String::isNotBlank) }.toHashSet()
-            val merged = ArrayList<Pic>(maxOf(parsed.size, ids?.length() ?: 0, infos?.length() ?: 0))
-            merged.addAll(parsed)
+            // 或 `pic_infos{}` 中；且部分客户端响应只在 `pic_infos{}` 里携带实况图 `video`。
+            // 先按 pid 回填已有条目的实况/尺寸信息，再合并追加缺失条目。
+            val enriched = if (infos != null && infos.length() > 0) {
+                parsed.map { pic ->
+                    val infoObj = pic.pid.takeIf(String::isNotBlank)?.let { infos.optJSONObject(it) }
+                    if (infoObj == null) {
+                        pic
+                    } else {
+                        val rich = picOf(infoObj)
+                        val enrichedLive = pic.live.ifBlank { rich?.live.orEmpty() }.ifBlank { liveVideoUrl(infoObj) }
+                        pic.copy(
+                            live = enrichedLive,
+                            width = if (pic.width > 0) pic.width else (rich?.width ?: 0),
+                            height = if (pic.height > 0) pic.height else (rich?.height ?: 0),
+                        )
+                    }
+                }
+            } else {
+                parsed
+            }
+            val seenPids = enriched.mapNotNull { it.pid.takeIf(String::isNotBlank) }.toHashSet()
+            val merged = ArrayList<Pic>(maxOf(enriched.size, ids?.length() ?: 0, infos?.length() ?: 0))
+            merged.addAll(enriched)
             fun appendExtra(id: String, source: JSONObject?) {
                 if (id.isBlank() || id in seenPids) return
                 val extra = source?.let(::picOf)
@@ -630,10 +738,10 @@ internal fun picsOf(o: JSONObject): List<Pic> {
                     appendExtra(id, infos.optJSONObject(id))
                 }
             }
-            if (merged.size > parsed.size) {
+            if (merged.size > enriched.size) {
                 return merged
             }
-            return parsed
+            return enriched
         }
     }
     if (ids != null && ids.length() > 0) {
@@ -666,7 +774,7 @@ internal fun picsOf(o: JSONObject): List<Pic> {
     }
 }
 
-private fun picOf(p: JSONObject): Pic? {
+private fun picOf(p: JSONObject, fallbackType: String = ""): Pic? {
     val large = p.optJSONObject("large") ?: p.optJSONObject("largest") ?: p.optJSONObject("original") ?: p.optJSONObject("mw2000")
     val thumbObj = p.optJSONObject("bmiddle") ?: p.optJSONObject("thumbnail") ?: p.optJSONObject("orj360")
     val directUrl = (p.opt("url") as? String)?.trim().orEmpty()
@@ -711,7 +819,7 @@ private fun picOf(p: JSONObject): Pic? {
         ?: if (pid.isNotBlank() && directUrl.isBlank()) "https://wx1.sinaimg.cn/large/$pid.jpg" else com.cobo.app.ui.toLargeSinaImageUrl(thumbUrl)
     val largeUrl = normalizeWeiboMediaUrl(largeCandidate).ifBlank { thumbUrl }
     if (thumbUrl.isBlank() && large == null && videoInfo == null) return null
-    val liveUrl = if (videoInfo == null) liveVideoUrl(p) else ""
+    val liveUrl = if (videoInfo == null) liveVideoUrl(p, fallbackType = fallbackType) else ""
     // 客户端通道的图片评论会在 `pics` 里塞一条占位项（`{"pid": null, "url": ".../orj360/&690"}`），
     // 真图在旁边的 `pic` 字段。占位地址没有真实文件名，当成配图只会渲染出一个空灰块。
     if (videoInfo == null && liveUrl.isBlank() &&
@@ -764,7 +872,7 @@ internal fun mixMediaPicsOf(o: JSONObject): List<Pic>? {
             data.optJSONObject("media_info") != null
         when {
             isVideoEntry -> videoGridPicOf(data, entryId)?.let(out::add)
-            else -> picOf(data)?.let(out::add)
+            else -> picOf(data, fallbackType = type)?.let(out::add)
         }
     }
     return out.takeIf { it.isNotEmpty() }

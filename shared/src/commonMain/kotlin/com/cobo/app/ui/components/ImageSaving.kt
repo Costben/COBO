@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cobo.app.App
+import com.cobo.app.data.refreshableLivePlayUrls
 import com.cobo.app.platform.DownloadedBytes
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformFile
@@ -84,12 +85,68 @@ internal fun liveMediaCacheFile(
     return liveMediaCacheDir().child("$name.$ext")
 }
 
+internal fun isIsoBmffVideoBytes(bytes: ByteArray): Boolean =
+    bytes.size >= 12 &&
+        bytes[4] == 'f'.code.toByte() &&
+        bytes[5] == 't'.code.toByte() &&
+        bytes[6] == 'y'.code.toByte() &&
+        bytes[7] == 'p'.code.toByte()
+
 internal suspend fun downloadMediaToFile(
     url: String,
     target: PlatformFile,
 ): PlatformFile? = withContext(ioDispatcher) {
     if (target.exists() && target.length() > 0L) return@withContext target
     val bytes = downloadImage(url) ?: return@withContext null
+    if (target.writeBytes(bytes)) target else null
+}
+
+/**
+ * 下载并缓存实况照片配对视频：
+ * 1. 优先复用已缓存且通过 ISO-BMFF（`ftyp`）校验的本地文件，避免看图页播完后保存时重复拉取或缓存到错误 HTML 页；
+ * 2. 按 [refreshableLivePlayUrls] 依次尝试下载（若原签名链接过期返回 403 或非视频体，自动走 `video.weibo.com/media/play` 重新签名重试）。
+ */
+internal suspend fun downloadLiveVideoBytes(
+    liveUrl: String,
+    downloader: suspend (String) -> ByteArray? = ::downloadImage,
+): ByteArray? = withContext(ioDispatcher) {
+    val candidates = refreshableLivePlayUrls(liveUrl)
+    if (candidates.isEmpty()) return@withContext null
+
+    val cacheFiles = LinkedHashSet<PlatformFile>().apply {
+        add(liveMediaCacheFile(App.context, liveUrl, "mov"))
+        candidates.firstOrNull()?.let { add(liveMediaCacheFile(App.context, it, "mov")) }
+    }
+    for (cache in cacheFiles) {
+        if (cache.exists() && cache.length() > 0L) {
+            val cached = cache.readBytesOrNull()
+            if (cached != null && isIsoBmffVideoBytes(cached)) {
+                return@withContext cached
+            }
+            cache.delete()
+        }
+    }
+
+    for (candidate in candidates) {
+        val bytes = downloader(candidate) ?: continue
+        if (!isIsoBmffVideoBytes(bytes)) continue
+        cacheFiles.firstOrNull()?.writeBytes(bytes)
+        return@withContext bytes
+    }
+    null
+}
+
+internal suspend fun downloadLiveVideoToFile(
+    liveUrl: String,
+    target: PlatformFile = liveMediaCacheFile(App.context, liveUrl, "mov"),
+): PlatformFile? = withContext(ioDispatcher) {
+    if (target.exists() && target.length() > 0L) {
+        val existing = target.readBytesOrNull()
+        if (existing != null && isIsoBmffVideoBytes(existing)) return@withContext target
+        target.delete()
+    }
+    val bytes = downloadLiveVideoBytes(liveUrl) ?: return@withContext null
+    if (target.exists() && target.length() == bytes.size.toLong()) return@withContext target
     if (target.writeBytes(bytes)) target else null
 }
 
@@ -200,12 +257,12 @@ suspend fun saveLivePhotoToGalleryResult(
     val targetUrl = if (item.preserveUrl) item.url else originalSize(item.url)
     val imageBytes = downloadImage(targetUrl) ?: if (targetUrl != item.url) downloadImage(item.url) else null
     if (imageBytes == null) return Result.failure(IllegalStateException("图片下载失败"))
-    val videoBytes = if (item.liveUrl.isNotBlank()) downloadImage(item.liveUrl) else null
-    if (videoBytes != null) {
-        val liveResult = platformSaveLivePhotoToGallery(imageBytes, videoBytes)
-        if (liveResult.isSuccess) return liveResult
+    if (item.liveUrl.isBlank()) {
+        return saveToGalleryResult(PlatformContext(), imageBytes, targetUrl)
     }
-    return saveToGalleryResult(PlatformContext(), imageBytes, targetUrl)
+    val videoBytes = downloadLiveVideoBytes(item.liveUrl)
+        ?: return Result.failure(IllegalStateException("实况视频下载失败，请稍后重试"))
+    return platformSaveLivePhotoToGallery(imageBytes, videoBytes)
 }
 
 suspend fun saveLivePhotoToGallery(

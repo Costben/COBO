@@ -93,4 +93,85 @@ class LivePhotoParseTest {
             liveVideoUrl(signed),
         )
     }
+
+    @Test
+    fun enrichesPicsFromPicInfosAndBuildsRefreshableLiveUrls() {
+        val status = JSONObject(
+            """
+            {
+              "id": "3",
+              "pics": [
+                {
+                  "pid": "pid_live_1",
+                  "url": "https://wx1.sinaimg.cn/orj360/pid_live_1.jpg",
+                  "large": { "url": "https://wx1.sinaimg.cn/large/pid_live_1.jpg" }
+                }
+              ],
+              "pic_infos": {
+                "pid_live_1": {
+                  "type": "livephoto",
+                  "video": "http://us.sinaimg.cn/sample_live.MOV"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsed = Status.from(status)!!
+        assertEquals(1, parsed.pics.size)
+        assertTrue(parsed.pics[0].isLive)
+        assertEquals(
+            "https://video.weibo.com/media/play?livephoto=https%3A%2F%2Fus.sinaimg.cn%2Fsample_live.MOV",
+            parsed.pics[0].live,
+        )
+
+        val candidates = refreshableLivePlayUrls(
+            "https://livephoto.us.sinaimg.cn/demo.mov?Expires=1&ssig=old&KID=unistore,video",
+        )
+        assertEquals(
+            listOf(
+                "https://livephoto.us.sinaimg.cn/demo.mov?Expires=1&ssig=old&KID=unistore,video",
+                "https://video.weibo.com/media/play?livephoto=https%3A%2F%2Flivephoto.us.sinaimg.cn%2Fdemo.mov",
+                "https://video.weibo.com/media/play?livephoto=https%3A%2F%2Fus.sinaimg.cn%2Fdemo.mov",
+            ),
+            candidates,
+        )
+    }
+
+    @Test
+    fun profileAlbumWrapsBareSinaimgMovIntoPlayUrl() {
+        val root = JSONObject().put(
+            "data",
+            JSONObject()
+                .put("since_id", "0")
+                .put(
+                    "list",
+                    com.cobo.app.json.JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("pid", "001live")
+                                .put("mid", "9010")
+                                .put("type", "livephoto")
+                                .put("video", "https://us.sinaimg.cn/bare_live.mov"),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("pid", "002gif")
+                                .put("mid", "9011")
+                                .put("type", "gif")
+                                .put("video", "https://wx1.sinaimg.cn/large/002gif.mp4"),
+                        ),
+                ),
+        )
+        val page = parseProfileImageWallPage(root)
+        assertEquals(2, page.items.size)
+        val livePhoto = page.items[0] as MediaWallItem.Photo
+        assertTrue(livePhoto.isLivePhoto)
+        assertEquals(
+            "https://video.weibo.com/media/play?livephoto=https%3A%2F%2Fus.sinaimg.cn%2Fbare_live.mov",
+            livePhoto.pic.live,
+        )
+        val gifPhoto = page.items[1] as MediaWallItem.Photo
+        assertFalse(gifPhoto.isLivePhoto)
+        assertEquals("", gifPhoto.pic.live)
+    }
 }
