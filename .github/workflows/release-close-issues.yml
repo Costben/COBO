@@ -1,0 +1,56 @@
+name: Release close issues
+
+# When a release (including a pre-release) is published, close every open issue carrying `in-dev`,
+# comment with the released tag, and clear workflow/waiting labels directly (since GITHUB_TOKEN
+# events do not trigger issue-closed.yml).
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name to mention in the closing comment
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  close-in-dev:
+    name: Close in-dev issues
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Close open issues labeled in-dev
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+        run: |
+          numbers="$(gh issue list --state open --label in-dev --limit 1000 --json number --jq '.[].number')"
+          if [ -z "$numbers" ]; then
+            echo "No open in-dev issues to close."
+            exit 0
+          fi
+
+          if [ -n "$RELEASE_TAG" ]; then
+            comment="已在 ${RELEASE_TAG} 中发布，欢迎更新体验。如仍有问题请随时反馈或重开此 Issue。"
+          else
+            comment="已在新版本中发布，欢迎更新体验。如仍有问题请随时反馈或重开此 Issue。"
+          fi
+
+          while read -r number; do
+            [ -z "$number" ] && continue
+            echo "Closing issue #${number}"
+            gh issue close "$number" --reason completed --comment "$comment"
+            labels="$(gh issue view "$number" --json labels \
+              --jq '[.labels[].name | select(IN("needs-info", "needs-decision", "needs-design", "blocked", "ready", "in-progress", "in-dev"))] | join(",")')"
+            if [ -n "$labels" ]; then
+              gh issue edit "$number" --remove-label "$labels"
+            fi
+          done <<< "$numbers"
