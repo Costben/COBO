@@ -304,7 +304,46 @@ jobs:
           keytool -list -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey >/dev/null
           echo "ANDROID_SIGNING_KEYSTORE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
+      - name: Resolve Kotlin/Native & COUI 17 cache keys
+        id: ios_meta
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          KONAN_VER="$(sed -nE 's/^kotlin\.native\.version=(.+)$/\1/p' COBO/gradle.properties | head -n 1 | tr -d '[:space:]')"
+          if [ -z "$KONAN_VER" ]; then
+            KONAN_VER="$(sed -nE 's/^kotlin[[:space:]]*=[[:space:]]*"([^"]+)".*$/\1/p' COBO/gradle/libs.versions.toml | head -n 1)"
+          fi
+          COUI_SHA="$(git -C coui rev-parse HEAD)"
+          COUI_SHORT="${COUI_SHA:0:8}"
+          USE_REMOTE="false"
+          REMOTE_MSG="$(gh api "repos/${COUI_REPO}/commits/maven-repo" --jq '.commit.message' 2>/dev/null || true)"
+          if printf '%s' "$REMOTE_MSG" | grep -qF "(${COUI_SHORT})"; then
+            USE_REMOTE="true"
+          fi
+          {
+            echo "konan_ver=${KONAN_VER}"
+            echo "coui_sha=${COUI_SHA}"
+            echo "use_remote_coui=${USE_REMOTE}"
+          } >> "$GITHUB_OUTPUT"
+          echo "konan_ver=${KONAN_VER} coui_short=${COUI_SHORT} use_remote_coui=${USE_REMOTE}"
+
+      - name: Cache Kotlin/Native toolchain (~/.konan)
+        uses: actions/cache@v6
+        with:
+          path: ~/.konan
+          key: konan-${{ runner.os }}-${{ runner.arch }}-${{ steps.ios_meta.outputs.konan_ver }}
+
+      - name: Cache local COUI 17 (iOS arm64)
+        id: coui_cache
+        if: ${{ steps.ios_meta.outputs.use_remote_coui != 'true' }}
+        uses: actions/cache@v6
+        with:
+          path: coui/build/repository/local
+          key: coui-ios-arm64-${{ steps.ios_meta.outputs.coui_sha }}
+
       - name: Build & stage local COUI 17 (iOS arm64)
+        if: ${{ steps.ios_meta.outputs.use_remote_coui != 'true' && steps.coui_cache.outputs.cache-hit != 'true' }}
         working-directory: coui
         run: |
           sed -i '' 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|g' gradle/wrapper/gradle-wrapper.properties
@@ -325,9 +364,15 @@ jobs:
             :coui-icons:publishIosArm64PublicationToLocalRepository \
             :coui-preference:publishKotlinMultiplatformPublicationToLocalRepository \
             :coui-preference:publishIosArm64PublicationToLocalRepository
+          ./gradlew --stop || true
+          pkill -TERM -x java 2>/dev/null || true
+          sleep 2
+          pkill -KILL -x java 2>/dev/null || true
 
       - name: Configure Gradle memory for CI
         working-directory: COBO
+        env:
+          USE_REMOTE_COUI: ${{ steps.ios_meta.outputs.use_remote_coui }}
         run: |
           sed -i '' 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|g' gradle/wrapper/gradle-wrapper.properties
           {
@@ -336,10 +381,25 @@ jobs:
             echo "org.gradle.console=plain"
             echo "org.gradle.configuration-cache=false"
             echo "org.gradle.workers.max=2"
-            echo "org.gradle.jvmargs=-Xmx6g -XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -Dfile.encoding=UTF-8"
+            echo "org.gradle.jvmargs=-Xmx2g -XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -Dfile.encoding=UTF-8"
             echo "kotlin.daemon.jvmargs=-Xmx1536m -XX:+UseG1GC -Dfile.encoding=UTF-8"
             echo "kotlin.native.jvmArgs=-Xmx6g -XX:+UseG1GC"
+            echo "kotlin.native.disableCompilerDaemon=true"
+            if [ "$USE_REMOTE_COUI" = "true" ]; then
+              echo "cobo.useRemoteCoui=true"
+            fi
           } >> gradle.properties
+
+      - name: Pre-compile Kotlin iOS (arm64) & free daemon RAM
+        working-directory: COBO
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace :shared:compileKotlinIosArm64
+          ./gradlew --stop || true
+          pkill -TERM -x java 2>/dev/null || true
+          sleep 2
+          pkill -KILL -x java 2>/dev/null || true
+          vm_stat | head -n 10 || true
 
       - name: Build iOS Release app & package unsigned IPA
         working-directory: COBO
