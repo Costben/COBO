@@ -2327,6 +2327,9 @@ private fun ExpandLayer(
     val exiting = entry.exiting || entry.previewing
     val landingBar = if (inDetailPane) null else entry.landingBottomBar
     val snapshotCompositeLayer = rememberGraphicsLayer()
+    val gpuSquircleClip = supportsGpuSquircleCornerMask()
+    val detailCornerMask = remember { GpuSquircleCornerMask() }
+    val snapshotCornerMask = remember { GpuSquircleCornerMask() }
     // C7: 手势阶段已在 RootEdgeSwipe/Root.android.kt 映射完 LandedProgress，这里直接保留原始 p（含 <0 回弹）。
     fun frameProgress(p: Float): Float = p
     fun contentAlpha(p: Float): Float {
@@ -2392,20 +2395,36 @@ private fun ExpandLayer(
                     val brRadius = lerp(originPx, screenCorners.bottomRight.dp.toPx(), frame.pClamped) / scale
                     val blRadius = lerp(originPx, screenCorners.bottomLeft.dp.toPx(), frame.pClamped) / scale
                     val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
-                    if (p < 1f || dragOffset != Offset.Zero) {
-                        shape = ExpandShape(
-                            widthPx = frame.width / scale,
-                            heightPx = frame.height / scale,
-                            topLeftPx = tlRadius,
-                            topRightPx = trRadius,
-                            bottomRightPx = brRadius,
-                            bottomLeftPx = blRadius,
-                            weight = cornerWeight,
-                            squircleEnabled = squircleEnabled,
-                        )
-                        clip = true
+                    val localW = frame.width / scale
+                    val localH = frame.height / scale
+                    val needsClip = p < 1f || dragOffset != Offset.Zero
+                    if (needsClip) {
+                        val hasCorner = tlRadius > 0.5f || trRadius > 0.5f || brRadius > 0.5f || blRadius > 0.5f
+                        if (gpuSquircleClip) {
+                            shape = ExpandRectClipShape(widthPx = localW, heightPx = localH)
+                            clip = true
+                            compositingStrategy = if (hasCorner) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
+                            }
+                        } else {
+                            shape = ExpandShape(
+                                widthPx = localW,
+                                heightPx = localH,
+                                topLeftPx = tlRadius,
+                                topRightPx = trRadius,
+                                bottomRightPx = brRadius,
+                                bottomLeftPx = blRadius,
+                                weight = cornerWeight,
+                                squircleEnabled = squircleEnabled,
+                            )
+                            clip = true
+                            compositingStrategy = CompositingStrategy.Auto
+                        }
                     } else {
                         clip = false
+                        compositingStrategy = CompositingStrategy.Auto
                     }
                 }
                 .drawWithContent {
@@ -2415,6 +2434,50 @@ private fun ExpandLayer(
                         return@drawWithContent
                     }
                     drawContent()
+                    val dragOffset = offset()
+                    if (gpuSquircleClip && (p < 1f || dragOffset != Offset.Zero)) {
+                        val stageWidth = if (size.width > 0f) size.width else rootWidthPx
+                        val stageHeight = if (size.height > 0f) size.height else rootHeightPx
+                        val frame = computeExpandFrame(bounds, stageWidth, stageHeight, dragOffset, p, exiting)
+                        val crop = computeDetailExpandCrop(
+                            enabled = cropDetailCard,
+                            leftInsetPx = detailLeftInsetPx,
+                            rightInsetPx = detailRightInsetPx,
+                            topInsetPx = if (cropDetailCard) detailTopInsetPx else statusBarTop,
+                            p = p,
+                            exiting = exiting,
+                        )
+                        val visibleWidth = (stageWidth - crop.left - crop.right).coerceAtLeast(1f)
+                        val visibleHeight = (stageHeight - crop.top).coerceAtLeast(1f)
+                        val coverX = if (visibleWidth > 0f && frame.width > 0f) frame.width / visibleWidth else 1f
+                        val coverY = if (visibleHeight > 0f && frame.height > 0f) frame.height / visibleHeight else 1f
+                        val cover = maxOf(coverX, coverY)
+                        val scale = if (cropDetailCard) {
+                            coverX
+                        } else if (cover > 1f) {
+                            minOf(coverX, 1f)
+                        } else {
+                            cover
+                        }
+                        val originPx = origin.cornerRadius.toPx()
+                        val tlRadius = lerp(originPx, screenCorners.topLeft.dp.toPx(), frame.pClamped) / scale
+                        val trRadius = lerp(originPx, screenCorners.topRight.dp.toPx(), frame.pClamped) / scale
+                        val brRadius = lerp(originPx, screenCorners.bottomRight.dp.toPx(), frame.pClamped) / scale
+                        val blRadius = lerp(originPx, screenCorners.bottomLeft.dp.toPx(), frame.pClamped) / scale
+                        val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
+                        detailCornerMask.drawMask(
+                            scope = this,
+                            width = frame.width / scale,
+                            height = frame.height / scale,
+                            topLeft = tlRadius,
+                            topRight = trRadius,
+                            bottomRight = brRadius,
+                            bottomLeft = blRadius,
+                            weight = cornerWeight,
+                            squircleEnabled = squircleEnabled,
+                            aaPx = (1f / scale).coerceAtLeast(0.5f),
+                        )
+                    }
                 },
         ) {
             // 详情页只负责画页面本体与交叉淡入用的纯色遮罩；原卡片快照改由外层覆盖层绘制，
@@ -2509,6 +2572,7 @@ private fun ExpandLayer(
                 cornerWeight = cornerWeight,
                 squircleEnabled = squircleEnabled,
                 clipPathBuffer = snapshotClipPath,
+                gpuCornerMask = if (gpuSquircleClip) snapshotCornerMask else null,
             )
         }
         if (landingBar == null) {
@@ -2560,6 +2624,7 @@ private fun DrawScope.drawCardSnapshot(
     cornerWeight: Float,
     squircleEnabled: Boolean,
     clipPathBuffer: Path,
+    gpuCornerMask: GpuSquircleCornerMask? = null,
 ) {
     if (alpha <= 0.001f) {
         if (rasterBitmap == null && layer.alpha != 1f) layer.alpha = 1f
@@ -2614,8 +2679,42 @@ private fun DrawScope.drawCardSnapshot(
             }
         }
     }
+    val compositeW = ceil(width).toInt().coerceAtLeast(1)
+    val compositeH = ceil(height).toInt().coerceAtLeast(1)
+    val hasCorner = tl > 0.5f || tr > 0.5f || br > 0.5f || bl > 0.5f
+    if (gpuCornerMask != null && !compositeLayer.isReleased && compositeW <= 4096 && compositeH <= 4096) {
+        compositeLayer.setOffscreenCaching(true)
+        compositeLayer.alpha = alpha
+        compositeLayer.record(size = IntSize(compositeW, compositeH)) {
+            if (backdropSurface != null) {
+                drawRect(
+                    color = backdropSurface,
+                    size = Size(compositeW.toFloat(), compositeH.toFloat()),
+                )
+            }
+            drawSnapshotContent(contentAlpha = 1f)
+            if (hasCorner) {
+                gpuCornerMask.drawMask(
+                    scope = this,
+                    width = width,
+                    height = height,
+                    topLeft = tl,
+                    topRight = tr,
+                    bottomRight = br,
+                    bottomLeft = bl,
+                    weight = cornerWeight,
+                    squircleEnabled = squircleEnabled,
+                    aaPx = 1f,
+                )
+            }
+        }
+        withTransform({ translate(frame.left, frame.top) }) {
+            drawLayer(compositeLayer)
+        }
+        return
+    }
     clipPathBuffer.rewind()
-    if (tl > 0.5f || tr > 0.5f || br > 0.5f || bl > 0.5f) {
+    if (hasCorner) {
         clipPathBuffer.addSquircleRoundRect(
             rect = Rect(0f, 0f, width, height),
             topLeft = tl,
@@ -2632,10 +2731,7 @@ private fun DrawScope.drawCardSnapshot(
     withTransform({ translate(frame.left, frame.top) }) {
         clipPath(clipPathBuffer) {
             if (backdropSurface != null && alpha < 0.999f && !compositeLayer.isReleased) {
-                val compositeSize = IntSize(
-                    ceil(width).toInt().coerceAtLeast(1),
-                    ceil(height).toInt().coerceAtLeast(1),
-                )
+                val compositeSize = IntSize(compositeW, compositeH)
                 compositeLayer.setOffscreenCaching(true)
                 compositeLayer.alpha = alpha
                 compositeLayer.record(size = compositeSize) {
@@ -2821,6 +2917,21 @@ private fun RouteContentBody(route: Route, nav: NavState) {
         is Route.Video -> VideoScreen(nav, route.url, route.title, route.isLive, route.fid, route.statusId, route.cover)
         is Route.Vote -> VoteScreen(nav, route.voteId)
         Route.TabLab -> TabBarLabScreen()
+    }
+}
+
+private data class ExpandRectClipShape(
+    private val widthPx: Float,
+    private val heightPx: Float,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = widthPx.coerceAtLeast(0f)
+        val h = heightPx.coerceAtLeast(0f)
+        return if (w <= 0f || h <= 0f) Outline.Rectangle(Rect.Zero) else Outline.Rectangle(Rect(0f, 0f, w, h))
     }
 }
 

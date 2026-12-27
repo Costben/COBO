@@ -44,7 +44,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import com.cobo.app.ui.LocalCurrentNavEntry
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -674,6 +676,10 @@ fun LoadingState(modifier: Modifier = Modifier) {
 
 @Composable
 fun rememberCoboShimmerProgress(): State<Float> {
+    val navEntry = LocalCurrentNavEntry.current
+    if (navEntry?.transitionBusy == true) {
+        return remember { mutableFloatStateOf(0.35f) }
+    }
     val transition = rememberInfiniteTransition(label = "cobo_skeleton_shimmer")
     return transition.animateFloat(
         initialValue = 0f,

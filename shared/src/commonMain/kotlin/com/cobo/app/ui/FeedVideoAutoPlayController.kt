@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import com.cobo.app.App
@@ -27,7 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 val LocalFeedVideoAutoPlay = staticCompositionLocalOf<FeedVideoAutoPlayController?> { null }
-val LocalFeedVideoRouteActive = staticCompositionLocalOf { false }
+val LocalFeedVideoRouteActive = compositionLocalOf { false }
 
 private const val AutoPlaySettleDelayMillis = 220L
 private const val ActiveKeepVisibleRatio = 0.45f

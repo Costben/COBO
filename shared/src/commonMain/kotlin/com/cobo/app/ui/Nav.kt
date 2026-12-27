@@ -218,7 +218,7 @@ internal class ExpandOriginVisibility(
             // from stays visible, so its snapshot must keep drawing.
             if (isPaneEntry(entry)) continue
             if (!entry.expand) continue
-            if (entry.progress.value <= 0.0005f && !entry.exiting && !entry.previewing) continue
+            if (!entry.originHidden) continue
             if (matches(entry.origin, origin)) return true
         }
         return false
@@ -459,6 +459,14 @@ class NavEntry(
 
     /** True once touching the underlying route during exit animation has released belowFrozen. */
     var belowFreezeReleasedByTouch by mutableStateOf(false)
+
+    internal val originHidden by derivedStateOf {
+        progress.value > 0.0005f || exiting || previewing
+    }
+
+    internal val transitionBusy by derivedStateOf {
+        animating || exiting || previewing || (expand && progress.value < 0.999f)
+    }
 
     // C33: 只有实际接到纵向滚动的列表才能接手正在退场的画面。
     internal var scrollReturnTarget by mutableStateOf<ScrollReturnTarget?>(null)
