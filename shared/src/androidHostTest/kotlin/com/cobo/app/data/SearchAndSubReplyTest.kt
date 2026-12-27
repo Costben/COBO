@@ -54,6 +54,35 @@ class SearchAndSubReplyTest {
     }
 
     @Test
+    fun buildSearchSuggestEntriesStripsHtmlAndDeduplicatesAgainstKeywordsAndAccounts() {
+        val keywords = listOf(
+            """<span style="color:#EA8011;">测试</span>mbti免费""",
+            "测试mbti免费",
+            """<span style="color:#EA8011;"><b>测试</b></span>&amp;题""",
+            """<span style="color:#EA8011;">测试</span>&nbsp;链接""",
+            """<span style="color:#EA8011;"></span>""",
+            "无标签词",
+            """<span style="color:#EA8011;">测试官方</span>""",
+            """<span style="color:#EA8011;">测试</span>AI模型""",
+        )
+        val users = listOf(
+            User(id = "u1", name = "测试官方", avatar = "", verified = true, followers = 500_000),
+        )
+        val entries = buildSearchSuggestEntries(keywords, users)
+        assertEquals(
+            listOf(
+                SearchSuggestEntry.Keyword("测试mbti免费"),
+                SearchSuggestEntry.Keyword("测试&题"),
+                SearchSuggestEntry.Keyword("测试 链接"),
+                SearchSuggestEntry.Keyword("无标签词"),
+                SearchSuggestEntry.Account(users[0]),
+                SearchSuggestEntry.Keyword("测试AI模型"),
+            ),
+            entries,
+        )
+    }
+
+    @Test
     fun parseSearchSuggestResultExtractsEmbeddedUsersAndKeywords() {
         val raw = """
             ["鞠婧祎", [

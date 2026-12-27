@@ -3389,7 +3389,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val arr = data?.optJSONArray("suggestion") ?: return SearchSuggestResult(emptyList())
         val out = ArrayList<String>(arr.length())
         for (i in 0 until arr.length()) {
-            val text = arr.optJSONObject(i)?.str("suggestion").orEmpty()
+            val text = normalizeSearchSuggestKeyword(arr.optJSONObject(i)?.str("suggestion"))
             if (text.isNotBlank() && text !in out) out.add(text)
         }
         return SearchSuggestResult(out)
