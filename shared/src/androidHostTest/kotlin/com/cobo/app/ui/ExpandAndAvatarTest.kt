@@ -18,6 +18,32 @@ import org.junit.Test
 
 class ExpandAndAvatarTest {
     @Test
+    fun tallCardReturnsBehindTheBarAsDetailFadesAndDuringRebound() {
+        // C34: 长卡片的顶部已抵达顶栏，底部仍和底栏重叠。详情淡出前底栏留在后面。
+        val bar = BottomBarBounds().apply { report(928f, 72f) }
+        val card = Rect(12f, 150f, 388f, 978f)
+        assertEquals(0f, computeBarAvoidanceScrollDelta(card.top, card.bottom, 150f, bar.top - 8f), 0.001f)
+        assertFalse(bar.acceptsReturningCard(card, 1f))
+        assertFalse(bar.acceptsReturningCard(card, ExpandReturnFadeStart + 0.01f))
+        assertTrue(bar.acceptsReturningCard(card, ExpandReturnFadeStart))
+        assertTrue(bar.acceptsReturningCard(card, 0.1f))
+        assertTrue(bar.acceptsReturningCard(card, -0.018f))
+    }
+
+    @Test
+    fun alignedCardsAndHiddenBarsDoNotChangeLayers() {
+        // C34: 能避让的短微博仍按原方式缩回，隐藏的底栏和离屏卡片不参与交接。
+        val bar = BottomBarBounds().apply { report(928f, 72f) }
+        val card = Rect(12f, 700f, 388f, 1050f)
+        val delta = computeBarAvoidanceScrollDelta(card.top, card.bottom, 150f, bar.top - 8f)
+        assertFalse(bar.acceptsReturningCard(card.translate(0f, -delta), 0.1f))
+        assertFalse(bar.acceptsReturningCard(Rect(0f, 150f, 400f, bar.top), 0f))
+        assertFalse(bar.acceptsReturningCard(Rect(0f, 1000f, 400f, 1200f), 0f))
+        bar.clear()
+        assertFalse(bar.acceptsReturningCard(card, 0f))
+    }
+
+    @Test
     fun scrollingPastAThumbnailDropsTheImageWhenItsLiveBoundsDisappear() {
         // C33: 缩略图仍有一部分可见时要继续绘制，离屏或被回收后不能借用旧落点。
         val viewer = NavEntry(Route.Images(emptyList(), 0))

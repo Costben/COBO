@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -63,6 +64,7 @@ val ExpandEasing = CubicBezierEasing(0.3f, 0f, 0.1f, 1f)
 val ExpandInEasing = CubicBezierEasing(0.32f, 0.08f, 0.18f, 1f)
 const val ExpandEnterMillis = 420
 const val ExpandExitMillis = 320
+internal const val ExpandReturnFadeStart = 0.28f
 const val RouteSlideMillis = 320
 const val PaneSwapFadeMillis = 180
 const val RouteParallaxDivisor = 4f
@@ -460,6 +462,17 @@ class NavEntry(
 
     // C33: 只有实际接到纵向滚动的列表才能接手正在退场的画面。
     internal var scrollReturnTarget by mutableStateOf<ScrollReturnTarget?>(null)
+
+    // C34: 先按原逻辑避让。开始从详情淡回卡片时，只接管仍与底栏相交的落点。
+    internal val landingBottomBar by derivedStateOf {
+        if ((!exiting && !previewing) || route !is Route.Detail || scrollReturnTarget != null) {
+            return@derivedStateOf null
+        }
+        val bounds = origin?.bounds ?: return@derivedStateOf null
+        origin.bottomBar?.takeIf {
+            it.acceptsReturningCard(bounds, progress.value) && origin.isRowVisible() != false
+        }
+    }
 
     /** Active push/pop/swap transition job so a newer navigation cleanly cancels any previous one. */
     internal var transitionJob: Job? = null

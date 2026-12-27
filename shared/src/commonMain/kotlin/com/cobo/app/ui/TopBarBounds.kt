@@ -3,9 +3,12 @@ package com.cobo.app.ui
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 
@@ -41,6 +44,13 @@ class BottomBarBounds {
 
     var height by mutableFloatStateOf(0f)
         private set
+
+    // C34: 由原底栏所属的列表接回卡片，玻璃材质仍采样这个列表。
+    internal var returningCard by mutableStateOf<(DrawScope.() -> Unit)?>(null)
+
+    internal fun acceptsReturningCard(card: Rect, progress: Float): Boolean =
+        progress <= ExpandReturnFadeStart && top > 0f && height > 0f &&
+            !card.isEmpty && card.bottom > top && card.top < top + height
 
     fun report(topY: Float, barHeight: Float) {
         top = topY

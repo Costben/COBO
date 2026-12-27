@@ -1425,6 +1425,10 @@ fun MainShell(nav: NavState) {
                         .fillMaxSize()
                         .nestedScroll(mainBarScroll.connection)
                         .layerBackdropIf(blur && !tabUsesOwnBackdrop, backdrop)
+                        .drawWithContent {
+                            drawContent()
+                            bottomBarBounds.returningCard?.invoke(this)
+                        }
                         .then(if (feedPanelCovering) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     ExitSnapshotHost(

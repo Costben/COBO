@@ -1737,7 +1737,8 @@ private fun RouteLayer(
     val cacheSettingsSlide = platformUsesNativeOffscreenLayerCache && slide && isTop && isSettingsSlide
     val freezeSelf = !entry.growsFromImage &&
         (((entry.expand || cacheSettingsSlide) && entry.animating) || entry.exiting || entry.previewing)
-    val freezeBelow = belowTop && !inPane && driver != null && driver.belowFrozen
+    val freezeRequested = driver?.belowFrozen == true && driver.landingBottomBar == null
+    val freezeBelow = belowTop && !inPane && freezeRequested
     val freezeSnapshot = freezeSelf || freezeBelow
     val hasActiveNativeSurface = entry.hasNativeInteropView ||
         entry.growsFromImage ||
@@ -1861,7 +1862,7 @@ private fun RouteLayer(
                     style = if (driver?.expand == true) cardBackdropStyle else pageBackdropStyle,
                     surfaceColor = pageContainerColor(),
                     hasWallpaper = rememberActiveFeedWallpaper() != null,
-                    freezeKey = driver?.belowFrozen == true,
+                    freezeKey = freezeRequested,
                     covered = covered,
                     frozenBitmapRef = frozenBitmapRef,
                 )
@@ -2324,13 +2325,14 @@ private fun ExpandLayer(
         rememberActiveFeedWallpaper() != null
     val squircleEnabled = isSquircleEnabled() && origin.squircle
     val exiting = entry.exiting || entry.previewing
+    val landingBar = if (inDetailPane) null else entry.landingBottomBar
     val snapshotCompositeLayer = rememberGraphicsLayer()
     // C7: 手势阶段已在 RootEdgeSwipe/Root.android.kt 映射完 LandedProgress，这里直接保留原始 p（含 <0 回弹）。
     fun frameProgress(p: Float): Float = p
     fun contentAlpha(p: Float): Float {
         val pClamped = p.coerceIn(0f, 1f)
         return if (exiting) {
-            1f - ((0.28f - pClamped) / 0.22f).coerceIn(0f, 1f)
+            1f - ((ExpandReturnFadeStart - pClamped) / 0.22f).coerceIn(0f, 1f)
         } else {
             ((fade() - 0.02f) / 0.24f).coerceIn(0f, 1f)
         }
@@ -2432,7 +2434,7 @@ private fun ExpandLayer(
                         )
                         translationX = -crop.left
                         translationY = -crop.top
-                        if (hasWallpaper) {
+                        if (hasWallpaper || landingBar != null) {
                             val ca = contentAlpha(p)
                             val warming = warmingPush()
                             val preCapture = !exiting && !entry.previewing && p <= 0.01f
@@ -2475,45 +2477,51 @@ private fun ExpandLayer(
         // 才能抵消图层缩放，而放大后的高度一旦超过图层高度就会被录制裁掉，
         // 于是比屏幕高的卡片返回时只剩上半截、图片整块丢失。
         val snapshotClipPath = remember { Path() }
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawWithContent {
-                    val p = frameProgress(progress())
-                    val ca = contentAlpha(p)
-                    val alpha = if (warmingPush()) 1f else (1f - ca).coerceIn(0f, 1f)
-                    val frame = computeExpandFrame(
-                        bounds = bounds,
-                        stageWidth = size.width,
-                        stageHeight = size.height,
-                        dragOffset = offset(),
-                        p = p,
-                        exiting = exiting,
-                    )
-                    val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
-                    val snapshotBackdrop = if (hasWallpaper) {
-                        null
-                    } else if (origin.snapshotBackdrop.isSpecified) {
-                        origin.snapshotBackdrop
-                    } else {
-                        surface
-                    }
-                    drawCardSnapshot(
-                        layer = origin.layer,
-                        rasterBitmap = origin.rasterBitmap,
-                        compositeLayer = snapshotCompositeLayer,
-                        backdropSurface = snapshotBackdrop,
-                        bounds = bounds,
-                        frame = frame,
-                        alpha = alpha,
-                        cornerRadius = origin.cornerRadius,
-                        screenCorners = screenCorners,
-                        cornerWeight = cornerWeight,
-                        squircleEnabled = squircleEnabled,
-                        clipPathBuffer = snapshotClipPath,
-                    )
-                },
-        )
+        val drawSnapshot: DrawScope.() -> Unit = {
+            val p = frameProgress(progress())
+            val alpha = if (landingBar != null || warmingPush()) 1f else 1f - contentAlpha(p)
+            val frame = computeExpandFrame(
+                bounds = bounds,
+                stageWidth = size.width,
+                stageHeight = size.height,
+                dragOffset = offset(),
+                p = p,
+                exiting = exiting,
+            )
+            val cornerWeight = interpolateExpandCornerWeight(origin.cornerWeight, frame.pClamped)
+            val snapshotBackdrop = if (hasWallpaper) {
+                null
+            } else if (origin.snapshotBackdrop.isSpecified) {
+                origin.snapshotBackdrop
+            } else {
+                surface
+            }
+            drawCardSnapshot(
+                layer = origin.layer,
+                rasterBitmap = origin.rasterBitmap,
+                compositeLayer = snapshotCompositeLayer,
+                backdropSurface = snapshotBackdrop,
+                bounds = bounds,
+                frame = frame,
+                alpha = alpha,
+                cornerRadius = origin.cornerRadius,
+                screenCorners = screenCorners,
+                cornerWeight = cornerWeight,
+                squircleEnabled = squircleEnabled,
+                clipPathBuffer = snapshotClipPath,
+            )
+        }
+        if (landingBar == null) {
+            Box(Modifier.fillMaxSize().drawBehind(drawSnapshot))
+        } else {
+            // C34: 只在底栏下画一份完整卡片，让上方的详情按原曲线淡出，保留卡片回弹。
+            DisposableEffect(landingBar, drawSnapshot) {
+                landingBar.returningCard = drawSnapshot
+                onDispose {
+                    if (landingBar.returningCard === drawSnapshot) landingBar.returningCard = null
+                }
+            }
+        }
     }
 }
 
