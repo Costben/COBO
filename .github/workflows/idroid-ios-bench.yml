@@ -195,6 +195,14 @@ jobs:
               :coui-icons:publishIosArm64PublicationToLocalRepository \
               :coui-preference:publishKotlinMultiplatformPublicationToLocalRepository \
               :coui-preference:publishIosArm64PublicationToLocalRepository
+            echo "[bench] Stopping coui Gradle/Kotlin JVMs..."
+            ./gradlew --stop || true
+            sleep 2
+            ps aux | grep -i '[j]ava' || echo "[bench] no java processes before cleanup"
+            pkill -TERM -x java 2>/dev/null || pkill -TERM -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
+            sleep 2
+            pkill -KILL -x java 2>/dev/null || pkill -KILL -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
+            ps aux | grep -i '[j]ava' || echo "[bench] all coui java processes cleaned"
             phase_end
           else
             echo "[bench] Skipping local COUI 17 build (use_remote_coui=${USE_REMOTE_COUI})"
@@ -227,10 +235,21 @@ jobs:
             ./gradlew --no-daemon --stacktrace \${EXTRA_GRADLE_FLAG} :shared:compileKotlinIosArm64
             phase_end
           else
-            phase_start "cobo-release-xcodebuild-ipa"
             if [ -n "\${EXTRA_GRADLE_FLAG}" ]; then
               echo "cobo.useRemoteCoui=true" >> gradle.properties
             fi
+            phase_start "cobo-link-release-framework"
+            ./gradlew --no-daemon --stacktrace \${EXTRA_GRADLE_FLAG} :shared:linkReleaseFrameworkIosArm64
+            echo "[bench] Stopping Gradle/Kotlin JVMs before xcodebuild..."
+            ./gradlew --stop || true
+            sleep 2
+            pkill -TERM -x java 2>/dev/null || pkill -TERM -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
+            sleep 2
+            pkill -KILL -x java 2>/dev/null || pkill -KILL -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
+            ps aux | grep -i '[j]ava' || echo "[bench] all java processes cleaned before xcodebuild"
+            phase_end
+
+            phase_start "cobo-release-xcodebuild-ipa"
             xcodebuild \
               -project iosApp/iosApp.xcodeproj \
               -scheme iosApp \
@@ -265,6 +284,18 @@ jobs:
       - name: Run guest iOS build inside ikernel
         run: |
           set -euo pipefail
+          (
+            while true; do
+              MEM_LINE="$(free -h | awk '/^Mem:/ {printf "used=%s avail=%s", $3, $7}')"
+              SWAP_LINE="$(free -h | awk '/^Swap:/ {printf "swap=%s", $3}')"
+              DISK_LINE="$(df -h / | awk 'NR==2 {printf "disk=%s/%s", $3, $2}')"
+              JAVA_PROCS="$(ps -eo comm,rss --no-headers | awk '$1 ~ /java/ {n++; s+=$2} END {printf "java=%d(%.1fG)", n+0, s/1048576}')"
+              echo "[host-mon $(date -u +%H:%M:%SZ)] ${MEM_LINE} ${SWAP_LINE} ${DISK_LINE} ${JAVA_PROCS}"
+              sleep 60
+            done
+          ) &
+          MON_PID=$!
+          trap 'kill "$MON_PID" 2>/dev/null || true' EXIT
           "${{ steps.xcode.outputs.runner }}" \
             --root "${{ steps.xcode.outputs.root }}" \
             --ikernel "${{ steps.xcode.outputs.ikernel }}" \
