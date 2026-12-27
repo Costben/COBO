@@ -114,7 +114,9 @@ import com.cobo.app.data.MessagesTabContent
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.RecommendSeenRetention
 import com.cobo.app.data.SearchPanelAnimation
+import com.cobo.app.data.SettingsEntryGuardMessage
 import com.cobo.app.data.Updater
+import com.cobo.app.data.hasAccessibleSettingsEntry
 import com.cobo.app.data.VideoCompleteAction
 import com.cobo.app.data.VideoDefaultQuality
 import com.cobo.app.data.applyFullBackup
@@ -1943,7 +1945,13 @@ private fun displayFusionBallSubEntries(): List<SettingsEntry> = listOf(
     ) { pos ->
         SettingsSwitchRow(
             checked = App.settings.showHomeBottomLeftBall,
-            onCheckedChange = { App.settings.applyShowHomeBottomLeftBall(it) },
+            onCheckedChange = { enable ->
+                if (!enable && !hasAccessibleSettingsEntry(App.settings.bottomBarOrder, showHomeBottomLeftBall = false)) {
+                    App.toast(SettingsEntryGuardMessage)
+                } else {
+                    App.settings.applyShowHomeBottomLeftBall(enable)
+                }
+            },
             title = "首页左下角融合球",
             summary = "关闭后隐藏左侧快捷圆钮",
             modifier = Modifier.testTag("settings_show_home_bottom_left_ball"),

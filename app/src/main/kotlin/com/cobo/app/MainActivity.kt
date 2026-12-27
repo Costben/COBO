@@ -47,6 +47,10 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val ACTION_OPEN_SETTINGS = "com.cobo.app.action.OPEN_SETTINGS"
+    }
+
     private val floatingVideoController = FloatingVideoController()
     private val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var inPictureInPicture by mutableStateOf(false)
@@ -59,7 +63,7 @@ class MainActivity : ComponentActivity() {
         AndroidPlatformHolder.attachActivity(this)
         App.init(PlatformContext())
         App.startRoute = intent?.getStringExtra("cobo.route")
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, allowShortcut = savedInstanceState == null)
         super.onCreate(savedInstanceState)
         lastSmallestScreenWidthDp = resources.configuration.smallestScreenWidthDp
         applyOrientation(resources.configuration)
@@ -113,7 +117,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingIntent(intent)
+        handleIncomingIntent(intent, allowShortcut = true)
     }
 
     override fun onStart() {
@@ -204,9 +208,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun handleIncomingIntent(intent: Intent?) {
+    private fun handleIncomingIntent(intent: Intent?, allowShortcut: Boolean = true) {
         if (intent == null) return
         when (intent.action) {
+            ACTION_OPEN_SETTINGS -> {
+                if (allowShortcut) {
+                    App.enqueueOpenSettings()
+                }
+                // 消费快捷方式 action，避免重建或重复触发时再次跳转。
+                intent.action = null
+                setIntent(intent)
+            }
             Intent.ACTION_VIEW -> {
                 val data = intent.dataString ?: return
                 App.enqueueDeepLink(data)

@@ -21,6 +21,8 @@ fun handleIncomingUrl(url: String) {
     App.enqueueDeepLink(url)
 }
 
+fun handleShortcutAction(type: String): Boolean = App.handleShortcutAction(type)
+
 fun updateDuoWindowGeometry(
     safeLeft: Double,
     safeTop: Double,

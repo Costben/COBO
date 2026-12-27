@@ -37,6 +37,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let url = connectionOptions.urlContexts.first?.url {
             MainViewControllerKt.handleIncomingUrl(url: url.absoluteString)
         }
+        if let shortcutItem = connectionOptions.shortcutItem {
+            _ = MainViewControllerKt.handleShortcutAction(type: shortcutItem.type)
+        }
         let window = UIWindow(windowScene: windowScene)
         window.rootViewController = CoboRootViewController()
         self.window = window
@@ -47,6 +50,14 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         if let url = URLContexts.first?.url {
             MainViewControllerKt.handleIncomingUrl(url: url.absoluteString)
         }
+    }
+
+    func windowScene(
+        _ windowScene: UIWindowScene,
+        performActionFor shortcutItem: UIApplicationShortcutItem,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(MainViewControllerKt.handleShortcutAction(type: shortcutItem.type))
     }
 }
 

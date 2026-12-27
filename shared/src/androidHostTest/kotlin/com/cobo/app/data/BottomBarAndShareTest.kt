@@ -2,6 +2,7 @@ package com.cobo.app.data
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Density
+import com.cobo.app.App
 import com.cobo.app.json.JSONObject
 import com.cobo.app.screen.CachedProfileStatuses
 import com.cobo.app.screen.ProfileStatusesCache
@@ -743,5 +744,94 @@ class BottomBarAndShareTest {
             listOf("提及微博", "提及评论", "收到的评论", "发出的评论", "收到的赞", "私信"),
             NotificationTab.entries.map { it.label },
         )
+    }
+
+    @Test
+    fun settingsEntryGuardPreventsHidingLastReachableEntry() {
+        val withoutSettings = listOf(BottomBarItem.Messages, BottomBarItem.Feed, BottomBarItem.Publish)
+        assertFalse(hasAccessibleSettingsEntry(withoutSettings, showHomeBottomLeftBall = false))
+        assertTrue(hasAccessibleSettingsEntry(withoutSettings, showHomeBottomLeftBall = true))
+
+        // 「我」「设置」「设置搜索」任一保留时均可关闭首页左下角融合球
+        assertTrue(hasAccessibleSettingsEntry(BottomBarItem.DefaultOrder, showHomeBottomLeftBall = false))
+        assertTrue(hasAccessibleSettingsEntry(withoutSettings + BottomBarItem.Settings, showHomeBottomLeftBall = false))
+        assertTrue(hasAccessibleSettingsEntry(withoutSettings + BottomBarItem.SettingsSearch, showHomeBottomLeftBall = false))
+
+        // 保守判定：非直达设置页项不能作为唯一设置入口
+        assertFalse(
+            hasAccessibleSettingsEntry(
+                withoutSettings + BottomBarItem.BottomBarOrderSettings,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+        assertFalse(
+            hasAccessibleSettingsEntry(
+                withoutSettings + BottomBarItem.AnywhereSettings,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+
+        // 超过上限裁切后第 11 项被忽略，不计为有效入口；少于 3 项时不自动补全「我」
+        val tenWithoutSettings = listOf(
+            BottomBarItem.Messages,
+            BottomBarItem.Feed,
+            BottomBarItem.Publish,
+            BottomBarItem.Refresh,
+            BottomBarItem.Search,
+            BottomBarItem.Notifications,
+            BottomBarItem.HotSearch,
+            BottomBarItem.Topic,
+            BottomBarItem.Nearby,
+            BottomBarItem.Favorites,
+        )
+        assertFalse(hasAccessibleSettingsEntry(tenWithoutSettings + BottomBarItem.Profile, showHomeBottomLeftBall = false))
+        assertFalse(hasAccessibleSettingsEntry(listOf(BottomBarItem.Messages, BottomBarItem.Feed), showHomeBottomLeftBall = false))
+
+        // 底栏移出校验：关闭融合球时禁止移出最后一个设置入口
+        assertFalse(
+            canApplyBottomBarOrder(
+                currentOrder = BottomBarItem.DefaultOrder,
+                nextOrder = withoutSettings,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+        // 仍保留另一个设置入口或首页左下角融合球开启时允许移出
+        assertTrue(
+            canApplyBottomBarOrder(
+                currentOrder = BottomBarItem.DefaultOrder + BottomBarItem.Settings,
+                nextOrder = withoutSettings + BottomBarItem.Settings,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+        assertTrue(
+            canApplyBottomBarOrder(
+                currentOrder = BottomBarItem.DefaultOrder,
+                nextOrder = withoutSettings,
+                showHomeBottomLeftBall = true,
+            ),
+        )
+        // 若历史配置已处于无入口状态，不阻止继续调整（方便用户腾出槽位加回入口）
+        assertTrue(
+            canApplyBottomBarOrder(
+                currentOrder = withoutSettings + BottomBarItem.Search,
+                nextOrder = withoutSettings,
+                showHomeBottomLeftBall = false,
+            ),
+        )
+    }
+
+    @Test
+    fun shortcutSettingsRequestIsMatchedAndConsumedOnce() {
+        App.consumeOpenSettings()
+        val initialVersion = App.openSettingsVersion
+        assertFalse(App.handleShortcutAction(null))
+        assertFalse(App.handleShortcutAction("com.cobo.app.shortcut.unknown"))
+        assertEquals(initialVersion, App.openSettingsVersion)
+        assertFalse(App.consumeOpenSettings())
+
+        assertTrue(App.handleShortcutAction(App.SHORTCUT_TYPE_SETTINGS))
+        assertEquals(initialVersion + 1, App.openSettingsVersion)
+        assertTrue(App.consumeOpenSettings())
+        assertFalse(App.consumeOpenSettings())
     }
 }
