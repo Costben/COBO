@@ -753,6 +753,11 @@ fun MainShell(nav: NavState) {
     val meTabDockedBottomPx = meTabDockedTopPx + with(barDensity) {
         (TabRowDefaults.TabRowWithContourHeight + TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
     }
+    val feedWeight = animateFloatAsState(
+        targetValue = if (tab == 0) 1f else 0f,
+        animationSpec = tween(MainTabFadeMillis),
+        label = "mainBarFeedWeight",
+    )
     val meWeight = animateFloatAsState(
         targetValue = if (tab == 2) 1f else 0f,
         animationSpec = tween(MainTabFadeMillis),
@@ -799,7 +804,7 @@ fun MainShell(nav: NavState) {
         var initialized = false
         snapshotFlow {
             val raw = (feedCollapse / barTitleHeightPx).coerceIn(0f, 1f)
-            if (tab == 0 && (feedSearchExpanded || minimalTopBar)) 0f else raw
+            if (minimalTopBar || (tab == 0 && feedSearchExpanded)) 0f else raw
         }.collect { target ->
             val searchTransition = !initialized && (wasSearchExpanded != feedSearchExpanded || (feedSearchExpanded && collapseShown.value > 0f))
             initialized = true
@@ -1395,9 +1400,14 @@ fun MainShell(nav: NavState) {
             }
         }
 
+        val shellBackdropActive by remember(blur, tabUsesOwnBackdrop, feedWeight, meWeight) {
+            derivedStateOf {
+                blur && (!tabUsesOwnBackdrop || feedWeight.value > 0.0005f || meWeight.value > 0.0005f)
+            }
+        }
         val feedTopStripHost = rememberSharedTopStripBackdrop(
             source = backdrop,
-            enabled = blur && !tabUsesOwnBackdrop && !feedSearchExpanded,
+            enabled = shellBackdropActive && !feedSearchExpanded,
             stripHeightPx = {
                 with(barDensity) { (feedTopBarHeight + AppBarBlurOverlayDefaults.ExtraHeight + 16.dp).roundToPx() }
             },
@@ -1433,9 +1443,9 @@ fun MainShell(nav: NavState) {
                         .fillMaxSize()
                         .nestedScroll(mainBarScroll.connection)
                         .let { mod ->
-                            if (blur && !tabUsesOwnBackdrop) mod.recordTopStrip(feedTopStripHost) else mod
+                            if (shellBackdropActive) mod.recordTopStrip(feedTopStripHost) else mod
                         }
-                        .layerBackdropIf(blur && !tabUsesOwnBackdrop, backdrop)
+                        .layerBackdropIf(shellBackdropActive, backdrop)
                         .drawWithContent {
                             drawContent()
                             bottomBarBounds.returningCard?.invoke(this)
@@ -1658,6 +1668,7 @@ fun MainShell(nav: NavState) {
                     meTopBarLayer = null,
                     messagesState = messagesState,
                     profileTabState = profileTabState,
+                    feedWeight = feedWeight,
                     meWeight = meWeight,
                     meTabDockedTopPx = meTabDockedTopPx,
                     profileScrollAlpha = profileScrollAlpha,
@@ -2534,6 +2545,7 @@ private fun MainBarUnderlay(
     meTopBarLayer: LayerBackdrop?,
     messagesState: MessagesTabState,
     profileTabState: ProfileTabState,
+    feedWeight: State<Float>,
     meWeight: State<Float>,
     meTabDockedTopPx: Float,
     profileScrollAlpha: () -> Float,
@@ -2559,11 +2571,6 @@ private fun MainBarUnderlay(
     val pageBarHeight = statusBarTop + FeedTitleRowHeight
     val feedHasTabs = feedTabs.size > 1
     val feedUsesTwoRowBar = feedHasTabs && !minimalTopBar
-    val feedWeight = animateFloatAsState(
-        targetValue = if (tab == 0) 1f else 0f,
-        animationSpec = tween(MainTabFadeMillis),
-        label = "mainBarFeedWeight",
-    )
     val messagesWeight = animateFloatAsState(
         targetValue = if (tab == 1 && guest) 1f else 0f,
         animationSpec = tween(MainTabFadeMillis),
