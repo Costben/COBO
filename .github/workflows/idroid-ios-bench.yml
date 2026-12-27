@@ -177,8 +177,7 @@ jobs:
               echo "org.gradle.configuration-cache=false"
               echo "org.gradle.workers.max=2"
               echo "org.gradle.jvmargs=-Xmx${GRADLE_XMX} -XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -Dfile.encoding=UTF-8"
-              echo "kotlin.daemon.jvmargs=-Xmx1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
-              echo "kotlin.compiler.execution.strategy=in-process"
+              echo "kotlin.daemon.jvmargs=-Xmx1536m -XX:+UseG1GC -Dfile.encoding=UTF-8"
             } >> gradle.properties
             ./gradlew --no-daemon --stacktrace --no-configuration-cache \
               -ProllingSnapshot -x dokkaGenerate \
@@ -211,10 +210,12 @@ jobs:
             echo "org.gradle.configuration-cache=false"
             echo "org.gradle.workers.max=2"
             echo "org.gradle.jvmargs=-Xmx${GRADLE_XMX} -XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -Dfile.encoding=UTF-8"
-            echo "kotlin.daemon.jvmargs=-Xmx1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            echo "kotlin.daemon.jvmargs=-Xmx1536m -XX:+UseG1GC -Dfile.encoding=UTF-8"
             echo "kotlin.native.jvmArgs=-Xmx${KONAN_XMX} -XX:+UseG1GC"
-            echo "kotlin.compiler.execution.strategy=in-process"
+            echo "kotlin.native.disableCompilerDaemon=true"
           } >> gradle.properties
+          echo "[bench] COBO gradle.properties tail:"
+          tail -n 10 gradle.properties
 
           EXTRA_GRADLE_FLAG=""
           if [ "${USE_REMOTE_COUI}" = "true" ]; then
