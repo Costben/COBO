@@ -439,6 +439,41 @@ enum class BottomBarItem(
     }
 }
 
+/** 能够直接进入设置（或设置搜索）的底栏项目集合。 */
+val SettingsEntryBottomBarItems: Set<BottomBarItem> = setOf(
+    BottomBarItem.Profile,
+    BottomBarItem.Settings,
+    BottomBarItem.SettingsSearch,
+)
+
+const val SettingsEntryGuardMessage: String =
+    "至少保留「我」、底栏「设置」或首页左下角融合球之一作为设置入口"
+
+/**
+ * 判断当前底栏项与首页左下角融合球配置下，应用内是否仍至少保留一个可达设置入口。
+ *
+ * 消息页左下角融合球在登录态仅提供通知分类菜单，不含设置入口，因此不纳入判定；
+ * 底栏仅按去重与上限 [BottomBarItem.MaxCount] 裁切，不对少于 3 项的输入自动补全。
+ */
+fun hasAccessibleSettingsEntry(
+    bottomBarOrder: List<BottomBarItem>,
+    showHomeBottomLeftBall: Boolean,
+): Boolean =
+    showHomeBottomLeftBall ||
+        bottomBarOrder.distinct().take(BottomBarItem.MaxCount).any { it in SettingsEntryBottomBarItems }
+
+/**
+ * 校验底栏修改是否安全：修改前存在可达设置入口时，修改后仍须至少保留一个；
+ * 若因历史配置或备份已处于无入口状态，则允许继续调整以便重新加回入口。
+ */
+fun canApplyBottomBarOrder(
+    currentOrder: List<BottomBarItem>,
+    nextOrder: List<BottomBarItem>,
+    showHomeBottomLeftBall: Boolean,
+): Boolean =
+    !hasAccessibleSettingsEntry(currentOrder, showHomeBottomLeftBall) ||
+        hasAccessibleSettingsEntry(nextOrder, showHomeBottomLeftBall)
+
 /** 「我」页入口与一级设置选项左侧图标的配色样式，默认使用 ColorOS 17 语义彩色。 */
 enum class MeIconStyle(val key: String, val label: String) {
     Colorful("colorful", "默认"),

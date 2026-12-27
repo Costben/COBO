@@ -346,6 +346,11 @@ fun CoboRoot(
         }
     }
 
+    LaunchedEffect(App.openSettingsVersion) {
+        if (!App.consumeOpenSettings()) return@LaunchedEffect
+        nav.pushUnique(Route.Settings) { a, b -> a is Route.Settings && b is Route.Settings }
+    }
+
     var pendingSharePrompt by remember { mutableStateOf<ShareAction.AskWeiboLinkOrCompose?>(null) }
     LaunchedEffect(App.shareVersion) {
         val share = App.consumeShare() ?: return@LaunchedEffect

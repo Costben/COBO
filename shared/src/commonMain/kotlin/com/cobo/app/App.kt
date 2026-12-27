@@ -195,6 +195,33 @@ object App {
         return target
     }
 
+    const val SHORTCUT_TYPE_SETTINGS: String = "com.cobo.app.shortcut.settings"
+
+    /** 待处理的桌面快捷入口打开「设置」请求，由根节点消费后清空。 */
+    var pendingOpenSettings by mutableStateOf(false)
+        private set
+    var openSettingsVersion by mutableIntStateOf(0)
+        private set
+
+    fun enqueueOpenSettings() {
+        pendingOpenSettings = true
+        openSettingsVersion++
+    }
+
+    fun consumeOpenSettings(): Boolean {
+        if (!pendingOpenSettings) return false
+        pendingOpenSettings = false
+        return true
+    }
+
+    fun handleShortcutAction(type: String?): Boolean = when (type?.trim()) {
+        SHORTCUT_TYPE_SETTINGS -> {
+            enqueueOpenSettings()
+            true
+        }
+        else -> false
+    }
+
     /** 待处理的系统分享内容（文字/链接/图片），由根节点消费后清空。 */
     var pendingShare by mutableStateOf<IncomingShare?>(null)
         private set

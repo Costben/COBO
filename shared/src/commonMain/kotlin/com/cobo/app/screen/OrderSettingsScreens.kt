@@ -61,6 +61,8 @@ import com.cobo.app.App
 import com.cobo.app.data.BottomBarCategory
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
+import com.cobo.app.data.SettingsEntryGuardMessage
+import com.cobo.app.data.canApplyBottomBarOrder
 import com.cobo.app.data.FeedTabItem
 import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FollowGroup
@@ -1068,6 +1070,20 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
         App.toast("已恢复默认底栏配置")
     }
 
+    val removeBottomBarItem: (BottomBarItem) -> Unit = { target ->
+        if (savedOrder.size <= BottomBarItem.MinCount) {
+            App.toast("底栏至少保留 ${BottomBarItem.MinCount} 个项目")
+        } else {
+            val next = savedOrder.filter { it != target }
+            if (!canApplyBottomBarOrder(savedOrder, next, showHomeBottomLeftBall)) {
+                App.toast(SettingsEntryGuardMessage)
+            } else {
+                previewOrder = next
+                App.settings.applyBottomBarOrder(next)
+            }
+        }
+    }
+
     OptionOrderPageScaffold(
         nav = nav,
         title = "底栏自定义",
@@ -1110,13 +1126,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                                     }
                                 } else {
                                     if (option in savedOrder) {
-                                        if (savedOrder.size <= BottomBarItem.MinCount) {
-                                            App.toast("底栏至少保留 ${BottomBarItem.MinCount} 个项目")
-                                        } else {
-                                            val next = savedOrder.filter { it != option }
-                                            previewOrder = next
-                                            App.settings.applyBottomBarOrder(next)
-                                        }
+                                        removeBottomBarItem(option)
                                     }
                                 }
                             },
@@ -1165,15 +1175,7 @@ fun BottomBarOrderSettingsScreen(nav: NavState) {
                     canRemove = canRemove,
                     removeDescription = "移出底栏",
                     removeTestTag = "bottom_bar_remove_${item.key}",
-                    onRemove = {
-                        if (savedOrder.size <= BottomBarItem.MinCount) {
-                            App.toast("底栏至少保留 ${BottomBarItem.MinCount} 个项目")
-                        } else {
-                            val next = savedOrder.filter { it != item }
-                            previewOrder = next
-                            App.settings.applyBottomBarOrder(next)
-                        }
-                    },
+                    onRemove = { removeBottomBarItem(item) },
                 )
             }
         },
