@@ -95,6 +95,18 @@ jobs:
           df -h
           du -sh "${{ steps.xcode.outputs.root }}" 2>/dev/null || true
 
+      - name: Enable 16G swapfile on host (release mode)
+        if: ${{ inputs.mode == 'release' }}
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /swapfile_bench || sudo dd if=/dev/zero of=/swapfile_bench bs=1M count=16384 status=none
+          sudo chmod 600 /swapfile_bench
+          sudo mkswap /swapfile_bench
+          sudo swapon /swapfile_bench
+          swapon --show
+          free -h
+          df -h /
+
       - name: Install Temurin JDK 21 (macOS arm64) into guest /opt/jdk
         env:
           GUEST_ROOT: ${{ steps.xcode.outputs.root }}
@@ -238,15 +250,25 @@ jobs:
             if [ -n "\${EXTRA_GRADLE_FLAG}" ]; then
               echo "cobo.useRemoteCoui=true" >> gradle.properties
             fi
+            kill_guest_java() {
+              local label="\$1"
+              echo "[bench] Stopping Gradle/Kotlin JVMs (\${label})..."
+              ./gradlew --stop || true
+              sleep 2
+              pkill -TERM -x java 2>/dev/null || pkill -TERM -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
+              sleep 2
+              pkill -KILL -x java 2>/dev/null || pkill -KILL -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
+              ps aux | grep -i '[j]ava' || echo "[bench] all java processes cleaned (\${label})"
+            }
+
+            phase_start "cobo-compile-kotlin-ios-arm64"
+            ./gradlew --no-daemon --stacktrace \${EXTRA_GRADLE_FLAG} :shared:compileKotlinIosArm64
+            kill_guest_java "after-compile"
+            phase_end
+
             phase_start "cobo-link-release-framework"
             ./gradlew --no-daemon --stacktrace \${EXTRA_GRADLE_FLAG} :shared:linkReleaseFrameworkIosArm64
-            echo "[bench] Stopping Gradle/Kotlin JVMs before xcodebuild..."
-            ./gradlew --stop || true
-            sleep 2
-            pkill -TERM -x java 2>/dev/null || pkill -TERM -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
-            sleep 2
-            pkill -KILL -x java 2>/dev/null || pkill -KILL -f '/opt/jdk/Contents/Home/bin/java' 2>/dev/null || true
-            ps aux | grep -i '[j]ava' || echo "[bench] all java processes cleaned before xcodebuild"
+            kill_guest_java "before-xcodebuild"
             phase_end
 
             phase_start "cobo-release-xcodebuild-ipa"
