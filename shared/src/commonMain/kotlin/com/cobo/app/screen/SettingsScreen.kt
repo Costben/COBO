@@ -2451,6 +2451,22 @@ private fun mediaVideoEntries(
         )
     },
     SettingsEntry(
+        id = "video_disable_auto_rotate",
+        title = "禁用视频自动旋转",
+        summary = "观看视频时不随重力感应自动横屏，仍可手动切换全屏",
+        keywords = "视频 禁用 关闭 自动 旋转 横屏 竖屏 重力 感应 侧躺 手动 全屏 video disable auto rotate orientation",
+        rowType = SettingsRowType.Switch,
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.videoDisableAutoRotate,
+            onCheckedChange = { App.settings.applyVideoDisableAutoRotate(it) },
+            title = "禁用视频自动旋转",
+            summary = "观看视频时不随重力感应自动横屏，仍可手动切换全屏",
+            modifier = Modifier.testTag("settings_video_disable_auto_rotate"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
         id = "video_gesture_haptic",
         title = "亮度与音量滑动震动",
         summary = "滑动调节亮度或音量时震动反馈",

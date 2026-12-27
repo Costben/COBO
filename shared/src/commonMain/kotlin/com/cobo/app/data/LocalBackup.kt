@@ -130,6 +130,7 @@ data class SettingsBackup(
     val videoCenterSwipeActions: Boolean? = null,
     val videoDisableDoubleTapSeek: Boolean? = null,
     val videoHideSeekButtons: Boolean? = null,
+    val videoDisableAutoRotate: Boolean? = null,
     val videoRotateControlsOnLandscape: Boolean? = null,
     val videoGestureHaptic: Boolean? = null,
     val mediaTopBarHideByDefault: Boolean? = null,
@@ -612,6 +613,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.videoCenterSwipeActions?.let { put("videoCenterSwipeActions", it) }
     s.videoDisableDoubleTapSeek?.let { put("videoDisableDoubleTapSeek", it) }
     s.videoHideSeekButtons?.let { put("videoHideSeekButtons", it) }
+    s.videoDisableAutoRotate?.let { put("videoDisableAutoRotate", it) }
     s.videoRotateControlsOnLandscape?.let { put("videoRotateControlsOnLandscape", it) }
     s.videoGestureHaptic?.let { put("videoGestureHaptic", it) }
     s.mediaTopBarHideByDefault?.let { put("mediaTopBarHideByDefault", it) }
@@ -771,6 +773,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         videoCenterSwipeActions = optBoolOrNull("videoCenterSwipeActions"),
         videoDisableDoubleTapSeek = optBoolOrNull("videoDisableDoubleTapSeek"),
         videoHideSeekButtons = optBoolOrNull("videoHideSeekButtons"),
+        videoDisableAutoRotate = optBoolOrNull("videoDisableAutoRotate"),
         videoRotateControlsOnLandscape = optBoolOrNull("videoRotateControlsOnLandscape"),
         videoGestureHaptic = optBoolOrNull("videoGestureHaptic"),
         mediaTopBarHideByDefault = optBoolOrNull("mediaTopBarHideByDefault"),

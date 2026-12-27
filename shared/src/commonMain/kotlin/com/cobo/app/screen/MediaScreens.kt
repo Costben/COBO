@@ -2760,6 +2760,7 @@ fun VideoScreen(
             val currentCenterSwipeEnabled by rememberUpdatedState(centerSwipeEnabled)
             val currentDisableDoubleTapSeek by rememberUpdatedState(App.settings.videoDisableDoubleTapSeek)
             val hideSeekButtons = App.settings.videoHideSeekButtons
+            val disableAutoRotate = App.settings.videoDisableAutoRotate
             val currentGestureHapticEnabled by rememberUpdatedState(App.settings.videoGestureHaptic)
             val effectivePlaybackSpeed = if (liveMode) {
                 1f
@@ -3000,10 +3001,12 @@ fun VideoScreen(
                     isLandscapeView = isLandscapeView,
                     seamlessStage = seamlessStage,
                     prefersExplicitTiltOrientation = prefersExplicitTiltOrientation,
+                    disableAutoRotate = disableAutoRotate,
                 ),
             )
-            LaunchedEffect(sensorTiltSide, isLandscapeView, screenConfig.isLargeDisplay) {
+            LaunchedEffect(sensorTiltSide, isLandscapeView, screenConfig.isLargeDisplay, disableAutoRotate) {
                 if (!screenConfig.isLargeDisplay &&
+                    !disableAutoRotate &&
                     isLandscapeView &&
                     orientationOverride != null &&
                     orientationOverride != PlatformOrientation.Portrait &&
@@ -3168,6 +3171,7 @@ fun VideoScreen(
                 isWideVideo = isWideVideo,
                 prefersExplicitTiltOrientation = prefersExplicitTiltOrientation,
                 sensorTiltSide = sensorTiltSide,
+                disableAutoRotate = disableAutoRotate,
             )
 
             LaunchedEffect(resolvedTargetOrientation, isLandscapeView) {
@@ -3883,6 +3887,7 @@ fun VideoScreen(
                                 isLargeDisplay = screenConfig.isLargeDisplay,
                                 useExplicitLandscapeSide = supportsAppDrivenSeamlessRotation || prefersExplicitTiltOrientation,
                                 sensorTiltSide = sensorTiltSide,
+                                disableAutoRotate = disableAutoRotate,
                             )
                         },
                         size = VideoCompactPillHeight,
@@ -4010,6 +4015,8 @@ fun VideoScreen(
                                 } else {
                                     visibleTopButtons.drop(2)
                                 }
+                                val showAutoRotateToggleInMore = !screenConfig.isLargeDisplay
+                                val moreMenuSize = overflowTopButtons.size + if (showAutoRotateToggleInMore) 1 else 0
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -4017,7 +4024,7 @@ fun VideoScreen(
                                     directTopButtons.forEach { btn ->
                                         TopBarActionButton(btn)
                                     }
-                                    if (overflowTopButtons.isNotEmpty()) {
+                                    if (moreMenuSize > 0) {
                                         Box {
                                             HighlightedIconButton(
                                                 onClick = {
@@ -4040,13 +4047,29 @@ fun VideoScreen(
                                                     overflowTopButtons.forEachIndexed { idx, btn ->
                                                         DropdownImpl(
                                                             item = DropdownItem(text = btn.label),
-                                                            optionSize = overflowTopButtons.size,
+                                                            optionSize = moreMenuSize,
                                                             isSelected = false,
                                                             index = idx,
                                                             groupKey = "video_top_more",
                                                             onSelectedIndexChange = {
                                                                 controlsInteractionTick++
                                                                 triggerTopBarButton(btn)
+                                                                dismiss?.invoke()
+                                                            },
+                                                        )
+                                                    }
+                                                    if (showAutoRotateToggleInMore) {
+                                                        DropdownImpl(
+                                                            item = DropdownItem(text = "禁用自动旋转"),
+                                                            optionSize = moreMenuSize,
+                                                            isSelected = disableAutoRotate,
+                                                            index = overflowTopButtons.size,
+                                                            groupKey = "video_top_more",
+                                                            onSelectedIndexChange = {
+                                                                controlsInteractionTick++
+                                                                val next = !disableAutoRotate
+                                                                App.settings.applyVideoDisableAutoRotate(next)
+                                                                flash(if (next) "已禁用自动旋转" else "已开启自动旋转")
                                                                 dismiss?.invoke()
                                                             },
                                                         )

@@ -916,4 +916,99 @@ class VideoSupportTest {
             ),
         )
     }
+
+    @Test
+    fun disableAutoRotatePreventsSensorRotationWhileKeepingManualFullscreen() {
+        val landscapeForSide: (Int) -> PlatformOrientation = { side ->
+            if (side < 0) PlatformOrientation.LandscapeRight else PlatformOrientation.LandscapeLeft
+        }
+        assertFalse(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = false,
+                isWideVideo = true,
+                orientationOverride = null,
+                isLandscapeView = false,
+                seamlessStage = true,
+                prefersExplicitTiltOrientation = true,
+                disableAutoRotate = true,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Portrait,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = false,
+                sensorTiltSide = 1,
+                disableAutoRotate = true,
+                landscapeForSide = landscapeForSide,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Portrait,
+                orientationOverride = null,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = true,
+                sensorTiltSide = -1,
+                disableAutoRotate = true,
+                landscapeForSide = landscapeForSide,
+            ),
+        )
+        val manualLandscape = resolveVideoManualToggleOrientation(
+            isLandscapeView = false,
+            isLargeDisplay = false,
+            useExplicitLandscapeSide = false,
+            sensorTiltSide = -1,
+            disableAutoRotate = true,
+            landscapeForSide = landscapeForSide,
+        )
+        assertEquals(PlatformOrientation.LandscapeLeft, manualLandscape)
+        assertEquals(
+            manualLandscape,
+            resolveVideoTargetOrientation(
+                isLargeDisplay = false,
+                appOrientation = PlatformOrientation.Portrait,
+                orientationOverride = manualLandscape,
+                isWideVideo = true,
+                prefersExplicitTiltOrientation = false,
+                sensorTiltSide = 0,
+                disableAutoRotate = true,
+                landscapeForSide = landscapeForSide,
+            ),
+        )
+        assertEquals(
+            PlatformOrientation.Portrait,
+            resolveVideoManualToggleOrientation(
+                isLandscapeView = true,
+                isLargeDisplay = false,
+                useExplicitLandscapeSide = false,
+                sensorTiltSide = 1,
+                disableAutoRotate = true,
+                landscapeForSide = landscapeForSide,
+            ),
+        )
+    }
+
+    @Test
+    fun postedCommentsStayPinnedAtTopAndDeduplicateOnRefresh() {
+        val oldHot = com.cobo.app.data.Comment(id = "c1", textHtml = "热评", user = null, createdAt = "1小时前", likes = 100)
+        val second = com.cobo.app.data.Comment(id = "c2", textHtml = "二楼", user = null, createdAt = "30分钟前", likes = 20)
+        val newlyPosted = com.cobo.app.data.Comment(id = "c3", textHtml = "刚发的新评论", user = null, createdAt = "刚刚", likes = 0)
+        val serverFresh = newlyPosted.copy(region = "北京")
+
+        val immediate = prependPostedComment(listOf(oldHot, second), newlyPosted)
+        assertEquals(listOf("c3", "c1", "c2"), immediate.map { it.id })
+
+        val afterHotRefresh = mergePostedTopComments(listOf(oldHot, second), listOf(newlyPosted))
+        assertEquals(listOf("c3", "c1", "c2"), afterHotRefresh.map { it.id })
+
+        val afterTimeRefresh = mergePostedTopComments(listOf(oldHot, serverFresh, second), listOf(newlyPosted))
+        assertEquals(listOf("c3", "c1", "c2"), afterTimeRefresh.map { it.id })
+        assertEquals("北京", afterTimeRefresh.first().region)
+    }
 }

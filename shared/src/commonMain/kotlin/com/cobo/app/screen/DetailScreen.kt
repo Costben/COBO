@@ -340,6 +340,7 @@ fun DetailScreen(
     var displayedTab by remember(id, effectiveInitialSection) { mutableStateOf(activeTab) }
     val sectionTabAlpha = remember(id) { Animatable(1f) }
     val comments = remember(id) { mutableStateListOf<Comment>() }
+    val postedTopComments = remember(id) { mutableStateListOf<Comment>() }
     var maxId by remember(id) { mutableStateOf<String?>(null) }
     var maxIdType by remember(id) { mutableStateOf(0) }
     var sort by remember(id) { mutableStateOf(CommentSort.Hot) }
@@ -470,6 +471,43 @@ fun DetailScreen(
             }
         }
     }
+    fun insertPostedCommentToTop(posted: Comment) {
+        val updatedTop = prependPostedComment(postedTopComments.toList(), posted)
+        postedTopComments.clear()
+        postedTopComments.addAll(updatedTop)
+        val updatedComments = prependPostedComment(comments.toList(), posted)
+        comments.clear()
+        comments.addAll(updatedComments)
+        commentError = null
+        status = status?.let { it.copy(comments = it.comments + 1) }
+        if (activeTab != DetailSectionTab.Comments || displayedTab != DetailSectionTab.Comments) {
+            activeTab = DetailSectionTab.Comments
+            displayedTab = DetailSectionTab.Comments
+        }
+        scope.launch {
+            if (isSplitLandscape) {
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    listState.animateScrollToItem(0, 0)
+                }
+            } else {
+                val headerIdx = detailSectionHeaderIndex((status?.editCount ?: 0) > 0)
+                if (listState.firstVisibleItemIndex > headerIdx) {
+                    listState.animateScrollToItem(headerIdx, 0)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(id, mid) {
+        App.detailPostedCommentEvents.collect { (targetId, created) ->
+            val currentId = effectiveId()
+            val currentMid = effectiveMid()
+            if (targetId == id || targetId == currentId || (currentMid.isNotBlank() && targetId == currentMid)) {
+                insertPostedCommentToTop(created)
+            }
+        }
+    }
+
     LaunchedEffect(id, mid) {
         App.detailComposerEvents.collect { (targetId, isRepost) ->
             val currentId = effectiveId()
@@ -543,9 +581,15 @@ fun DetailScreen(
             if (waitEnterTransition) awaitEnterTransitionSettled()
             // Another order took over while this page was on the wire; its rows are not ours.
             if (sort != requestedSort || sortSwitchSeq != seq) return
-            if (reset) comments.clear()
-            val known = comments.mapTo(HashSet()) { it.id }
-            page.items.forEach { if (known.add(it.id)) comments.add(it) }
+            if (reset) {
+                val activePostedTop = postedTopComments.filterNot { App.repo.deletedCommentIds[it.id] == true }
+                val merged = mergePostedTopComments(page.items, activePostedTop)
+                comments.clear()
+                comments.addAll(merged)
+            } else {
+                val known = comments.mapTo(HashSet()) { it.id }
+                page.items.forEach { if (known.add(it.id)) comments.add(it) }
+            }
             maxId = page.maxId
             maxIdType = page.maxIdType
             nextCommentPage = page.nextPage
@@ -630,9 +674,10 @@ fun DetailScreen(
                 animationSpec = tween(durationMillis = 150, easing = FastOutLinearInEasing),
             )
             if (sortSwitchSeq != seq) return@launch
+            val activePostedTop = postedTopComments.filterNot { App.repo.deletedCommentIds[it.id] == true }
+            val merged = mergePostedTopComments(fetched.items, activePostedTop)
             comments.clear()
-            val known = HashSet<String>(fetched.items.size)
-            fetched.items.forEach { if (known.add(it.id)) comments.add(it) }
+            comments.addAll(merged)
             maxId = fetched.maxId
             maxIdType = fetched.maxIdType
             nextCommentPage = fetched.nextPage
@@ -2355,9 +2400,9 @@ fun DetailScreen(
                     onSubmit = { text, images, _ ->
                         try {
                             val picIds = images.map { App.repo.uploadImage(it) }
-                            App.repo.comment(id, effectiveMid(), text, picIds, alsoRepost = alsoRepost)
+                            val created = App.repo.createComment(id, effectiveMid(), text, picIds, alsoRepost = alsoRepost)
                             App.toast("评论成功")
-                            loadComments(true, force = true)
+                            insertPostedCommentToTop(created)
                             if (alsoRepost) {
                                 if (activeTab == DetailSectionTab.Reposts) {
                                     loadReposts(true, force = true)
@@ -2383,6 +2428,45 @@ fun DetailScreen(
 
 /** 去掉外框后补在列表 12dp 内边距上的横向留白，合计 16dp，与顶栏按钮外框对齐。 */
 internal val FlatCommentInset = 4.dp
+
+/** 将新发出的评论立即插入评论列表首行，若已存在同 id 条目则先去重。 */
+internal fun prependPostedComment(
+    existing: List<Comment>,
+    posted: Comment,
+): List<Comment> {
+    val result = ArrayList<Comment>(existing.size + 1)
+    result.add(posted)
+    for (item in existing) {
+        if (item.id != posted.id) result.add(item)
+    }
+    return result
+}
+
+/** 刷新或切换排序后仍将本页刚发出的评论保留在首行；若服务端已返回同 id 条目则采用服务端完整对象并去重。 */
+internal fun mergePostedTopComments(
+    fetched: List<Comment>,
+    postedTop: List<Comment>,
+): List<Comment> {
+    if (postedTop.isEmpty()) {
+        val seen = HashSet<String>(fetched.size)
+        return fetched.filter { seen.add(it.id) }
+    }
+    val fetchedById = HashMap<String, Comment>(fetched.size)
+    for (item in fetched) {
+        if (item.id !in fetchedById) fetchedById[item.id] = item
+    }
+    val seen = HashSet<String>(fetched.size + postedTop.size)
+    val result = ArrayList<Comment>(fetched.size + postedTop.size)
+    for (posted in postedTop) {
+        if (seen.add(posted.id)) {
+            result.add(fetchedById[posted.id] ?: posted)
+        }
+    }
+    for (item in fetched) {
+        if (seen.add(item.id)) result.add(item)
+    }
+    return result
+}
 
 /** 生成详情页「转发 / 评论」标签文案，数量大于 0 时附带格式化计数。 */
 internal fun detailSectionTabLabel(label: String, count: Int): String =

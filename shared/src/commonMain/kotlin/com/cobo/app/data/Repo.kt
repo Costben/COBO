@@ -4997,7 +4997,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return root
     }
 
-    private suspend fun postOk(url: String, form: Map<String, String>): Boolean {
+    private suspend fun postOkJson(url: String, form: Map<String, String>): JSONObject {
         val root = postJson(url, form)
         val ok = root.optInt("ok", 0)
         if (ok != 1) {
@@ -5019,6 +5019,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
             throw ApiException(msg, errno, verifyUrl = verifyUrl)
         }
+        return root
+    }
+
+    private suspend fun postOk(url: String, form: Map<String, String>): Boolean {
+        postOkJson(url, form)
         return true
     }
 
@@ -5447,16 +5452,27 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         picIds: List<String> = emptyList(),
         alsoRepost: Boolean = false,
     ): Boolean {
+        createComment(id, mid, text, picIds, alsoRepost = alsoRepost)
+        return true
+    }
+
+    suspend fun createComment(
+        id: String,
+        mid: String,
+        text: String,
+        picIds: List<String> = emptyList(),
+        alsoRepost: Boolean = false,
+    ): Comment {
         val effectiveText = if (picIds.isNotEmpty() && text.isBlank()) "图片评论" else text
-        val ok = if (isClientChannel()) {
+        val parsed = if (isClientChannel()) {
             val mediaList = picIds.map { fid ->
                 uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
             }
-            containerPost(
+            val root = containerPost(
                 "comments/create",
                 form = ContainerApi.buildCommentParts(id, effectiveText, mediaList, alsoRepost = alsoRepost),
             )
-            true
+            Comment.from(root) ?: Comment.from(root.optJSONObject("data"))
         } else if ((picIds.isNotEmpty() || alsoRepost) && hasDesktopCookie()) {
             // 桌面端明确支持 is_repost 字段，带图或同时转发且有桌面 Cookie 时直走桌面通道，避免 H5 回落重复发送。
             val root = desktopPost(
@@ -5464,26 +5480,57 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 form = buildDesktopCommentForm(id, effectiveText, picIds, alsoRepost = alsoRepost),
             )
             checkDesktopOk(root, "评论失败")
-            true
+            Comment.from(root.optJSONObject("data")) ?: Comment.from(root)
         } else {
             // The mobile endpoint takes the body as `content`; `comment` gets rejected as 100013 参数缺失.
             val form = buildMobileCommentForm(id, mid, effectiveText, picIds, alsoRepost = alsoRepost)
-            try {
-                postOk("https://m.weibo.cn/api/comments/create", form)
+            val root = try {
+                postOkJson("https://m.weibo.cn/api/comments/create", form)
             } catch (e: Throwable) {
                 if (e is CancellationException || !shouldFallbackLikeToDesktop(e) || !hasDesktopCookie()) {
                     throw e
                 }
-                val root = desktopPost(
+                val deskRoot = desktopPost(
                     "/ajax/comments/create",
                     form = buildDesktopCommentForm(id, effectiveText, picIds, alsoRepost = alsoRepost),
                 )
-                checkDesktopOk(root, "评论失败")
-                true
+                checkDesktopOk(deskRoot, "评论失败")
+                deskRoot
             }
+            Comment.from(root.optJSONObject("data")) ?: Comment.from(root)
         }
         App.cache.clear()
-        return ok
+        return parsed ?: buildLocalFallbackComment(effectiveText)
+    }
+
+    private fun buildLocalFallbackComment(text: String): Comment {
+        val currentUid = session?.uid.orEmpty()
+        val account = runCatching {
+            val all = App.store.peekAccounts() ?: App.store.accounts()
+            all.firstOrNull { it.uid == currentUid }
+        }.getOrNull()
+        val uid = account?.uid?.ifBlank { currentUid } ?: currentUid
+        val user = if (uid.isNotBlank() || !account?.name.isNullOrBlank()) {
+            User(
+                id = uid,
+                name = account?.name?.ifBlank { "我" } ?: "我",
+                avatar = account?.avatar.orEmpty(),
+            )
+        } else {
+            null
+        }
+        val escaped = text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\n", "<br/>")
+        return Comment(
+            id = "local_comment_${currentTimeMillis()}",
+            textHtml = escaped,
+            user = user,
+            createdAt = "刚刚",
+            likes = 0,
+        )
     }
 
     /**

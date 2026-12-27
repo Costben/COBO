@@ -1296,6 +1296,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var videoHideSeekButtons by mutableStateOf(sp.getBoolean("video_hide_seek_buttons", false))
         private set
 
+    /** 禁用视频播放页随重力感应自动旋转横竖屏，仍允许点击按钮手动切换全屏。默认关（C27）。 */
+    var videoDisableAutoRotate by mutableStateOf(sp.getBoolean("video_disable_auto_rotate", false))
+        private set
+
     /** 横屏切换时带着控件一起旋转：开启后旋转切换横屏时控件随画面一同旋转并保留显示；关闭则在切入横屏时收起控件，切回竖屏后再显示。默认关。 */
     var videoRotateControlsOnLandscape by mutableStateOf(sp.getBoolean("video_rotate_controls_on_landscape", false))
         private set
@@ -2189,6 +2193,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("video_hide_seek_buttons", value).apply()
     }
 
+    fun applyVideoDisableAutoRotate(value: Boolean) {
+        videoDisableAutoRotate = value
+        sp.edit().putBoolean("video_disable_auto_rotate", value).apply()
+    }
+
     fun applyVideoRotateControlsOnLandscape(value: Boolean) {
         videoRotateControlsOnLandscape = value
         sp.edit().putBoolean("video_rotate_controls_on_landscape", value).apply()
@@ -2460,6 +2469,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         videoCenterSwipeActions = videoCenterSwipeActions,
         videoDisableDoubleTapSeek = videoDisableDoubleTapSeek,
         videoHideSeekButtons = videoHideSeekButtons,
+        videoDisableAutoRotate = videoDisableAutoRotate,
         videoRotateControlsOnLandscape = videoRotateControlsOnLandscape,
         videoGestureHaptic = videoGestureHaptic,
         mediaTopBarHideByDefault = mediaTopBarHideByDefault,
@@ -2675,6 +2685,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.videoCenterSwipeActions?.let(::applyVideoCenterSwipeActions)
         backup.videoDisableDoubleTapSeek?.let(::applyVideoDisableDoubleTapSeek)
         backup.videoHideSeekButtons?.let(::applyVideoHideSeekButtons)
+        backup.videoDisableAutoRotate?.let(::applyVideoDisableAutoRotate)
         backup.videoRotateControlsOnLandscape?.let(::applyVideoRotateControlsOnLandscape)
         backup.videoGestureHaptic?.let(::applyVideoGestureHaptic)
         backup.mediaTopBarHideByDefault?.let(::applyMediaTopBarHideByDefault)

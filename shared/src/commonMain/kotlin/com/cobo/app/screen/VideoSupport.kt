@@ -1334,7 +1334,7 @@ internal fun shouldUseVideoSeamlessStage(
     isLargeDisplay: Boolean,
 ): Boolean = supportsAppDrivenSeamlessRotation && !isLargeDisplay
 
-/** 是否需要注册设备倾角传感器；大屏交由系统方向管理，不额外监听重力传感器。 */
+/** 是否需要注册设备倾角传感器；大屏或开启禁用自动旋转时均不监听重力传感器。 */
 internal fun shouldEnableVideoTiltSensor(
     isLargeDisplay: Boolean,
     isWideVideo: Boolean,
@@ -1342,8 +1342,9 @@ internal fun shouldEnableVideoTiltSensor(
     isLandscapeView: Boolean,
     seamlessStage: Boolean,
     prefersExplicitTiltOrientation: Boolean,
+    disableAutoRotate: Boolean = false,
 ): Boolean {
-    if (isLargeDisplay) return false
+    if (isLargeDisplay || disableAutoRotate) return false
     return isWideVideo &&
         (orientationOverride == null || (isLandscapeView && orientationOverride != PlatformOrientation.Portrait)) &&
         (seamlessStage || prefersExplicitTiltOrientation)
@@ -1351,8 +1352,9 @@ internal fun shouldEnableVideoTiltSensor(
 
 /**
  * 解析全屏视频播放器的目标屏幕方向。
+ * 手动点击旋转按钮（`orientationOverride`）优先级最高；
  * 大屏/平板在未手动旋转覆盖时保持应用级方向（避免元数据加载前或竖屏视频强转竖屏）；
- * 普通手机维持既有重力感应与竖屏视频锁定规则。
+ * 手机端开启「禁用视频自动旋转」后保持竖屏，不随重力感应自动切横屏。
  */
 internal fun resolveVideoTargetOrientation(
     isLargeDisplay: Boolean,
@@ -1361,10 +1363,12 @@ internal fun resolveVideoTargetOrientation(
     isWideVideo: Boolean,
     prefersExplicitTiltOrientation: Boolean,
     sensorTiltSide: Int,
+    disableAutoRotate: Boolean = false,
     landscapeForSide: (Int) -> PlatformOrientation = ::landscapeOrientationForSide,
 ): PlatformOrientation {
     if (orientationOverride != null) return orientationOverride
     if (isLargeDisplay) return appOrientation
+    if (disableAutoRotate) return PlatformOrientation.Portrait
     if (!isWideVideo) return PlatformOrientation.Portrait
     return if (prefersExplicitTiltOrientation) {
         when (sensorTiltSide) {
@@ -1385,18 +1389,20 @@ internal fun shouldApplyVideoOrientation(
 
 /**
  * 解析点击视频旋转按钮后的手动锁定方向。
- * 大屏/平板在横屏与竖屏之间直接切换（横屏侧交给系统传感器），手机维持既有方向侧锁定规则。
+ * 大屏/平板在横屏与竖屏之间直接切换（横屏侧交给系统传感器）；手机端启用禁用自动旋转或显式方向侧时
+ * 锁定到固定横屏侧，避免手动切全屏后因侧躺再次 180° 翻转。
  */
 internal fun resolveVideoManualToggleOrientation(
     isLandscapeView: Boolean,
     isLargeDisplay: Boolean,
     useExplicitLandscapeSide: Boolean,
     sensorTiltSide: Int,
+    disableAutoRotate: Boolean = false,
     landscapeForSide: (Int) -> PlatformOrientation = ::landscapeOrientationForSide,
 ): PlatformOrientation {
     if (isLandscapeView) return PlatformOrientation.Portrait
-    if (!isLargeDisplay && useExplicitLandscapeSide) {
-        val preferredSide = if (sensorTiltSide != 0) sensorTiltSide else 1
+    if (!isLargeDisplay && (useExplicitLandscapeSide || disableAutoRotate)) {
+        val preferredSide = if (!disableAutoRotate && sensorTiltSide != 0) sensorTiltSide else 1
         return landscapeForSide(preferredSide)
     }
     return PlatformOrientation.Landscape

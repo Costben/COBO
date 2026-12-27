@@ -118,6 +118,7 @@ class LocalBackupTest {
             videoCenterSwipeActions = false,
             videoDisableDoubleTapSeek = true,
             videoHideSeekButtons = true,
+            videoDisableAutoRotate = true,
             videoRotateControlsOnLandscape = true,
             videoGestureHaptic = false,
             mediaTopBarHideByDefault = true,

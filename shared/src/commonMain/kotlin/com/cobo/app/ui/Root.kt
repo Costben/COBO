@@ -1574,7 +1574,7 @@ private fun QuickCommentComposerPrompt() {
                 } else {
                     try {
                         val picIds = images.map { App.repo.uploadImage(it) }
-                        App.repo.comment(
+                        val created = App.repo.createComment(
                             id = status.id,
                             mid = targetMid,
                             text = text,
@@ -1582,6 +1582,7 @@ private fun QuickCommentComposerPrompt() {
                             alsoRepost = alsoRepost,
                         )
                         App.toast("评论成功")
+                        App.notifyDetailCommentPosted(status.id, created)
                         App.requestDetailRefresh(status.id)
                         true
                     } catch (e: CancellationException) {

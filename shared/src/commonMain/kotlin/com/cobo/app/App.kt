@@ -308,6 +308,7 @@ object App {
     private var pendingSpecialFeed: Boolean = false
     val specialFeedEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val detailRefreshEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val detailPostedCommentEvents = MutableSharedFlow<Pair<String, com.cobo.app.data.Comment>>(extraBufferCapacity = 4)
     val detailComposerEvents = MutableSharedFlow<Pair<String, Boolean>>(extraBufferCapacity = 4)
     val followEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val followGroupPromptEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
@@ -373,6 +374,10 @@ object App {
 
     fun requestDetailRefresh(statusId: String) {
         if (statusId.isNotBlank()) detailRefreshEvents.tryEmit(statusId)
+    }
+
+    fun notifyDetailCommentPosted(statusId: String, comment: com.cobo.app.data.Comment) {
+        if (statusId.isNotBlank()) detailPostedCommentEvents.tryEmit(statusId to comment)
     }
 
     fun requestDetailComposer(statusId: String, isRepost: Boolean) {
