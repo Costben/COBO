@@ -4,6 +4,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 /** 版本号比较是更新提示的唯一判据，错一次就会天天弹窗或者永远不弹。 */
@@ -31,20 +32,32 @@ class UpdateVersionTest {
         assertEquals(0, Updater.compareVersion("1.0.0-pre", "v1.0.0-pre"))
     }
 
-    /** 打真接口确认解析路径通（本地已是最高版本时应返回 null）。 */
+    /** 打真接口确认解析路径通（本地已是最高版本时应返回 null）；CI 下自动携带 GITHUB_TOKEN，限流/离线时跳过。 */
     @Test
     fun fetchesLiveReleases() = runBlocking {
-        val info = Updater.latest("0.0.1", includePrerelease = true)
-        assertTrue("线上没有可用的 release", info != null)
-        info!!
-        assertTrue("版本号为空", info.version.isNotBlank())
-        assertTrue("缺少 APK 下载地址", !info.apkUrl.isNullOrBlank())
-        assertTrue("缺少 release 页面", info.pageUrl.startsWith("https://github.com/"))
-        assertNull("本地比线上还新时不该提示更新", Updater.latest("99.0.0"))
+        val prevToken = Updater.requestAuthToken
+        Updater.requestAuthToken = System.getenv("GITHUB_TOKEN")?.takeIf { it.isNotBlank() }
+        try {
+            val info = try {
+                Updater.latest("0.0.1", includePrerelease = true)
+            } catch (e: ApiException) {
+                val msg = e.message.orEmpty()
+                assumeTrue("GitHub API 限流或网络不可用，跳过在线探测：$msg", !msg.contains("限流") && !msg.contains("网络"))
+                throw e
+            }
+            assertTrue("线上没有可用的 release", info != null)
+            info!!
+            assertTrue("版本号为空", info.version.isNotBlank())
+            assertTrue("缺少 APK 下载地址", !info.apkUrl.isNullOrBlank())
+            assertTrue("缺少 release 页面", info.pageUrl.startsWith("https://github.com/"))
+            assertNull("本地比线上还新时不该提示更新", Updater.latest("99.0.0"))
 
-        val stable = Updater.latest("0.0.1", includePrerelease = false)
-        assertTrue("线上没有正式版", stable != null)
-        assertTrue("正式版通道返回了预发布", !stable!!.prerelease)
+            val stable = Updater.latest("0.0.1", includePrerelease = false)
+            assertTrue("线上没有正式版", stable != null)
+            assertTrue("正式版通道返回了预发布", !stable!!.prerelease)
+        } finally {
+            Updater.requestAuthToken = prevToken
+        }
     }
 
     @Test

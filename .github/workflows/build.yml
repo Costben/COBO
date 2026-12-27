@@ -116,6 +116,8 @@ jobs:
 
       - name: Run unit tests & assemble Android Release APK
         working-directory: COBO
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --stacktrace :shared:testAndroidHostTest :app:assembleRelease

@@ -97,6 +97,8 @@ object Updater {
 
     private class Fetched(val body: String, val stale: Boolean)
 
+    internal var requestAuthToken: String? = null
+
     private suspend fun fetchCachedJson(
         url: String,
         bodyKey: String,
@@ -110,6 +112,9 @@ object Updater {
             "Accept" to "application/vnd.github+json",
             "User-Agent" to PlatformUpdater.userAgent,
         )
+        requestAuthToken?.trim()?.takeIf { it.isNotEmpty() }?.let { token ->
+            headers["Authorization"] = "Bearer $token"
+        }
         if (!cachedEtag.isNullOrBlank() && cachedBody != null) {
             headers["If-None-Match"] = cachedEtag
         }
