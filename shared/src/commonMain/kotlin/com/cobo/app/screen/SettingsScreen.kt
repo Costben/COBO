@@ -167,6 +167,7 @@ import com.cobo.app.ui.PublishVerticalRailTopButtons
 import com.cobo.app.ui.accentColorSummary
 import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.blurEffectsEnabled
+import com.cobo.app.ui.bottomBarItemIcon
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.CoboFeedCardSurface
@@ -375,6 +376,7 @@ private class SettingsUiState(context: PlatformContext) {
     var pickAccentColor by mutableStateOf(false)
     var pickSpecialFollowNotifyMode by mutableStateOf(false)
     var pickChatUnreadPromptThreshold by mutableStateOf(false)
+    var pickBottomLeftAction by mutableStateOf(false)
     var syncingLocalFavorites by mutableStateOf(false)
     var backupBusy by mutableStateOf(false)
     var pendingImportBackup by mutableStateOf<LocalBackupBundle?>(null)
@@ -2039,19 +2041,15 @@ private fun displayBarsSubEntries(
             id = "bottom_left_action",
             title = "底栏左下角按钮",
             summary = App.settings.bottomLeftAction.label,
-            keywords = "底部 悬浮栏 快捷 按钮 搜索 刷新 bottom",
-            rowType = SettingsRowType.Dropdown,
+            keywords = "底部 悬浮栏 左下角 融合球 快捷 按钮 刷新 搜索 收藏夹 anywhere 热搜 超话 稍后再看 历史 赞过 草稿 通知 账号 设置 bottom left fusion",
+            rowType = SettingsRowType.Arrow,
         ) { pos ->
-            SettingsDropdownRow(
-                items = BottomLeftAction.entries.map { it.label },
-                selectedIndex = App.settings.bottomLeftAction.ordinal,
+            SettingsArrowRow(
                 title = "底栏左下角按钮",
+                summary = App.settings.bottomLeftAction.label,
                 modifier = Modifier.testTag("settings_bottom_left_action"),
                 cardListPosition = pos,
-                onSelectedIndexChange = { index ->
-                    val picked = BottomLeftAction.entries.getOrElse(index) { BottomLeftAction.Refresh }
-                    App.settings.applyBottomLeftAction(picked)
-                },
+                onClick = { state.pickBottomLeftAction = true },
             )
         },
         SettingsEntry(
@@ -4805,6 +4803,127 @@ private fun SettingsDialogs(
                 state.pickChatUnreadPromptThreshold = false
             },
         )
+    }
+
+    if (state.pickBottomLeftAction) {
+        BottomLeftActionPickerDialog(
+            selected = App.settings.bottomLeftAction,
+            onDismiss = { state.pickBottomLeftAction = false },
+            onPick = { picked ->
+                App.settings.applyBottomLeftAction(picked)
+                state.pickBottomLeftAction = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun BottomLeftActionPickerDialog(
+    selected: BottomLeftAction,
+    onDismiss: () -> Unit,
+    onPick: (BottomLeftAction) -> Unit,
+) {
+    var show by remember { mutableStateOf(false) }
+    var result by remember { mutableStateOf<BottomLeftAction?>(null) }
+    var settled by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { show = true }
+
+    val scheme = COUITheme.colorScheme
+    val textMargin = DialogDefaults.insideMargin.width
+
+    OverlayDialog(
+        show = show,
+        title = "底栏左下角按钮",
+        outsideMargin = DpSize(16.dp, 8.dp),
+        onDismissRequest = { show = false },
+        onDismissFinished = {
+            if (!settled) {
+                settled = true
+                val picked = result
+                if (picked != null) onPick(picked) else onDismiss()
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("bottom_left_action_dialog"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                BottomLeftAction.groupedEntries.forEachIndexed { groupIndex, (category, actions) ->
+                    if (groupIndex > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = textMargin, vertical = 6.dp),
+                            thickness = 0.5.dp,
+                            color = scheme.dividerLine.copy(alpha = 0.55f),
+                        )
+                    }
+                    Text(
+                        text = category.label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurfaceSecondary,
+                        modifier = Modifier.padding(
+                            start = textMargin,
+                            end = textMargin,
+                            top = if (groupIndex == 0) 2.dp else 6.dp,
+                            bottom = 4.dp,
+                        ),
+                    )
+                    actions.forEach { option ->
+                        val isSelected = option == selected
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.RadioButton) {
+                                    result = option
+                                    show = false
+                                }
+                                .padding(horizontal = textMargin, vertical = 10.dp)
+                                .testTag("bottom_left_action_option_${option.key}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = bottomBarItemIcon(option.bottomBarItem),
+                                contentDescription = null,
+                                tint = if (isSelected) scheme.primary else scheme.onSurfaceSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = option.label,
+                                    fontSize = 15.sp,
+                                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (isSelected) scheme.primary else scheme.onSurface,
+                                )
+                                Text(
+                                    text = option.description,
+                                    fontSize = 12.sp,
+                                    color = scheme.onSurfaceSecondary,
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            RadioButton(
+                                selected = isSelected,
+                                onClick = null,
+                            )
+                        }
+                    }
+                }
+            }
+            DialogButtonBar(
+                negative = DialogButtonBarAction(text = "取消", onClick = { show = false }),
+                positive = null,
+            )
+        }
     }
 }
 

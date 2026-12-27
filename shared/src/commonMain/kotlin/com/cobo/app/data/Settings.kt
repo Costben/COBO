@@ -293,17 +293,68 @@ enum class OverNineImageDisplayMode(val key: String, val label: String) {
     }
 }
 
-/** 底栏左下角融合球按钮的功能。 */
-enum class BottomLeftAction(val key: String, val label: String) {
-    Refresh("refresh", "回到顶部刷新"),
-    Search("search", "搜索"),
-    Favorites("favorites", "打开收藏夹"),
-    Anywhere("anywhere", "Anywhere"),
+/** 底栏左下角融合球按钮的功能，复用 [BottomBarItem] 的图标、文案与分组，并保留 Anywhere 融合球规则动作。 */
+enum class BottomLeftAction(
+    val bottomBarItem: BottomBarItem,
+    val label: String = bottomBarItem.label,
+    val description: String = bottomBarItem.description,
+) {
+    Refresh(BottomBarItem.Refresh, label = "回到顶部刷新"),
+    Search(BottomBarItem.Search),
+    Favorites(BottomBarItem.Favorites, label = "打开收藏夹"),
+    Anywhere(
+        BottomBarItem.AnywhereSettings,
+        description = "执行已配置的 Anywhere 融合球规则",
+    ),
+    Messages(BottomBarItem.Messages),
+    Feed(BottomBarItem.Feed),
+    Profile(BottomBarItem.Profile),
+    Publish(BottomBarItem.Publish),
+    Notifications(BottomBarItem.Notifications),
+    HotSearch(BottomBarItem.HotSearch),
+    Topic(BottomBarItem.Topic),
+    Nearby(BottomBarItem.Nearby),
+    ReadLater(BottomBarItem.ReadLater),
+    History(BottomBarItem.History),
+    MyLikes(BottomBarItem.MyLikes),
+    Drafts(BottomBarItem.Drafts),
+    MyStatuses(BottomBarItem.MyStatuses),
+    Accounts(BottomBarItem.Accounts),
+    Settings(BottomBarItem.Settings),
+    SettingsSearch(BottomBarItem.SettingsSearch),
+    BottomBarOrderSettings(BottomBarItem.BottomBarOrderSettings),
+    ContentFilter(BottomBarItem.ContentFilter),
+    About(BottomBarItem.About),
+    Changelog(BottomBarItem.Changelog),
     ;
 
+    val key: String
+        get() = bottomBarItem.key
+
+    val category: BottomBarCategory
+        get() = bottomBarItem.category
+
     companion object {
+        /** 按底栏分组与 [BottomBarItem] 顺序排列后的选项列表，供弹窗与菜单展示。 */
+        val groupedEntries: List<Pair<BottomBarCategory, List<BottomLeftAction>>> by lazy {
+            BottomBarCategory.entries.mapNotNull { category ->
+                val items = entries
+                    .filter { it.category == category }
+                    .sortedBy { it.bottomBarItem.ordinal }
+                if (items.isEmpty()) null else category to items
+            }
+        }
+
+        val orderedEntries: List<BottomLeftAction> by lazy {
+            groupedEntries.flatMap { it.second }
+        }
+
         fun fromKey(key: String?): BottomLeftAction {
             return entries.firstOrNull { it.key == key } ?: Refresh
+        }
+
+        fun fromBottomBarItem(item: BottomBarItem): BottomLeftAction {
+            return entries.first { it.bottomBarItem == item }
         }
     }
 }
@@ -1104,7 +1155,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     )
         private set
 
-    /** 底栏左下角融合球按钮的作用：回到顶部刷新 / 搜索 / 打开收藏夹。 */
+    /** 底栏左下角融合球按钮的功能，默认回到顶部刷新。 */
     var bottomLeftAction by mutableStateOf(
         BottomLeftAction.fromKey(sp.getString("bottom_left_action", null))
     )

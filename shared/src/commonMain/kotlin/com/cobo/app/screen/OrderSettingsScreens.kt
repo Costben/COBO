@@ -1051,12 +1051,7 @@ private fun MediaPreviewIconCircle(
 
 private fun bottomBarPreviewIcon(item: BottomBarItem) = bottomBarItemIcon(item)
 
-private fun bottomLeftPreviewIcon(action: BottomLeftAction) = when (action) {
-    BottomLeftAction.Refresh -> COUIIcons.Refresh
-    BottomLeftAction.Search -> COUIIcons.Search
-    BottomLeftAction.Favorites -> CoboIcons.Star
-    BottomLeftAction.Anywhere -> CoboIcons.Anywhere
-}
+private fun bottomLeftPreviewIcon(action: BottomLeftAction) = bottomBarItemIcon(action.bottomBarItem)
 
 /** C31: 「设置 → 顶栏与底栏 → 底栏自定义」页面。 */
 @Composable

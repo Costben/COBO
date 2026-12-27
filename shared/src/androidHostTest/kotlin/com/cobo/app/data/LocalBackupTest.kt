@@ -394,4 +394,47 @@ class LocalBackupTest {
                 .apply()
         }
     }
+
+    @Test
+    fun bottomLeftActionDefaultsRefreshAndRoundTripsLegacyAndNewKeysViaSettingsBackup() {
+        val prefs = com.cobo.app.platform.PlatformPrefs("app")
+        prefs.edit().remove("bottom_left_action").apply()
+        try {
+            val settings = Settings()
+            assertEquals(BottomLeftAction.Refresh, settings.bottomLeftAction)
+
+            listOf(
+                BottomLeftAction.HotSearch,
+                BottomLeftAction.Anywhere,
+                BottomLeftAction.Favorites,
+                BottomLeftAction.SettingsSearch,
+            ).forEach { expected ->
+                settings.applyBottomLeftAction(expected)
+                assertEquals(expected, settings.bottomLeftAction)
+                assertEquals(expected, Settings().bottomLeftAction)
+
+                val encoded = encodeLocalBackupJson(
+                    LocalBackupBundle(
+                        version = LocalBackupSchemaVersion,
+                        exportedAt = 1_795_660_000_000L,
+                        appVersion = "1.4.9",
+                        settings = settings.exportBackup(),
+                    ),
+                )
+                val decoded = decodeLocalBackupJson(encoded)
+                assertEquals(expected.key, decoded.settings?.bottomLeftActionKey)
+
+                settings.applyBottomLeftAction(BottomLeftAction.Refresh)
+                settings.applyBackup(decoded.settings!!)
+                assertEquals(expected, settings.bottomLeftAction)
+            }
+
+            // 备份包含未知 key 时不得覆盖现有合法配置
+            settings.applyBottomLeftAction(BottomLeftAction.ReadLater)
+            settings.applyBackup(SettingsBackup(bottomLeftActionKey = "unknown_future_action"))
+            assertEquals(BottomLeftAction.ReadLater, settings.bottomLeftAction)
+        } finally {
+            prefs.edit().remove("bottom_left_action").apply()
+        }
+    }
 }
