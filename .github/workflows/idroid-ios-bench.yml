@@ -1,0 +1,283 @@
+name: iDroid iOS Benchmark (Experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Benchmark mode: pr-check (:shared:compileKotlinIosArm64) or release (full unsigned IPA)"
+        required: true
+        default: pr-check
+        type: choice
+        options:
+          - pr-check
+          - release
+      cobo_ref:
+        description: "Git ref/SHA/tag in Costben/COBO to benchmark"
+        required: true
+        type: string
+      coui_ref:
+        description: "Git ref/SHA in Costben/coui17"
+        required: false
+        default: main
+        type: string
+      use_remote_coui:
+        description: "Pass -Pcobo.useRemoteCoui=true instead of building coui17 inside guest"
+        required: false
+        default: false
+        type: boolean
+      gradle_xmx:
+        description: "org.gradle.jvmargs -Xmx value inside guest"
+        required: false
+        default: "4g"
+        type: string
+      konan_xmx:
+        description: "kotlin.native.jvmArgs -Xmx value inside guest"
+        required: false
+        default: "4g"
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  COUI_REPO: Costben/coui17
+
+jobs:
+  bench:
+    name: iDroid iOS (${{ inputs.mode }}) @ ${{ inputs.cobo_ref }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Host baseline resources
+        run: |
+          echo "=== Host info ==="
+          uname -a
+          nproc
+          free -h
+          df -h
+
+      - name: Checkout COBO
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.cobo_ref }}
+          path: COBO
+
+      - name: Checkout COUI 17
+        if: ${{ !inputs.use_remote_coui }}
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.COUI_REPO }}
+          ref: ${{ inputs.coui_ref }}
+          path: coui
+
+      - name: Rewrite Gradle wrapper mirror URL on host
+        run: |
+          set -euo pipefail
+          sed -i 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|g' COBO/gradle/wrapper/gradle-wrapper.properties
+          if [ -f coui/gradle/wrapper/gradle-wrapper.properties ]; then
+            sed -i 's|mirrors.cloud.tencent.com/gradle/|services.gradle.org/distributions/|g' coui/gradle/wrapper/gradle-wrapper.properties
+          fi
+
+      - name: Provision Apple Xcode on ARM64 Linux (iDroid)
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@main
+        with:
+          work-dir: /tmp/idroid-work
+          free-disk-space: "true"
+          enable-network: "true"
+          mount-workspace: "true"
+          prepare-swiftpm: "false"
+
+      - name: Resources after iDroid provision
+        run: |
+          echo "=== Post-provision resources ==="
+          free -h
+          df -h
+          du -sh "${{ steps.xcode.outputs.root }}" 2>/dev/null || true
+
+      - name: Install Temurin JDK 21 (macOS arm64) into guest /opt/jdk
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
+        run: |
+          set -euo pipefail
+          META_JSON="$(curl -fsSL 'https://api.adoptium.net/v3/assets/latest/21/hotspot?architecture=aarch64&image_type=jdk&os=mac&vendor=eclipse')"
+          read -r JDK_VER JDK_URL JDK_SHA256 < <(python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)[0]
+          print(d["version"]["semver"], d["binary"]["package"]["link"], d["binary"]["package"]["checksum"])
+          ' <<< "$META_JSON")
+          echo "Downloading Temurin ${JDK_VER} from ${JDK_URL}"
+          TMP_JDK="$(mktemp -d)"
+          trap 'rm -rf "$TMP_JDK"' EXIT
+          ARCHIVE="${TMP_JDK}/jdk21-macos-arm64.tar.gz"
+          curl -fsSL "$JDK_URL" -o "$ARCHIVE"
+          echo "${JDK_SHA256}  ${ARCHIVE}" | sha256sum --check -
+          sudo mkdir -p "${GUEST_ROOT}/opt/jdk"
+          sudo tar -xzf "$ARCHIVE" -C "${GUEST_ROOT}/opt/jdk" --strip-components=1
+          sudo chown -R "$(id -u):$(id -g)" "${GUEST_ROOT}/opt/jdk"
+          ls -la "${GUEST_ROOT}/opt/jdk/Contents/Home/bin/java"
+          du -sh "${GUEST_ROOT}/opt/jdk"
+          df -h
+
+      - name: Write guest benchmark script
+        env:
+          GUEST_ROOT: ${{ steps.xcode.outputs.root }}
+          BENCH_MODE: ${{ inputs.mode }}
+          USE_REMOTE_COUI: ${{ inputs.use_remote_coui }}
+          GRADLE_XMX: ${{ inputs.gradle_xmx }}
+          KONAN_XMX: ${{ inputs.konan_xmx }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${GUEST_ROOT}/work/gradle-home" "${GUEST_ROOT}/work/konan"
+          cat <<EOF > "${GUEST_ROOT}/work/bench-ios.sh"
+          #!/bin/bash
+          set -euo pipefail
+
+          phase_start() {
+            PHASE_NAME="\$1"
+            PHASE_TS="\$(date +%s)"
+            echo "[bench] >>> START \${PHASE_NAME} at \$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          phase_end() {
+            local now="\$(date +%s)"
+            echo "[bench] <<< END \${PHASE_NAME} elapsed=\$((now - PHASE_TS))s at \$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+
+          export JAVA_HOME="/opt/jdk/Contents/Home"
+          export PATH="\${JAVA_HOME}/bin:\${PATH}"
+          export GRADLE_USER_HOME="/work/gradle-home"
+          export KONAN_DATA_DIR="/work/konan"
+          export TMPDIR="/tmp"
+          export LANG="en_US.UTF-8"
+          export LC_ALL="en_US.UTF-8"
+
+          TOTAL_TS="\$(date +%s)"
+
+          phase_start "guest-smoke"
+          /usr/bin/sw_vers
+          /usr/bin/uname -a
+          /usr/sbin/sysctl hw.ncpu hw.memsize || true
+          /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -version
+          /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -showsdks
+          java -version
+          echo "Network check:"
+          curl -fsSI --max-time 15 https://services.gradle.org/distributions/ | head -n 3 || true
+          curl -fsSI --max-time 15 https://repo.maven.apache.org/maven2/ | head -n 3 || true
+          phase_end
+
+          if [ "${USE_REMOTE_COUI}" != "true" ] && [ -d /work/workspace/coui ]; then
+            phase_start "coui-publish-ios-arm64"
+            cd /work/workspace/coui
+            chmod +x gradlew
+            {
+              echo ""
+              echo "org.gradle.java.home=/opt/jdk/Contents/Home"
+              echo "org.gradle.daemon=false"
+              echo "org.gradle.console=plain"
+              echo "org.gradle.configuration-cache=false"
+              echo "org.gradle.workers.max=2"
+              echo "org.gradle.jvmargs=-Xmx${GRADLE_XMX} -XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -Dfile.encoding=UTF-8"
+              echo "kotlin.daemon.jvmargs=-Xmx1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
+              echo "kotlin.compiler.execution.strategy=in-process"
+            } >> gradle.properties
+            ./gradlew --no-daemon --stacktrace --no-configuration-cache \
+              -ProllingSnapshot -x dokkaGenerate \
+              :coui-core:publishKotlinMultiplatformPublicationToLocalRepository \
+              :coui-core:publishIosArm64PublicationToLocalRepository \
+              :coui-shader:publishKotlinMultiplatformPublicationToLocalRepository \
+              :coui-shader:publishIosArm64PublicationToLocalRepository \
+              :coui-blur:publishKotlinMultiplatformPublicationToLocalRepository \
+              :coui-blur:publishIosArm64PublicationToLocalRepository \
+              :coui-squircle:publishKotlinMultiplatformPublicationToLocalRepository \
+              :coui-squircle:publishIosArm64PublicationToLocalRepository \
+              :coui-ui:publishKotlinMultiplatformPublicationToLocalRepository \
+              :coui-ui:publishIosArm64PublicationToLocalRepository \
+              :coui-icons:publishKotlinMultiplatformPublicationToLocalRepository \
+              :coui-icons:publishIosArm64PublicationToLocalRepository \
+              :coui-preference:publishKotlinMultiplatformPublicationToLocalRepository \
+              :coui-preference:publishIosArm64PublicationToLocalRepository
+            phase_end
+          else
+            echo "[bench] Skipping local COUI 17 build (use_remote_coui=${USE_REMOTE_COUI})"
+          fi
+
+          cd /work/workspace/COBO
+          chmod +x gradlew
+          {
+            echo ""
+            echo "org.gradle.java.home=/opt/jdk/Contents/Home"
+            echo "org.gradle.daemon=false"
+            echo "org.gradle.console=plain"
+            echo "org.gradle.configuration-cache=false"
+            echo "org.gradle.workers.max=2"
+            echo "org.gradle.jvmargs=-Xmx${GRADLE_XMX} -XX:+UseG1GC -XX:G1PeriodicGCInterval=15000 -Dfile.encoding=UTF-8"
+            echo "kotlin.daemon.jvmargs=-Xmx1g -XX:+UseG1GC -Dfile.encoding=UTF-8"
+            echo "kotlin.native.jvmArgs=-Xmx${KONAN_XMX} -XX:+UseG1GC"
+            echo "kotlin.compiler.execution.strategy=in-process"
+          } >> gradle.properties
+
+          EXTRA_GRADLE_FLAG=""
+          if [ "${USE_REMOTE_COUI}" = "true" ]; then
+            EXTRA_GRADLE_FLAG="-Pcobo.useRemoteCoui=true"
+          fi
+
+          if [ "${BENCH_MODE}" = "pr-check" ]; then
+            phase_start "cobo-compile-kotlin-ios-arm64"
+            ./gradlew --no-daemon --stacktrace \${EXTRA_GRADLE_FLAG} :shared:compileKotlinIosArm64
+            phase_end
+          else
+            phase_start "cobo-release-xcodebuild-ipa"
+            if [ -n "\${EXTRA_GRADLE_FLAG}" ]; then
+              echo "cobo.useRemoteCoui=true" >> gradle.properties
+            fi
+            xcodebuild \
+              -project iosApp/iosApp.xcodeproj \
+              -scheme iosApp \
+              -configuration Release \
+              -sdk iphoneos \
+              -arch arm64 \
+              -derivedDataPath build/ios-derived \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              DEVELOPMENT_TEAM="" \
+              PROVISIONING_PROFILE_SPECIFIER="" \
+              build
+
+            APP_PATH="build/ios-derived/Build/Products/Release-iphoneos/Cobo.app"
+            test -d "\$APP_PATH"
+            ls -lh "\$APP_PATH"
+            rm -rf build/ipa-staging dist
+            mkdir -p build/ipa-staging/Payload dist
+            OUT_IPA="/work/workspace/COBO/dist/Cobo-ios-idroid-unsigned.ipa"
+            cp -R "\$APP_PATH" build/ipa-staging/Payload/
+            (cd build/ipa-staging && zip -qry "\$OUT_IPA" Payload)
+            ls -lh "\$OUT_IPA"
+            phase_end
+          fi
+
+          TOTAL_NOW="\$(date +%s)"
+          echo "[bench] TOTAL_GUEST_ELAPSED=\$((TOTAL_NOW - TOTAL_TS))s"
+          EOF
+          chmod +x "${GUEST_ROOT}/work/bench-ios.sh"
+
+      - name: Run guest iOS build inside ikernel
+        run: |
+          set -euo pipefail
+          "${{ steps.xcode.outputs.runner }}" \
+            --root "${{ steps.xcode.outputs.root }}" \
+            --ikernel "${{ steps.xcode.outputs.ikernel }}" \
+            --timeout 4500 \
+            -- /bin/bash /work/bench-ios.sh
+
+      - name: Post-run diagnostics
+        if: always()
+        run: |
+          echo "=== Host memory & disk ==="
+          free -h || true
+          df -h || true
+          du -sh "${{ steps.xcode.outputs.root }}/work/gradle-home" "${{ steps.xcode.outputs.root }}/work/konan" COBO/build 2>/dev/null || true
+          if [ -f /tmp/ikernel-launchd.log ]; then
+            echo "=== tail /tmp/ikernel-launchd.log ==="
+            tail -n 60 /tmp/ikernel-launchd.log || true
+          fi
