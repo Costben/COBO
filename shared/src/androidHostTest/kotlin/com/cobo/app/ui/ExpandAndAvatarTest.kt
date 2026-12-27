@@ -1,5 +1,8 @@
 package com.cobo.app.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import coil3.memory.MemoryCache
 import com.cobo.app.data.AnimationSpeed
 import com.cobo.app.ui.components.AvatarMemoryKeyCache
@@ -9,10 +12,93 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExpandAndAvatarTest {
+    @Test
+    fun tallCardReturnsBehindTheBarAsDetailFadesAndDuringRebound() {
+        // C34: 长卡片的顶部已抵达顶栏，底部仍和底栏重叠。详情淡出前底栏留在后面。
+        val bar = BottomBarBounds().apply { report(928f, 72f) }
+        val card = Rect(12f, 150f, 388f, 978f)
+        assertEquals(0f, computeBarAvoidanceScrollDelta(card.top, card.bottom, 150f, bar.top - 8f), 0.001f)
+        assertFalse(bar.acceptsReturningCard(card, 1f))
+        assertFalse(bar.acceptsReturningCard(card, ExpandReturnFadeStart + 0.01f))
+        assertTrue(bar.acceptsReturningCard(card, ExpandReturnFadeStart))
+        assertTrue(bar.acceptsReturningCard(card, 0.1f))
+        assertTrue(bar.acceptsReturningCard(card, -0.018f))
+    }
+
+    @Test
+    fun alignedCardsAndHiddenBarsDoNotChangeLayers() {
+        // C34: 能避让的短微博仍按原方式缩回，隐藏的底栏和离屏卡片不参与交接。
+        val bar = BottomBarBounds().apply { report(928f, 72f) }
+        val card = Rect(12f, 700f, 388f, 1050f)
+        val delta = computeBarAvoidanceScrollDelta(card.top, card.bottom, 150f, bar.top - 8f)
+        assertFalse(bar.acceptsReturningCard(card.translate(0f, -delta), 0.1f))
+        assertFalse(bar.acceptsReturningCard(Rect(0f, 150f, 400f, bar.top), 0f))
+        assertFalse(bar.acceptsReturningCard(Rect(0f, 1000f, 400f, 1200f), 0f))
+        bar.clear()
+        assertFalse(bar.acceptsReturningCard(card, 0f))
+    }
+
+    @Test
+    fun scrollingPastAThumbnailDropsTheImageWhenItsLiveBoundsDisappear() {
+        // C33: 缩略图仍有一部分可见时要继续绘制，离屏或被回收后不能借用旧落点。
+        val viewer = NavEntry(Route.Images(emptyList(), 0))
+        val viewport = Rect(0f, 0f, 400f, 800f)
+        var thumbnail: Rect? = Rect(24f, -140f, 300f, 12f)
+        viewer.preferredBoundsProvider = { thumbnail }
+        assertTrue(viewer.hasVisibleScrollOrigin(viewport))
+        thumbnail = Rect(24f, -152f, 300f, 0f)
+        assertFalse(viewer.hasVisibleScrollOrigin(viewport))
+        thumbnail = null
+        assertFalse(viewer.hasVisibleScrollOrigin(viewport))
+    }
+
+    @Test
+    fun scrollReturnIgnoresAlignmentPreviewAndHorizontalPaging() {
+        // C33: 退场中点按、翻图或程序对齐都不能让大图跳到顶栏下面。
+        val entry = NavEntry(Route.Images(emptyList(), 0))
+        val target = ScrollReturnTarget(entry)
+        val up = Offset(0f, -36f)
+        val user = NestedScrollSource.UserInput
+        entry.exiting = true
+        target.onPostScroll(up, Offset.Zero, user)
+        assertNull(entry.scrollReturnTarget)
+        entry.belowFreezeReleasedByTouch = true
+        target.onPostScroll(Offset.Zero, up, user)
+        target.onPostScroll(Offset(16f, 0f), Offset.Zero, user)
+        target.onPostScroll(up, Offset.Zero, NestedScrollSource.SideEffect)
+        assertNull(entry.scrollReturnTarget)
+        entry.previewing = true
+        target.onPostScroll(up, Offset.Zero, user)
+        assertNull(entry.scrollReturnTarget)
+        entry.previewing = false
+        assertEquals(Offset.Zero, target.onPostScroll(up, Offset.Zero, user))
+        assertSame(target, entry.scrollReturnTarget)
+    }
+
+    @Test
+    fun onlyTheScrollingListDrawsTheReturningCard() {
+        // C33: 嵌套列表或搜索面板只接手一次，离开后不留下悬浮层。
+        val entry = NavEntry(Route.Detail("1", "1")).apply {
+            exiting = true
+            belowFreezeReleasedByTouch = true
+        }
+        val inner = ScrollReturnTarget(entry)
+        val outer = ScrollReturnTarget(entry)
+        val up = Offset(0f, -120f)
+        inner.onPostScroll(up, Offset.Zero, NestedScrollSource.UserInput)
+        outer.onPostScroll(up, Offset.Zero, NestedScrollSource.UserInput)
+        assertSame(inner, entry.scrollReturnTarget)
+        outer.detach()
+        assertSame(inner, entry.scrollReturnTarget)
+        inner.detach()
+        assertNull(entry.scrollReturnTarget)
+    }
+
     @Test
     fun canonicalAvatarCacheKeyNormalizesWeiboCdnHostAndRotatingSignatureQuery() {
         val timelineUrl = "https://tvax2.sinaimg.cn/crop.0.0.512.512.180/006abcde1234.jpg?KID=imgbed,tva&Expires=1795585000&ssig=AAA111"

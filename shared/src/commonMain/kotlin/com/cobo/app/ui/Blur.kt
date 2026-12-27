@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,14 +23,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -57,9 +64,50 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 @Composable
 fun blurEffectsEnabled(): Boolean = App.settings.blurEffects
 
-/** 模糊关掉时连 backdrop 的录制一起省掉：没人采样它，这个图层每帧重录就是纯浪费。 */
-fun Modifier.layerBackdropIf(enabled: Boolean, backdrop: LayerBackdrop): Modifier =
-    if (enabled) layerBackdrop(backdrop) else this
+internal val LocalReturningEntry = compositionLocalOf<NavEntry?> { null }
+
+internal class ScrollReturnTarget(private val entry: NavEntry) : NestedScrollConnection {
+    var layer by mutableStateOf<GraphicsLayer?>(null)
+    var rootOffset = Offset.Zero
+    var sourceOffset = Offset.Zero
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        // C33: 嵌套列表由最内层先收到已消费的位移，跳过自动对齐、横向翻页和仅按下的手势。
+        if (source == NestedScrollSource.UserInput && consumed.y != 0f &&
+            entry.exiting && !entry.previewing && entry.belowFreezeReleasedByTouch &&
+            entry.scrollReturnTarget == null
+        ) {
+            entry.scrollReturnTarget = this
+        }
+        return Offset.Zero
+    }
+
+    fun detach() {
+        if (entry.scrollReturnTarget === this) entry.scrollReturnTarget = null
+    }
+}
+
+/** C33: 将退场画面画进正在滚动的页面，顶栏按原路径采样、绘制一次。关闭模糊时仍保留相同层序。 */
+@Composable
+fun Modifier.layerBackdropIf(enabled: Boolean, backdrop: LayerBackdrop): Modifier {
+    val content = if (enabled) layerBackdrop(backdrop) else this
+    val returning = LocalReturningEntry.current ?: return content
+    val target = remember(returning) { ScrollReturnTarget(returning) }
+    DisposableEffect(target) { onDispose { target.detach() } }
+    return content
+        .nestedScroll(target)
+        .onGloballyPositioned { target.rootOffset = it.positionInRoot() }
+        .drawWithContent {
+            drawContent()
+            val layer = target.layer?.takeUnless { it.isReleased } ?: return@drawWithContent
+            if (!returning.hasVisibleScrollOrigin(Rect(target.rootOffset, size))) return@drawWithContent
+            returning.progress.value
+            returning.fade.value
+            returning.offset.value
+            val offset = target.sourceOffset - target.rootOffset
+            translate(offset.x, offset.y) { drawLayer(layer) }
+        }
+}
 
 @Composable
 internal fun rememberOffscreenCachedLayerBackdrop(

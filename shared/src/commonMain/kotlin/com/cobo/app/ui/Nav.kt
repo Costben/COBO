@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -63,6 +64,7 @@ val ExpandEasing = CubicBezierEasing(0.3f, 0f, 0.1f, 1f)
 val ExpandInEasing = CubicBezierEasing(0.32f, 0.08f, 0.18f, 1f)
 const val ExpandEnterMillis = 420
 const val ExpandExitMillis = 320
+internal const val ExpandReturnFadeStart = 0.28f
 const val RouteSlideMillis = 320
 const val PaneSwapFadeMillis = 180
 const val RouteParallaxDivisor = 4f
@@ -457,6 +459,20 @@ class NavEntry(
 
     /** True once touching the underlying route during exit animation has released belowFrozen. */
     var belowFreezeReleasedByTouch by mutableStateOf(false)
+
+    // C33: 只有实际接到纵向滚动的列表才能接手正在退场的画面。
+    internal var scrollReturnTarget by mutableStateOf<ScrollReturnTarget?>(null)
+
+    // C34: 先按原逻辑避让。开始从详情淡回卡片时，只接管仍与底栏相交的落点。
+    internal val landingBottomBar by derivedStateOf {
+        if ((!exiting && !previewing) || route !is Route.Detail || scrollReturnTarget != null) {
+            return@derivedStateOf null
+        }
+        val bounds = origin?.bounds ?: return@derivedStateOf null
+        origin.bottomBar?.takeIf {
+            it.acceptsReturningCard(bounds, progress.value) && origin.isRowVisible() != false
+        }
+    }
 
     /** Active push/pop/swap transition job so a newer navigation cleanly cancels any previous one. */
     internal var transitionJob: Job? = null
@@ -1180,6 +1196,20 @@ internal fun computeBarAvoidanceScrollDelta(
     }
 }
 
+private fun ExpandOrigin.isRowVisible(): Boolean? {
+    val key = rowKey ?: return null
+    listState?.let { return it.layoutInfo.visibleItemsInfo.any { item -> item.key == key } }
+    staggeredGridState?.let { return it.layoutInfo.visibleItemsInfo.any { item -> item.key == key } }
+    return null
+}
+
+internal fun NavEntry.hasVisibleScrollOrigin(viewport: Rect): Boolean {
+    // C33: 快滑时列表会回收之前的行，已缓存的落点不能继续画在下一条微博上。
+    if (origin?.isRowVisible() == false) return false
+    val bounds = if (growsFromImage) preferredBoundsProvider?.invoke() else origin?.bounds
+    return bounds != null && !bounds.isEmpty && bounds.overlaps(viewport)
+}
+
 internal suspend fun alignCardBelowBar(
     origin: ExpandOrigin?,
     preferredBoundsProvider: (() -> Rect?)? = null,
@@ -1200,14 +1230,7 @@ internal suspend fun alignCardBelowBar(
         if (topLine <= 0f && bottomLine <= 0f) return
         // The row may have been dropped by a refresh while the page was open; a stale rect would
         // scroll the list to nowhere.
-        val onScreen = origin.rowKey?.let { key ->
-            when {
-                listState != null -> listState.layoutInfo.visibleItemsInfo.any { it.key == key }
-                gridState != null -> gridState.layoutInfo.visibleItemsInfo.any { it.key == key }
-                else -> false
-            }
-        } ?: false
-        if (!onScreen) return
+        if (origin.isRowVisible() != true) return
         val rect = origin.bounds ?: return
         val preferred = preferredBoundsProvider?.invoke()
         val scrollDelta = computeBarAvoidanceScrollDelta(
