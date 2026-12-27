@@ -99,6 +99,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -1745,11 +1747,12 @@ private fun RouteLayer(
     // 让用户的滑动和点击直接落入下方目标页、立刻打断退场而不吞触控。
     val frozenContentCollapsed = remember(entry) { mutableStateOf(false) }
     val frozenBitmapRef = remember(entry) { arrayOfNulls<ImageBitmap>(1) }
+    val scrollReturnTarget = entry.scrollReturnTarget
     val mirrorToOverlay = !inPane &&
         entry.exiting &&
         !entry.previewing &&
         !entry.hasNativeInteropView &&
-        !frozenContentCollapsed.value
+        (!frozenContentCollapsed.value || scrollReturnTarget != null)
     val decision: () -> RouteBackdropDecision = {
         val currentDriver = driver
         if (currentDriver == null) {
@@ -1783,6 +1786,13 @@ private fun RouteLayer(
     val layer = Modifier
         .fillMaxSize()
         .zIndex(layerZIndex)
+        .then(
+            if (scrollReturnTarget != null) {
+                Modifier.onGloballyPositioned { scrollReturnTarget.sourceOffset = it.positionInRoot() }
+            } else {
+                Modifier
+            },
+        )
         .then(
             if (isActiveTop) {
                 Modifier
@@ -1954,8 +1964,15 @@ private fun RouteLayer(
         null
     }
 
+    val imageOrigins = LocalImageOrigins.current
+    val returningEntry = driver?.takeIf {
+        it !== entry && (isActiveTop || (inPane && isTop)) &&
+            it.exiting && !it.previewing && !nav.isPaneEntry(it) &&
+            (it.expand || (it.growsFromImage && imageOrigins.viewing?.let(imageOrigins::topBarOverlayOf) == null))
+    }
     CompositionLocalProvider(
         LocalRouteTransition provides transition,
+        LocalReturningEntry provides returningEntry,
         LocalCurrentNavEntry provides entry,
         LocalBackRouteIsTop provides isActiveTop,
         LocalFeedVideoRouteActive provides feedVideoRouteActive,
@@ -2000,7 +2017,13 @@ private fun RouteLayer(
                     )
                 }
             }
-            if (mirrorToOverlay) {
+            if (mirrorToOverlay && scrollReturnTarget != null) {
+                // C33: 复用原退场层，滚动期间只由下层列表绘制，避免同时在顶栏上方叠画。
+                DisposableEffect(scrollReturnTarget, mirrorLayer) {
+                    scrollReturnTarget.layer = mirrorLayer
+                    onDispose { scrollReturnTarget.layer = null }
+                }
+            } else if (mirrorToOverlay) {
                 Box(
                     Modifier
                         .fillMaxSize()

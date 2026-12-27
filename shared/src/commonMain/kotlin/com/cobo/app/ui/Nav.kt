@@ -458,6 +458,9 @@ class NavEntry(
     /** True once touching the underlying route during exit animation has released belowFrozen. */
     var belowFreezeReleasedByTouch by mutableStateOf(false)
 
+    // C33: 只有实际接到纵向滚动的列表才能接手正在退场的画面。
+    internal var scrollReturnTarget by mutableStateOf<ScrollReturnTarget?>(null)
+
     /** Active push/pop/swap transition job so a newer navigation cleanly cancels any previous one. */
     internal var transitionJob: Job? = null
 
@@ -1180,6 +1183,20 @@ internal fun computeBarAvoidanceScrollDelta(
     }
 }
 
+private fun ExpandOrigin.isRowVisible(): Boolean? {
+    val key = rowKey ?: return null
+    listState?.let { return it.layoutInfo.visibleItemsInfo.any { item -> item.key == key } }
+    staggeredGridState?.let { return it.layoutInfo.visibleItemsInfo.any { item -> item.key == key } }
+    return null
+}
+
+internal fun NavEntry.hasVisibleScrollOrigin(viewport: Rect): Boolean {
+    // C33: 快滑时列表会回收之前的行，已缓存的落点不能继续画在下一条微博上。
+    if (origin?.isRowVisible() == false) return false
+    val bounds = if (growsFromImage) preferredBoundsProvider?.invoke() else origin?.bounds
+    return bounds != null && !bounds.isEmpty && bounds.overlaps(viewport)
+}
+
 internal suspend fun alignCardBelowBar(
     origin: ExpandOrigin?,
     preferredBoundsProvider: (() -> Rect?)? = null,
@@ -1200,14 +1217,7 @@ internal suspend fun alignCardBelowBar(
         if (topLine <= 0f && bottomLine <= 0f) return
         // The row may have been dropped by a refresh while the page was open; a stale rect would
         // scroll the list to nowhere.
-        val onScreen = origin.rowKey?.let { key ->
-            when {
-                listState != null -> listState.layoutInfo.visibleItemsInfo.any { it.key == key }
-                gridState != null -> gridState.layoutInfo.visibleItemsInfo.any { it.key == key }
-                else -> false
-            }
-        } ?: false
-        if (!onScreen) return
+        if (origin.isRowVisible() != true) return
         val rect = origin.bounds ?: return
         val preferred = preferredBoundsProvider?.invoke()
         val scrollDelta = computeBarAvoidanceScrollDelta(
