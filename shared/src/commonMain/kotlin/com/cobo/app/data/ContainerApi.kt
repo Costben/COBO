@@ -1105,7 +1105,8 @@ object ContainerApi {
                 }
             }
             if (embeddedUser == null) {
-                val word = card.str("desc_dark").ifBlank { card.str("desc") }.trim()
+                val word = normalizeSearchSuggestKeyword(card.str("desc_dark"))
+                    .ifBlank { normalizeSearchSuggestKeyword(card.str("desc")) }
                 if (word.isNotBlank() && word !in keywords) keywords.add(word)
             }
         }

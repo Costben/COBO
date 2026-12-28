@@ -306,4 +306,30 @@ class ContainerParseTest {
         assertTrue(comment.pics.isEmpty())
         assertEquals("回复@韦德不打球:一百三十斤的狗啊", stripHtml(comment.textHtml))
     }
+
+    @Test
+    fun parseSearchSuggestStripsHtmlTagsDecodesEntitiesAndDeduplicates() {
+        val raw = """
+            ["测试", [
+              {"card": {"desc_dark": "<span style=\"color:#EA8011;\">测试</span>mbti免费"}},
+              {"card": {"desc_dark": "<span style=\"color:#EA8011;\"><b>测</b>试</span><em>题</em>"}},
+              {"card": {"desc_dark": "<span>&amp;</span>&nbsp;&lt;标签&gt;&nbsp;&quot;引号&quot;&#39;单引号&#39;"}},
+              {"card": {"desc_dark": "<span style=\"color:#EA8011;\"></span>", "desc": "<span style=\"color:#EA8011;\">测试</span>链接"}},
+              {"card": {"desc_dark": "测试链接"}},
+              {"card": {"desc_dark": "<span style=\"color:#EA8011;\">测试</span><br/>纯文本"}},
+              {"card": {"desc_dark": "无标签纯文本"}}
+            ]]
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                "测试mbti免费",
+                "测试题",
+                "& <标签> \"引号\"'单引号'",
+                "测试链接",
+                "测试 纯文本",
+                "无标签纯文本",
+            ),
+            ContainerApi.parseSearchSuggest(raw),
+        )
+    }
 }

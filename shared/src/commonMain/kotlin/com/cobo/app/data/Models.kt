@@ -5715,6 +5715,20 @@ data class SearchSuggestResult(
 )
 
 /**
+ * 清洗搜索联想词：复用 [stripHtml] 剥离高亮等内联 HTML 标签并解码常见实体，
+ * 同时将换行折叠为空格，确保展示、去重及点击提交的关键词均为干净纯文本。
+ */
+internal fun normalizeSearchSuggestKeyword(raw: String?): String {
+    val plain = stripHtml(raw)
+    if (plain.isEmpty()) return ""
+    return if ('\n' in plain || '\r' in plain) {
+        plain.replace('\r', ' ').replace('\n', ' ').trim()
+    } else {
+        plain
+    }
+}
+
+/**
  * 若命中推荐大V/官方号，将其放在第 5、6、7 位（1-based，最多 3 个），其余关键词顺延且去重；
  * 未命中或不足时有几个显示几个，无命中则全部正常显示关键词。
  */
@@ -5722,11 +5736,17 @@ fun buildSearchSuggestEntries(
     keywords: List<String>,
     users: List<User>,
 ): List<SearchSuggestEntry> {
+    val cleanedSet = LinkedHashSet<String>(keywords.size)
+    for (raw in keywords) {
+        val term = normalizeSearchSuggestKeyword(raw)
+        if (term.isNotEmpty()) cleanedSet.add(term)
+    }
+    val cleanedKeywords = cleanedSet.toList()
     val recs = users.distinctBy { it.id }.take(3)
-    if (recs.isEmpty()) return keywords.map { SearchSuggestEntry.Keyword(it) }
-    val head = keywords.take(4).map { SearchSuggestEntry.Keyword(it) }
+    if (recs.isEmpty()) return cleanedKeywords.map { SearchSuggestEntry.Keyword(it) }
+    val head = cleanedKeywords.take(4).map { SearchSuggestEntry.Keyword(it) }
     val recNames = recs.mapTo(HashSet()) { it.name.lowercase() }
-    val tail = keywords.drop(4)
+    val tail = cleanedKeywords.drop(4)
         .filterNot { it.lowercase() in recNames }
         .map { SearchSuggestEntry.Keyword(it) }
     return head + recs.map { SearchSuggestEntry.Account(it) } + tail
