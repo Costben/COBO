@@ -1245,6 +1245,14 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var feedVideoAutoPlay by mutableStateOf(sp.getBoolean("feed_video_auto_play", false))
         private set
 
+    /** C27: 信息流正在预览的视频点进全屏时是否无缝接力续播，默认关。 */
+    var feedVideoSeamlessHandoff by mutableStateOf(sp.getBoolean("feed_video_seamless_handoff", false))
+        private set
+
+    /** C27: 信息流视频预览前是否按「视频默认清晰度」拉取并匹配画质，默认关。 */
+    var feedVideoApplyDefaultQuality by mutableStateOf(sp.getBoolean("feed_video_apply_default_quality", false))
+        private set
+
     /**
      * 视频播放时返回自动悬浮：开启后播放视频时按返回自动转入应用内悬浮小窗，
      * 切至后台自动进入系统画中画；关闭时按返回直接退出播放。默认关。
@@ -2146,6 +2154,16 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("feed_video_auto_play", value).apply()
     }
 
+    fun applyFeedVideoSeamlessHandoff(value: Boolean) {
+        feedVideoSeamlessHandoff = value
+        sp.edit().putBoolean("feed_video_seamless_handoff", value).apply()
+    }
+
+    fun applyFeedVideoApplyDefaultQuality(value: Boolean) {
+        feedVideoApplyDefaultQuality = value
+        sp.edit().putBoolean("feed_video_apply_default_quality", value).apply()
+    }
+
     fun applyVideoAutoFloatOnBack(value: Boolean) {
         videoAutoFloatOnBack = value
         sp.edit().putBoolean("video_auto_float_on_back", value).apply()
@@ -2463,6 +2481,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         livePhotoAutoPlay = livePhotoAutoPlay,
         livePhotoSound = livePhotoSound,
         videoDefaultQualityKey = videoDefaultQuality.key,
+        feedVideoSeamlessHandoff = feedVideoSeamlessHandoff,
+        feedVideoApplyDefaultQuality = feedVideoApplyDefaultQuality,
         videoAutoFloatOnBack = videoAutoFloatOnBack,
         videoAutoCloseOnComplete = videoAutoCloseOnComplete,
         videoCompleteActionKey = videoCompleteAction.key,
@@ -2671,6 +2691,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.videoDefaultQualityKey?.let { key ->
             VideoDefaultQuality.entries.firstOrNull { it.key == key }?.let(::applyVideoDefaultQuality)
         }
+        backup.feedVideoSeamlessHandoff?.let(::applyFeedVideoSeamlessHandoff)
+        backup.feedVideoApplyDefaultQuality?.let(::applyFeedVideoApplyDefaultQuality)
         backup.videoAutoFloatOnBack?.let(::applyVideoAutoFloatOnBack)
         when {
             backup.videoCompleteActionKey != null -> {

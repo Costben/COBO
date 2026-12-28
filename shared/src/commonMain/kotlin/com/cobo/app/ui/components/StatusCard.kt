@@ -2209,8 +2209,8 @@ fun VideoCard(video: VideoInfo, compact: Boolean, onVideo: (VideoInfo) -> Unit) 
             .clip(RoundedCornerShape(10.dp))
             .background(COUITheme.colorScheme.surfaceContainerHigh)
             .clickable {
-                if (isPreviewActive) {
-                    autoPlay?.prepareHandoff(cardKey)
+                if (isPreviewActive && App.settings.feedVideoSeamlessHandoff) {
+                    autoPlay.prepareHandoff(cardKey)
                 }
                 autoPlay?.pauseAll()
                 onVideo(video)

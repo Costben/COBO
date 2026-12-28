@@ -19,10 +19,15 @@ import com.cobo.app.data.pickBestFeedVideoCandidate
 import com.cobo.app.data.shouldAutoPlayFeedVideo
 import com.cobo.app.platform.PlatformVideoPlayer
 import com.cobo.app.screen.ResolvedVideo
+import com.cobo.app.screen.VideoQualityOption
 import com.cobo.app.screen.defaultRefererFor
+import com.cobo.app.screen.enrichDirectStreamQuality
 import com.cobo.app.screen.isDirectVideoStream
+import com.cobo.app.screen.isSignedVideoUrlExpired
+import com.cobo.app.screen.resolveFeedPreviewDirectStream
 import com.cobo.app.screen.resolvePlayableVideo
 import com.cobo.app.screen.shouldRefreshDirectStreamBeforePlay
+import com.cobo.app.screen.shouldResolveFeedPreviewQuality
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -34,9 +39,10 @@ val LocalFeedVideoRouteActive = compositionLocalOf { false }
 private const val AutoPlaySettleDelayMillis = 220L
 private const val ActiveKeepVisibleRatio = 0.45f
 private const val PendingHandoffExpireMillis = 3_000L
+private const val MaxPreviewQualityCacheSize = 48
 
 /**
- * 信息流预览点击进入全屏时的播放器接力载体：保留已缓冲的流地址与原生播放器实例，
+ * 信息流预览点击进入全屏时的播放器接力载体：保留已缓冲的流地址、清晰度列表与原生播放器实例，
  * 让全屏视频页无需重新建连即可直接续播。
  */
 internal class FeedVideoHandoff(
@@ -47,6 +53,7 @@ internal class FeedVideoHandoff(
     val title: String = "",
     val fid: String = "",
     val statusId: String = "",
+    val qualityOptions: List<VideoQualityOption> = emptyList(),
     val player: PlatformVideoPlayer,
 )
 
@@ -95,8 +102,28 @@ class FeedVideoAutoPlayController {
     private var scope: CoroutineScope? = null
     private var pendingJob: Job? = null
     private val handoffProviders = HashMap<String, () -> FeedVideoHandoff?>()
+    private val previewQualityCache = LinkedHashMap<String, ResolvedVideo.DirectStream>()
     private var pendingHandoff: FeedVideoHandoff? = null
     private var handoffExpireJob: Job? = null
+
+    internal fun getCachedPreviewStream(key: String): ResolvedVideo.DirectStream? {
+        val cached = previewQualityCache[key] ?: return null
+        if (isSignedVideoUrlExpired(cached.url)) {
+            previewQualityCache.remove(key)
+            return null
+        }
+        return cached
+    }
+
+    internal fun putCachedPreviewStream(key: String, stream: ResolvedVideo.DirectStream) {
+        if (key.isBlank() || stream.url.isBlank()) return
+        previewQualityCache.remove(key)
+        previewQualityCache[key] = stream
+        while (previewQualityCache.size > MaxPreviewQualityCacheSize) {
+            val oldest = previewQualityCache.entries.firstOrNull()?.key ?: break
+            previewQualityCache.remove(oldest)
+        }
+    }
 
     var activeKey by mutableStateOf<String?>(null)
         private set
@@ -312,25 +339,61 @@ internal fun FeedInlineVideoPreview(
     onFailed: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var resolved by remember(video.url, video.fid, video.statusId) {
+    val seamlessHandoffEnabled = App.settings.feedVideoSeamlessHandoff
+    val applyDefaultQuality = App.settings.feedVideoApplyDefaultQuality
+    val defaultQuality = App.settings.videoDefaultQuality
+    val needsPreviewQualityResolve = shouldResolveFeedPreviewQuality(
+        applyDefaultQuality = applyDefaultQuality,
+        preference = defaultQuality,
+        fid = video.fid,
+        statusId = video.statusId,
+    )
+    val previewCacheKey = remember(video.url, video.fid, defaultQuality) {
+        "${video.fid.ifBlank { video.url }}|${defaultQuality.key}"
+    }
+    val directBase = remember(video.url, video.fid, video.statusId, video.title) {
+        if (
+            isDirectVideoStream(video.url) &&
+            !shouldRefreshDirectStreamBeforePlay(video.url, video.fid, video.statusId, false)
+        ) {
+            ResolvedVideo.DirectStream(
+                url = video.url,
+                referer = defaultRefererFor(video.url),
+                title = video.title,
+                isLive = false,
+            )
+        } else {
+            null
+        }
+    }
+
+    var resolved by remember(video.url, video.fid, video.statusId, needsPreviewQualityResolve, defaultQuality) {
+        val cached = if (needsPreviewQualityResolve) controller?.getCachedPreviewStream(previewCacheKey) else null
         mutableStateOf<ResolvedVideo.DirectStream?>(
-            if (
-                isDirectVideoStream(video.url) &&
-                !shouldRefreshDirectStreamBeforePlay(video.url, video.fid, video.statusId, false)
-            ) {
-                ResolvedVideo.DirectStream(
-                    url = video.url,
-                    referer = defaultRefererFor(video.url),
-                    isLive = false,
-                )
-            } else {
-                null
+            when {
+                cached != null -> cached
+                directBase != null && !needsPreviewQualityResolve -> directBase
+                else -> null
             },
         )
     }
 
-    LaunchedEffect(video.url, video.fid, video.statusId) {
+    LaunchedEffect(video.url, video.fid, video.statusId, needsPreviewQualityResolve, defaultQuality) {
         if (resolved != null) return@LaunchedEffect
+        if (directBase != null && needsPreviewQualityResolve) {
+            val matched = resolveFeedPreviewDirectStream(
+                base = directBase,
+                preference = defaultQuality,
+                isWifi = true,
+            ) {
+                enrichDirectStreamQuality(directBase, video.fid, video.statusId)
+            }
+            if (matched.qualityOptions.size >= 2) {
+                controller?.putCachedPreviewStream(previewCacheKey, matched)
+            }
+            resolved = matched
+            return@LaunchedEffect
+        }
         val result = resolvePlayableVideo(
             rawUrl = video.url,
             isLive = false,
@@ -338,6 +401,9 @@ internal fun FeedInlineVideoPreview(
             statusId = video.statusId,
         )
         if (result is ResolvedVideo.DirectStream && !result.isLive && result.url.isNotBlank()) {
+            if (needsPreviewQualityResolve && result.qualityOptions.size >= 2) {
+                controller?.putCachedPreviewStream(previewCacheKey, result)
+            }
             resolved = result
         } else {
             onFailed()
@@ -350,9 +416,16 @@ internal fun FeedInlineVideoPreview(
     if (initialUrl.isBlank()) return
 
     var platformHandoffProvider by remember(cardKey) { mutableStateOf<(() -> Pair<PlatformVideoPlayer, String>?)?>(null) }
-    androidx.compose.runtime.DisposableEffect(controller, cardKey, video, resolved, platformHandoffProvider) {
+    androidx.compose.runtime.DisposableEffect(
+        controller,
+        cardKey,
+        video,
+        resolved,
+        platformHandoffProvider,
+        seamlessHandoffEnabled,
+    ) {
         val provider = platformHandoffProvider
-        if (controller != null && cardKey.isNotEmpty() && provider != null) {
+        if (seamlessHandoffEnabled && controller != null && cardKey.isNotEmpty() && provider != null) {
             controller.registerHandoffProvider(cardKey) {
                 val (adoptedPlayer, activeStreamUrl) = provider() ?: return@registerHandoffProvider null
                 FeedVideoHandoff(
@@ -363,6 +436,7 @@ internal fun FeedInlineVideoPreview(
                     title = resolved?.title.orEmpty().ifBlank { video.title },
                     fid = video.fid,
                     statusId = video.statusId,
+                    qualityOptions = resolved?.qualityOptions.orEmpty(),
                     player = adoptedPlayer,
                 )
             }

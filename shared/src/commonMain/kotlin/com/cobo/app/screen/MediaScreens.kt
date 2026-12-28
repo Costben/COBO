@@ -2693,9 +2693,15 @@ fun VideoScreen(
         resolveWeiboLink(unwrapped) ?: unwrapped
     }
 
+    val feedHandoffEnabled = App.settings.feedVideoSeamlessHandoff
+
     var resolved by remember(url, liveRequested, fid, statusId) {
         val floatingMatch = floatingController.peekMatching(url)
-        val feedHandoff = if (floatingMatch == null) feedAutoPlay?.peekHandoff(url, fid, statusId) else null
+        val feedHandoff = if (floatingMatch == null && feedHandoffEnabled) {
+            feedAutoPlay?.peekHandoff(url, fid, statusId)
+        } else {
+            null
+        }
         mutableStateOf<ResolvedVideo?>(
             when {
                 floatingMatch != null -> ResolvedVideo.DirectStream(
@@ -2711,6 +2717,7 @@ fun VideoScreen(
                     referer = feedHandoff.referer,
                     title = feedHandoff.title,
                     isLive = false,
+                    qualityOptions = feedHandoff.qualityOptions,
                 )
                 !liveRequested &&
                     isDirectVideoStream(url) &&
@@ -2778,7 +2785,11 @@ fun VideoScreen(
             var handedOffToFloating by remember { mutableStateOf(false) }
             val existingFloating = remember(url) { floatingController.takeMatching(url) }
             val existingFeedHandoff = remember(url, fid, statusId, existingFloating) {
-                if (existingFloating == null) feedAutoPlay?.takeHandoff(url, fid, statusId) else null
+                if (existingFloating == null && feedHandoffEnabled) {
+                    feedAutoPlay?.takeHandoff(url, fid, statusId)
+                } else {
+                    null
+                }
             }
             val player = remember(existingFloating, existingFeedHandoff) {
                 existingFloating?.player ?: existingFeedHandoff?.player ?: PlatformVideoPlayer()

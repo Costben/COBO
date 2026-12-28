@@ -10,6 +10,8 @@ import com.cobo.app.platform.CutoutRectDp
 import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.platform.ScreenCornerRadiiDp
 import com.cobo.app.platform.resolveVideoChromeInsets
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1129,5 +1131,50 @@ class VideoSupportTest {
                 statusId = "5001",
             ),
         )
+    }
+
+    @Test
+    fun feedPreviewDefaultQualityResolveHonorsTogglePreferenceAndTimeoutFallback() = runBlocking {
+        // C27: 关闭开关或默认清晰度为自动时，信息流预览不发起额外清晰度查询。
+        assertFalse(shouldResolveFeedPreviewQuality(false, VideoDefaultQuality.Original, fid = "1034:1", statusId = ""))
+        assertFalse(shouldResolveFeedPreviewQuality(true, VideoDefaultQuality.Auto, fid = "1034:1", statusId = ""))
+        assertFalse(shouldResolveFeedPreviewQuality(true, VideoDefaultQuality.Original, fid = "", statusId = ""))
+        assertTrue(shouldResolveFeedPreviewQuality(true, VideoDefaultQuality.Original, fid = "1034:1", statusId = ""))
+        assertTrue(shouldResolveFeedPreviewQuality(true, VideoDefaultQuality.Standard, fid = "", statusId = "5001"))
+
+        val base = ResolvedVideo.DirectStream(
+            url = "https://f.video.weibocdn.com/o0/feed_720p.mp4?label=mp4_720p",
+            referer = "https://weibo.com/",
+            isLive = false,
+        )
+        val enriched = ResolvedVideo.DirectStream(
+            url = base.url,
+            referer = "https://weibo.com/",
+            title = "预览视频",
+            qualityOptions = listOf(
+                VideoQualityOption("1080P", "https://f.video.weibocdn.com/o0/full_1080p.mp4?label=mp4_1080p"),
+                VideoQualityOption("720P", base.url),
+                VideoQualityOption("标清", "https://f.video.weibocdn.com/o0/low_ld.mp4?label=mp4_ld"),
+            ),
+        )
+
+        val original = resolveFeedPreviewDirectStream(
+            base = base,
+            preference = VideoDefaultQuality.Original,
+            timeoutMs = 500L,
+        ) { enriched }
+        assertEquals("https://f.video.weibocdn.com/o0/full_1080p.mp4?label=mp4_1080p", original.url)
+        assertEquals(base.url, original.fallbackUrl)
+        assertEquals(3, original.qualityOptions.size)
+
+        val timedOut = resolveFeedPreviewDirectStream(
+            base = base,
+            preference = VideoDefaultQuality.Standard,
+            timeoutMs = 30L,
+        ) {
+            delay(200L)
+            enriched
+        }
+        assertEquals(base.url, timedOut.url)
     }
 }

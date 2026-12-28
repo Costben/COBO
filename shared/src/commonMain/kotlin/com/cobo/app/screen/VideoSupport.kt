@@ -22,6 +22,7 @@ import com.cobo.app.ui.isWeiboLiveLink
 import com.cobo.app.ui.resolveWeiboLink
 import com.cobo.app.ui.unwrapWeiboLink
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class VideoDoubleTapAction {
     SeekBackward,
@@ -1098,6 +1099,49 @@ internal fun resolveEnrichedDirectStreamUpdate(
         switched = true,
         switchedLabel = label,
     )
+}
+
+internal const val FeedPreviewQualityResolveTimeoutMs = 1500L
+
+/** 判断信息流预览在起播前是否需要先按「视频默认清晰度」拉取清晰度列表。 */
+internal fun shouldResolveFeedPreviewQuality(
+    applyDefaultQuality: Boolean,
+    preference: VideoDefaultQuality,
+    fid: String,
+    statusId: String,
+): Boolean = applyDefaultQuality &&
+    preference != VideoDefaultQuality.Auto &&
+    canRefreshVideoSource(fid, statusId, isLive = false)
+
+/**
+ * 开启「预览应用默认清晰度」时，在信息流预览起播前限时匹配目标清晰度；
+ * 超时或失败时自动回落到原始直链，避免预览长时间无法出画。
+ */
+internal suspend fun resolveFeedPreviewDirectStream(
+    base: ResolvedVideo.DirectStream,
+    preference: VideoDefaultQuality,
+    isWifi: Boolean = true,
+    timeoutMs: Long = FeedPreviewQualityResolveTimeoutMs,
+    enrich: suspend () -> ResolvedVideo.DirectStream?,
+): ResolvedVideo.DirectStream {
+    if (preference == VideoDefaultQuality.Auto) return base
+    val enriched = withTimeoutOrNull(timeoutMs) { enrich() }
+        ?: return base
+    if (enriched.qualityOptions.size < 2) return base
+    val preferred = applyPreferredVideoQuality(enriched, preference, isWifi)
+    val mergedOptions = mergeQualityOptionsWithCurrent(preferred.qualityOptions, base.url)
+    return if (preferred.url != base.url) {
+        preferred.copy(
+            fallbackUrl = base.url,
+            title = preferred.title.ifBlank { base.title },
+            qualityOptions = mergedOptions,
+        )
+    } else {
+        preferred.copy(
+            title = preferred.title.ifBlank { base.title },
+            qualityOptions = mergedOptions,
+        )
+    }
 }
 
 internal fun mergeQualityOptionsOnly(

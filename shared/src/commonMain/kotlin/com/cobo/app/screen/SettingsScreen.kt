@@ -2367,6 +2367,38 @@ private fun mediaVideoEntries(
         )
     },
     SettingsEntry(
+        id = "feed_video_seamless_handoff",
+        title = "预览点击无缝接力",
+        summary = "点进正在预览的视频直接续播，不重新加载",
+        keywords = "视频 预览 接力 无缝 续播 全屏 自动播放 feed handoff seamless",
+        rowType = SettingsRowType.Switch,
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.feedVideoSeamlessHandoff,
+            onCheckedChange = { App.settings.applyFeedVideoSeamlessHandoff(it) },
+            title = "预览点击无缝接力",
+            summary = "点进正在预览的视频直接续播，不重新加载",
+            modifier = Modifier.testTag("settings_feed_video_seamless_handoff"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "feed_video_apply_default_quality",
+        title = "预览应用默认清晰度",
+        summary = "信息流预览前按「视频默认清晰度」匹配画质",
+        keywords = "视频 预览 默认 清晰度 画质 原画 高清 标清 自动播放 feed quality",
+        rowType = SettingsRowType.Switch,
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.feedVideoApplyDefaultQuality,
+            onCheckedChange = { App.settings.applyFeedVideoApplyDefaultQuality(it) },
+            title = "预览应用默认清晰度",
+            summary = "信息流预览前按「视频默认清晰度」匹配画质",
+            modifier = Modifier.testTag("settings_feed_video_apply_default_quality"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
         id = "video_auto_float_on_back",
         title = "视频播放时返回自动悬浮",
         summary = "返回进小窗，切后台进画中画",
