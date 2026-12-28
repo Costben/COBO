@@ -2680,6 +2680,8 @@ private fun MainBarUnderlay(
                         .then(if (reportSingleRow) Modifier.reportTopBarBottom(bounds) else Modifier),
                     containerColor = pageContainerColor(),
                     scrollFraction = {
+                        // 订阅 hideProgress：自动隐藏位移顶栏时强制材质层在 draw 阶段重录采样窗口。
+                        hideProgress.value
                         ((if (!feedUsesTwoRowBar) feedWeight.value * feedScrollAlpha() else 0f) +
                             messagesWeight.value * messagesScrollAlpha() +
                             (if (!profileTabState.usingTabbedLayout) meWeight.value * profileScrollAlpha() else 0f)).coerceIn(0f, 1f)
@@ -2715,7 +2717,12 @@ private fun MainBarUnderlay(
                                 secondRowHeight = TabRowDefaults.TabRowWithContourHeight,
                                 containerColor = pageContainerColor(),
                                 backdrop = LocalBackdrop.current,
-                                scrollFraction = { (feedWeight.value * feedScrollAlpha()).coerceIn(0f, 1f) },
+                                scrollFraction = {
+                                    // 订阅 hideProgress：FastProgressiveAppBarMaterial 只在 draw 失效时重录
+                                    // quarterLayer，跟手/展开移动顶栏时必须逐帧刷新采样坐标，避免模糊冻结。
+                                    hideProgress.value
+                                    (feedWeight.value * feedScrollAlpha()).coerceIn(0f, 1f)
+                                },
                                 platformRenderer = false,
                                 secondRow = {
                                     Box(
@@ -2728,7 +2735,8 @@ private fun MainBarUnderlay(
                                                 .fillMaxSize()
                                                 .graphicsLayer {
                                                     val hp = hideProgress.value.coerceIn(0f, 1f)
-                                                    translationY = -hp * statusBarTopPx
+                                                    // 与整条顶栏共用同一位移（不再额外上移状态栏高度），
+                                                    // 使 tab 行和标题行在收起/展开全程贴合材质层渐变模糊区。
                                                     alpha = (feedTabsAlpha.value * feedWeight.value * (1f - hp * 1.25f)).coerceIn(0f, 1f)
                                                 }
                                                 .then(if (panelCovering || feedTabsHidden || tab != 0 || searchExpanded) Modifier.clearAndSetSemantics {} else Modifier),
@@ -3749,6 +3757,17 @@ private fun FeedTitleRow(
         else -> FeedTitleRowHeight
     }
     val effectiveRowGap = if (verticalRailInlineTabs) 4.dp else SearchChipRowGap
+    // 双行顶栏的隐藏行程与 MainBarUnderlay 的材质层保持一致，标题行与 tab 行随材质整条上移，
+    // 避免展开途中文字相对渐变模糊区错位出现“无模糊”观感。
+    val feedTitleHideDistancePx = if (!minimalTopBar && feedHasTabs) {
+        titleHeightPx + with(barDensity) {
+            (TwoRowTopAppBarDefaults.SecondRowGap +
+                TabRowDefaults.TabRowWithContourHeight +
+                TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
+        }
+    } else {
+        statusBarTopPx + titleHeightPx
+    }
     CoboSearchFilterTopAppBar(
         filters = if (filtersVisible) searchFilterTabs else null,
         selectedFilter = resultsState.tab.ordinal,
@@ -3762,9 +3781,12 @@ private fun FeedTitleRow(
             .then(
                 if (!duoFoldedTabsOnly && !duoExpandedInline && !searchExpanded) {
                     Modifier
+                        .offset {
+                            val hp = hideProgress.value.coerceIn(0f, 1f)
+                            IntOffset(0, -(hp * feedTitleHideDistancePx).roundToInt())
+                        }
                         .graphicsLayer {
                             val hp = hideProgress.value.coerceIn(0f, 1f)
-                            translationY = -hp * (statusBarTopPx + titleHeightPx)
                             alpha = (1f - hp * 1.25f).coerceIn(0f, 1f)
                         }
                         .drawWithContent {
