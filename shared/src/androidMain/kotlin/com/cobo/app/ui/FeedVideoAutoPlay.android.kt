@@ -20,6 +20,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -30,6 +31,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.cobo.app.data.Api
+import com.cobo.app.platform.PlatformVideoPlayer
+import com.cobo.app.platform.movieAudioAttributes
 import com.cobo.app.screen.defaultRefererFor
 import com.cobo.app.shared.R
 
@@ -103,6 +106,7 @@ internal actual fun PlatformInlineVideoPreview(
     muted: Boolean,
     onFirstFrame: () -> Unit,
     onFailed: () -> Unit,
+    onRegisterHandoff: ((() -> Pair<PlatformVideoPlayer, String>?)?) -> Unit,
     modifier: Modifier,
 ) {
     val context = LocalContext.current
@@ -119,6 +123,8 @@ internal actual fun PlatformInlineVideoPreview(
             }
         }
         ExoPlayer.Builder(context)
+            .setAudioAttributes(movieAudioAttributes, false)
+            .setWakeMode(C.WAKE_MODE_NONE)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory)))
             .build()
             .apply {
@@ -129,12 +135,22 @@ internal actual fun PlatformInlineVideoPreview(
                 prepare()
             }
     }
-
-    LaunchedEffect(player, muted) {
-        player.volume = if (muted) 0f else 1f
+    val handoffState = remember(player) {
+        object {
+            var handedOff = false
+            var released = false
+            var viewRef: PlayerView? = null
+            var listenerRef: Player.Listener? = null
+        }
     }
 
-    DisposableEffect(player, fallbackUrl) {
+    LaunchedEffect(player, muted) {
+        if (!handoffState.handedOff) {
+            player.volume = if (muted) 0f else 1f
+        }
+    }
+
+    DisposableEffect(player, fallbackUrl, activeUrl) {
         val listener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
                 onFirstFrame()
@@ -149,10 +165,28 @@ internal actual fun PlatformInlineVideoPreview(
                 }
             }
         }
+        handoffState.listenerRef = listener
         player.addListener(listener)
+        onRegisterHandoff {
+            if (handoffState.handedOff || handoffState.released) return@onRegisterHandoff null
+            if (player.playerError != null || player.playbackState == Player.STATE_IDLE) {
+                return@onRegisterHandoff null
+            }
+            handoffState.handedOff = true
+            handoffState.viewRef?.player = null
+            handoffState.viewRef = null
+            handoffState.listenerRef?.let { player.removeListener(it) }
+            handoffState.listenerRef = null
+            PlatformVideoPlayer.adopt(player) to activeUrl
+        }
         onDispose {
-            player.removeListener(listener)
-            player.release()
+            onRegisterHandoff(null)
+            handoffState.listenerRef?.let { player.removeListener(it) }
+            handoffState.listenerRef = null
+            if (!handoffState.handedOff) {
+                handoffState.released = true
+                player.release()
+            }
         }
     }
 
@@ -167,17 +201,28 @@ internal actual fun PlatformInlineVideoPreview(
                 setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 setEnableComposeSurfaceSyncWorkaround(true)
-                this.player = player
+                if (!handoffState.handedOff) {
+                    this.player = player
+                    handoffState.viewRef = this
+                }
             }
         },
         update = { view ->
-            if (view.player !== player) {
-                view.player = player
+            if (!handoffState.handedOff) {
+                if (view.player !== player) {
+                    view.player = player
+                }
+                handoffState.viewRef = view
             }
             view.hideController()
         },
         onRelease = { view ->
-            view.player = null
+            if (handoffState.viewRef === view) {
+                handoffState.viewRef = null
+            }
+            if (!handoffState.handedOff && view.player === player) {
+                view.player = null
+            }
         },
         modifier = modifier,
     )

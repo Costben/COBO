@@ -1,7 +1,6 @@
 package com.cobo.app.screen
 
 import androidx.compose.ui.geometry.Offset
-import com.cobo.app.ui.ImageZoomMillis
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -102,12 +101,12 @@ class ImageViewerChromeTest {
 
     @Test
     fun dragDismissExitDrivesScrimAndTranslationFromSingleUnifiedProgress() {
-        assertEquals(ImageZoomMillis, resolveDismissExitMillis(startBgAlpha = 1f, needsLongScroll = false))
-        assertEquals(317, resolveDismissExitMillis(startBgAlpha = 0.5f, needsLongScroll = false))
+        assertEquals(340, resolveDismissExitMillis(startBgAlpha = 1f, needsLongScroll = false))
+        assertEquals(265, resolveDismissExitMillis(startBgAlpha = 0.5f, needsLongScroll = false))
         assertEquals(460, resolveDismissExitMillis(startBgAlpha = 0.8f, needsLongScroll = true))
 
         assertEquals(0.8f, computeDismissExitBgAlpha(startBgAlpha = 0.8f, exitProgress = 0f), 0.0001f)
-        assertEquals(0.4f, computeDismissExitBgAlpha(startBgAlpha = 0.8f, exitProgress = 0.5f), 0.0001f)
+        assertEquals(0f, computeDismissExitBgAlpha(startBgAlpha = 0.8f, exitProgress = 0.85f), 0.0001f)
         assertEquals(0f, computeDismissExitBgAlpha(startBgAlpha = 0.8f, exitProgress = 1f), 0.0001f)
 
         val start = Offset(0f, 300f)
@@ -115,5 +114,15 @@ class ImageViewerChromeTest {
         assertEquals(start, computeDismissExitTranslation(start, target, shrink = 0f))
         assertEquals(Offset(100f, -50f), computeDismissExitTranslation(start, target, shrink = 0.5f))
         assertEquals(target, computeDismissExitTranslation(start, target, shrink = 1f))
+
+        // 带甩手初速度时首尾依然精准对齐起止点，中段顺着甩出方向带柔和惯性偏移。
+        val inertia = computeDismissExitVelocityOffset(Offset(0f, 2400f), exitMillis = 320, maxSpanPx = 1000f)
+        assertTrue(inertia.y > 0f && inertia.y <= 160.1f)
+        assertEquals(start, computeDismissExitTranslation(start, target, shrink = 0f, velocityOffset = inertia))
+        assertTrue(
+            computeDismissExitTranslation(start, target, shrink = 0.3f, velocityOffset = inertia).y >
+                computeDismissExitTranslation(start, target, shrink = 0.3f).y,
+        )
+        assertEquals(target, computeDismissExitTranslation(start, target, shrink = 1f, velocityOffset = inertia))
     }
 }

@@ -193,7 +193,7 @@ import com.cobo.app.ui.ExpandEasing
 import com.cobo.app.ui.FloatingVideoRequest
 import com.cobo.app.ui.FloatingVideoSession
 import com.cobo.app.ui.ImageOrigins
-import com.cobo.app.ui.ImageZoomMillis
+import com.cobo.app.ui.LocalFeedVideoAutoPlay
 import com.cobo.app.ui.LocalFloatingVideoController
 import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalRouteTransition
@@ -2204,17 +2204,40 @@ internal fun resolveDismissExitMillis(startBgAlpha: Float, needsLongScroll: Bool
     if (needsLongScroll) {
         460
     } else {
-        (ImageZoomMillis * startBgAlpha.coerceIn(0.72f, 1f)).roundToInt()
+        (340f * startBgAlpha.coerceIn(0.78f, 1f)).roundToInt()
     }
 
-internal fun computeDismissExitBgAlpha(startBgAlpha: Float, exitProgress: Float): Float =
-    (startBgAlpha * (1f - exitProgress.coerceIn(0f, 1f))).coerceIn(0f, 1f)
+internal fun computeDismissExitBgAlpha(startBgAlpha: Float, exitProgress: Float): Float {
+    val fade = (exitProgress / 0.85f).coerceIn(0f, 1f)
+    return (startBgAlpha * (1f - fade)).coerceIn(0f, 1f)
+}
 
-internal fun computeDismissExitTranslation(start: Offset, target: Offset, shrink: Float): Offset =
-    Offset(
-        lerp(start.x, target.x, shrink),
-        lerp(start.y, target.y, shrink),
+internal fun computeDismissExitVelocityOffset(
+    velocity: Offset,
+    exitMillis: Int,
+    maxSpanPx: Float,
+): Offset {
+    val speed = velocity.getDistance()
+    if (!speed.isFinite() || speed <= 1f || exitMillis <= 0 || maxSpanPx <= 0f) return Offset.Zero
+    val raw = velocity * (exitMillis / 1000f * 0.24f)
+    val maxOffset = maxSpanPx * 0.16f
+    val dist = raw.getDistance()
+    return if (dist > maxOffset && dist > 0f) raw * (maxOffset / dist) else raw
+}
+
+internal fun computeDismissExitTranslation(
+    start: Offset,
+    target: Offset,
+    shrink: Float,
+    velocityOffset: Offset = Offset.Zero,
+): Offset {
+    val t = shrink.coerceIn(0f, 1f)
+    val inertiaWeight = 4f * t * (1f - t) * (1f - t)
+    return Offset(
+        lerp(start.x, target.x, t) + velocityOffset.x * inertiaWeight,
+        lerp(start.y, target.y, t) + velocityOffset.y * inertiaWeight,
     )
+}
 
 @Stable
 private class DragDismissState {
@@ -2230,6 +2253,7 @@ private class DragDismissState {
     var exitStartScale by mutableFloatStateOf(1f)
     var exitStartTranslation by mutableStateOf(Offset.Zero)
     var exitTargetTranslation by mutableStateOf(Offset.Zero)
+    var exitVelocityOffset by mutableStateOf(Offset.Zero)
     var exitHasThumb by mutableStateOf(false)
     var exitThumb: ThumbBounds? by mutableStateOf(null)
     var exitAspect: Float? by mutableStateOf(null)
@@ -2266,6 +2290,7 @@ private class DragDismissState {
         animJob?.cancel()
         exitProgress = 0f
         exitStartBgAlpha = 1f
+        exitVelocityOffset = Offset.Zero
         exitHasThumb = false
         exitThumb = null
         exitStartImageOffset = Offset.Zero
@@ -2291,6 +2316,7 @@ private class DragDismissState {
         dragOffset = Offset.Zero
         exitProgress = 0f
         exitStartBgAlpha = 1f
+        exitVelocityOffset = Offset.Zero
         exitHasThumb = false
         exitThumb = null
         exitStartImageOffset = Offset.Zero
@@ -2370,6 +2396,11 @@ private fun handleDismissRelease(
     val targetImageOffset = if (longImage) Offset(0f, ((rest.height - h) / 2f).coerceAtLeast(0f)) else Offset.Zero
     val needsLongScroll = longImage && (startImageOffset - targetImageOffset).getDistance() > LongImageScrollEpsilon
 
+    val exitMillis = if (hasThumb) {
+        resolveDismissExitMillis(startBgAlpha = startBgAlpha, needsLongScroll = needsLongScroll)
+    } else {
+        240
+    }
     // 在置位 exiting 前同步写入全部起始与目标参数，保证释放首帧即按统一曲线渲染，不闪黑幕也不二次重组。
     dismiss.exitProgress = 0f
     dismiss.exitStartBgAlpha = startBgAlpha
@@ -2379,9 +2410,15 @@ private fun handleDismissRelease(
     dismiss.exitTargetImageOffset = targetImageOffset
     if (hasThumb) {
         val source = thumb.rect
+        val spanPx = minOf(w, h).coerceAtLeast(1f)
         dismiss.exitThumb = thumb
         dismiss.exitAspect = effectiveAspect
         dismiss.exitTargetTranslation = Offset(source.center.x - w / 2f, source.center.y - h / 2f)
+        dismiss.exitVelocityOffset = computeDismissExitVelocityOffset(
+            velocity = vel,
+            exitMillis = exitMillis,
+            maxSpanPx = spanPx,
+        )
         dismiss.exitHasThumb = true
     } else {
         origins.viewing = null
@@ -2393,16 +2430,12 @@ private fun handleDismissRelease(
         val flyDistance = minOf(w, h).coerceAtLeast(1f) * 0.42f
         dismiss.exitThumb = null
         dismiss.exitAspect = null
+        dismiss.exitVelocityOffset = Offset.Zero
         dismiss.exitHasThumb = false
         dismiss.exitFlyTarget = startTranslation + dir * flyDistance
     }
     dismiss.exiting = true
 
-    val exitMillis = if (hasThumb) {
-        resolveDismissExitMillis(startBgAlpha = startBgAlpha, needsLongScroll = needsLongScroll)
-    } else {
-        240
-    }
     val exitEasing = if (hasThumb) ExpandEasing else CubicBezierEasing(0.2f, 0f, 0f, 1f)
     dismiss.animJob = scope.launch {
         animate(
@@ -2456,6 +2489,7 @@ private fun GraphicsLayerScope.applyDismissExit(d: DragDismissState, squircleEna
         start = d.exitStartTranslation,
         target = d.exitTargetTranslation,
         shrink = shrink,
+        velocityOffset = d.exitVelocityOffset,
     )
     applyThumbReturnFrame(
         source = source,
@@ -2649,6 +2683,7 @@ fun VideoScreen(
 ) {
     val scope = rememberCoroutineScope()
     val floatingController = LocalFloatingVideoController.current
+    val feedAutoPlay = LocalFeedVideoAutoPlay.current
     val density = LocalDensity.current.density
     val liveRequested = remember(url, isLive) {
         isLive || (!isDirectVideoStream(url) && !isM3u8Stream(url) && isWeiboLiveLink(url))
@@ -2658,22 +2693,9 @@ fun VideoScreen(
         resolveWeiboLink(unwrapped) ?: unwrapped
     }
 
-    val directCandidate = remember(url, liveRequested, fid, statusId) {
-        if (!liveRequested &&
-            isDirectVideoStream(url) &&
-            !isM3u8Stream(url) &&
-            !url.contains("live.video.weibocdn.com", ignoreCase = true) &&
-            !shouldRefreshDirectStreamBeforePlay(url, fid, statusId, false)
-        ) {
-            ResolvedVideo.DirectStream(url, referer = defaultRefererFor(url), isLive = false)
-        } else {
-            null
-        }
-    }
-    var directPreResolveTimedOut by remember(url, liveRequested, fid, statusId) { mutableStateOf(false) }
-
     var resolved by remember(url, liveRequested, fid, statusId) {
         val floatingMatch = floatingController.peekMatching(url)
+        val feedHandoff = if (floatingMatch == null) feedAutoPlay?.peekHandoff(url, fid, statusId) else null
         mutableStateOf<ResolvedVideo?>(
             when {
                 floatingMatch != null -> ResolvedVideo.DirectStream(
@@ -2683,7 +2705,20 @@ fun VideoScreen(
                     title = floatingMatch.request.title,
                     isLive = floatingMatch.request.isLive,
                 )
-                directCandidate != null && !canRefreshVideoSource(fid, statusId, false) -> directCandidate
+                feedHandoff != null -> ResolvedVideo.DirectStream(
+                    url = feedHandoff.streamUrl,
+                    fallbackUrl = feedHandoff.fallbackUrl,
+                    referer = feedHandoff.referer,
+                    title = feedHandoff.title,
+                    isLive = false,
+                )
+                !liveRequested &&
+                    isDirectVideoStream(url) &&
+                    !isM3u8Stream(url) &&
+                    !url.contains("live.video.weibocdn.com", ignoreCase = true) &&
+                    !shouldRefreshDirectStreamBeforePlay(url, fid, statusId, false) -> {
+                    ResolvedVideo.DirectStream(url, referer = defaultRefererFor(url), isLive = false)
+                }
                 else -> null
             },
         )
@@ -2691,38 +2726,16 @@ fun VideoScreen(
 
     LaunchedEffect(url, liveRequested, fid, statusId) {
         if (resolved == null) {
-            if (directCandidate != null && canRefreshVideoSource(fid, statusId, false)) {
-                val isWifi = platformNetworkType().equals("wifi", ignoreCase = true)
-                val startup = resolveStartupDirectStream(
-                    base = directCandidate,
-                    preference = App.settings.videoDefaultQuality,
-                    isWifi = isWifi,
-                ) {
-                    enrichDirectStreamQuality(directCandidate, fid, statusId)
-                }
-                directPreResolveTimedOut = startup.timedOut
-                resolved = startup.stream
-            } else {
-                resolved = resolvePlayableVideo(url, isLive = liveRequested, fid = fid, statusId = statusId)
-            }
+            resolved = resolvePlayableVideo(url, isLive = liveRequested, fid = fid, statusId = statusId)
         }
     }
 
     when (val state = resolved) {
         null -> {
-            var showLoadingHint by remember(url, directCandidate) { mutableStateOf(directCandidate == null) }
-            LaunchedEffect(directCandidate) {
-                if (!showLoadingHint) {
-                    delay(350L)
-                    showLoadingHint = true
-                }
-            }
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                if (showLoadingHint) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CircularProgressIndicator()
-                        Text("正在解析视频…", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
-                    }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator()
+                    Text("正在解析视频…", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
                 }
             }
         }
@@ -2764,7 +2777,12 @@ fun VideoScreen(
             var currentStream by remember(state) { mutableStateOf(state) }
             var handedOffToFloating by remember { mutableStateOf(false) }
             val existingFloating = remember(url) { floatingController.takeMatching(url) }
-            val player = remember(existingFloating) { existingFloating?.player ?: PlatformVideoPlayer() }
+            val existingFeedHandoff = remember(url, fid, statusId, existingFloating) {
+                if (existingFloating == null) feedAutoPlay?.takeHandoff(url, fid, statusId) else null
+            }
+            val player = remember(existingFloating, existingFeedHandoff) {
+                existingFloating?.player ?: existingFeedHandoff?.player ?: PlatformVideoPlayer()
+            }
             var controlsVisible by remember { mutableStateOf(initialMediaChromeVisible(App.settings.mediaTopBarHideByDefault)) }
             var controlsInteractionTick by remember { mutableIntStateOf(0) }
             // 播放器默认跟随重力感应横竖屏；点旋转按钮则锁定到指定方向。
@@ -2789,9 +2807,13 @@ fun VideoScreen(
             var speedMenu by remember { mutableStateOf(false) }
             var qualityMenu by remember { mutableStateOf(false) }
             var moreMenu by remember { mutableStateOf(false) }
+            var userPickedQuality by remember(url) { mutableStateOf(false) }
             var pendingStartPositionMs by remember(url) { mutableLongStateOf(0L) }
             var pendingAutoPlay by remember(url) { mutableStateOf(true) }
-            var resumedFloatingPending by remember(existingFloating) { mutableStateOf(existingFloating != null) }
+            var resumedExistingPlayerPending by remember(existingFloating, existingFeedHandoff) {
+                mutableStateOf(existingFloating != null || existingFeedHandoff != null)
+            }
+            val resumedFromFeedHandoff = existingFeedHandoff != null
             var longPressSpeedActive by remember { mutableStateOf(false) }
             var longPressSpeedLocked by remember { mutableStateOf(false) }
             var scrubbing by remember { mutableStateOf(false) }
@@ -2916,16 +2938,30 @@ fun VideoScreen(
                 }
             }
 
-            // 起播前预解析超时或从悬浮小窗恢复时，后台仅补齐清晰度菜单，不再中途切换播放地址打断当前播放。
+            // C15: 后台补齐直链视频的清晰度菜单；「自动」模式延续当前流不中断，固定清晰度需要切画质时按当前进度无缝切换并提示。
             LaunchedEffect(Unit) {
-                if (existingFloating == null && !directPreResolveTimedOut) return@LaunchedEffect
                 if (currentStream.qualityOptions.size > 1) return@LaunchedEffect
                 val snapshotUrl = currentStream.url
                 val enriched = enrichDirectStreamQuality(currentStream, fid, statusId)
                     ?: return@LaunchedEffect
                 if (currentStream.url != snapshotUrl) return@LaunchedEffect
                 if (currentStream.qualityOptions.size > 1) return@LaunchedEffect
-                currentStream = mergeQualityOptionsOnly(currentStream, enriched)
+                val isWifi = platformNetworkType().equals("wifi", ignoreCase = true)
+                val decision = resolveEnrichedDirectStreamUpdate(
+                    current = currentStream,
+                    enriched = enriched,
+                    preference = App.settings.videoDefaultQuality,
+                    isWifi = isWifi,
+                    allowAutoSwitch = existingFloating == null && !userPickedQuality,
+                )
+                if (decision.switched) {
+                    pendingStartPositionMs = player.currentPositionMs.coerceAtLeast(0L)
+                    pendingAutoPlay = player.isPlaying || player.isBuffering
+                    currentStream = decision.stream
+                    decision.switchedLabel?.let { label -> flash("已切换至$label") }
+                } else {
+                    currentStream = decision.stream
+                }
             }
 
             LaunchedEffect(player, effectivePlaybackSpeed) {
@@ -2937,8 +2973,15 @@ fun VideoScreen(
             }
 
             LaunchedEffect(currentStream.url) {
-                if (resumedFloatingPending) {
-                    resumedFloatingPending = false
+                if (resumedExistingPlayerPending) {
+                    resumedExistingPlayerPending = false
+                    if (resumedFromFeedHandoff) {
+                        player.setMuted(false)
+                        player.setLooping(shouldLoopVideoOnComplete(liveMode, App.settings.videoCompleteAction))
+                        if (!player.isPlaying && !player.isEnded) {
+                            player.play()
+                        }
+                    }
                     return@LaunchedEffect
                 }
                 val startPos = pendingStartPositionMs
@@ -3343,11 +3386,12 @@ fun VideoScreen(
 
             fun switchQuality(nextUrl: String) {
                 if (nextUrl.isBlank() || nextUrl == currentStream.url) return
+                userPickedQuality = true
                 val position = player.currentPositionMs.coerceAtLeast(0L)
-                val wasPlaying = player.isPlaying
+                val shouldResume = player.isPlaying || player.isBuffering
                 val nextOption = currentStream.qualityOptions.firstOrNull { it.url == nextUrl }
                 pendingStartPositionMs = position
-                pendingAutoPlay = wasPlaying
+                pendingAutoPlay = shouldResume
                 currentStream = currentStream.copy(
                     url = nextUrl,
                     fallbackUrl = currentStream.qualityOptions.firstOrNull { it.url != nextUrl }?.url.orEmpty(),

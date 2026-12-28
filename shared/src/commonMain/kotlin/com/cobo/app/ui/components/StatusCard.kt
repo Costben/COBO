@@ -2209,6 +2209,9 @@ fun VideoCard(video: VideoInfo, compact: Boolean, onVideo: (VideoInfo) -> Unit) 
             .clip(RoundedCornerShape(10.dp))
             .background(COUITheme.colorScheme.surfaceContainerHigh)
             .clickable {
+                if (isPreviewActive) {
+                    autoPlay?.prepareHandoff(cardKey)
+                }
                 autoPlay?.pauseAll()
                 onVideo(video)
             },
@@ -2224,6 +2227,8 @@ fun VideoCard(video: VideoInfo, compact: Boolean, onVideo: (VideoInfo) -> Unit) 
         if (isPreviewActive) {
             FeedInlineVideoPreview(
                 video = video,
+                cardKey = cardKey,
+                controller = autoPlay,
                 muted = muted,
                 onFirstFrame = { firstFrameReady = true },
                 onFailed = { previewFailed = true },

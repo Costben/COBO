@@ -210,6 +210,7 @@ actual class PlatformVideoPlayer actual constructor() {
 
     private var desiredSpeed: Float = 1f
     private var desiredLooping: Boolean = false
+    private var pendingStartSeekMs: Long = 0L
     private var released: Boolean = false
     private var releasePendingAfterPip: Boolean = false
     private var systemMediaEnabled: Boolean = false
@@ -483,10 +484,12 @@ actual class PlatformVideoPlayer actual constructor() {
         muted: Boolean,
         autoPlay: Boolean,
         startPositionMs: Long = 0L,
+        seekOnReady: Boolean = true,
     ) {
         val safeStartMs = startPositionMs.coerceAtLeast(0L)
         clearItemObservers()
         desiredLooping = looping
+        pendingStartSeekMs = 0L
         _isEnded = false
         _errorMessage = null
         _hasRenderedFirstFrame = false
@@ -496,7 +499,7 @@ actual class PlatformVideoPlayer actual constructor() {
         _bufferedPositionMs = 0L
         _videoWidth = 0
         _videoHeight = 0
-        _isBuffering = true
+        _isBuffering = item.status != AVPlayerItemStatusReadyToPlay
 
         val weakSelf = WeakReference(this)
         val nc = NSNotificationCenter.defaultCenter
@@ -530,8 +533,16 @@ actual class PlatformVideoPlayer actual constructor() {
 
         avPlayer.muted = muted
         avPlayer.replaceCurrentItemWithPlayerItem(item)
-        if (safeStartMs > 0L) {
-            avPlayer.seekToTime(CMTimeMakeWithSeconds(safeStartMs / 1000.0, 600))
+        if (seekOnReady && safeStartMs > 0L) {
+            if (item.status == AVPlayerItemStatusReadyToPlay) {
+                avPlayer.seekToTime(
+                    CMTimeMakeWithSeconds(safeStartMs / 1000.0, 600),
+                    toleranceBefore = CMTimeMake(0, 600),
+                    toleranceAfter = CMTimeMake(0, 600),
+                )
+            } else {
+                pendingStartSeekMs = safeStartMs
+            }
         }
         if (systemMediaEnabled) {
             ensurePipControllerOnMain()
@@ -546,6 +557,30 @@ actual class PlatformVideoPlayer actual constructor() {
             _isPlaying = false
         }
         updateNowPlaying()
+    }
+
+    /** 接管信息流预览已加载好的 AVPlayerItem，沿用原缓冲与当前进度直接无缝续播。 */
+    internal fun adoptItem(
+        item: AVPlayerItem,
+        startPositionMs: Long,
+        looping: Boolean,
+        muted: Boolean,
+        autoPlay: Boolean,
+    ) {
+        _currentPositionMs = startPositionMs.coerceAtLeast(0L)
+        dispatch_async(dispatch_get_main_queue()) {
+            if (released) return@dispatch_async
+            posterImage = null
+            _isPosterReady = true
+            attachItem(
+                item = item,
+                looping = looping,
+                muted = muted,
+                autoPlay = autoPlay,
+                startPositionMs = startPositionMs,
+                seekOnReady = false,
+            )
+        }
     }
 
     actual fun setMedia(
@@ -659,6 +694,7 @@ actual class PlatformVideoPlayer actual constructor() {
         val sec = (positionMs.coerceAtLeast(0L)) / 1000.0
         dispatch_async(dispatch_get_main_queue()) {
             if (released) return@dispatch_async
+            pendingStartSeekMs = 0L
             avPlayer.seekToTime(CMTimeMakeWithSeconds(sec, 600))
             _currentPositionMs = positionMs.coerceAtLeast(0L)
             _isEnded = false
@@ -701,6 +737,7 @@ actual class PlatformVideoPlayer actual constructor() {
     actual fun stop() {
         dispatch_async(dispatch_get_main_queue()) {
             if (released) return@dispatch_async
+            pendingStartSeekMs = 0L
             clearItemObservers()
             avPlayer.pause()
             avPlayer.replaceCurrentItemWithPlayerItem(null)
@@ -718,6 +755,7 @@ actual class PlatformVideoPlayer actual constructor() {
         if (released) return
         released = true
         dispatch_async(dispatch_get_main_queue()) {
+            pendingStartSeekMs = 0L
             clearItemObservers()
             timeObserver?.let { avPlayer.removeTimeObserver(it) }
             timeObserver = null
@@ -751,7 +789,7 @@ actual class PlatformVideoPlayer actual constructor() {
         if (released) return
         val item = avPlayer.currentItem ?: return
         val curSec = CMTimeGetSeconds(avPlayer.currentTime())
-        if (curSec.isFinite() && curSec >= 0.0) {
+        if (pendingStartSeekMs <= 0L && curSec.isFinite() && curSec >= 0.0) {
             _currentPositionMs = (curSec * 1000.0).toLong()
         }
         val durSec = CMTimeGetSeconds(item.duration)
@@ -772,6 +810,16 @@ actual class PlatformVideoPlayer actual constructor() {
 
         when (item.status) {
             AVPlayerItemStatusReadyToPlay -> {
+                if (pendingStartSeekMs > 0L) {
+                    val targetMs = pendingStartSeekMs
+                    pendingStartSeekMs = 0L
+                    _currentPositionMs = targetMs
+                    avPlayer.seekToTime(
+                        CMTimeMakeWithSeconds(targetMs / 1000.0, 600),
+                        toleranceBefore = CMTimeMake(0, 600),
+                        toleranceAfter = CMTimeMake(0, 600),
+                    )
+                }
                 if (playerLayer.readyForDisplay) {
                     _isLayerReady = true
                     _hasRenderedFirstFrame = true

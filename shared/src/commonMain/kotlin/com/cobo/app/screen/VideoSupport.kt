@@ -22,7 +22,6 @@ import com.cobo.app.ui.isWeiboLiveLink
 import com.cobo.app.ui.resolveWeiboLink
 import com.cobo.app.ui.unwrapWeiboLink
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class VideoDoubleTapAction {
     SeekBackward,
@@ -1052,44 +1051,53 @@ internal suspend fun enrichDirectStreamQuality(
     )
 }
 
-internal const val DirectQualityPreResolveTimeoutMs = 900L
-
-internal data class StartupDirectStreamResult(
+internal data class EnrichedQualityDecision(
     val stream: ResolvedVideo.DirectStream,
-    val timedOut: Boolean,
+    val switched: Boolean,
+    val switchedLabel: String?,
 )
 
 /**
- * C15: 起播前限时匹配默认清晰度，避免视频已开播后再热切换地址造成首秒回跳与卡顿。
- * 超时或失败时直接回落到原始直链，不再中途打断播放。
+ * C15: 直链视频后台补齐清晰度列表后的策略决策：
+ * - 默认清晰度为「自动」时延续当前播放流，仅补齐菜单，避免中途热切打断流畅体验；
+ * - 默认清晰度为固定档位（原画/高清/标清）且允许自动切换时，命中不同地址则切换到目标画质，
+ *   保留已知可用的当前直链作为首选回落源，并返回切换提示标签。
  */
-internal suspend fun resolveStartupDirectStream(
-    base: ResolvedVideo.DirectStream,
+internal fun resolveEnrichedDirectStreamUpdate(
+    current: ResolvedVideo.DirectStream,
+    enriched: ResolvedVideo.DirectStream,
     preference: VideoDefaultQuality,
     isWifi: Boolean,
-    timeoutMs: Long = DirectQualityPreResolveTimeoutMs,
-    enrich: suspend () -> ResolvedVideo.DirectStream?,
-): StartupDirectStreamResult {
-    var completed = false
-    val enriched = withTimeoutOrNull(timeoutMs) {
-        val result = enrich()
-        completed = true
-        result
-    }
-    if (!completed) {
-        return StartupDirectStreamResult(stream = base, timedOut = true)
-    }
-    if (enriched == null || enriched.qualityOptions.size < 2) {
-        return StartupDirectStreamResult(stream = base, timedOut = false)
+    allowAutoSwitch: Boolean,
+): EnrichedQualityDecision {
+    if (!allowAutoSwitch || preference == VideoDefaultQuality.Auto) {
+        return EnrichedQualityDecision(
+            stream = mergeQualityOptionsOnly(current, enriched),
+            switched = false,
+            switchedLabel = null,
+        )
     }
     val preferred = applyPreferredVideoQuality(enriched, preference, isWifi)
-    val finalStream = if (preferred.url != base.url) {
-        // 起播预解析跳过 CDN 探针，切到新地址时优先保留已知可用的原始直链作为回落源。
-        preferred.copy(fallbackUrl = base.url)
-    } else {
-        preferred
+    if (preferred.url == current.url) {
+        return EnrichedQualityDecision(
+            stream = mergeQualityOptionsOnly(current, enriched),
+            switched = false,
+            switchedLabel = null,
+        )
     }
-    return StartupDirectStreamResult(stream = finalStream, timedOut = false)
+    val label = preferred.qualityOptions.firstOrNull { it.url == preferred.url }?.label
+        ?: qualityLabelFromUrl(preferred.url)
+        ?: preference.label
+    val mergedOptions = mergeQualityOptionsWithCurrent(preferred.qualityOptions, current.url)
+    return EnrichedQualityDecision(
+        stream = preferred.copy(
+            fallbackUrl = current.url,
+            title = preferred.title.ifBlank { current.title },
+            qualityOptions = mergedOptions,
+        ),
+        switched = true,
+        switchedLabel = label,
+    )
 }
 
 internal fun mergeQualityOptionsOnly(

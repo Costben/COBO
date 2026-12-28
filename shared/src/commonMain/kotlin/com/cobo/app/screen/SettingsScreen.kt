@@ -2340,7 +2340,7 @@ private fun mediaVideoEntries(
             items = VideoDefaultQuality.entries.map { it.label },
             selectedIndex = state.videoDefaultQuality.ordinal,
             title = "视频默认清晰度",
-            summary = "自动模式在 Wi-Fi 下优先最高画质",
+            summary = "自动模式优先流畅延续播放，不中途切画质",
             modifier = Modifier.testTag("settings_video_default_quality"),
             cardListPosition = pos,
             onSelectedIndexChange = { index ->

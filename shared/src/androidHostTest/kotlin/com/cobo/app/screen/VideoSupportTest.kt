@@ -10,8 +10,6 @@ import com.cobo.app.platform.CutoutRectDp
 import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.platform.ScreenCornerRadiiDp
 import com.cobo.app.platform.resolveVideoChromeInsets
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1015,7 +1013,7 @@ class VideoSupportTest {
     }
 
     @Test
-    fun resolveStartupDirectStreamSelectsPreferredQualityBeforePlaybackAndHandlesFallback() = runBlocking {
+    fun resolveEnrichedDirectStreamUpdatePreservesAutoAndNotifiesFixedQualitySwitch() {
         val base = ResolvedVideo.DirectStream(
             url = "https://f.video.weibocdn.com/o0/feed_720p.mp4?label=mp4_720p",
             referer = "https://weibo.com/",
@@ -1032,56 +1030,104 @@ class VideoSupportTest {
             ),
         )
 
-        // C15: 原画与标清均在起播前直接选定，且保留已知可用的原始直链作为首选回落源。
-        val original = resolveStartupDirectStream(
-            base = base,
+        // C15: 自动模式在 Wi-Fi 与移动网络下都延续当前播放流，仅补齐菜单，不中途热切。
+        val autoWifi = resolveEnrichedDirectStreamUpdate(
+            current = base,
+            enriched = enriched,
+            preference = VideoDefaultQuality.Auto,
+            isWifi = true,
+            allowAutoSwitch = true,
+        )
+        assertFalse(autoWifi.switched)
+        assertNull(autoWifi.switchedLabel)
+        assertEquals(base.url, autoWifi.stream.url)
+        assertEquals(3, autoWifi.stream.qualityOptions.size)
+        assertEquals("测试视频", autoWifi.stream.title)
+
+        // C15: 固定画质（原画/标清）命中不同地址时切换画质、保留原直链兜底，并返回用于弹提示的清晰度标签。
+        val original = resolveEnrichedDirectStreamUpdate(
+            current = base,
+            enriched = enriched,
             preference = VideoDefaultQuality.Original,
             isWifi = false,
-            timeoutMs = 500L,
-        ) { enriched }
-        assertFalse(original.timedOut)
+            allowAutoSwitch = true,
+        )
+        assertTrue(original.switched)
+        assertEquals("1080P", original.switchedLabel)
         assertEquals("https://f.video.weibocdn.com/o0/full_1080p.mp4?label=mp4_1080p", original.stream.url)
         assertEquals(base.url, original.stream.fallbackUrl)
         assertEquals(3, original.stream.qualityOptions.size)
 
-        val standard = resolveStartupDirectStream(
-            base = base,
+        val standard = resolveEnrichedDirectStreamUpdate(
+            current = base,
+            enriched = enriched,
             preference = VideoDefaultQuality.Standard,
             isWifi = true,
-            timeoutMs = 500L,
-        ) { enriched }
-        assertFalse(standard.timedOut)
+            allowAutoSwitch = true,
+        )
+        assertTrue(standard.switched)
+        assertEquals("标清", standard.switchedLabel)
         assertEquals("https://f.video.weibocdn.com/o0/low_ld.mp4?label=mp4_ld", standard.stream.url)
         assertEquals(base.url, standard.stream.fallbackUrl)
 
-        // 超时时立即回落原始直链并标记 timedOut，便于后台仅补齐清晰度菜单而不打断播放。
-        val timedOut = resolveStartupDirectStream(
-            base = base,
+        // 固定画质若正好就是当前播放地址，不打断播放也不弹切换提示。
+        val highSame = resolveEnrichedDirectStreamUpdate(
+            current = base,
+            enriched = enriched,
+            preference = VideoDefaultQuality.High,
+            isWifi = false,
+            allowAutoSwitch = true,
+        )
+        assertFalse(highSame.switched)
+        assertNull(highSame.switchedLabel)
+        assertEquals(base.url, highSame.stream.url)
+
+        // 从小窗恢复或用户已手动切过画质时（allowAutoSwitch = false），仅补齐清晰度菜单。
+        val disallowed = resolveEnrichedDirectStreamUpdate(
+            current = base,
+            enriched = enriched,
             preference = VideoDefaultQuality.Original,
             isWifi = true,
-            timeoutMs = 40L,
-        ) {
-            delay(200L)
-            enriched
-        }
-        assertTrue(timedOut.timedOut)
-        assertEquals(base.url, timedOut.stream.url)
+            allowAutoSwitch = false,
+        )
+        assertFalse(disallowed.switched)
+        assertNull(disallowed.switchedLabel)
+        assertEquals(base.url, disallowed.stream.url)
+        assertEquals(3, disallowed.stream.qualityOptions.size)
+    }
 
-        // 接口明确返回 null 时不标记 timedOut，避免重复发请求。
-        val empty = resolveStartupDirectStream(
-            base = base,
-            preference = VideoDefaultQuality.Original,
-            isWifi = true,
-            timeoutMs = 500L,
-        ) { null }
-        assertFalse(empty.timedOut)
-        assertEquals(base.url, empty.stream.url)
-
-        // 仅补菜单辅助函数不得改写当前播放地址。
-        val menuOnly = mergeQualityOptionsOnly(base, enriched)
-        assertEquals(base.url, menuOnly.url)
-        assertEquals(3, menuOnly.qualityOptions.size)
-        assertEquals("测试视频", menuOnly.title)
-        assertTrue(menuOnly.fallbackUrl.isNotBlank() && menuOnly.fallbackUrl != base.url)
+    @Test
+    fun feedVideoHandoffKeyMatchingCoversRawStreamFidAndStatusFallback() {
+        assertTrue(
+            com.cobo.app.ui.matchesFeedVideoHandoffKeys(
+                handoffRawUrl = "https://f.video.weibocdn.com/raw.mp4",
+                handoffStreamUrl = "https://f.video.weibocdn.com/refreshed.mp4",
+                handoffFid = "1034:123456",
+                handoffStatusId = "5001",
+                rawUrl = "https://f.video.weibocdn.com/raw.mp4",
+            ),
+        )
+        assertTrue(
+            com.cobo.app.ui.matchesFeedVideoHandoffKeys(
+                handoffRawUrl = "https://f.video.weibocdn.com/raw.mp4",
+                handoffStreamUrl = "https://f.video.weibocdn.com/refreshed.mp4",
+                handoffFid = "1034:123456",
+                handoffStatusId = "5001",
+                rawUrl = "https://other.invalid/video.mp4",
+                fid = "1034:123456",
+            ),
+        )
+        // 同微博多视频（不同 fid）不得误命中接力。
+        assertFalse(
+            com.cobo.app.ui.matchesFeedVideoHandoffKeys(
+                handoffRawUrl = "https://f.video.weibocdn.com/a.mp4",
+                handoffStreamUrl = "https://f.video.weibocdn.com/a.mp4",
+                handoffFid = "1034:111111",
+                handoffStatusId = "5001",
+                rawUrl = "https://f.video.weibocdn.com/b.mp4",
+                fid = "1034:222222",
+                statusId = "5001",
+            ),
+        )
     }
 }

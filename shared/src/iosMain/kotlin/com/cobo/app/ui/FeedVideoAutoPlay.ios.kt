@@ -22,6 +22,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.cobo.app.data.Api
+import com.cobo.app.platform.PlatformVideoPlayer
 import com.cobo.app.platform.platformNetworkType
 import com.cobo.app.screen.defaultRefererFor
 import kotlinx.cinterop.BetaInteropApi
@@ -54,6 +55,7 @@ import platform.AVFoundation.allowsExternalPlayback
 import platform.AVFoundation.asset
 import platform.AVFoundation.automaticallyWaitsToMinimizeStalling
 import platform.AVFoundation.currentItem
+import platform.AVFoundation.currentTime
 import platform.AVFoundation.muted
 import platform.AVFoundation.pause
 import platform.AVFoundation.play
@@ -65,6 +67,7 @@ import platform.AVFoundation.replaceCurrentItemWithPlayerItem
 import platform.AVFoundation.seekToTime
 import platform.AVFoundation.tracksWithMediaType
 import platform.CoreFoundation.CFRelease
+import platform.CoreMedia.CMTimeGetSeconds
 import platform.CoreMedia.CMTimeMakeWithSeconds
 import platform.CoreVideo.CVPixelBufferGetBaseAddress
 import platform.CoreVideo.CVPixelBufferGetBytesPerRow
@@ -297,6 +300,19 @@ private class IosInlineFeedVideoPlayer {
         currentItem = null
     }
 
+    /** 剥离当前正在播放的 AVPlayerItem 交给全屏播放器无缝接力，避免重新建连缓冲。 */
+    fun detachItemForHandoff(): Pair<AVPlayerItem, Long>? {
+        if (released || failed) return null
+        val item = currentItem ?: return null
+        val curSec = CMTimeGetSeconds(avPlayer.currentTime())
+        val posMs = if (curSec.isFinite() && curSec > 0.0) (curSec * 1000.0).toLong() else 0L
+        detachCurrentItem()
+        avPlayer.pause()
+        avPlayer.replaceCurrentItemWithPlayerItem(null)
+        com.cobo.app.platform.IosPlaybackAudioSession.deactivate(this)
+        return item to posMs
+    }
+
     fun release() {
         if (released) return
         released = true
@@ -317,6 +333,7 @@ internal actual fun PlatformInlineVideoPreview(
     muted: Boolean,
     onFirstFrame: () -> Unit,
     onFailed: () -> Unit,
+    onRegisterHandoff: ((() -> Pair<PlatformVideoPlayer, String>?)?) -> Unit,
     modifier: Modifier,
 ) {
     var activeUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
@@ -357,8 +374,21 @@ internal actual fun PlatformInlineVideoPreview(
         }
     }
 
-    DisposableEffect(player) {
+    DisposableEffect(player, activeUrl) {
+        onRegisterHandoff {
+            val (item, posMs) = player.detachItemForHandoff() ?: return@onRegisterHandoff null
+            val adopted = PlatformVideoPlayer()
+            adopted.adoptItem(
+                item = item,
+                startPositionMs = posMs,
+                looping = false,
+                muted = false,
+                autoPlay = true,
+            )
+            adopted to activeUrl
+        }
         onDispose {
+            onRegisterHandoff(null)
             player.release()
         }
     }
