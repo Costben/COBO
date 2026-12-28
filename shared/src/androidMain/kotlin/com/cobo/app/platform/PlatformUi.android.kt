@@ -847,12 +847,15 @@ internal actual fun rememberLiveWindowLandscapeSide(): Int? {
 }
 
 @Composable
-internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
+internal actual fun rememberDeviceOrientationSide(
+    enabled: Boolean,
+    requireMatchedSideBeforeFlip: Boolean,
+): Int {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var side by remember { mutableIntStateOf(currentWindowLandscapeSide() ?: 0) }
 
-    DisposableEffect(enabled, context, lifecycleOwner) {
+    DisposableEffect(enabled, requireMatchedSideBeforeFlip, context, lifecycleOwner) {
         if (!enabled) {
             return@DisposableEffect onDispose {}
         }
@@ -862,10 +865,11 @@ internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
         if (sensorManager == null || sensor == null) {
             return@DisposableEffect onDispose {}
         }
-        var currentSide = currentWindowLandscapeSide() ?: 0
-        side = currentSide
-        var pendingSide = currentSide
-        var pendingSinceMs = 0L
+        val gate = com.cobo.app.screen.TiltFlipGate(
+            initialSide = currentWindowLandscapeSide() ?: 0,
+            requireMatchedSideBeforeFlip = requireMatchedSideBeforeFlip,
+        )
+        side = gate.currentSide
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -875,34 +879,36 @@ internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
                 val ay = values[1]
                 val az = values[2]
                 val total = sqrt(ax * ax + ay * ay + az * az)
-                if (total < 3f || abs(az) > 8.6f) {
-                    pendingSide = currentSide
-                    pendingSinceMs = 0L
-                    return
+                val observedSide: Int? = if (total < 3f || abs(az) > 8.6f) {
+                    null
+                } else {
+                    val absAx = abs(ax)
+                    val currentSide = gate.currentSide
+                    if (!gate.baselineConfirmed) {
+                        when {
+                            currentSide == 1 && absAx > abs(ay) * 1.45f && ax > 5.0f -> 1
+                            currentSide == -1 && absAx > abs(ay) * 1.45f && ax < -5.0f -> -1
+                            else -> null
+                        }
+                    } else {
+                        when {
+                            currentSide == 0 && absAx > abs(ay) * 1.45f && absAx > 5.0f ->
+                                if (ax >= 0f) 1 else -1
+                            currentSide != 0 && ay > absAx * 1.35f && ay > 4.8f -> 0
+                            currentSide != 0 && absAx > abs(ay) * 1.55f &&
+                                ((currentSide == 1 && ax < -5.5f) || (currentSide == -1 && ax > 5.5f)) ->
+                                if (ax >= 0f) 1 else -1
+                            else -> currentSide
+                        }
+                    }
                 }
-                val absAx = abs(ax)
-                val candidate = when {
-                    currentSide == 0 && absAx > abs(ay) * 1.45f && absAx > 5.0f ->
-                        if (ax >= 0f) 1 else -1
-                    currentSide != 0 && ay > absAx * 1.35f && ay > 4.8f -> 0
-                    currentSide != 0 && absAx > abs(ay) * 1.55f &&
-                        ((currentSide == 1 && ax < -5.5f) || (currentSide == -1 && ax > 5.5f)) ->
-                        if (ax >= 0f) 1 else -1
-                    else -> currentSide
-                }
-                if (candidate == currentSide) {
-                    pendingSide = currentSide
-                    pendingSinceMs = 0L
-                    return
-                }
-                val now = SystemClock.uptimeMillis()
-                if (candidate != pendingSide || pendingSinceMs == 0L) {
-                    pendingSide = candidate
-                    pendingSinceMs = now
-                } else if (now - pendingSinceMs >= 400L) {
-                    currentSide = candidate
-                    pendingSinceMs = 0L
-                    side = candidate
+                val emitted = gate.onSample(
+                    observedSide = observedSide,
+                    nowMs = SystemClock.uptimeMillis(),
+                    debounceMs = 400L,
+                )
+                if (emitted != null) {
+                    side = emitted
                 }
             }
 

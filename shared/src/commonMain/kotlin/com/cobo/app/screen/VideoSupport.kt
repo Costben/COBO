@@ -1514,3 +1514,60 @@ internal fun resolveVideoManualToggleOrientation(
     }
     return PlatformOrientation.Landscape
 }
+
+/**
+ * 倾角传感器翻转门控：
+ * 手动点击旋转按钮进入横屏时（`requireMatchedSideBeforeFlip = true`），
+ * 须先观测到设备物理倾角与当前锁定横屏侧一致后才武装 180° 自动翻转，
+ * 避免刚切入横屏就被滞后的相反侧采样覆盖而发生二次旋转。
+ */
+internal class TiltFlipGate(
+    initialSide: Int,
+    requireMatchedSideBeforeFlip: Boolean,
+) {
+    var currentSide: Int = initialSide
+        private set
+    var baselineConfirmed: Boolean = !requireMatchedSideBeforeFlip || initialSide == 0
+        private set
+    private var pendingSide: Int? = null
+    private var pendingSinceMs: Long = 0L
+
+    fun onSample(
+        observedSide: Int?,
+        nowMs: Long,
+        debounceMs: Long,
+    ): Int? {
+        if (!baselineConfirmed) {
+            if (observedSide != null && observedSide == currentSide) {
+                baselineConfirmed = true
+            }
+            pendingSide = null
+            pendingSinceMs = 0L
+            return null
+        }
+        if (observedSide == null || observedSide == currentSide) {
+            pendingSide = null
+            pendingSinceMs = 0L
+            return null
+        }
+        if (pendingSide != observedSide) {
+            pendingSide = observedSide
+            pendingSinceMs = nowMs
+            return null
+        }
+        if (nowMs - pendingSinceMs >= debounceMs) {
+            currentSide = observedSide
+            pendingSide = null
+            pendingSinceMs = 0L
+            return currentSide
+        }
+        return null
+    }
+}
+
+/** 竖屏锚定舞台正在执行进入动画但目标方向已退回竖屏时，应取消进入并平滑回正，避免先横后竖二次旋转。 */
+internal fun shouldCancelEnteringSeamlessStage(
+    isLandscapeView: Boolean,
+    wantedLandscape: Boolean,
+    stageEntering: Boolean,
+): Boolean = !isLandscapeView && !wantedLandscape && stageEntering

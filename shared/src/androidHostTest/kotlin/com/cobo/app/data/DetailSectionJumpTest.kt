@@ -1,8 +1,11 @@
 package com.cobo.app.data
 
+import androidx.compose.foundation.lazy.LazyListState
 import com.cobo.app.json.JSONObject
 import com.cobo.app.screen.detailSectionTabLabel
+import com.cobo.app.screen.selectDetailInteractionListState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Test
 
 class DetailSectionJumpTest {
@@ -152,5 +155,36 @@ class DetailSectionJumpTest {
 
         val p2 = parseRepostsDesktop(json, curPage = 2)
         assertEquals(0, p2.nextPage)
+    }
+
+    @Test
+    fun selectDetailInteractionListStateIsolatesPortraitAndSplitScrollAnchors() {
+        val portraitListState = LazyListState(firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 520)
+        val splitInteractionListState = LazyListState(firstVisibleItemIndex = 3, firstVisibleItemScrollOffset = 80)
+
+        assertSame(
+            portraitListState,
+            selectDetailInteractionListState(
+                useSplitLayout = false,
+                singleColumnListState = portraitListState,
+                splitInteractionListState = splitInteractionListState,
+            ),
+        )
+        assertSame(
+            splitInteractionListState,
+            selectDetailInteractionListState(
+                useSplitLayout = true,
+                singleColumnListState = portraitListState,
+                splitInteractionListState = splitInteractionListState,
+            ),
+        )
+        // 切回单列后仍返回未受横屏互动区污染的原滚动状态。
+        val restored = selectDetailInteractionListState(
+            useSplitLayout = false,
+            singleColumnListState = portraitListState,
+            splitInteractionListState = splitInteractionListState,
+        )
+        assertEquals(0, restored.firstVisibleItemIndex)
+        assertEquals(520, restored.firstVisibleItemScrollOffset)
     }
 }

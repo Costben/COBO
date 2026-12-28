@@ -814,10 +814,13 @@ internal actual fun currentWindowLandscapeSide(): Int? {
 internal actual fun rememberLiveWindowLandscapeSide(): Int? = currentWindowLandscapeSide()
 
 @Composable
-internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
+internal actual fun rememberDeviceOrientationSide(
+    enabled: Boolean,
+    requireMatchedSideBeforeFlip: Boolean,
+): Int {
     val isTop = LocalBackRouteIsTop.current
     var side by remember { mutableIntStateOf(currentWindowLandscapeSide() ?: 0) }
-    DisposableEffect(enabled, isTop) {
+    DisposableEffect(enabled, requireMatchedSideBeforeFlip, isTop) {
         if (!enabled || !isTop) {
             return@DisposableEffect onDispose {}
         }
@@ -825,11 +828,12 @@ internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
         if (!manager.accelerometerAvailable) {
             return@DisposableEffect onDispose {}
         }
-        var currentSide = currentWindowLandscapeSide() ?: 0
-        side = currentSide
+        val gate = com.cobo.app.screen.TiltFlipGate(
+            initialSide = currentWindowLandscapeSide() ?: 0,
+            requireMatchedSideBeforeFlip = requireMatchedSideBeforeFlip,
+        )
+        side = gate.currentSide
         manager.accelerometerUpdateInterval = 0.1
-        var pendingTarget: Int? = null
-        var pendingSinceMs = 0L
         manager.startAccelerometerUpdatesToQueue(NSOperationQueue.mainQueue) { data, _ ->
             val accel = data ?: return@startAccelerometerUpdatesToQueue
             val (ax, ay) = accel.acceleration.useContents { x to y }
@@ -843,19 +847,13 @@ internal actual fun rememberDeviceOrientationSide(enabled: Boolean): Int {
                 else -> null
             }
             val nowMs = (NSProcessInfo.processInfo.systemUptime * 1000.0).toLong()
-            if (target == null || target == currentSide) {
-                pendingTarget = null
-                pendingSinceMs = 0L
-            } else if (pendingTarget == target) {
-                if (nowMs - pendingSinceMs >= 450L) {
-                    currentSide = target
-                    side = target
-                    pendingTarget = null
-                    pendingSinceMs = 0L
-                }
-            } else {
-                pendingTarget = target
-                pendingSinceMs = nowMs
+            val emitted = gate.onSample(
+                observedSide = target,
+                nowMs = nowMs,
+                debounceMs = 450L,
+            )
+            if (emitted != null) {
+                side = emitted
             }
         }
         onDispose { manager.stopAccelerometerUpdates() }
