@@ -10,6 +10,8 @@ import com.cobo.app.platform.CutoutRectDp
 import com.cobo.app.platform.PlatformOrientation
 import com.cobo.app.platform.ScreenCornerRadiiDp
 import com.cobo.app.platform.resolveVideoChromeInsets
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -1010,5 +1012,76 @@ class VideoSupportTest {
         val afterTimeRefresh = mergePostedTopComments(listOf(oldHot, serverFresh, second), listOf(newlyPosted))
         assertEquals(listOf("c3", "c1", "c2"), afterTimeRefresh.map { it.id })
         assertEquals("北京", afterTimeRefresh.first().region)
+    }
+
+    @Test
+    fun resolveStartupDirectStreamSelectsPreferredQualityBeforePlaybackAndHandlesFallback() = runBlocking {
+        val base = ResolvedVideo.DirectStream(
+            url = "https://f.video.weibocdn.com/o0/feed_720p.mp4?label=mp4_720p",
+            referer = "https://weibo.com/",
+            isLive = false,
+        )
+        val enriched = ResolvedVideo.DirectStream(
+            url = base.url,
+            referer = "https://weibo.com/",
+            title = "测试视频",
+            qualityOptions = listOf(
+                VideoQualityOption("1080P", "https://f.video.weibocdn.com/o0/full_1080p.mp4?label=mp4_1080p"),
+                VideoQualityOption("720P", base.url),
+                VideoQualityOption("标清", "https://f.video.weibocdn.com/o0/low_ld.mp4?label=mp4_ld"),
+            ),
+        )
+
+        // C15: 原画与标清均在起播前直接选定，且保留已知可用的原始直链作为首选回落源。
+        val original = resolveStartupDirectStream(
+            base = base,
+            preference = VideoDefaultQuality.Original,
+            isWifi = false,
+            timeoutMs = 500L,
+        ) { enriched }
+        assertFalse(original.timedOut)
+        assertEquals("https://f.video.weibocdn.com/o0/full_1080p.mp4?label=mp4_1080p", original.stream.url)
+        assertEquals(base.url, original.stream.fallbackUrl)
+        assertEquals(3, original.stream.qualityOptions.size)
+
+        val standard = resolveStartupDirectStream(
+            base = base,
+            preference = VideoDefaultQuality.Standard,
+            isWifi = true,
+            timeoutMs = 500L,
+        ) { enriched }
+        assertFalse(standard.timedOut)
+        assertEquals("https://f.video.weibocdn.com/o0/low_ld.mp4?label=mp4_ld", standard.stream.url)
+        assertEquals(base.url, standard.stream.fallbackUrl)
+
+        // 超时时立即回落原始直链并标记 timedOut，便于后台仅补齐清晰度菜单而不打断播放。
+        val timedOut = resolveStartupDirectStream(
+            base = base,
+            preference = VideoDefaultQuality.Original,
+            isWifi = true,
+            timeoutMs = 40L,
+        ) {
+            delay(200L)
+            enriched
+        }
+        assertTrue(timedOut.timedOut)
+        assertEquals(base.url, timedOut.stream.url)
+
+        // 接口明确返回 null 时不标记 timedOut，避免重复发请求。
+        val empty = resolveStartupDirectStream(
+            base = base,
+            preference = VideoDefaultQuality.Original,
+            isWifi = true,
+            timeoutMs = 500L,
+        ) { null }
+        assertFalse(empty.timedOut)
+        assertEquals(base.url, empty.stream.url)
+
+        // 仅补菜单辅助函数不得改写当前播放地址。
+        val menuOnly = mergeQualityOptionsOnly(base, enriched)
+        assertEquals(base.url, menuOnly.url)
+        assertEquals(3, menuOnly.qualityOptions.size)
+        assertEquals("测试视频", menuOnly.title)
+        assertTrue(menuOnly.fallbackUrl.isNotBlank() && menuOnly.fallbackUrl != base.url)
     }
 }

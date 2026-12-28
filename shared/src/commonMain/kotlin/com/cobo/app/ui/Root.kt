@@ -1903,6 +1903,7 @@ private fun RouteLayer(
             onHasReturnTarget = { entry.hasReturnTarget = it },
             onRegisterPreferredBounds = { provider -> entry.preferredBoundsProvider = provider },
             onAlignOrigin = { nav.alignOriginNow(entry) },
+            onSetBelowFrozen = { frozen -> nav.setBelowFrozen(entry, frozen) },
         )
     }
 

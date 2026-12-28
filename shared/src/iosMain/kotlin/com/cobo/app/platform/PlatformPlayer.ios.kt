@@ -477,14 +477,21 @@ actual class PlatformVideoPlayer actual constructor() {
         failedObserver = null
     }
 
-    private fun attachItem(item: AVPlayerItem, looping: Boolean, muted: Boolean, autoPlay: Boolean) {
+    private fun attachItem(
+        item: AVPlayerItem,
+        looping: Boolean,
+        muted: Boolean,
+        autoPlay: Boolean,
+        startPositionMs: Long = 0L,
+    ) {
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
         clearItemObservers()
         desiredLooping = looping
         _isEnded = false
         _errorMessage = null
         _hasRenderedFirstFrame = false
         _isLayerReady = false
-        _currentPositionMs = 0L
+        _currentPositionMs = safeStartMs
         _durationMs = 0L
         _bufferedPositionMs = 0L
         _videoWidth = 0
@@ -523,6 +530,9 @@ actual class PlatformVideoPlayer actual constructor() {
 
         avPlayer.muted = muted
         avPlayer.replaceCurrentItemWithPlayerItem(item)
+        if (safeStartMs > 0L) {
+            avPlayer.seekToTime(CMTimeMakeWithSeconds(safeStartMs / 1000.0, 600))
+        }
         if (systemMediaEnabled) {
             ensurePipControllerOnMain()
         }
@@ -545,6 +555,7 @@ actual class PlatformVideoPlayer actual constructor() {
         muted: Boolean,
         autoPlay: Boolean,
         mimeTypeHint: String,
+        startPositionMs: Long,
     ) {
         val nsUrl = NSURL.URLWithString(url) ?: run {
             _errorMessage = "无效视频地址"
@@ -561,7 +572,13 @@ actual class PlatformVideoPlayer actual constructor() {
             }
             val asset = AVURLAsset.URLAssetWithURL(nsUrl, options = options)
             val item = AVPlayerItem.playerItemWithAsset(asset)
-            attachItem(item, looping = looping, muted = muted, autoPlay = autoPlay)
+            attachItem(
+                item,
+                looping = looping,
+                muted = muted,
+                autoPlay = autoPlay,
+                startPositionMs = startPositionMs,
+            )
         }
     }
 

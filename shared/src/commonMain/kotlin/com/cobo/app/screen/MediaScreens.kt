@@ -5,7 +5,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animate
@@ -194,6 +193,7 @@ import com.cobo.app.ui.ExpandEasing
 import com.cobo.app.ui.FloatingVideoRequest
 import com.cobo.app.ui.FloatingVideoSession
 import com.cobo.app.ui.ImageOrigins
+import com.cobo.app.ui.ImageZoomMillis
 import com.cobo.app.ui.LocalFloatingVideoController
 import com.cobo.app.ui.LocalImageOrigins
 import com.cobo.app.ui.LocalRouteTransition
@@ -658,6 +658,15 @@ fun ImageViewerScreen(
     }
 
     val transitionExiting = transition?.exiting?.invoke() == true
+    val dismissOwnsFreeze = frame.dismiss.active || frame.dismiss.exiting
+    SideEffect {
+        transition?.onSetBelowFrozen?.invoke(dismissOwnsFreeze)
+    }
+    DisposableEffect(transition) {
+        onDispose {
+            transition?.onSetBelowFrozen?.invoke(false)
+        }
+    }
     SideEffect {
         val host = frame.host
         val live = if (host != null) {
@@ -698,7 +707,7 @@ fun ImageViewerScreen(
             val d = frame.dismiss
             val exitingNow = d.exiting || transition?.exiting?.invoke() == true
             val bgAlpha = when {
-                d.exiting -> d.exitBgAlpha.value
+                d.exiting -> d.currentExitBgAlpha()
                 d.active -> d.currentBgAlpha()
                 else -> progress()
             }
@@ -762,7 +771,7 @@ fun ImageViewerScreen(
                 .drawBehind {
                     val d = frame.dismiss
                     val bgAlpha = when {
-                        d.exiting -> d.exitBgAlpha.value
+                        d.exiting -> d.currentExitBgAlpha()
                         d.active -> d.currentBgAlpha()
                         else -> progress()
                     }
@@ -863,7 +872,7 @@ fun ImageViewerScreen(
                     .graphicsLayer {
                         val d = frame.dismiss
                         val bgAlpha = when {
-                            d.exiting -> d.exitBgAlpha.value
+                            d.exiting -> d.currentExitBgAlpha()
                             d.active -> d.currentBgAlpha()
                             else -> progress()
                         }
@@ -1652,7 +1661,7 @@ private fun ZoomableImage(
                                 val targetOff = d.exitTargetImageOffset
                                 val needsScroll = isLong &&
                                     (startOff - targetOff).getDistance() > LongImageScrollEpsilon
-                                val tScroll = longImageScrollFactor(d.exitProgress.value, needsScroll)
+                                val tScroll = longImageScrollFactor(d.exitProgress, needsScroll)
                                 ZoomExitTransform(
                                     scale = scale,
                                     offset = Offset(
@@ -2191,6 +2200,22 @@ internal fun longImageShrinkFactor(exitProgress: Float, needsScroll: Boolean): F
     return ((exitProgress - LongImageShrinkStart) / (1f - LongImageShrinkStart)).coerceIn(0f, 1f)
 }
 
+internal fun resolveDismissExitMillis(startBgAlpha: Float, needsLongScroll: Boolean): Int =
+    if (needsLongScroll) {
+        460
+    } else {
+        (ImageZoomMillis * startBgAlpha.coerceIn(0.72f, 1f)).roundToInt()
+    }
+
+internal fun computeDismissExitBgAlpha(startBgAlpha: Float, exitProgress: Float): Float =
+    (startBgAlpha * (1f - exitProgress.coerceIn(0f, 1f))).coerceIn(0f, 1f)
+
+internal fun computeDismissExitTranslation(start: Offset, target: Offset, shrink: Float): Offset =
+    Offset(
+        lerp(start.x, target.x, shrink),
+        lerp(start.y, target.y, shrink),
+    )
+
 @Stable
 private class DragDismissState {
     var active by mutableStateOf(false)
@@ -2200,11 +2225,11 @@ private class DragDismissState {
     var pivot by mutableStateOf(Offset.Zero)
     var boxSize by mutableStateOf(IntSize.Zero)
 
-    val exitProgress = Animatable(0f)
-    val exitTranslation = Animatable(Offset.Zero, Offset.VectorConverter)
-    val exitBgAlpha = Animatable(1f)
+    var exitProgress by mutableFloatStateOf(0f)
+    var exitStartBgAlpha by mutableFloatStateOf(1f)
     var exitStartScale by mutableFloatStateOf(1f)
     var exitStartTranslation by mutableStateOf(Offset.Zero)
+    var exitTargetTranslation by mutableStateOf(Offset.Zero)
     var exitHasThumb by mutableStateOf(false)
     var exitThumb: ThumbBounds? by mutableStateOf(null)
     var exitAspect: Float? by mutableStateOf(null)
@@ -2230,6 +2255,8 @@ private class DragDismissState {
         return (1f - d / alphaRange).coerceIn(0f, 1f)
     }
 
+    fun currentExitBgAlpha(): Float = computeDismissExitBgAlpha(exitStartBgAlpha, exitProgress)
+
     fun currentTranslation(): Offset {
         val s = currentScale()
         return dragOffset + pivot * (1f - s)
@@ -2237,6 +2264,10 @@ private class DragDismissState {
 
     fun startDrag(focus: Offset) {
         animJob?.cancel()
+        exitProgress = 0f
+        exitStartBgAlpha = 1f
+        exitHasThumb = false
+        exitThumb = null
         exitStartImageOffset = Offset.Zero
         exitTargetImageOffset = Offset.Zero
         pivot = focus - Offset(boxSize.width / 2f, boxSize.height / 2f)
@@ -2258,6 +2289,10 @@ private class DragDismissState {
         dragging = false
         active = false
         dragOffset = Offset.Zero
+        exitProgress = 0f
+        exitStartBgAlpha = 1f
+        exitHasThumb = false
+        exitThumb = null
         exitStartImageOffset = Offset.Zero
         exitTargetImageOffset = Offset.Zero
         pendingImageOffset = Offset.Zero
@@ -2313,7 +2348,6 @@ private fun handleDismissRelease(
     }
 
     dismiss.animJob?.cancel()
-    dismiss.exiting = true
     val startScale = dismiss.currentScale()
     val startTranslation = dismiss.currentTranslation()
     val startBgAlpha = dismiss.currentBgAlpha()
@@ -2336,69 +2370,49 @@ private fun handleDismissRelease(
     val targetImageOffset = if (longImage) Offset(0f, ((rest.height - h) / 2f).coerceAtLeast(0f)) else Offset.Zero
     val needsLongScroll = longImage && (startImageOffset - targetImageOffset).getDistance() > LongImageScrollEpsilon
 
+    // 在置位 exiting 前同步写入全部起始与目标参数，保证释放首帧即按统一曲线渲染，不闪黑幕也不二次重组。
+    dismiss.exitProgress = 0f
+    dismiss.exitStartBgAlpha = startBgAlpha
     dismiss.exitStartScale = startScale
     dismiss.exitStartTranslation = startTranslation
     dismiss.exitStartImageOffset = if (longImage) startImageOffset else Offset.Zero
     dismiss.exitTargetImageOffset = targetImageOffset
-
-    dismiss.animJob = scope.launch {
-        dismiss.exitBgAlpha.snapTo(startBgAlpha)
-        dismiss.exitProgress.snapTo(0f)
-
-        if (hasThumb) {
-            val source = thumb.rect
-            val targetTranslation = Offset(source.center.x - w / 2f, source.center.y - h / 2f)
-            val maxFlingSpeed = 1200f * density
-            val clampedVel = if (speed > maxFlingSpeed && speed > 0f) {
-                vel * (maxFlingSpeed / speed)
-            } else {
-                vel
-            }
-            dismiss.exitThumb = thumb
-            dismiss.exitAspect = effectiveAspect
-            dismiss.exitHasThumb = true
-            dismiss.exitTranslation.snapTo(startTranslation)
-
-            val exitMillis = if (needsLongScroll) 460 else 320
-            coroutineScope {
-                launch {
-                    dismiss.exitBgAlpha.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
-                }
-                launch {
-                    dismiss.exitProgress.animateTo(1f, tween(exitMillis, easing = ExpandEasing))
-                }
-                launch {
-                    dismiss.exitTranslation.animateTo(
-                        targetValue = targetTranslation,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = 700f,
-                            visibilityThreshold = Offset(0.5f, 0.5f),
-                        ),
-                        initialVelocity = clampedVel,
-                    )
-                }
-            }
-        } else {
-            origins.viewing = null
-            val dir = when {
-                speed >= flingThreshold && speed > 0f -> vel / speed
-                dist > 1f -> dragPos / dist
-                else -> Offset(0f, 1f)
-            }
-            val flyDistance = minOf(w, h).coerceAtLeast(1f) * 0.42f
-            dismiss.exitHasThumb = false
-            dismiss.exitFlyTarget = startTranslation + dir * flyDistance
-
-            coroutineScope {
-                launch {
-                    dismiss.exitBgAlpha.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
-                }
-                launch {
-                    dismiss.exitProgress.animateTo(1f, tween(240, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)))
-                }
-            }
+    if (hasThumb) {
+        val source = thumb.rect
+        dismiss.exitThumb = thumb
+        dismiss.exitAspect = effectiveAspect
+        dismiss.exitTargetTranslation = Offset(source.center.x - w / 2f, source.center.y - h / 2f)
+        dismiss.exitHasThumb = true
+    } else {
+        origins.viewing = null
+        val dir = when {
+            speed >= flingThreshold && speed > 0f -> vel / speed
+            dist > 1f -> dragPos / dist
+            else -> Offset(0f, 1f)
         }
+        val flyDistance = minOf(w, h).coerceAtLeast(1f) * 0.42f
+        dismiss.exitThumb = null
+        dismiss.exitAspect = null
+        dismiss.exitHasThumb = false
+        dismiss.exitFlyTarget = startTranslation + dir * flyDistance
+    }
+    dismiss.exiting = true
+
+    val exitMillis = if (hasThumb) {
+        resolveDismissExitMillis(startBgAlpha = startBgAlpha, needsLongScroll = needsLongScroll)
+    } else {
+        240
+    }
+    val exitEasing = if (hasThumb) ExpandEasing else CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    dismiss.animJob = scope.launch {
+        animate(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = tween(exitMillis, easing = exitEasing),
+        ) { value, _ ->
+            dismiss.exitProgress = value
+        }
+        dismiss.exitProgress = 1f
         onPopImmediate()
     }
 }
@@ -2417,7 +2431,7 @@ private fun GraphicsLayerScope.applyDismissDrag(d: DragDismissState) {
 }
 
 private fun GraphicsLayerScope.applyDismissExit(d: DragDismissState, squircleEnabled: Boolean) {
-    val p = d.exitProgress.value
+    val p = d.exitProgress
     if (!d.exitHasThumb || size.width <= 0f || size.height <= 0f) {
         val curScale = lerp(d.exitStartScale, d.exitStartScale * 0.78f, p)
         alpha = (1f - p).coerceIn(0f, 1f)
@@ -2438,12 +2452,17 @@ private fun GraphicsLayerScope.applyDismissExit(d: DragDismissState, squircleEna
     val needsScroll = rest.height > size.height + 0.5f &&
         (d.exitStartImageOffset - d.exitTargetImageOffset).getDistance() > LongImageScrollEpsilon
     val shrink = longImageShrinkFactor(p, needsScroll = needsScroll)
+    val trans = computeDismissExitTranslation(
+        start = d.exitStartTranslation,
+        target = d.exitTargetTranslation,
+        shrink = shrink,
+    )
     applyThumbReturnFrame(
         source = source,
         cornerRadius = thumb.cornerRadius,
         rest = rest,
         startScale = d.exitStartScale,
-        trans = d.exitTranslation.value,
+        trans = trans,
         shrink = shrink,
         squircleEnabled = squircleEnabled,
     )
@@ -2639,6 +2658,20 @@ fun VideoScreen(
         resolveWeiboLink(unwrapped) ?: unwrapped
     }
 
+    val directCandidate = remember(url, liveRequested, fid, statusId) {
+        if (!liveRequested &&
+            isDirectVideoStream(url) &&
+            !isM3u8Stream(url) &&
+            !url.contains("live.video.weibocdn.com", ignoreCase = true) &&
+            !shouldRefreshDirectStreamBeforePlay(url, fid, statusId, false)
+        ) {
+            ResolvedVideo.DirectStream(url, referer = defaultRefererFor(url), isLive = false)
+        } else {
+            null
+        }
+    }
+    var directPreResolveTimedOut by remember(url, liveRequested, fid, statusId) { mutableStateOf(false) }
+
     var resolved by remember(url, liveRequested, fid, statusId) {
         val floatingMatch = floatingController.peekMatching(url)
         mutableStateOf<ResolvedVideo?>(
@@ -2650,13 +2683,7 @@ fun VideoScreen(
                     title = floatingMatch.request.title,
                     isLive = floatingMatch.request.isLive,
                 )
-                !liveRequested &&
-                    isDirectVideoStream(url) &&
-                    !isM3u8Stream(url) &&
-                    !url.contains("live.video.weibocdn.com", ignoreCase = true) &&
-                    !shouldRefreshDirectStreamBeforePlay(url, fid, statusId, false) -> {
-                    ResolvedVideo.DirectStream(url, referer = defaultRefererFor(url), isLive = false)
-                }
+                directCandidate != null && !canRefreshVideoSource(fid, statusId, false) -> directCandidate
                 else -> null
             },
         )
@@ -2664,16 +2691,38 @@ fun VideoScreen(
 
     LaunchedEffect(url, liveRequested, fid, statusId) {
         if (resolved == null) {
-            resolved = resolvePlayableVideo(url, isLive = liveRequested, fid = fid, statusId = statusId)
+            if (directCandidate != null && canRefreshVideoSource(fid, statusId, false)) {
+                val isWifi = platformNetworkType().equals("wifi", ignoreCase = true)
+                val startup = resolveStartupDirectStream(
+                    base = directCandidate,
+                    preference = App.settings.videoDefaultQuality,
+                    isWifi = isWifi,
+                ) {
+                    enrichDirectStreamQuality(directCandidate, fid, statusId)
+                }
+                directPreResolveTimedOut = startup.timedOut
+                resolved = startup.stream
+            } else {
+                resolved = resolvePlayableVideo(url, isLive = liveRequested, fid = fid, statusId = statusId)
+            }
         }
     }
 
     when (val state = resolved) {
         null -> {
+            var showLoadingHint by remember(url, directCandidate) { mutableStateOf(directCandidate == null) }
+            LaunchedEffect(directCandidate) {
+                if (!showLoadingHint) {
+                    delay(350L)
+                    showLoadingHint = true
+                }
+            }
             Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator()
-                    Text("正在解析视频…", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+                if (showLoadingHint) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator()
+                        Text("正在解析视频…", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+                    }
                 }
             }
         }
@@ -2740,7 +2789,8 @@ fun VideoScreen(
             var speedMenu by remember { mutableStateOf(false) }
             var qualityMenu by remember { mutableStateOf(false) }
             var moreMenu by remember { mutableStateOf(false) }
-            var userPickedQuality by remember(url) { mutableStateOf(false) }
+            var pendingStartPositionMs by remember(url) { mutableLongStateOf(0L) }
+            var pendingAutoPlay by remember(url) { mutableStateOf(true) }
             var resumedFloatingPending by remember(existingFloating) { mutableStateOf(existingFloating != null) }
             var longPressSpeedActive by remember { mutableStateOf(false) }
             var longPressSpeedLocked by remember { mutableStateOf(false) }
@@ -2866,29 +2916,16 @@ fun VideoScreen(
                 }
             }
 
-            // C15: 直链开头拿不到完整清晰度列表时，后台补齐清晰度选项并在用户未手动切画质前按默认清晰度生效。
+            // 起播前预解析超时或从悬浮小窗恢复时，后台仅补齐清晰度菜单，不再中途切换播放地址打断当前播放。
             LaunchedEffect(Unit) {
+                if (existingFloating == null && !directPreResolveTimedOut) return@LaunchedEffect
                 if (currentStream.qualityOptions.size > 1) return@LaunchedEffect
                 val snapshotUrl = currentStream.url
                 val enriched = enrichDirectStreamQuality(currentStream, fid, statusId)
                     ?: return@LaunchedEffect
                 if (currentStream.url != snapshotUrl) return@LaunchedEffect
                 if (currentStream.qualityOptions.size > 1) return@LaunchedEffect
-                val isWifi = platformNetworkType().equals("wifi", ignoreCase = true)
-                val resolved = if (existingFloating == null && !userPickedQuality) {
-                    applyPreferredVideoQuality(enriched, App.settings.videoDefaultQuality, isWifi)
-                } else {
-                    enriched
-                }
-                val switched = resolved.url != snapshotUrl
-                val pos = if (switched) player.currentPositionMs else 0L
-                val wasPlaying = if (switched) player.isPlaying else false
-                currentStream = resolved
-                if (switched) {
-                    delay(250L)
-                    if (pos > 0L) player.seekTo(pos)
-                    if (wasPlaying) player.play()
-                }
+                currentStream = mergeQualityOptionsOnly(currentStream, enriched)
             }
 
             LaunchedEffect(player, effectivePlaybackSpeed) {
@@ -2904,6 +2941,10 @@ fun VideoScreen(
                     resumedFloatingPending = false
                     return@LaunchedEffect
                 }
+                val startPos = pendingStartPositionMs
+                val autoPlay = pendingAutoPlay
+                pendingStartPositionMs = 0L
+                pendingAutoPlay = true
                 val headers = videoRequestHeaders(
                     url = currentStream.url,
                     referer = currentStream.referer,
@@ -2914,8 +2955,9 @@ fun VideoScreen(
                     headers = headers,
                     looping = shouldLoopVideoOnComplete(liveMode, App.settings.videoCompleteAction),
                     muted = false,
-                    autoPlay = true,
+                    autoPlay = autoPlay,
                     mimeTypeHint = currentStream.mimeTypeHint,
+                    startPositionMs = startPos,
                 )
             }
 
@@ -3301,20 +3343,16 @@ fun VideoScreen(
 
             fun switchQuality(nextUrl: String) {
                 if (nextUrl.isBlank() || nextUrl == currentStream.url) return
-                userPickedQuality = true
-                val position = player.currentPositionMs
+                val position = player.currentPositionMs.coerceAtLeast(0L)
                 val wasPlaying = player.isPlaying
                 val nextOption = currentStream.qualityOptions.firstOrNull { it.url == nextUrl }
+                pendingStartPositionMs = position
+                pendingAutoPlay = wasPlaying
                 currentStream = currentStream.copy(
                     url = nextUrl,
                     fallbackUrl = currentStream.qualityOptions.firstOrNull { it.url != nextUrl }?.url.orEmpty(),
                 )
                 qualityMenu = false
-                scope.launch {
-                    delay(250L)
-                    if (position > 0L) player.seekTo(position)
-                    if (wasPlaying) player.play()
-                }
                 flash("已切换至${nextOption?.label ?: "该清晰度"}")
             }
 

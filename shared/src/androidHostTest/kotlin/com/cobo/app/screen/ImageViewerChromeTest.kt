@@ -1,5 +1,8 @@
 package com.cobo.app.screen
 
+import androidx.compose.ui.geometry.Offset
+import com.cobo.app.ui.ImageZoomMillis
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -95,5 +98,22 @@ class ImageViewerChromeTest {
         assertTrue(shouldImageViewerOwnSystemBars(exiting = false, bgAlpha = 0.5f))
         assertFalse(shouldImageViewerOwnSystemBars(exiting = false, bgAlpha = 0.49f))
         assertFalse(shouldImageViewerOwnSystemBars(exiting = true, bgAlpha = 1f))
+    }
+
+    @Test
+    fun dragDismissExitDrivesScrimAndTranslationFromSingleUnifiedProgress() {
+        assertEquals(ImageZoomMillis, resolveDismissExitMillis(startBgAlpha = 1f, needsLongScroll = false))
+        assertEquals(317, resolveDismissExitMillis(startBgAlpha = 0.5f, needsLongScroll = false))
+        assertEquals(460, resolveDismissExitMillis(startBgAlpha = 0.8f, needsLongScroll = true))
+
+        assertEquals(0.8f, computeDismissExitBgAlpha(startBgAlpha = 0.8f, exitProgress = 0f), 0.0001f)
+        assertEquals(0.4f, computeDismissExitBgAlpha(startBgAlpha = 0.8f, exitProgress = 0.5f), 0.0001f)
+        assertEquals(0f, computeDismissExitBgAlpha(startBgAlpha = 0.8f, exitProgress = 1f), 0.0001f)
+
+        val start = Offset(0f, 300f)
+        val target = Offset(200f, -400f)
+        assertEquals(start, computeDismissExitTranslation(start, target, shrink = 0f))
+        assertEquals(Offset(100f, -50f), computeDismissExitTranslation(start, target, shrink = 0.5f))
+        assertEquals(target, computeDismissExitTranslation(start, target, shrink = 1f))
     }
 }

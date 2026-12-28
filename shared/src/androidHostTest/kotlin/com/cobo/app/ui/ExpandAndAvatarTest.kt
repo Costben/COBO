@@ -383,4 +383,34 @@ class ExpandAndAvatarTest {
         assertFalse(shouldRecordCoverOverlayPart(captureTick = 1, lastCapturedTick = 1, active = true, hasContent = true))
         assertTrue(shouldRecordCoverOverlayPart(captureTick = 0, lastCapturedTick = 0, active = true, hasContent = false))
     }
+
+    @Test
+    fun setBelowFrozenSupportsDragDismissWithoutOverridingPopOrTouchRelease() {
+        val nav = NavState(initialRoute = Route.Main, initialTab = 0)
+        val viewer = NavEntry(Route.Images(emptyList(), 0))
+        nav.stack.add(viewer)
+
+        nav.setBelowFrozen(viewer, true)
+        assertTrue(viewer.belowFrozen)
+
+        nav.setBelowFrozen(viewer, false)
+        assertFalse(viewer.belowFrozen)
+
+        // 用户已触碰下层解除冻结后不得再次重新冻结。
+        viewer.belowFreezeReleasedByTouch = true
+        nav.setBelowFrozen(viewer, true)
+        assertFalse(viewer.belowFrozen)
+
+        // 预测返回或退场由 NavState 接管，setBelowFrozen 不得干扰。
+        viewer.belowFreezeReleasedByTouch = false
+        viewer.previewing = true
+        viewer.belowFrozen = true
+        nav.setBelowFrozen(viewer, false)
+        assertTrue(viewer.belowFrozen)
+
+        viewer.previewing = false
+        viewer.exiting = true
+        nav.setBelowFrozen(viewer, false)
+        assertTrue(viewer.belowFrozen)
+    }
 }

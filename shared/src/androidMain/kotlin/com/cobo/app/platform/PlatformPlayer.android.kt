@@ -280,14 +280,17 @@ actual class PlatformVideoPlayer actual constructor() {
         muted: Boolean,
         autoPlay: Boolean,
         mimeTypeHint: String,
+        startPositionMs: Long,
     ) {
         if (released) return
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
         _errorMessage = null
         lastErrorCode = 0
         _hasRenderedFirstFrame = false
         _isLayerReady = false
         _isEnded = false
         _isBuffering = true
+        _currentPositionMs = safeStartMs
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
@@ -306,7 +309,11 @@ actual class PlatformVideoPlayer actual constructor() {
         val mediaSource = DefaultMediaSourceFactory(dsFactory).createMediaSource(mediaItem)
         exoPlayer.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         exoPlayer.volume = if (muted) 0f else 1f
-        exoPlayer.setMediaSource(mediaSource)
+        if (safeStartMs > 0L) {
+            exoPlayer.setMediaSource(mediaSource, safeStartMs)
+        } else {
+            exoPlayer.setMediaSource(mediaSource)
+        }
         exoPlayer.playWhenReady = autoPlay
         exoPlayer.prepare()
     }
