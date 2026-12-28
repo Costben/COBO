@@ -797,14 +797,21 @@ fun MainShell(nav: NavState) {
     val focusManager = LocalFocusManager.current
 
     // 首页搜索展开期间锁定标题行不折叠，防止部分折叠或软键盘弹出时挤压/裁切搜索胶囊；收起后恢复跟踪列表滚动。
+    // 开启滑动自动隐藏浮动栏时，双行/单行顶栏整条交给 hideProgress 控制收放，标题行不再随列表先折叠，
+    // 否则非触顶时上滑恢复只会露出 tab 行而缺标题与搜索按钮。
     // 通过 snapshotFlow 在副作用里监听 feedCollapse，避免列表滚动每像素触发整个 MainShell 顶层重组。
+    val autoHideFloatingBars = App.settings.autoHideFloatingBars
     val collapseShown = remember { Animatable(0f) }
-    LaunchedEffect(tab, feedSearchExpanded, minimalTopBar, barTitleHeightPx) {
+    LaunchedEffect(tab, feedSearchExpanded, minimalTopBar, autoHideFloatingBars, barTitleHeightPx) {
         var wasSearchExpanded = feedSearchExpanded
         var initialized = false
         snapshotFlow {
-            val raw = (feedCollapse / barTitleHeightPx).coerceIn(0f, 1f)
-            if (minimalTopBar || (tab == 0 && feedSearchExpanded)) 0f else raw
+            resolveFeedTitleFoldTarget(
+                raw = (feedCollapse / barTitleHeightPx).coerceIn(0f, 1f),
+                minimalTopBar = minimalTopBar,
+                autoHideFloatingBars = autoHideFloatingBars,
+                homeSearchExpanded = tab == 0 && feedSearchExpanded,
+            )
         }.collect { target ->
             val searchTransition = !initialized && (wasSearchExpanded != feedSearchExpanded || (feedSearchExpanded && collapseShown.value > 0f))
             initialized = true
@@ -1203,7 +1210,6 @@ fun MainShell(nav: NavState) {
     )
 
     val feedPanelCovering = tab == 0 && panelMounted
-    val autoHideFloatingBars = App.settings.autoHideFloatingBars
     val isWaterfall = shouldUseWaterfallFeed(
         isLandscape = LocalScreenConfig.current.isWide,
         mode = App.settings.landscapeLayoutMode,
@@ -2591,11 +2597,13 @@ private fun MainBarUnderlay(
     // 借由 COUI AppBarBlurOverlay 自带渐隐过渡作为状态栏模糊蒙版。
     val barSurfaceHideDistancePx = with(density) {
         when {
-            feedUsesTwoRowBar -> (TwoRowTopAppBarDefaults.SecondRowGap +
+            // 双行顶栏由 hideProgress 整条收起时标题行不随列表折叠，需要连第一行一起上移，
+            // 才能让 tab 行完全退到状态栏之上；未开启自动隐藏时 hideProgress 恒为 0，不产生偏移。
+            feedUsesTwoRowBar -> (FeedTitleRowHeight +
+                TwoRowTopAppBarDefaults.SecondRowGap +
                 TabRowDefaults.TabRowWithContourHeight +
                 TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
-            minimalTopBar -> FeedTitleRowHeight.toPx()
-            else -> 0f
+            else -> FeedTitleRowHeight.toPx()
         }
     }
     val barSurfaceHideShift = {
@@ -2663,7 +2671,7 @@ private fun MainBarUnderlay(
                     modifier = singleRowWidthMod
                         .offset {
                             val shift = if (!feedUsesTwoRowBar && (tab == 0 || feedWeight.value > 0.001f)) {
-                                materialShift() + if (minimalTopBar) barSurfaceHideShift() else 0
+                                materialShift() + barSurfaceHideShift()
                             } else {
                                 0
                             }
@@ -3549,6 +3557,17 @@ private val FeedTabTags = listOf("feed_tab_circle", "feed_tab_follow", "feed_tab
 internal val FeedTitleRowHeight = TopAppBarDefaults.CollapsedHeight
 
 /**
+ * 首页标题行的滚动折叠目标：极简顶栏、自动隐藏浮动栏或搜索展开时保持展开，
+ * 由 `hideProgress` / 搜索态接管显隐；其余情况沿用列表滚动折叠，避免普通阅读回滑时误露搜索栏。
+ */
+internal fun resolveFeedTitleFoldTarget(
+    raw: Float,
+    minimalTopBar: Boolean,
+    autoHideFloatingBars: Boolean,
+    homeSearchExpanded: Boolean,
+): Float = if (minimalTopBar || autoHideFloatingBars || homeSearchExpanded) 0f else raw
+
+/**
  * 搜索结果态下搜索框与筛选胶囊行之间的间距：便签两行顶栏的实测视觉距离是 17dp，
  * 52dp 的标题行里搜索框下方留 6dp，再空 11dp 正好对齐。
  */
@@ -3684,9 +3703,9 @@ private fun FeedTitleRow(
     val duoFoldedTabsOnly = false
     val duoExpandedInline = expandedInlineHeader != null && feedHasTabs
     val fusedTabsVisible = (minimalTopBar || duoExpandedInline) && feedHasTabs
-    val barAutoHidden by remember(minimalTopBar, duoExpandedInline, searchExpanded, hideProgress) {
+    val barAutoHidden by remember(duoExpandedInline, searchExpanded, hideProgress) {
         derivedStateOf {
-            minimalTopBar && !duoExpandedInline && !searchExpanded &&
+            !duoExpandedInline && !searchExpanded &&
                 hideProgress.value >= FloatingBarNonInteractiveThreshold
         }
     }
@@ -3741,7 +3760,7 @@ private fun FeedTitleRow(
             .then(barTopPaddingModifier)
             .then(if (searchExpanded && searchTopBarBounds != null) Modifier.reportTopBarBottom(searchTopBarBounds) else Modifier)
             .then(
-                if (minimalTopBar && !duoFoldedTabsOnly && !duoExpandedInline && !searchExpanded) {
+                if (!duoFoldedTabsOnly && !duoExpandedInline && !searchExpanded) {
                     Modifier
                         .graphicsLayer {
                             val hp = hideProgress.value.coerceIn(0f, 1f)
