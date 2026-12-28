@@ -100,6 +100,7 @@ class RouteTransition(
     val onHasReturnTarget: (Boolean) -> Unit = {},
     val onRegisterPreferredBounds: (((() -> Rect?)?) -> Unit) = {},
     val onAlignOrigin: () -> Unit = {},
+    val onSetBelowFrozen: (Boolean) -> Unit = {},
 )
 
 val LocalRouteTransition = staticCompositionLocalOf<RouteTransition?> { null }
@@ -939,6 +940,15 @@ class NavState private constructor(
         val scope = core.host ?: return
         scope.launch {
             alignCardBelowBar(origin, entry.preferredBoundsProvider)
+        }
+    }
+
+    /** 供自驱动拖拽退出的页面（如看图页）同步冻结底层路由，与返回手势保持一致的合成开销。 */
+    internal fun setBelowFrozen(entry: NavEntry, frozen: Boolean) {
+        if (entry.exiting || entry.previewing || isPaneEntry(entry)) return
+        val target = frozen && !entry.belowFreezeReleasedByTouch
+        if (entry.belowFrozen != target) {
+            entry.belowFrozen = target
         }
     }
 

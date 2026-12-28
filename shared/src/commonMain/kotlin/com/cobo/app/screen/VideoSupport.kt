@@ -22,6 +22,7 @@ import com.cobo.app.ui.isWeiboLiveLink
 import com.cobo.app.ui.resolveWeiboLink
 import com.cobo.app.ui.unwrapWeiboLink
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class VideoDoubleTapAction {
     SeekBackward,
@@ -704,7 +705,7 @@ internal fun pickRefreshedVideoFromStatus(
     return all.first().third
 }
 
-private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
+private suspend fun resolveWeiboFid(fid: String, probe: Boolean = true): ResolvedVideo? {
     val cookie = App.repo.desktopCookieOrNull() ?: App.repo.cookie()
     val mobileCookie = App.repo.cookie()
     val payload = JSONObject()
@@ -780,6 +781,7 @@ private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
             preference = App.settings.videoDefaultQuality,
             isWifi = isWifiNetworkNow(),
         )
+        if (!probe) return raw
         return probeStreamMedia(raw) ?: raw.fallbackUrl.takeIf { it.isNotBlank() }?.let {
             probeStreamMedia(raw.copy(url = it, fallbackUrl = ""))
         }
@@ -845,6 +847,7 @@ private suspend fun resolveWeiboFid(fid: String): ResolvedVideo? {
                 preference = App.settings.videoDefaultQuality,
                 isWifi = isWifiNetworkNow(),
             )
+            if (!probe) return raw
             return probeStreamMedia(raw) ?: raw
         }
     }
@@ -1002,23 +1005,24 @@ suspend fun refreshPlayableVideo(
     fid: String = "",
     statusId: String = "",
     isLive: Boolean = false,
+    probe: Boolean = true,
 ): ResolvedVideo? = withContext(ioDispatcher) {
     if (isLive || (!isDirectVideoStream(url) && !isM3u8Stream(url) && isWeiboLiveLink(url))) {
         resolveWeiboLive(url)?.takeIf { it is ResolvedVideo.DirectStream }?.let { return@withContext it }
     }
     val effectiveFid = fid.ifBlank { extractWeiboVideoFid(url).orEmpty() }
     if (effectiveFid.isNotBlank()) {
-        resolveWeiboFid(effectiveFid)?.let { return@withContext it }
+        resolveWeiboFid(effectiveFid, probe = probe)?.let { return@withContext it }
     }
     if (statusId.isNotBlank()) {
         val status = runCatching { App.repo.detail(statusId, force = true) }.getOrNull()
         if (status != null) {
             pickRefreshedVideoFromStatus(status)?.let { refreshed ->
-                return@withContext probeStreamMedia(refreshed) ?: refreshed
+                return@withContext if (probe) probeStreamMedia(refreshed) ?: refreshed else refreshed
             }
             val statusFid = status.video?.fid.orEmpty()
             if (statusFid.isNotBlank() && statusFid != effectiveFid) {
-                resolveWeiboFid(statusFid)?.let { return@withContext it }
+                resolveWeiboFid(statusFid, probe = probe)?.let { return@withContext it }
             }
         }
     }
@@ -1027,7 +1031,7 @@ suspend fun refreshPlayableVideo(
 
 /**
  * 直链播放时接口只返回一条流，按 fid / 微博 ID 再拉一次完整列表补上清晰度，
- * 播放地址保持不变，避免把已经开始的播放打断。
+ * 跳过冗余 CDN 探针请求以缩短起播前匹配耗时，播放地址本身保持不变。
  */
 internal suspend fun enrichDirectStreamQuality(
     base: ResolvedVideo.DirectStream,
@@ -1036,7 +1040,7 @@ internal suspend fun enrichDirectStreamQuality(
 ): ResolvedVideo.DirectStream? {
     if (fid.isBlank() && statusId.isBlank()) return null
     val resolved = runCatching {
-        refreshPlayableVideo(base.url, fid, statusId, base.isLive)
+        refreshPlayableVideo(base.url, fid, statusId, base.isLive, probe = false)
     }.getOrNull() as? ResolvedVideo.DirectStream ?: return null
     if (resolved.qualityOptions.size < 2) return null
     return resolved.copy(
@@ -1047,6 +1051,109 @@ internal suspend fun enrichDirectStreamQuality(
         qualityOptions = mergeQualityOptionsWithCurrent(resolved.qualityOptions, base.url),
     )
 }
+
+internal data class EnrichedQualityDecision(
+    val stream: ResolvedVideo.DirectStream,
+    val switched: Boolean,
+    val switchedLabel: String?,
+)
+
+/**
+ * C15: 直链视频后台补齐清晰度列表后的策略决策：
+ * - 默认清晰度为「自动」时延续当前播放流，仅补齐菜单，避免中途热切打断流畅体验；
+ * - 默认清晰度为固定档位（原画/高清/标清）且允许自动切换时，命中不同地址则切换到目标画质，
+ *   保留已知可用的当前直链作为首选回落源，并返回切换提示标签。
+ */
+internal fun resolveEnrichedDirectStreamUpdate(
+    current: ResolvedVideo.DirectStream,
+    enriched: ResolvedVideo.DirectStream,
+    preference: VideoDefaultQuality,
+    isWifi: Boolean,
+    allowAutoSwitch: Boolean,
+): EnrichedQualityDecision {
+    if (!allowAutoSwitch || preference == VideoDefaultQuality.Auto) {
+        return EnrichedQualityDecision(
+            stream = mergeQualityOptionsOnly(current, enriched),
+            switched = false,
+            switchedLabel = null,
+        )
+    }
+    val preferred = applyPreferredVideoQuality(enriched, preference, isWifi)
+    if (preferred.url == current.url) {
+        return EnrichedQualityDecision(
+            stream = mergeQualityOptionsOnly(current, enriched),
+            switched = false,
+            switchedLabel = null,
+        )
+    }
+    val label = preferred.qualityOptions.firstOrNull { it.url == preferred.url }?.label
+        ?: qualityLabelFromUrl(preferred.url)
+        ?: preference.label
+    val mergedOptions = mergeQualityOptionsWithCurrent(preferred.qualityOptions, current.url)
+    return EnrichedQualityDecision(
+        stream = preferred.copy(
+            fallbackUrl = current.url,
+            title = preferred.title.ifBlank { current.title },
+            qualityOptions = mergedOptions,
+        ),
+        switched = true,
+        switchedLabel = label,
+    )
+}
+
+internal const val FeedPreviewQualityResolveTimeoutMs = 1500L
+
+/** 判断信息流预览在起播前是否需要先按「视频默认清晰度」拉取清晰度列表。 */
+internal fun shouldResolveFeedPreviewQuality(
+    applyDefaultQuality: Boolean,
+    preference: VideoDefaultQuality,
+    fid: String,
+    statusId: String,
+): Boolean = applyDefaultQuality &&
+    preference != VideoDefaultQuality.Auto &&
+    canRefreshVideoSource(fid, statusId, isLive = false)
+
+/**
+ * 开启「预览应用默认清晰度」时，在信息流预览起播前限时匹配目标清晰度；
+ * 超时或失败时自动回落到原始直链，避免预览长时间无法出画。
+ */
+internal suspend fun resolveFeedPreviewDirectStream(
+    base: ResolvedVideo.DirectStream,
+    preference: VideoDefaultQuality,
+    isWifi: Boolean = true,
+    timeoutMs: Long = FeedPreviewQualityResolveTimeoutMs,
+    enrich: suspend () -> ResolvedVideo.DirectStream?,
+): ResolvedVideo.DirectStream {
+    if (preference == VideoDefaultQuality.Auto) return base
+    val enriched = withTimeoutOrNull(timeoutMs) { enrich() }
+        ?: return base
+    if (enriched.qualityOptions.size < 2) return base
+    val preferred = applyPreferredVideoQuality(enriched, preference, isWifi)
+    val mergedOptions = mergeQualityOptionsWithCurrent(preferred.qualityOptions, base.url)
+    return if (preferred.url != base.url) {
+        preferred.copy(
+            fallbackUrl = base.url,
+            title = preferred.title.ifBlank { base.title },
+            qualityOptions = mergedOptions,
+        )
+    } else {
+        preferred.copy(
+            title = preferred.title.ifBlank { base.title },
+            qualityOptions = mergedOptions,
+        )
+    }
+}
+
+internal fun mergeQualityOptionsOnly(
+    current: ResolvedVideo.DirectStream,
+    enriched: ResolvedVideo.DirectStream,
+): ResolvedVideo.DirectStream = current.copy(
+    fallbackUrl = current.fallbackUrl.ifBlank {
+        enriched.qualityOptions.firstOrNull { it.url != current.url }?.url.orEmpty()
+    },
+    title = current.title.ifBlank { enriched.title },
+    qualityOptions = mergeQualityOptionsWithCurrent(enriched.qualityOptions, current.url),
+)
 
 suspend fun resolvePlayableVideo(
     rawUrl: String,

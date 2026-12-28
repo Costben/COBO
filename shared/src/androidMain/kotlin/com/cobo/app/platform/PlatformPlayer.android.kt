@@ -41,20 +41,31 @@ import com.cobo.app.playback.shouldSyncSystemMedia
 import com.cobo.app.shared.R
 import java.io.File
 
-private val movieAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+internal val movieAudioAttributes: AudioAttributes = AudioAttributes.Builder()
     .setUsage(C.USAGE_MEDIA)
     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
     .build()
 
 @Stable
-actual class PlatformVideoPlayer actual constructor() {
+actual class PlatformVideoPlayer private constructor(
+    internal val exoPlayer: ExoPlayer,
+    adopted: Boolean,
+) {
+    actual constructor() : this(
+        exoPlayer = ExoPlayer.Builder(AndroidPlatformHolder.requireContext())
+            .setAudioAttributes(movieAudioAttributes, false)
+            .setWakeMode(C.WAKE_MODE_NONE)
+            .build(),
+        adopted = false,
+    )
+
+    internal companion object {
+        /** 接管信息流预览已在播放的 ExoPlayer 实例，全屏打开时直接复用缓冲与进度。 */
+        fun adopt(exoPlayer: ExoPlayer): PlatformVideoPlayer =
+            PlatformVideoPlayer(exoPlayer = exoPlayer, adopted = true)
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
-    // 默认不申请音频焦点也不持有唤醒锁，仅在 configureSystemMedia(enabled = true) 启用系统媒体控制时开启，
-    // 避免实况图等轻量内联播放打断外部音乐或拉起前台媒体服务。
-    internal val exoPlayer: ExoPlayer = ExoPlayer.Builder(AndroidPlatformHolder.requireContext())
-        .setAudioAttributes(movieAudioAttributes, false)
-        .setWakeMode(C.WAKE_MODE_NONE)
-        .build()
 
     private var _isPlaying by mutableStateOf(false)
     private var _isBuffering by mutableStateOf(false)
@@ -183,6 +194,18 @@ actual class PlatformVideoPlayer actual constructor() {
     }
 
     init {
+        if (adopted) {
+            _isPlaying = exoPlayer.isPlaying
+            _isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+            _isEnded = exoPlayer.playbackState == Player.STATE_ENDED
+            val size = exoPlayer.videoSize
+            if (size.width > 0 && size.height > 0) {
+                _videoWidth = size.width
+                _videoHeight = size.height
+            }
+            _hasRenderedFirstFrame = _videoWidth > 0 && _videoHeight > 0
+            syncPositions()
+        }
         exoPlayer.addListener(playerListener)
         AndroidPlatformHolder.addPipListener(pipStateObserver)
         mainHandler.post(ticker)
@@ -280,14 +303,17 @@ actual class PlatformVideoPlayer actual constructor() {
         muted: Boolean,
         autoPlay: Boolean,
         mimeTypeHint: String,
+        startPositionMs: Long,
     ) {
         if (released) return
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
         _errorMessage = null
         lastErrorCode = 0
         _hasRenderedFirstFrame = false
         _isLayerReady = false
         _isEnded = false
         _isBuffering = true
+        _currentPositionMs = safeStartMs
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
@@ -306,7 +332,11 @@ actual class PlatformVideoPlayer actual constructor() {
         val mediaSource = DefaultMediaSourceFactory(dsFactory).createMediaSource(mediaItem)
         exoPlayer.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         exoPlayer.volume = if (muted) 0f else 1f
-        exoPlayer.setMediaSource(mediaSource)
+        if (safeStartMs > 0L) {
+            exoPlayer.setMediaSource(mediaSource, safeStartMs)
+        } else {
+            exoPlayer.setMediaSource(mediaSource)
+        }
         exoPlayer.playWhenReady = autoPlay
         exoPlayer.prepare()
     }

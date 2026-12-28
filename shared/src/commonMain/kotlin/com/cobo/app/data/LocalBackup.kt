@@ -124,6 +124,8 @@ data class SettingsBackup(
     val livePhotoAutoPlay: Boolean? = null,
     val livePhotoSound: Boolean? = null,
     val videoDefaultQualityKey: String? = null,
+    val feedVideoSeamlessHandoff: Boolean? = null,
+    val feedVideoApplyDefaultQuality: Boolean? = null,
     val videoAutoFloatOnBack: Boolean? = null,
     val videoAutoCloseOnComplete: Boolean? = null,
     val videoCompleteActionKey: String? = null,
@@ -607,6 +609,8 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.livePhotoAutoPlay?.let { put("livePhotoAutoPlay", it) }
     s.livePhotoSound?.let { put("livePhotoSound", it) }
     s.videoDefaultQualityKey?.let { put("videoDefaultQualityKey", it) }
+    s.feedVideoSeamlessHandoff?.let { put("feedVideoSeamlessHandoff", it) }
+    s.feedVideoApplyDefaultQuality?.let { put("feedVideoApplyDefaultQuality", it) }
     s.videoAutoFloatOnBack?.let { put("videoAutoFloatOnBack", it) }
     s.videoAutoCloseOnComplete?.let { put("videoAutoCloseOnComplete", it) }
     s.videoCompleteActionKey?.let { put("videoCompleteActionKey", it) }
@@ -767,6 +771,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         livePhotoAutoPlay = optBoolOrNull("livePhotoAutoPlay"),
         livePhotoSound = optBoolOrNull("livePhotoSound"),
         videoDefaultQualityKey = optStrOrNull("videoDefaultQualityKey"),
+        feedVideoSeamlessHandoff = optBoolOrNull("feedVideoSeamlessHandoff"),
+        feedVideoApplyDefaultQuality = optBoolOrNull("feedVideoApplyDefaultQuality"),
         videoAutoFloatOnBack = optBoolOrNull("videoAutoFloatOnBack"),
         videoAutoCloseOnComplete = optBoolOrNull("videoAutoCloseOnComplete"),
         videoCompleteActionKey = optStrOrNull("videoCompleteActionKey"),

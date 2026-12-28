@@ -2340,7 +2340,7 @@ private fun mediaVideoEntries(
             items = VideoDefaultQuality.entries.map { it.label },
             selectedIndex = state.videoDefaultQuality.ordinal,
             title = "视频默认清晰度",
-            summary = "自动模式在 Wi-Fi 下优先最高画质",
+            summary = "自动模式优先流畅延续播放，不中途切画质",
             modifier = Modifier.testTag("settings_video_default_quality"),
             cardListPosition = pos,
             onSelectedIndexChange = { index ->
@@ -2363,6 +2363,38 @@ private fun mediaVideoEntries(
             title = "信息流视频自动播放",
             summary = "仅 Wi-Fi 下静音预览",
             modifier = Modifier.testTag("settings_feed_video_auto_play"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "feed_video_seamless_handoff",
+        title = "预览点击无缝接力",
+        summary = "点进正在预览的视频直接续播，不重新加载",
+        keywords = "视频 预览 接力 无缝 续播 全屏 自动播放 feed handoff seamless",
+        rowType = SettingsRowType.Switch,
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.feedVideoSeamlessHandoff,
+            onCheckedChange = { App.settings.applyFeedVideoSeamlessHandoff(it) },
+            title = "预览点击无缝接力",
+            summary = "点进正在预览的视频直接续播，不重新加载",
+            modifier = Modifier.testTag("settings_feed_video_seamless_handoff"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "feed_video_apply_default_quality",
+        title = "预览应用默认清晰度",
+        summary = "信息流预览前按「视频默认清晰度」匹配画质",
+        keywords = "视频 预览 默认 清晰度 画质 原画 高清 标清 自动播放 feed quality",
+        rowType = SettingsRowType.Switch,
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = App.settings.feedVideoApplyDefaultQuality,
+            onCheckedChange = { App.settings.applyFeedVideoApplyDefaultQuality(it) },
+            title = "预览应用默认清晰度",
+            summary = "信息流预览前按「视频默认清晰度」匹配画质",
+            modifier = Modifier.testTag("settings_feed_video_apply_default_quality"),
             cardListPosition = pos,
         )
     },
