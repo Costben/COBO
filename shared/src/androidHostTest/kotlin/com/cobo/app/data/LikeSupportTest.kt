@@ -368,4 +368,183 @@ class LikeSupportTest {
         assertEquals(listOf("desktop", "client"), trace3)
         assertFalse(limiter.shouldBypassClientLikeChannel("u1"))
     }
+
+    @Test
+    fun shouldAutoRetry20016SkipsMultiChannelFailures() = runBlocking {
+        // C13: 多通道回落失败包含尝试通道轨迹时，外层不再触发 20016 整链重复自动重试；单通道失败仍保留一次重试。
+        val limiter = LikeRateLimiter(nowMs = { 200_000L }, jitterMs = { 0L })
+        val err20016Client = attachEndpointDiagnostic(
+            ApiException("操作频繁，请您稍后再试", errno = "20016"),
+            channel = "客户端",
+            url = "https://api.weibo.cn/2/like/set_like",
+            loginMode = "客户端登录",
+        )
+        val err20016Desktop = attachEndpointDiagnostic(
+            ApiException("操作频繁，请您稍后再试", errno = "20016"),
+            channel = "桌面端",
+            url = "https://weibo.com/ajax/statuses/setLike",
+            loginMode = "客户端登录",
+        )
+        val errMobileExpired = attachEndpointDiagnostic(
+            ApiException("移动端登录态失效", errno = "-100"),
+            channel = "移动端",
+            url = "https://m.weibo.cn/api/attitudes/create",
+            loginMode = "客户端登录",
+        )
+
+        val multiRateLimitErr = runCatching {
+            executeLikeChannels(
+                isClientChannel = true,
+                hasDesktopCookie = true,
+                hasMobileCookie = true,
+                activeUid = "u1",
+                loginMode = "客户端登录",
+                limiter = limiter,
+                runClient = { throw err20016Client },
+                runDesktop = { throw err20016Desktop },
+                runMobile = { throw errMobileExpired },
+            )
+        }.exceptionOrNull()!!
+        assertTrue(isMultiChannelLikeFailure(multiRateLimitErr))
+        assertFalse(limiter.shouldAutoRetry20016(multiRateLimitErr, "u1"))
+
+        limiter.reset()
+        val client20016Desktop502Err = runCatching {
+            executeLikeChannels(
+                isClientChannel = true,
+                hasDesktopCookie = true,
+                hasMobileCookie = true,
+                activeUid = "u1",
+                loginMode = "客户端登录",
+                limiter = limiter,
+                runClient = { throw err20016Client },
+                runDesktop = {
+                    throw ApiHttpException(502, "bad gateway", "https://weibo.com/ajax/statuses/setLike", "桌面端")
+                },
+                runMobile = { throw errMobileExpired },
+            )
+        }.exceptionOrNull()!!
+        assertTrue(isTransient20016RateLimit(client20016Desktop502Err))
+        assertTrue(isMultiChannelLikeFailure(client20016Desktop502Err))
+        assertFalse(limiter.shouldAutoRetry20016(client20016Desktop502Err, "u1"))
+
+        limiter.reset()
+        val singleChannelErr = runCatching {
+            executeLikeChannels(
+                isClientChannel = true,
+                hasDesktopCookie = false,
+                hasMobileCookie = false,
+                activeUid = "u1",
+                loginMode = "客户端登录",
+                limiter = limiter,
+                runClient = { throw err20016Client },
+                runDesktop = { },
+                runMobile = { },
+            )
+        }.exceptionOrNull()!!
+        assertFalse(isMultiChannelLikeFailure(singleChannelErr))
+        assertTrue(limiter.shouldAutoRetry20016(singleChannelErr, "u1"))
+
+        limiter.reset()
+        val webMultiErr = runCatching {
+            executeLikeChannels(
+                isClientChannel = false,
+                hasDesktopCookie = true,
+                hasMobileCookie = true,
+                activeUid = "u1",
+                loginMode = "网页登录",
+                limiter = limiter,
+                runClient = { },
+                runDesktop = { throw err20016Desktop },
+                runMobile = {
+                    throw attachEndpointDiagnostic(
+                        ApiException("update weibo too fast!", errno = "20016"),
+                        channel = "移动端",
+                        url = "https://m.weibo.cn/api/attitudes/create",
+                        loginMode = "网页登录",
+                    )
+                },
+            )
+        }.exceptionOrNull()!!
+        assertTrue(isMultiChannelLikeFailure(webMultiErr))
+        assertFalse(limiter.shouldAutoRetry20016(webMultiErr, "u1"))
+
+        val httpMultiErr = ApiHttpException(
+            code = 400,
+            body = """{"ok":0,"errno":"20016","msg":"操作频繁"}""",
+            url = "https://weibo.com/ajax/statuses/setLike",
+            channel = "桌面端",
+            diagnostic = "客户端登录 · 尝试通道：客户端:操作频繁(errno=20016) → 桌面端 weibo.com/ajax/statuses/setLike(HTTP 400/操作频繁(errno=20016))",
+        )
+        assertTrue(isMultiChannelLikeFailure(httpMultiErr))
+        assertFalse(limiter.shouldAutoRetry20016(httpMultiErr, "u1"))
+    }
+
+    @Test
+    fun shouldRetryMobilePostForStSkipsLoginExpiredOkMinus100() {
+        assertFalse(shouldRetryMobilePostForSt(ok = -100, msg = "", errmsg = "", errorCode = null, isCsrf = false))
+        assertFalse(shouldRetryMobilePostForSt(ok = -100, msg = "st invalid", errmsg = "", errorCode = null, isCsrf = false))
+        assertFalse(shouldRetryMobilePostForSt(ok = 1, msg = "", errmsg = "", errorCode = null, isCsrf = false))
+        assertTrue(shouldRetryMobilePostForSt(ok = 0, msg = "", errmsg = "", errorCode = null, isCsrf = false))
+        assertTrue(shouldRetryMobilePostForSt(ok = 0, msg = "invalid st", errmsg = "", errorCode = "100006", isCsrf = true))
+    }
+
+    @Test
+    fun executeLikeChannelsPreservesDesktopRiskVerification() = runBlocking {
+        // C13: 桌面端命中安全验证时立即终止回落并保留验证链接，避免继续打移动端或被客户端 20016 覆盖。
+        val limiter = LikeRateLimiter(nowMs = { 300_000L }, jitterMs = { 0L })
+        val verifyErr = ApiException(
+            message = "需要完成身份验证",
+            errno = "20034",
+            verifyUrl = "https://passport.weibo.cn/security/verify?from=like",
+        )
+        val traceFallback = mutableListOf<String>()
+        val caughtFallback = runCatching {
+            executeLikeChannels(
+                isClientChannel = true,
+                hasDesktopCookie = true,
+                hasMobileCookie = true,
+                activeUid = "u1",
+                loginMode = "客户端登录",
+                limiter = limiter,
+                runClient = {
+                    traceFallback.add("client")
+                    throw ApiException("操作频繁，请您稍后再试", errno = "20016")
+                },
+                runDesktop = {
+                    traceFallback.add("desktop")
+                    throw verifyErr
+                },
+                runMobile = {
+                    traceFallback.add("mobile")
+                },
+            )
+        }.exceptionOrNull()!!
+        assertEquals(listOf("client", "desktop"), traceFallback)
+        assertTrue(isRiskVerificationRequired(caughtFallback))
+        assertEquals("https://passport.weibo.cn/security/verify?from=like", extractRiskVerifyUrl(caughtFallback))
+        assertTrue(caughtFallback.message.orEmpty().contains("尝试通道：客户端:"))
+
+        val traceBypass = mutableListOf<String>()
+        val caughtBypass = runCatching {
+            executeLikeChannels(
+                isClientChannel = true,
+                hasDesktopCookie = true,
+                hasMobileCookie = true,
+                activeUid = "u1",
+                loginMode = "客户端登录",
+                limiter = limiter,
+                runClient = { traceBypass.add("client") },
+                runDesktop = {
+                    traceBypass.add("desktop")
+                    throw verifyErr
+                },
+                runMobile = { traceBypass.add("mobile") },
+            )
+        }.exceptionOrNull()!!
+        assertEquals(listOf("desktop"), traceBypass)
+        assertTrue(limiter.shouldBypassClientLikeChannel("u1"))
+        assertTrue(isRiskVerificationRequired(caughtBypass))
+        assertEquals("https://passport.weibo.cn/security/verify?from=like", extractRiskVerifyUrl(caughtBypass))
+    }
 }
