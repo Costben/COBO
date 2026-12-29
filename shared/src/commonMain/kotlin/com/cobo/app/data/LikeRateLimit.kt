@@ -89,6 +89,11 @@ internal fun isNonRetryableLikeTargetError(err: Throwable): Boolean {
     return errno in setOf("20101", "20112", "20019")
 }
 
+/** C13: 多通道回落失败已包含其他通道尝试结果，外层不再整链重复自动重试 20016。 */
+internal fun isMultiChannelLikeFailure(err: Throwable): Boolean =
+    err.message.orEmpty().contains("尝试通道：") ||
+        (err is ApiHttpException && err.diagnostic.contains("尝试通道："))
+
 internal fun shouldFallbackClientLikeToDesktop(err: Throwable): Boolean {
     if (isLocalLikeGuardError(err) || isNonRetryableLikeTargetError(err)) return false
     if (isRiskVerificationRequired(err)) return false
@@ -211,6 +216,7 @@ internal class LikeRateLimiter(
 
     fun shouldAutoRetry20016(err: Throwable, uid: String?): Boolean {
         if (!isTransient20016RateLimit(err)) return false
+        if (isMultiChannelLikeFailure(err)) return false
         if (remainingCooldownSeconds(uid) > 0) return false
         val now = nowMs()
         val activeStrikes = if (lastStrikeAtMs > 0L && now - lastStrikeAtMs > LIKE_STRIKE_RESET_WINDOW_MS) {
@@ -387,6 +393,9 @@ internal suspend fun executeLikeChannels(
                 if (deskErr is CancellationException) throw deskErr
                 if (isNonRetryableLikeTargetError(deskErr)) throw deskErr
                 attempts.add("桌面端" to deskErr)
+                if (isRiskVerificationRequired(deskErr)) {
+                    throw enrichFallbackFailure(deskErr, attempts, loginMode)
+                }
                 if (isLikeCooldownRateLimit(deskErr)) {
                     recordLikeDiag("channel=desktop result=failed_while_bypassing_client error=${compactThrowableSummary(deskErr)}; continuing=mobile")
                     if (hasMobileCookie) {
@@ -426,6 +435,9 @@ internal suspend fun executeLikeChannels(
                     if (deskErr is CancellationException) throw deskErr
                     if (isNonRetryableLikeTargetError(deskErr)) throw deskErr
                     attempts.add("桌面端" to deskErr)
+                    if (isRiskVerificationRequired(deskErr)) {
+                        throw enrichFallbackFailure(deskErr, attempts, loginMode)
+                    }
                     recordLikeDiag("channel=desktop result=failed_after_client_fallback error=${compactThrowableSummary(deskErr)}; continuing=mobile")
                 }
             }

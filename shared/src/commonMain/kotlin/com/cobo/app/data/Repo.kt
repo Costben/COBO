@@ -4982,12 +4982,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             forcedRetryUsed = true
             sendOnce(forceConfig = true)
         }
-        val emptyFailure = root.optInt("ok", 0) != 1 &&
-            root.str("msg").isBlank() &&
-            root.str("errmsg").isBlank() &&
-            extractJsonErrorCode(root).isNullOrBlank()
-        if (!forcedRetryUsed && root.optInt("ok", 0) != 1 &&
-            (root.str("msg").contains("st", ignoreCase = true) || isCsrfBody(root) || emptyFailure)
+        if (!forcedRetryUsed && shouldRetryMobilePostForSt(
+                ok = root.optInt("ok", 0),
+                msg = root.str("msg"),
+                errmsg = root.str("errmsg"),
+                errorCode = extractJsonErrorCode(root),
+                isCsrf = isCsrfBody(root),
+            )
         ) {
             root = sendOnce(forceConfig = true)
         }
@@ -5157,12 +5158,19 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 throw attachEndpointDiagnostic(deskErr, "桌面端", "https://weibo.com$desktopPath", mode)
             }
         }
+        val clientChannel = isClientChannel()
         suspend fun runMobile() {
+            val reqCookie = session?.cookie
             try {
                 postOk(mobileUrl, mobileForm)
                 recordLikeDiag("channel=mobile result=success endpoint=${sanitizeEndpointForDiagnostic(mobileUrl)}")
             } catch (mobErr: Throwable) {
                 if (mobErr is CancellationException) throw mobErr
+                val mobileAuthRejected = (mobErr is ApiException && mobErr.errno == "-100") ||
+                    (mobErr is ApiHttpException && mobErr.code == 432)
+                if (clientChannel && mobileAuthRejected) {
+                    markClientMobileRejected(reqCookie)
+                }
                 recordLikeDiag("channel=mobile result=failed endpoint=${sanitizeEndpointForDiagnostic(mobileUrl)} error=${compactThrowableSummary(mobErr)}")
                 throw attachEndpointDiagnostic(mobErr, "移动端", mobileUrl, mode)
             }
@@ -5177,10 +5185,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 throw attachEndpointDiagnostic(e, "客户端", "https://api.weibo.cn/2/$clientPath", mode)
             }
         }
+        val currentMobileCookie = session?.cookie
+        val hasUsableMobileCookie = currentMobileCookie?.contains("SUB=") == true &&
+            (!clientChannel || !isClientMobileRejected(currentMobileCookie))
         executeLikeChannels(
-            isClientChannel = isClientChannel(),
+            isClientChannel = clientChannel,
             hasDesktopCookie = hasDesktopCookie(),
-            hasMobileCookie = session?.cookie?.contains("SUB=") == true,
+            hasMobileCookie = hasUsableMobileCookie,
             activeUid = activeUid,
             loginMode = mode,
             limiter = likeRateLimiter,
@@ -9802,6 +9813,18 @@ internal fun resolveProfileUpdateErrorMessage(
     }
     val raw = err.message.orEmpty().trim()
     return raw.ifBlank { "修改资料失败" }
+}
+
+internal fun shouldRetryMobilePostForSt(
+    ok: Int,
+    msg: String,
+    errmsg: String,
+    errorCode: String?,
+    isCsrf: Boolean,
+): Boolean {
+    if (ok == 1 || ok == -100) return false
+    val emptyFailure = msg.isBlank() && errmsg.isBlank() && errorCode.isNullOrBlank()
+    return msg.contains("st", ignoreCase = true) || isCsrf || emptyFailure
 }
 
 internal fun shouldFallbackLikeToDesktop(err: Throwable): Boolean {
