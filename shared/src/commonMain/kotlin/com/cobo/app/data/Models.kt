@@ -5702,6 +5702,72 @@ internal fun filterUserStatusesPage(uid: String, page: FeedPage): FeedPage {
 }
 
 /**
+ * 判断移动端容器响应是否为「登录注册后查看更多微博」拦截页（`card_type == 7` 且无任何 `mblog`）。
+ */
+internal fun isMobileLoginGateResponse(root: JSONObject?): Boolean {
+    if (root == null) return false
+    val data = root.optJSONObject("data") ?: root
+    val cards = data.optJSONArray("cards") ?: return false
+    if (cards.length() == 0) return false
+    var hasLoginGate = false
+    fun inspectCard(card: JSONObject?): Boolean {
+        if (card == null) return false
+        if (card.optJSONObject("mblog") != null) return true
+        if (card.optInt("card_type") == 7) {
+            val scheme = card.str("scheme")
+            val desc = card.str("desc")
+            if (scheme.contains("wblogin", ignoreCase = true) || desc.contains("登录")) {
+                hasLoginGate = true
+            }
+        }
+        return false
+    }
+    for (i in 0 until cards.length()) {
+        val card = cards.optJSONObject(i) ?: continue
+        if (inspectCard(card)) return false
+        val group = card.optJSONArray("card_group") ?: continue
+        for (j in 0 until group.length()) {
+            if (inspectCard(group.optJSONObject(j))) return false
+        }
+    }
+    return hasLoginGate
+}
+
+/**
+ * 合并个人主页公开兜底容器（`230283<uid>` 精选与 `231567<uid>` 视频）结果：
+ * - 剔除非目标作者的条目并按 `id` 去重；
+ * - 若调用方指定了 `feature`（1=原创 / 2=图片 / 3=视频），在本地补做一致筛选；
+ * - 置顶优先、其余按 `id` 倒序排列，且固定 `sinceId = null`（避免把子容器游标混回 `107603`）。
+ */
+internal fun mergePublicProfileFallbackPages(
+    uid: String,
+    feature: Int?,
+    featuredPage: FeedPage?,
+    videoPage: FeedPage?,
+): FeedPage {
+    val dedup = LinkedHashMap<String, Status>()
+    for (page in listOfNotNull(featuredPage, videoPage)) {
+        val filtered = filterUserStatusesPage(uid, page)
+        for (status in filtered.items) {
+            val matchesFeature = when (feature) {
+                1 -> status.retweeted == null
+                2 -> status.pics.isNotEmpty()
+                3 -> status.video != null
+                else -> true
+            }
+            if (matchesFeature && status.id.isNotBlank()) {
+                dedup.putIfAbsent(status.id, status)
+            }
+        }
+    }
+    val ordered = dedup.values.sortedWith(
+        compareByDescending<Status> { it.isTop }
+            .thenByDescending { it.id.toLongOrNull() ?: 0L },
+    )
+    return FeedPage(items = ordered, sinceId = null)
+}
+
+/**
  * 搜索联想列表里的单项：普通关键词建议，或第 5–7 位的大V/官方号直达项。
  */
 sealed interface SearchSuggestEntry {

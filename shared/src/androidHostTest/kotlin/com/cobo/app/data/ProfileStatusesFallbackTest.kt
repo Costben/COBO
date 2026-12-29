@@ -375,4 +375,86 @@ class ProfileStatusesFallbackTest {
         assertTrue(thrown?.message.orEmpty().contains("网页登录"))
         assertTrue(diag.any { it.contains("mobile->desktop err=") })
     }
+
+    @Test
+    fun emptyFirstPageUsesPublicFallbackWithoutBreakingGenuineEmpty() = runBlocking {
+        var publicCalls = 0
+        val recovered = resolveUserStatusesWithFallback(
+            uid = "6395846936",
+            sinceId = null,
+            isClientChannel = false,
+            preferDesktopForClient = false,
+            fetchClient = { error("not used") },
+            fetchMobile = { FeedPage(emptyList(), null) },
+            fetchDesktop = { null },
+            fetchPublicFallback = {
+                publicCalls++
+                FeedPage(listOf(statusOf("5381401735332406", uid = "6395846936")), null)
+            },
+        )
+        assertEquals(1, publicCalls)
+        assertEquals(listOf("5381401735332406"), recovered.items.map { it.id })
+
+        val genuineEmpty = resolveUserStatusesWithFallback(
+            uid = "6395846936",
+            sinceId = null,
+            isClientChannel = false,
+            preferDesktopForClient = false,
+            fetchClient = { error("not used") },
+            fetchMobile = { FeedPage(emptyList(), null) },
+            fetchDesktop = { null },
+            fetchPublicFallback = { null },
+        )
+        assertTrue(genuineEmpty.items.isEmpty())
+    }
+
+    @Test
+    fun publicFallbackLoginGateExceptionPropagatesAndSkipsContinuation() = runBlocking {
+        val gateError = ApiException("当前未登录，该账号需登录后查看微博", "-100")
+        val thrown = runCatching {
+            resolveUserStatusesWithFallback(
+                uid = "6395846936",
+                sinceId = null,
+                isClientChannel = false,
+                preferDesktopForClient = false,
+                fetchClient = { error("not used") },
+                fetchMobile = { FeedPage(emptyList(), null) },
+                fetchDesktop = { null },
+                fetchPublicFallback = { throw gateError },
+            )
+        }.exceptionOrNull()
+        assertSame(gateError, thrown)
+
+        var continuationFallbackCalled = false
+        val contEmpty = resolveUserStatusesWithFallback(
+            uid = "6395846936",
+            sinceId = "pg:2",
+            isClientChannel = false,
+            preferDesktopForClient = false,
+            fetchClient = { error("not used") },
+            fetchMobile = { FeedPage(emptyList(), null) },
+            fetchDesktop = { null },
+            fetchPublicFallback = {
+                continuationFallbackCalled = true
+                FeedPage(listOf(statusOf("1")), null)
+            },
+        )
+        assertTrue(contEmpty.items.isEmpty())
+        assertTrue(!continuationFallbackCalled)
+    }
+
+    @Test
+    fun clientChannelEmptyFirstPageFallsBackToPublicFallback() = runBlocking {
+        val page = resolveUserStatusesWithFallback(
+            uid = "6395846936",
+            sinceId = null,
+            isClientChannel = true,
+            preferDesktopForClient = false,
+            fetchClient = { FeedPage(emptyList(), null) },
+            fetchMobile = { FeedPage(emptyList(), null) },
+            fetchDesktop = { null },
+            fetchPublicFallback = { FeedPage(listOf(statusOf("5380676989485398", uid = "6395846936")), null) },
+        )
+        assertEquals(listOf("5380676989485398"), page.items.map { it.id })
+    }
 }
