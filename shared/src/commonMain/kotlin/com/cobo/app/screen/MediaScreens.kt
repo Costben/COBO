@@ -3099,6 +3099,9 @@ fun VideoScreen(
                     prefersExplicitTiltOrientation = prefersExplicitTiltOrientation,
                     disableAutoRotate = disableAutoRotate,
                 ),
+                requireMatchedSideBeforeFlip = isLandscapeView &&
+                    orientationOverride != null &&
+                    orientationOverride != PlatformOrientation.Portrait,
             )
             LaunchedEffect(sensorTiltSide, isLandscapeView, screenConfig.isLargeDisplay, disableAutoRotate) {
                 if (!screenConfig.isLargeDisplay &&
@@ -3321,6 +3324,17 @@ fun VideoScreen(
                     if (!stageEntering || stageTargetOrientation != targetOri) {
                         enterSeamlessLandscape(targetSide)
                     }
+                } else if (shouldCancelEnteringSeamlessStage(isLandscapeView, wantedLandscape, stageEntering)) {
+                    portraitStageJob?.cancel()
+                    stageTargetOrientation = null
+                    portraitStageJob = stageScope.launch {
+                        try {
+                            stageProgress.animateTo(0f, tween(durationMillis = 240, easing = stageEasing))
+                            stageEntering = false
+                        } catch (_: CancellationException) {
+                            // 由新方向请求接管清理
+                        }
+                    }
                 } else if (isLandscapeView && !wantedLandscape) {
                     if (!stageExiting) {
                         exitSeamlessLandscape()
@@ -3409,6 +3423,15 @@ fun VideoScreen(
                 )
                 qualityMenu = false
                 flash("已切换至${nextOption?.label ?: "该清晰度"}")
+            }
+
+            fun closeVideo() {
+                portraitStageJob?.cancel()
+                stageEntering = false
+                stageExiting = false
+                stageFlipping = false
+                restoreAppOrientation()
+                nav.pop()
             }
 
             fun handleBack() {
@@ -3670,7 +3693,7 @@ fun VideoScreen(
                                             }
                                             VideoCenterGestureAction.Close -> {
                                                 centerGestureSnapshot = VideoCenterGestureSnapshot()
-                                                nav.pop()
+                                                closeVideo()
                                             }
                                             VideoCenterGestureAction.None -> {
                                                 if (dir != VideoCenterGestureDirection.None) {
@@ -4058,7 +4081,7 @@ fun VideoScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 HighlightedIconButton(
-                                    onClick = { nav.pop() },
+                                    onClick = { closeVideo() },
                                     size = VideoTopBarButtonHeight,
                                 ) {
                                     Icon(COUIIcons.Close, "关闭", Modifier.size(20.dp))

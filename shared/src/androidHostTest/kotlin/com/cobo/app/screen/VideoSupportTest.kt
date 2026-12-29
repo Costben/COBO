@@ -1177,4 +1177,73 @@ class VideoSupportTest {
         }
         assertEquals(base.url, timedOut.url)
     }
+
+    @Test
+    fun tiltFlipGateBlocksImmediateOppositeFlipUntilLockedSideMatches() {
+        // 手动进入横屏侧 1 后，若首帧采样即处于相反侧 -1（未先对齐到 1），不触发 180° 二次翻转。
+        val manualGate = TiltFlipGate(initialSide = 1, requireMatchedSideBeforeFlip = true)
+        assertNull(manualGate.onSample(observedSide = -1, nowMs = 0L, debounceMs = 400L))
+        assertNull(manualGate.onSample(observedSide = -1, nowMs = 500L, debounceMs = 400L))
+        assertFalse(manualGate.baselineConfirmed)
+        assertEquals(1, manualGate.currentSide)
+
+        // 竖屏中性或空采样同样不会提前解除基线保护。
+        assertNull(manualGate.onSample(observedSide = 0, nowMs = 700L, debounceMs = 400L))
+        assertNull(manualGate.onSample(observedSide = null, nowMs = 900L, debounceMs = 400L))
+        assertFalse(manualGate.baselineConfirmed)
+
+        // 实际对齐到锁定侧 1 后武装完成，后续真正倒转 180° 到 -1 仍可正常跟随翻转。
+        assertNull(manualGate.onSample(observedSide = 1, nowMs = 1000L, debounceMs = 400L))
+        assertTrue(manualGate.baselineConfirmed)
+        assertNull(manualGate.onSample(observedSide = -1, nowMs = 1100L, debounceMs = 400L))
+        assertNull(manualGate.onSample(observedSide = -1, nowMs = 1499L, debounceMs = 400L))
+        assertEquals(-1, manualGate.onSample(observedSide = -1, nowMs = 1500L, debounceMs = 400L))
+        assertEquals(-1, manualGate.currentSide)
+
+        // 自动旋转模式（requireMatchedSideBeforeFlip = false）保持即时防抖翻转。
+        val autoGate = TiltFlipGate(initialSide = 0, requireMatchedSideBeforeFlip = false)
+        assertTrue(autoGate.baselineConfirmed)
+        assertNull(autoGate.onSample(observedSide = -1, nowMs = 0L, debounceMs = 400L))
+        assertEquals(-1, autoGate.onSample(observedSide = -1, nowMs = 400L, debounceMs = 400L))
+    }
+
+    @Test
+    fun tiltFlipGateImmediatelyArmsWhenWindowSideIsUnavailable() {
+        val gate = TiltFlipGate(initialSide = 0, requireMatchedSideBeforeFlip = true)
+        assertTrue(gate.baselineConfirmed)
+        assertNull(gate.onSample(observedSide = 1, nowMs = 0L, debounceMs = 400L))
+        assertEquals(1, gate.onSample(observedSide = 1, nowMs = 400L, debounceMs = 400L))
+    }
+
+    @Test
+    fun cancelsEnteringSeamlessStageWhenTargetRevertsToPortrait() {
+        assertTrue(
+            shouldCancelEnteringSeamlessStage(
+                isLandscapeView = false,
+                wantedLandscape = false,
+                stageEntering = true,
+            ),
+        )
+        assertFalse(
+            shouldCancelEnteringSeamlessStage(
+                isLandscapeView = false,
+                wantedLandscape = true,
+                stageEntering = true,
+            ),
+        )
+        assertFalse(
+            shouldCancelEnteringSeamlessStage(
+                isLandscapeView = true,
+                wantedLandscape = false,
+                stageEntering = true,
+            ),
+        )
+        assertFalse(
+            shouldCancelEnteringSeamlessStage(
+                isLandscapeView = false,
+                wantedLandscape = false,
+                stageEntering = false,
+            ),
+        )
+    }
 }

@@ -389,15 +389,22 @@ fun DetailScreen(
         }
     }
     val listState = rememberLazyListState()
+    val splitInteractionListState = rememberLazyListState()
     val postListState = rememberLazyListState()
+    val useSplitLayout = isSplitLandscape && status != null
+    val activeInteractionListState = selectDetailInteractionListState(
+        useSplitLayout = useSplitLayout,
+        singleColumnListState = listState,
+        splitInteractionListState = splitInteractionListState,
+    )
     if (PerfBenchHooks.enabled) {
         SideEffect {
-            PerfBenchHooks.activeDetailListState = listState
+            PerfBenchHooks.activeDetailListState = activeInteractionListState
             PerfBenchHooks.activeDetailCommentsCount = comments.size
         }
-        DisposableEffect(id) {
+        DisposableEffect(id, activeInteractionListState) {
             onDispose {
-                if (PerfBenchHooks.activeDetailListState === listState) {
+                if (PerfBenchHooks.activeDetailListState === activeInteractionListState) {
                     PerfBenchHooks.activeDetailListState = null
                     PerfBenchHooks.activeDetailCommentsCount = 0
                 }
@@ -406,15 +413,15 @@ fun DetailScreen(
     }
     DetailScrollReporter(
         id = id,
-        listState = listState,
+        listState = activeInteractionListState,
         postListState = postListState,
-        isSplitLandscape = isSplitLandscape,
+        isSplitLandscape = useSplitLayout,
         inDetailPane = inDetailPane,
         commentsCountProvider = { comments.size },
         repostsCountProvider = { reposts.size },
         nav = nav,
     )
-    BindScrollToTop(listState)
+    BindScrollToTop(activeInteractionListState)
     var lazyViewportHeightPx by remember(id) { mutableIntStateOf(0) }
     var pinSectionMinHeight by remember(id, effectiveInitialSection) {
         mutableStateOf(effectiveInitialSection != DetailInitialSection.Body)
@@ -426,9 +433,9 @@ fun DetailScreen(
 
     // 切换评论筛选、排序或「评论 / 转发」标签前保持互动区高度兜底，防止列表因条目减少被拉回正文顶部。
     fun preserveSectionPositionBeforeSwitch() {
-        if (isSplitLandscape) {
-            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                scope.launch { listState.scrollToItem(0, 0) }
+        if (useSplitLayout) {
+            if (splitInteractionListState.firstVisibleItemIndex > 0 || splitInteractionListState.firstVisibleItemScrollOffset > 0) {
+                scope.launch { splitInteractionListState.scrollToItem(0, 0) }
             }
             return
         }
@@ -485,9 +492,9 @@ fun DetailScreen(
             displayedTab = DetailSectionTab.Comments
         }
         scope.launch {
-            if (isSplitLandscape) {
-                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                    listState.animateScrollToItem(0, 0)
+            if (useSplitLayout) {
+                if (splitInteractionListState.firstVisibleItemIndex > 0 || splitInteractionListState.firstVisibleItemScrollOffset > 0) {
+                    splitInteractionListState.animateScrollToItem(0, 0)
                 }
             } else {
                 val headerIdx = detailSectionHeaderIndex((status?.editCount ?: 0) > 0)
@@ -832,8 +839,8 @@ fun DetailScreen(
     }
 
     // 仅在检测到用户主动拖拽时中止自动校准，避免程序内 scrollToItem 误触发 isScrollInProgress。
-    LaunchedEffect(listState) {
-        listState.interactionSource.interactions.collect { interaction ->
+    LaunchedEffect(activeInteractionListState) {
+        activeInteractionListState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) {
                 userScrolled = true
                 pendingSectionJump = false
@@ -913,9 +920,9 @@ fun DetailScreen(
         }
     }
 
-    LaunchedEffect(listState, activeTab, comments.size, reposts.size) {
+    LaunchedEffect(activeInteractionListState, activeTab, comments.size, reposts.size) {
         snapshotFlow {
-            val info = listState.layoutInfo
+            val info = activeInteractionListState.layoutInfo
             (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
         }.collect { (last, total) ->
             if (activeTab == DetailSectionTab.Comments) {
@@ -968,9 +975,9 @@ fun DetailScreen(
         forceShow = repostDialog || commentDialog || activeCommentDetail != null || repostComment != null,
         hasScrollTarget = true,
         isNearTop = { topSafeZonePx ->
-            val rightNearTop = listState.firstVisibleItemIndex == 0 &&
-                listState.firstVisibleItemScrollOffset <= topSafeZonePx
-            if (!isSplitLandscape) {
+            val rightNearTop = activeInteractionListState.firstVisibleItemIndex == 0 &&
+                activeInteractionListState.firstVisibleItemScrollOffset <= topSafeZonePx
+            if (!useSplitLayout) {
                 rightNearTop
             } else {
                 val leftNearTop = postListState.firstVisibleItemIndex == 0 &&
@@ -979,9 +986,9 @@ fun DetailScreen(
             }
         },
         isScrollInProgress = {
-            listState.isScrollInProgress || (isSplitLandscape && postListState.isScrollInProgress)
+            activeInteractionListState.isScrollInProgress || (useSplitLayout && postListState.isScrollInProgress)
         },
-        stateKey = Triple(listState, postListState, isSplitLandscape),
+        stateKey = Triple(activeInteractionListState, postListState, useSplitLayout),
         topSafeZone = 16.dp,
     )
     val detailHideProgress = detailBarScroll.hideProgress
@@ -1111,17 +1118,17 @@ fun DetailScreen(
                     commentLocateScrolled = true
                     val hasArchiveBanner = status != null && (isDeletedArchive || offlineHistoryFallback)
                     val targetItemIdx = detailCommentItemIndex(
-                        isSplitLandscape = isSplitLandscape,
+                        isSplitLandscape = useSplitLayout,
                         hasArchiveBanner = hasArchiveBanner,
                         hasEditHistory = !isDeletedArchive && (status?.editCount ?: 0) > 0,
                         visibleCommentIndex = visibleIdx,
                     )
                     repeat(2) { withFrameNanos { } }
                     if (userScrolled) return@LaunchedEffect
-                    if (abs(listState.firstVisibleItemIndex - targetItemIdx) > 12) {
-                        listState.scrollToItem(targetItemIdx, 0)
+                    if (abs(activeInteractionListState.firstVisibleItemIndex - targetItemIdx) > 12) {
+                        activeInteractionListState.scrollToItem(targetItemIdx, 0)
                     } else {
-                        listState.animateScrollToItem(targetItemIdx, 0)
+                        activeInteractionListState.animateScrollToItem(targetItemIdx, 0)
                     }
                     highlightedCommentId = match.rootComment.id
                     if (match.isSubReply) {
@@ -1649,7 +1656,7 @@ fun DetailScreen(
         ) {
             WallpaperBackdropLayer()
             CompositionLocalProvider(LocalBackdrop provides if (liveBackdropEnabled) backdrop else null) {
-                if (isSplitLandscape && status != null) {
+                if (useSplitLayout) {
                     val safePadding = rememberHorizontalSafePadding()
                     val layoutDirection = LocalLayoutDirection.current
                     val divGap = activeDivisionGap
@@ -1690,7 +1697,7 @@ fun DetailScreen(
                             )
                         }
                         LazyColumn(
-                            state = listState,
+                            state = splitInteractionListState,
                             modifier = Modifier
                                 .weight(rightWeight)
                                 .fillMaxHeight()
@@ -1742,11 +1749,11 @@ fun DetailScreen(
                 // 就被糊住。改成 COUI 原生的随滚动出现 —— 在顶部时透明，内容滚进顶栏底下 30dp 内淡入；
                 // 模糊关掉时是同一条淡入曲线，只是淡进来的是实色而不是虚化。
                 val density = LocalDensity.current
-                val detailBarScrollFraction by remember(listState, postListState, isSplitLandscape, density) {
+                val detailBarScrollFraction by remember(activeInteractionListState, postListState, useSplitLayout, density) {
                     derivedStateOf {
-                        val rightScrolled = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
-                        else listState.firstVisibleItemScrollOffset.toFloat()
-                        val leftScrolled = if (!isSplitLandscape) 0f
+                        val rightScrolled = if (activeInteractionListState.firstVisibleItemIndex > 0) Float.MAX_VALUE
+                        else activeInteractionListState.firstVisibleItemScrollOffset.toFloat()
+                        val leftScrolled = if (!useSplitLayout) 0f
                         else if (postListState.firstVisibleItemIndex > 0) Float.MAX_VALUE
                         else postListState.firstVisibleItemScrollOffset.toFloat()
                         val raw = AppBarBlurOverlayDefaults.scrollAlpha(maxOf(rightScrolled, leftScrolled), density)
@@ -2425,6 +2432,13 @@ fun DetailScreen(
         }
     }
 }
+
+/** 选中当前互动区对应的滚动状态，避免横屏分栏与单列竖屏共用同一锚点导致退出横屏后列表错位下跳。 */
+internal fun selectDetailInteractionListState(
+    useSplitLayout: Boolean,
+    singleColumnListState: LazyListState,
+    splitInteractionListState: LazyListState,
+): LazyListState = if (useSplitLayout) splitInteractionListState else singleColumnListState
 
 /** 去掉外框后补在列表 12dp 内边距上的横向留白，合计 16dp，与顶栏按钮外框对齐。 */
 internal val FlatCommentInset = 4.dp

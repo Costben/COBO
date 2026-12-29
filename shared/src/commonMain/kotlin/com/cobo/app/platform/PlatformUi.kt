@@ -197,7 +197,10 @@ internal expect fun currentWindowLandscapeSide(): Int?
 internal expect fun rememberLiveWindowLandscapeSide(): Int?
 
 @Composable
-internal expect fun rememberDeviceOrientationSide(enabled: Boolean): Int
+internal expect fun rememberDeviceOrientationSide(
+    enabled: Boolean,
+    requireMatchedSideBeforeFlip: Boolean = false,
+): Int
 
 @Composable
 internal expect fun VideoWindowRotationEffect()
