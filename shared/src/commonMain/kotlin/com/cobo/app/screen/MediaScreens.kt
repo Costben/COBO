@@ -313,6 +313,41 @@ internal fun shouldImageViewerOwnSystemBars(
     bgAlpha: Float,
 ): Boolean = !exiting && bgAlpha >= 0.5f
 
+// C1: 跨平台不同屏宽、字号缩放与折叠态外屏可用宽度下，看图页顶栏需计算页码可用宽度并防止与左右控件重叠。
+internal fun resolveImageViewerTopBarCenterMaxWidth(
+    containerWidth: Int,
+    startWidth: Int,
+    endWidth: Int,
+    minGap: Int,
+    minCenterWidth: Int,
+): Int {
+    val safeWidth = containerWidth.coerceAtLeast(0)
+    val safeGap = minGap.coerceAtLeast(0)
+    val startBound = if (startWidth > 0) startWidth.coerceAtLeast(0) + safeGap else 0
+    val endBound = if (endWidth > 0) safeWidth - endWidth.coerceAtLeast(0) - safeGap else safeWidth
+    val available = (endBound - startBound).coerceAtLeast(0)
+    return if (available >= minCenterWidth.coerceAtLeast(0)) available else 0
+}
+
+internal fun resolveImageViewerTopBarCenterX(
+    containerWidth: Int,
+    startWidth: Int,
+    centerWidth: Int,
+    endWidth: Int,
+    minGap: Int,
+): Int? {
+    val safeWidth = containerWidth.coerceAtLeast(0)
+    val safeCenter = centerWidth.coerceAtLeast(0)
+    if (safeCenter <= 0) return null
+    val safeGap = minGap.coerceAtLeast(0)
+    val minX = if (startWidth > 0) startWidth.coerceAtLeast(0) + safeGap else 0
+    val maxRight = if (endWidth > 0) safeWidth - endWidth.coerceAtLeast(0) - safeGap else safeWidth
+    val maxX = maxRight - safeCenter
+    if (maxX < minX) return null
+    val idealX = (safeWidth - safeCenter) / 2
+    return idealX.coerceIn(minX, maxX)
+}
+
 internal fun shouldAutoHideVideoControls(
     autoHideEnabled: Boolean,
     controlsVisible: Boolean,
@@ -482,6 +517,99 @@ private fun MediaMaterialPill(
                 contentAlignment = Alignment.Center,
                 content = content,
             )
+        }
+    }
+}
+
+@Composable
+private fun ImageViewerTopBarLayout(
+    modifier: Modifier = Modifier,
+    minGap: Dp = 8.dp,
+    minCenterWidth: Dp = MediaControlHeight,
+    start: @Composable () -> Unit,
+    center: @Composable () -> Unit,
+    end: @Composable () -> Unit,
+) {
+    Layout(
+        contents = listOf(start, center, end),
+        modifier = modifier,
+    ) { (startMeasurables, centerMeasurables, endMeasurables), constraints ->
+        val minGapPx = minGap.roundToPx()
+        val minCenterWidthPx = minCenterWidth.roundToPx()
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val hasBoundedWidth = constraints.hasBoundedWidth
+        val maxContainerWidth = if (hasBoundedWidth) constraints.maxWidth else Constraints.Infinity
+
+        val startPlaceable = startMeasurables.firstOrNull()?.measure(looseConstraints)
+        val startWidth = startPlaceable?.width ?: 0
+        val startHeight = startPlaceable?.height ?: 0
+
+        val endMaxWidth = if (hasBoundedWidth) {
+            (maxContainerWidth - if (startWidth > 0) startWidth + minGapPx else 0).coerceAtLeast(0)
+        } else {
+            Constraints.Infinity
+        }
+        val endPlaceable = endMeasurables.firstOrNull()?.measure(
+            looseConstraints.copy(maxWidth = endMaxWidth),
+        )
+        val endWidth = endPlaceable?.width ?: 0
+        val endHeight = endPlaceable?.height ?: 0
+
+        val centerMaxWidth = if (hasBoundedWidth) {
+            resolveImageViewerTopBarCenterMaxWidth(
+                containerWidth = maxContainerWidth,
+                startWidth = startWidth,
+                endWidth = endWidth,
+                minGap = minGapPx,
+                minCenterWidth = minCenterWidthPx,
+            )
+        } else {
+            Constraints.Infinity
+        }
+        val centerPlaceable = if (centerMaxWidth > 0) {
+            centerMeasurables.firstOrNull()?.measure(
+                looseConstraints.copy(maxWidth = centerMaxWidth),
+            )
+        } else {
+            null
+        }
+        val centerWidth = centerPlaceable?.width ?: 0
+        val layoutWidth = if (hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            val contentWidth = if (centerWidth > 0) {
+                startWidth +
+                    (if (startWidth > 0) minGapPx else 0) +
+                    centerWidth +
+                    (if (endWidth > 0) minGapPx else 0) +
+                    endWidth
+            } else {
+                startWidth + (if (startWidth > 0 && endWidth > 0) minGapPx else 0) + endWidth
+            }
+            maxOf(constraints.minWidth, contentWidth)
+        }
+        val centerX = if (centerPlaceable != null) {
+            resolveImageViewerTopBarCenterX(
+                containerWidth = layoutWidth,
+                startWidth = startWidth,
+                centerWidth = centerWidth,
+                endWidth = endWidth,
+                minGap = minGapPx,
+            )
+        } else {
+            null
+        }
+        val centerHeight = if (centerX != null) centerPlaceable?.height ?: 0 else 0
+        val layoutHeight = maxOf(constraints.minHeight, startHeight, centerHeight, endHeight)
+        val minEndX = if (startWidth > 0) startWidth + minGapPx else 0
+        val endX = (layoutWidth - endWidth).coerceAtLeast(minEndX)
+
+        layout(layoutWidth, layoutHeight) {
+            startPlaceable?.placeRelative(0, (layoutHeight - startHeight) / 2)
+            if (centerPlaceable != null && centerX != null) {
+                centerPlaceable.placeRelative(centerX, (layoutHeight - centerPlaceable.height) / 2)
+            }
+            endPlaceable?.placeRelative(endX, (layoutHeight - endHeight) / 2)
         }
     }
 }
@@ -975,7 +1103,8 @@ fun ImageViewerScreen(
             } else {
                 WindowInsets(top = stableTopInsetPx).union(WindowInsets.displayCutout)
             }
-            Box(
+            val imageTopButtons = App.settings.imageTopBarButtons
+            ImageViewerTopBarLayout(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer {
@@ -992,8 +1121,7 @@ fun ImageViewerScreen(
                         bottom = ScrimTail,
                     )
                     .then(if (!chromeVisible) Modifier.clearAndSetSemantics {} else Modifier),
-            ) {
-                Box(Modifier.align(Alignment.CenterStart)) {
+                start = {
                     HighlightedIconButton(
                         size = MediaControlHeight,
                         enabled = chromeVisible,
@@ -1006,118 +1134,172 @@ fun ImageViewerScreen(
                     ) {
                         Icon(COUIIcons.Close, "关闭", Modifier.size(20.dp))
                     }
-                }
-
-                // 仅在多图且开启「多图显示页码」时显示，单图不展示多余的 1 / 1。
-                if (App.settings.imageTopBarShowCounter && urls.size > 1) {
-                    Box(Modifier.align(Alignment.Center)) {
+                },
+                center = {
+                    // 仅在多图且开启「多图显示页码」时显示，单图不展示多余的 1 / 1。
+                    if (App.settings.imageTopBarShowCounter && urls.size > 1) {
                         MediaMaterialPill {
                             Text(
                                 "${pagerState.currentPage + 1} / ${urls.size}",
                                 color = LocalContentColor.current,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                }
-
-                if (currentPic?.isVideo != true) {
-                    val imageTopButtons = App.settings.imageTopBarButtons
-                    Row(
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (editableAvatar) {
-                            if (ImageTopBarButton.Original in imageTopButtons) {
-                                MediaMaterialPill(
-                                    onClick = if (chromeVisible) {
-                                        {
-                                            if (!frame.dismiss.exiting && !frame.dismiss.dragging) {
-                                                chromeInteractionTick++
-                                                original = !original
-                                                saveState.flash(if (original) "已切换到原图" else "已切回标准尺寸")
+                },
+                end = {
+                    if (currentPic?.isVideo != true && (editableAvatar || imageTopButtons.isNotEmpty())) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (editableAvatar) {
+                                if (ImageTopBarButton.Original in imageTopButtons) {
+                                    MediaMaterialPill(
+                                        onClick = if (chromeVisible) {
+                                            {
+                                                if (!frame.dismiss.exiting && !frame.dismiss.dragging) {
+                                                    chromeInteractionTick++
+                                                    original = !original
+                                                    saveState.flash(if (original) "已切换到原图" else "已切回标准尺寸")
+                                                }
                                             }
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                ) {
-                                    Text(
-                                        "原图",
-                                        color = if (original) COUITheme.colorScheme.primary else LocalContentColor.current,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                    )
-                                }
-                            }
-                            val menuScheme = COUITheme.colorScheme
-                            Box {
-                                HighlightedIconButton(
-                                    size = MediaControlHeight,
-                                    enabled = chromeVisible,
-                                    onClick = {
-                                        if (chromeVisible && !frame.dismiss.exiting && !frame.dismiss.dragging) {
-                                            chromeInteractionTick++
-                                            avatarMoreOpen = true
-                                        }
-                                    },
-                                ) {
-                                    val dotColor = LocalContentColor.current
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                        modifier = Modifier
-                                            .semantics { contentDescription = "更多" }
-                                            .testTag("image_viewer_more"),
+                                        } else {
+                                            null
+                                        },
                                     ) {
-                                        repeat(3) {
-                                            Box(
-                                                Modifier
-                                                    .size(3.5.dp)
-                                                    .clip(CircleShape)
-                                                    .background(dotColor),
-                                            )
-                                        }
+                                        Text(
+                                            "原图",
+                                            color = if (original) COUITheme.colorScheme.primary else LocalContentColor.current,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
                                 }
-                                OverlayCascadingListPopup(
-                                    show = avatarMoreOpen,
-                                    entries = listOf(
-                                        DropdownEntry(
-                                            items = listOf(
-                                                DropdownItem(
-                                                    text = "编辑头像",
-                                                    icon = { iconModifier ->
-                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = COUIIcons.Edit,
-                                                                contentDescription = "编辑",
-                                                                modifier = Modifier.size(18.dp),
-                                                                tint = menuScheme.onSurfaceContainer,
+                                val menuScheme = COUITheme.colorScheme
+                                Box {
+                                    HighlightedIconButton(
+                                        size = MediaControlHeight,
+                                        enabled = chromeVisible,
+                                        onClick = {
+                                            if (chromeVisible && !frame.dismiss.exiting && !frame.dismiss.dragging) {
+                                                chromeInteractionTick++
+                                                avatarMoreOpen = true
+                                            }
+                                        },
+                                    ) {
+                                        val dotColor = LocalContentColor.current
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            modifier = Modifier
+                                                .semantics { contentDescription = "更多" }
+                                                .testTag("image_viewer_more"),
+                                        ) {
+                                            repeat(3) {
+                                                Box(
+                                                    Modifier
+                                                        .size(3.5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dotColor),
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OverlayCascadingListPopup(
+                                        show = avatarMoreOpen,
+                                        entries = listOf(
+                                            DropdownEntry(
+                                                items = listOf(
+                                                    DropdownItem(
+                                                        text = "编辑头像",
+                                                        icon = { iconModifier ->
+                                                            Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    imageVector = COUIIcons.Edit,
+                                                                    contentDescription = "编辑",
+                                                                    modifier = Modifier.size(18.dp),
+                                                                    tint = menuScheme.onSurfaceContainer,
+                                                                )
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            avatarMoreOpen = false
+                                                            pickAvatar()
+                                                        },
+                                                    ),
+                                                    DropdownItem(
+                                                        text = "保存原图",
+                                                        icon = { iconModifier ->
+                                                            Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                                Icon(
+                                                                    imageVector = COUIIcons.Download,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.size(18.dp),
+                                                                    tint = menuScheme.onSurfaceContainer,
+                                                                )
+                                                            }
+                                                        },
+                                                        onClick = {
+                                                            avatarMoreOpen = false
+                                                            saveState.saveOne(
+                                                                SaveImageItem(
+                                                                    url = current,
+                                                                    liveUrl = currentPic?.live.orEmpty(),
+                                                                    preserveUrl = currentPic?.preserveUrl == true,
+                                                                ),
                                                             )
-                                                        }
-                                                    },
-                                                    onClick = {
-                                                        avatarMoreOpen = false
-                                                        pickAvatar()
-                                                    },
+                                                        },
+                                                    ),
                                                 ),
-                                                DropdownItem(
-                                                    text = "保存原图",
-                                                    icon = { iconModifier ->
-                                                        Box(iconModifier, contentAlignment = Alignment.Center) {
-                                                            Icon(
-                                                                imageVector = COUIIcons.Download,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(18.dp),
-                                                                tint = menuScheme.onSurfaceContainer,
-                                                            )
+                                            ),
+                                        ),
+                                        popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
+                                        onDismissRequest = { avatarMoreOpen = false },
+                                    )
+                                }
+                            } else {
+                                imageTopButtons.forEach { btn ->
+                                    when (btn) {
+                                        ImageTopBarButton.Original -> {
+                                            MediaMaterialPill(
+                                                onClick = if (chromeVisible) {
+                                                    {
+                                                        if (!frame.dismiss.exiting && !frame.dismiss.dragging) {
+                                                            chromeInteractionTick++
+                                                            original = !original
+                                                            saveState.flash(if (original) "已切换到原图" else "已切回标准尺寸")
                                                         }
-                                                    },
-                                                    onClick = {
-                                                        avatarMoreOpen = false
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            ) {
+                                                Text(
+                                                    "原图",
+                                                    color = if (original) COUITheme.colorScheme.primary else LocalContentColor.current,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        ImageTopBarButton.Save -> {
+                                            HighlightedIconButton(
+                                                size = MediaControlHeight,
+                                                enabled = chromeVisible,
+                                                onClick = {
+                                                    if (chromeVisible && !frame.dismiss.exiting && !frame.dismiss.dragging) {
+                                                        chromeInteractionTick++
                                                         saveState.saveOne(
                                                             SaveImageItem(
                                                                 url = current,
@@ -1125,88 +1307,41 @@ fun ImageViewerScreen(
                                                                 preserveUrl = currentPic?.preserveUrl == true,
                                                             ),
                                                         )
-                                                    },
-                                                ),
-                                            ),
-                                        ),
-                                    ),
-                                    popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
-                                    onDismissRequest = { avatarMoreOpen = false },
-                                )
-                            }
-                        } else {
-                            imageTopButtons.forEach { btn ->
-                                when (btn) {
-                                    ImageTopBarButton.Original -> {
-                                        MediaMaterialPill(
-                                            onClick = if (chromeVisible) {
-                                                {
-                                                    if (!frame.dismiss.exiting && !frame.dismiss.dragging) {
-                                                        chromeInteractionTick++
-                                                        original = !original
-                                                        saveState.flash(if (original) "已切换到原图" else "已切回标准尺寸")
                                                     }
-                                                }
-                                            } else {
-                                                null
-                                            },
-                                        ) {
-                                            Text(
-                                                "原图",
-                                                color = if (original) COUITheme.colorScheme.primary else LocalContentColor.current,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            )
+                                                },
+                                            ) {
+                                                Icon(
+                                                    COUIIcons.Download,
+                                                    if (currentPic?.isLive == true) "保存实况图" else "保存原图",
+                                                    Modifier.size(20.dp),
+                                                )
+                                            }
                                         }
-                                    }
-                                    ImageTopBarButton.Save -> {
-                                        HighlightedIconButton(
-                                            size = MediaControlHeight,
-                                            enabled = chromeVisible,
-                                            onClick = {
-                                                if (chromeVisible && !frame.dismiss.exiting && !frame.dismiss.dragging) {
-                                                    chromeInteractionTick++
-                                                    saveState.saveOne(
-                                                        SaveImageItem(
-                                                            url = current,
-                                                            liveUrl = currentPic?.live.orEmpty(),
-                                                            preserveUrl = currentPic?.preserveUrl == true,
-                                                        ),
-                                                    )
-                                                }
-                                            },
-                                        ) {
-                                            Icon(
-                                                COUIIcons.Download,
-                                                if (currentPic?.isLive == true) "保存实况图" else "保存原图",
-                                                Modifier.size(20.dp),
-                                            )
-                                        }
-                                    }
-                                    ImageTopBarButton.Share -> {
-                                        HighlightedIconButton(
-                                            size = MediaControlHeight,
-                                            enabled = chromeVisible,
-                                            onClick = {
-                                                if (chromeVisible && !frame.dismiss.exiting && !frame.dismiss.dragging && currentPic != null) {
-                                                    chromeInteractionTick++
-                                                    shareTarget = SaveImageItem(
-                                                        url = currentPic.large.ifBlank { current },
-                                                        liveUrl = currentPic.live,
-                                                        preserveUrl = currentPic.preserveUrl,
-                                                    )
-                                                }
-                                            },
-                                        ) {
-                                            Icon(COUIIcons.Share, "分享", Modifier.size(20.dp))
+                                        ImageTopBarButton.Share -> {
+                                            HighlightedIconButton(
+                                                size = MediaControlHeight,
+                                                enabled = chromeVisible,
+                                                onClick = {
+                                                    if (chromeVisible && !frame.dismiss.exiting && !frame.dismiss.dragging && currentPic != null) {
+                                                        chromeInteractionTick++
+                                                        shareTarget = SaveImageItem(
+                                                            url = currentPic.large.ifBlank { current },
+                                                            liveUrl = currentPic.live,
+                                                            preserveUrl = currentPic.preserveUrl,
+                                                        )
+                                                    }
+                                                },
+                                            ) {
+                                                Icon(COUIIcons.Share, "分享", Modifier.size(20.dp))
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
+                },
+            )
 
             // 仅实况图在左下角显示「实况」胶囊、右下角显示声音开关，与安卓版完全一致。
             if (currentPic?.isLive == true) {
