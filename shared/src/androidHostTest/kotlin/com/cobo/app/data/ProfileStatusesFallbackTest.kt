@@ -410,6 +410,7 @@ class ProfileStatusesFallbackTest {
 
     @Test
     fun publicFallbackLoginGateExceptionPropagatesAndSkipsContinuation() = runBlocking {
+        var desktopCalls = 0
         val gateError = ApiException("当前未登录，该账号需登录后查看微博", "-100")
         val thrown = runCatching {
             resolveUserStatusesWithFallback(
@@ -417,13 +418,18 @@ class ProfileStatusesFallbackTest {
                 sinceId = null,
                 isClientChannel = false,
                 preferDesktopForClient = false,
+                loginMode = "未登录/访客",
                 fetchClient = { error("not used") },
                 fetchMobile = { FeedPage(emptyList(), null) },
-                fetchDesktop = { null },
+                fetchDesktop = {
+                    desktopCalls++
+                    null
+                },
                 fetchPublicFallback = { throw gateError },
             )
         }.exceptionOrNull()
         assertSame(gateError, thrown)
+        assertEquals(1, desktopCalls)
 
         var continuationFallbackCalled = false
         val contEmpty = resolveUserStatusesWithFallback(
@@ -456,5 +462,17 @@ class ProfileStatusesFallbackTest {
             fetchPublicFallback = { FeedPage(listOf(statusOf("5380676989485398", uid = "6395846936")), null) },
         )
         assertEquals(listOf("5380676989485398"), page.items.map { it.id })
+    }
+
+    // C12
+    @Test
+    fun extractProfileContainerUidHandlesAllProfileFallbackContainers() {
+        assertEquals("6395846936", extractProfileContainerUid("1076036395846936"))
+        assertEquals("6395846936", extractProfileContainerUid("2310026395846936_-_HOTMBLOG"))
+        assertEquals("6395846936", extractProfileContainerUid("2302836395846936"))
+        assertEquals("6395846936", extractProfileContainerUid("2302836395846936_-_INFO"))
+        assertEquals("6395846936", extractProfileContainerUid("2315676395846936"))
+        assertEquals(null, extractProfileContainerUid("102803"))
+        assertEquals(null, extractProfileContainerUid("100103type=3&q=test"))
     }
 }

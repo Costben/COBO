@@ -5734,7 +5734,7 @@ internal fun isMobileLoginGateResponse(root: JSONObject?): Boolean {
 }
 
 /**
- * 合并个人主页公开兜底容器（`230283<uid>` 精选与 `231567<uid>` 视频）结果：
+ * 合并个人主页公开兜底容器（`231002<uid>_-_HOTMBLOG` 热门、`230283<uid>` 精选与 `231567<uid>` 视频）结果：
  * - 剔除非目标作者的条目并按 `id` 去重；
  * - 若调用方指定了 `feature`（1=原创 / 2=图片 / 3=视频），在本地补做一致筛选；
  * - 置顶优先、其余按 `id` 倒序排列，且固定 `sinceId = null`（避免把子容器游标混回 `107603`）。
@@ -5742,11 +5742,16 @@ internal fun isMobileLoginGateResponse(root: JSONObject?): Boolean {
 internal fun mergePublicProfileFallbackPages(
     uid: String,
     feature: Int?,
-    featuredPage: FeedPage?,
-    videoPage: FeedPage?,
+    vararg pages: FeedPage?,
+): FeedPage = mergePublicProfileFallbackPages(uid, feature, pages.filterNotNull())
+
+internal fun mergePublicProfileFallbackPages(
+    uid: String,
+    feature: Int?,
+    pages: List<FeedPage>,
 ): FeedPage {
     val dedup = LinkedHashMap<String, Status>()
-    for (page in listOfNotNull(featuredPage, videoPage)) {
+    for (page in pages) {
         val filtered = filterUserStatusesPage(uid, page)
         for (status in filtered.items) {
             val matchesFeature = when (feature) {

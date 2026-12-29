@@ -2147,7 +2147,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             val nextCursor = extractContainerPageFallbackCursor(root, fallbackPage, parsed.items.isNotEmpty())
             return if (nextCursor != null) parsed.copy(sinceId = nextCursor) else parsed
         }
-        val preserveAuthorUid = cid.removePrefix("107603").takeIf { cid.startsWith("107603") && it.isNotBlank() }
+        val preserveAuthorUid = extractProfileContainerUid(cid)
         if (allowClientChannel && isClientChannel() && (cookie == null || cookie == this.cookie())) {
             if (cid == "102803" && extra.isEmpty()) {
                 val hot = try {
@@ -2809,6 +2809,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     extra = params,
                     clientFrom = accountProtocol.from,
                 )
+                if (sinceId == null && isMobileLoginGateResponse(root)) {
+                    mobileHitLoginGate = true
+                }
                 val cardParsed = applyContainerPageFallback(parseContainerCards(root, preserveAuthorUid = uid), root)
                 if (cardParsed.items.isNotEmpty() || root.optJSONArray("statuses") == null) {
                     cardParsed
@@ -2843,6 +2846,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     allowClientChannel = false,
                     fallbackPage = currentPage,
                     allowVisitorFallback = !hasAccountDesktop,
+                    onRawRoot = { root ->
+                        if (sinceId == null && isMobileLoginGateResponse(root)) {
+                            mobileHitLoginGate = true
+                        }
+                    },
                 )
             },
             fetchDesktop = {
@@ -2869,6 +2877,20 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         },
                     )
                 }
+            },
+            fetchPublicFallback = if (sinceId == null) {
+                {
+                    fetchPublicProfileFallback(
+                        uid = uid,
+                        feature = null,
+                        force = force,
+                        loginGateHit = mobileHitLoginGate,
+                        hasAccountSession = hasAccountClient || hasAccountDesktop,
+                        cookie = account.cookie.ifBlank { null },
+                    )
+                }
+            } else {
+                null
             },
         )
     }
@@ -8421,6 +8443,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     params["since_id"] = sinceId
                 }
                 val root = containerGet("profile/statuses", params)
+                if (sinceId == null && isMobileLoginGateResponse(root)) {
+                    mobileHitLoginGate = true
+                }
                 applyCachedLongTextCardsRoot(root)
                 val cardParsed = applyContainerPageFallback(parseContainerCards(root, preserveAuthorUid = uid), root)
                 // C12: 避免空 cards 数组遮蔽 statuses 字段，且跳过 max_id=0 再回落 since_id/next_cursor。
@@ -8494,65 +8519,70 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             },
             fetchPublicFallback = if (sinceId == null) {
                 {
-                    if (!mobileHitLoginGate && hasSession()) {
-                        null
-                    } else {
-                        val featuredPage = if (feature == 3) {
-                            null
-                        } else {
-                            runCatching {
-                                container(
-                                    cid = "230283$uid",
-                                    force = force,
-                                    allowClientChannel = false,
-                                    allowVisitorFallback = true,
-                                )
-                            }.onFailure { if (it is CancellationException) throw it }
-                                .getOrNull()
-                        }
-                        val videoPage = if (feature == 2) {
-                            null
-                        } else {
-                            runCatching {
-                                container(
-                                    cid = "231567$uid",
-                                    force = force,
-                                    allowClientChannel = false,
-                                    allowVisitorFallback = true,
-                                )
-                            }.onFailure { if (it is CancellationException) throw it }
-                                .getOrNull()
-                        }
-                        val merged = mergePublicProfileFallbackPages(
-                            uid = uid,
-                            feature = feature,
-                            featuredPage = featuredPage,
-                            videoPage = videoPage,
-                        )
-                        onDiag?.invoke(
-                            "fetchPublicFallback loginGate=$mobileHitLoginGate " +
-                                "featured=${featuredPage?.items?.size ?: -1} " +
-                                "video=${videoPage?.items?.size ?: -1} " +
-                                "merged=${merged.items.size}",
-                        )
-                        if (merged.items.isNotEmpty()) {
-                            merged
-                        } else if (mobileHitLoginGate) {
-                            val msg = if (hasSession()) {
-                                "登录状态受限，暂时无法查看该账号微博，请重试或重新登录"
-                            } else {
-                                "当前未登录，该账号需登录后查看微博"
-                            }
-                            throw ApiException(msg, "-100")
-                        } else {
-                            null
-                        }
-                    }
+                    fetchPublicProfileFallback(
+                        uid = uid,
+                        feature = feature,
+                        force = force,
+                        loginGateHit = mobileHitLoginGate,
+                        hasAccountSession = hasSession(),
+                        onDiag = onDiag,
+                    )
                 }
             } else {
                 null
             },
         )
+    }
+
+    private suspend fun fetchPublicProfileFallback(
+        uid: String,
+        feature: Int?,
+        force: Boolean,
+        loginGateHit: Boolean,
+        hasAccountSession: Boolean,
+        cookie: String? = this.cookie(),
+        onDiag: ((String) -> Unit)? = null,
+    ): FeedPage? {
+        if (!loginGateHit && hasAccountSession) return null
+        val cids = when (feature) {
+            2 -> listOf("231002${uid}_-_HOTMBLOG", "230283$uid")
+            3 -> listOf("231567$uid")
+            else -> listOf("231002${uid}_-_HOTMBLOG", "230283$uid", "231567$uid")
+        }
+        val pages = coroutineScope {
+            cids.map { cid ->
+                async {
+                    runCatching {
+                        container(
+                            cid = cid,
+                            force = force,
+                            cookie = cookie,
+                            allowClientChannel = false,
+                            allowVisitorFallback = true,
+                        )
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                }
+            }.awaitAll().filterNotNull()
+        }
+        val merged = mergePublicProfileFallbackPages(
+            uid = uid,
+            feature = feature,
+            pages = pages,
+        )
+        onDiag?.invoke(
+            "fetchPublicFallback loginGate=$loginGateHit cids=${cids.joinToString(",")} " +
+                "pages=${pages.size} merged=${merged.items.size}",
+        )
+        if (merged.items.isNotEmpty()) return merged
+        if (loginGateHit) {
+            val msg = if (hasAccountSession) {
+                "登录状态受限，暂时无法查看该账号微博，请重试或重新登录"
+            } else {
+                "当前未登录，该账号需登录后查看微博"
+            }
+            throw ApiException(msg, "-100")
+        }
+        return null
     }
 
     private fun hasAuthenticatedDesktopCookie(): Boolean {
@@ -9887,6 +9917,18 @@ internal suspend fun collectDesktopUserStatusesAfterCutoff(
     return FeedPage(collected, lastNextCursor)
 }
 
+internal fun extractProfileContainerUid(cid: String): String? {
+    val prefix = when {
+        cid.startsWith("107603") -> "107603"
+        cid.startsWith("231002") -> "231002"
+        cid.startsWith("230283") -> "230283"
+        cid.startsWith("231567") -> "231567"
+        else -> return null
+    }
+    val raw = cid.removePrefix(prefix).substringBefore("_-_").trim()
+    return raw.takeIf { it.isNotEmpty() && it.all(Char::isDigit) }
+}
+
 internal suspend fun resolveUserStatusesWithFallback(
     uid: String,
     sinceId: String?,
@@ -10018,43 +10060,48 @@ internal suspend fun resolveUserStatusesWithFallback(
             throw enrichFallbackFailure(primaryError ?: attempts.first().second, attempts, loginMode)
         }
         if (sinceId == null && (clientPage != null || mobileFallback != null) && fetchPublicFallback != null) {
-            fetchPublicFallback()?.let { return diagResult("publicFallback", it) }
+            fetchPublicFallback()?.let { filterUserStatusesPage(uid, it) }
+                ?.takeIf { hasNewItems(it) }
+                ?.let { return diagResult("publicFallback", it) }
         }
         if (clientPage != null) return diagResult("client(end)", clientPage)
         if (mobileFallback != null) return diagResult("mobile(end)", mobileFallback)
+        if (sinceId == null && fetchPublicFallback != null) {
+            val rescued = runCatching { fetchPublicFallback()?.let { filterUserStatusesPage(uid, it) } }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (hasNewItems(rescued)) return diagResult("publicFallbackOnErr", rescued!!)
+        }
         throw enrichFallbackFailure(primaryError ?: ApiException("加载失败"), attempts, loginMode)
     }
     if (preferDesktopForClient && sinceId == null) {
         val desktop = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
             .onFailure { if (it is CancellationException) throw it }
             .getOrNull()
-        if (desktop != null) return diagResult("preferDesktop", desktop)
+        if (hasNewItems(desktop)) return diagResult("preferDesktop", desktop!!)
     }
-    return try {
-        val mobilePage = filterUserStatusesPage(uid, fetchMobile())
-        onDiag?.invoke("mobile filtered=${mobilePage.items.size} hasNew=${hasNewItems(mobilePage)} nextSince=${mobilePage.sinceId ?: "null"}")
-        if (canTryDesktop && (!hasNewItems(mobilePage) || mobilePage.sinceId == null)) {
+    val mobilePage = try {
+        val page = filterUserStatusesPage(uid, fetchMobile())
+        onDiag?.invoke("mobile filtered=${page.items.size} hasNew=${hasNewItems(page)} nextSince=${page.sinceId ?: "null"}")
+        if (canTryDesktop && (!hasNewItems(page) || page.sinceId == null)) {
             val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
             val desktop = deskRes.getOrNull()
             val deskErr = deskRes.exceptionOrNull()
             if (deskErr != null) onDiag?.invoke("mobile->desktop err=${compactThrowableSummary(deskErr)}")
             if (desktop != null && (hasNewItems(desktop) || !desktop.sinceId.isNullOrBlank())) {
-                return if (!hasNewItems(mobilePage)) {
+                return if (!hasNewItems(page)) {
                     diagResult("desktopAfterEmptyMobile", desktop)
                 } else {
-                    diagResult("mobile+desktop", mergeWithDesktopFallback(mobilePage, desktop))
+                    diagResult("mobile+desktop", mergeWithDesktopFallback(page, desktop))
                 }
             }
             // C12: 续翻时主通道无新增且桌面兜底抛出异常，向上抛错触发可重试状态，避免误判为「没有更多了」。
-            if (sinceId != null && !hasNewItems(mobilePage) && deskErr != null) {
+            if (sinceId != null && !hasNewItems(page) && deskErr != null) {
                 throw enrichFallbackFailure(deskErr, listOf("桌面端" to deskErr), loginMode)
             }
         }
-        if (sinceId == null && !hasNewItems(mobilePage) && fetchPublicFallback != null) {
-            fetchPublicFallback()?.let { return diagResult("publicFallback", it) }
-        }
-        diagResult("mobile", mobilePage)
+        page
     } catch (e: Throwable) {
         if (e is CancellationException) throw e
         onDiag?.invoke("mobile err=${compactThrowableSummary(e)}")
@@ -10062,14 +10109,26 @@ internal suspend fun resolveUserStatusesWithFallback(
         if (canTryDesktop) {
             val deskRes = runCatching { fetchDesktop()?.let { filterUserStatusesPage(uid, it) } }
                 .onFailure { if (it is CancellationException) throw it }
-            deskRes.getOrNull()?.let { return diagResult("desktopOnMobileErr", it) }
+            deskRes.getOrNull()?.takeIf { hasNewItems(it) }?.let { return diagResult("desktopOnMobileErr", it) }
             deskRes.exceptionOrNull()?.let {
                 attempts.add("桌面端" to it)
                 onDiag?.invoke("desktopOnMobileErr err=${compactThrowableSummary(it)}")
             }
         }
+        if (sinceId == null && fetchPublicFallback != null) {
+            val rescued = runCatching { fetchPublicFallback()?.let { filterUserStatusesPage(uid, it) } }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+            if (hasNewItems(rescued)) return diagResult("publicFallbackOnErr", rescued!!)
+        }
         throw enrichFallbackFailure(e, attempts, loginMode)
     }
+    if (sinceId == null && !hasNewItems(mobilePage) && fetchPublicFallback != null) {
+        fetchPublicFallback()?.let { filterUserStatusesPage(uid, it) }
+            ?.takeIf { hasNewItems(it) }
+            ?.let { return diagResult("publicFallback", it) }
+    }
+    return diagResult("mobile", mobilePage)
 }
 
 private suspend fun <T> resolveChannelSequence(
