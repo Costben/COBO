@@ -3,6 +3,7 @@ package com.cobo.app.screen
 import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -124,5 +125,130 @@ class ImageViewerChromeTest {
                 computeDismissExitTranslation(start, target, shrink = 0.3f).y,
         )
         assertEquals(target, computeDismissExitTranslation(start, target, shrink = 1f, velocityOffset = inertia))
+    }
+
+    // C1: 看图页顶栏在空间充足时保持页码居中，窄屏/大字号/多按钮组合下保持最小间距绝不重叠。
+    @Test
+    fun topBarCounterStaysCenteredWhenSpaceAllows() {
+        val maxWidth = resolveImageViewerTopBarCenterMaxWidth(
+            containerWidth = 388,
+            startWidth = 40,
+            endWidth = 152,
+            minGap = 8,
+            minCenterWidth = 40,
+        )
+        assertEquals(180, maxWidth)
+        assertEquals(
+            166,
+            resolveImageViewerTopBarCenterX(
+                containerWidth = 388,
+                startWidth = 40,
+                centerWidth = 56,
+                endWidth = 152,
+                minGap = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun topBarCounterShiftsLeftToAvoidOverlappingRightActions() {
+        // 360dp 屏宽（扣左右 12dp 后 336dp）+ 3 个右侧按钮（原图 + 保存 + 分享）
+        val container = 336
+        val start = 40
+        val center = 58
+        val end = 152
+        val gap = 8
+        val maxWidth = resolveImageViewerTopBarCenterMaxWidth(container, start, end, gap, minCenterWidth = 40)
+        assertEquals(128, maxWidth)
+
+        val centerX = resolveImageViewerTopBarCenterX(container, start, center, end, gap)!!
+        assertEquals(container - end - gap - center, centerX)
+        assertTrue(centerX >= start + gap)
+        assertTrue(centerX + center <= container - end - gap)
+    }
+
+    @Test
+    fun topBarCounterHandlesLargeFontAndOuterScreenClearance() {
+        // 模拟大字号下右侧「原图」与页码同时变宽，以及外屏右上挖孔避让导致可用宽度收窄
+        val container = 358
+        val start = 40
+        val center = 72
+        val end = 166
+        val gap = 8
+        val maxWidth = resolveImageViewerTopBarCenterMaxWidth(container, start, end, gap, minCenterWidth = 40)
+        assertEquals(136, maxWidth)
+
+        val centerX = resolveImageViewerTopBarCenterX(container, start, center, end, gap)!!
+        assertEquals(112, centerX)
+        assertEquals(184, centerX + center)
+        assertEquals(192, container - end)
+    }
+
+    @Test
+    fun topBarCounterCentersWithoutEndButtonsAndShiftsRightWhenStartWider() {
+        assertEquals(
+            140,
+            resolveImageViewerTopBarCenterX(
+                containerWidth = 336,
+                startWidth = 40,
+                centerWidth = 56,
+                endWidth = 0,
+                minGap = 8,
+            ),
+        )
+        assertEquals(
+            168,
+            resolveImageViewerTopBarCenterX(
+                containerWidth = 336,
+                startWidth = 160,
+                centerWidth = 56,
+                endWidth = 40,
+                minGap = 8,
+            ),
+        )
+    }
+
+    @Test
+    fun topBarCounterConstrainsOrHidesWhenGapTooSmall() {
+        // 极端窄屏（容器 240dp）：可用宽度 48dp >= 最小宽度 40dp，允许收窄后置于空隙内不重叠
+        val tightMax = resolveImageViewerTopBarCenterMaxWidth(
+            containerWidth = 240,
+            startWidth = 40,
+            endWidth = 136,
+            minGap = 8,
+            minCenterWidth = 40,
+        )
+        assertEquals(48, tightMax)
+        assertEquals(
+            48,
+            resolveImageViewerTopBarCenterX(
+                containerWidth = 240,
+                startWidth = 40,
+                centerWidth = tightMax,
+                endWidth = 136,
+                minGap = 8,
+            ),
+        )
+        assertNull(
+            resolveImageViewerTopBarCenterX(
+                containerWidth = 240,
+                startWidth = 40,
+                centerWidth = 56,
+                endWidth = 136,
+                minGap = 8,
+            ),
+        )
+
+        // 超窄屏（可用空隙 < 40dp）：返回 0，避免绘制变形胶囊或重叠
+        assertEquals(
+            0,
+            resolveImageViewerTopBarCenterMaxWidth(
+                containerWidth = 220,
+                startWidth = 40,
+                endWidth = 136,
+                minGap = 8,
+                minCenterWidth = 40,
+            ),
+        )
     }
 }
