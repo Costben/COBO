@@ -140,4 +140,48 @@ class FloatingBarScrollControllerTest {
         assertEquals(firstJob, parentJob.children.single())
         parentJob.cancel()
     }
+
+    @Test
+    fun autoHideKeepsFeedTitleExpandedForWholeBarHideWithoutChangingDefaultFold() {
+        assertEquals(
+            0.6f,
+            resolveFeedTitleFoldTarget(
+                raw = 0.6f,
+                minimalTopBar = false,
+                autoHideFloatingBars = false,
+                homeSearchExpanded = false,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            resolveFeedTitleFoldTarget(
+                raw = 1f,
+                minimalTopBar = false,
+                autoHideFloatingBars = true,
+                homeSearchExpanded = false,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            resolveFeedTitleFoldTarget(
+                raw = 1f,
+                minimalTopBar = true,
+                autoHideFloatingBars = false,
+                homeSearchExpanded = false,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            resolveFeedTitleFoldTarget(
+                raw = 1f,
+                minimalTopBar = false,
+                autoHideFloatingBars = false,
+                homeSearchExpanded = true,
+            ),
+            1e-4f,
+        )
+    }
 }
