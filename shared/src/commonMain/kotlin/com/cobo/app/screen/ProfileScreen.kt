@@ -22,6 +22,7 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.Orientation
@@ -30,10 +31,12 @@ import androidx.compose.foundation.gestures.ScrollableDefaults
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -44,6 +47,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -79,6 +83,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -98,9 +103,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollDispatcher
@@ -163,6 +172,7 @@ import com.cobo.app.data.ProfileDetail
 import com.cobo.app.data.ProfileGroupSelection
 import com.cobo.app.data.ProfileHeaderStyle
 import com.cobo.app.data.ProfileMediaAccessWindow
+import com.cobo.app.data.ProfileMoreMenuItem
 import com.cobo.app.data.ProfileRenameRecord
 import com.cobo.app.data.ReadLater
 import com.cobo.app.data.RelationKind
@@ -176,6 +186,8 @@ import com.cobo.app.data.computeProfileRenameStatus
 import com.cobo.app.data.findMediaWallJumpTarget
 import com.cobo.app.data.groupMediaWallItemsByMonth
 import com.cobo.app.data.mediaWallDedupToken
+import com.cobo.app.data.mergeUserPreview
+import com.cobo.app.data.peekUserPreview
 import com.cobo.app.data.prepareMediaWallData
 import com.cobo.app.data.resolveEffectiveMediaAccessRange
 import com.cobo.app.data.resolveMediaWallItemYearMonth
@@ -266,12 +278,15 @@ import io.github.suqi8.coui.kmp.basic.ButtonDefaults
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
+import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.basic.CardListPosition
 import io.github.suqi8.coui.kmp.basic.DropdownEntry
 import io.github.suqi8.coui.kmp.basic.DropdownItem
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
+import io.github.suqi8.coui.kmp.basic.HighlightedIconButtonDefaults
 import io.github.suqi8.coui.kmp.basic.ListPopupDefaults
+import io.github.suqi8.coui.kmp.basic.MarqueeText
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.SmallTopAppBar
 import io.github.suqi8.coui.kmp.basic.StickySegmentTabBarOverlay
@@ -313,7 +328,9 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.layout
@@ -433,9 +450,9 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     val key = uid.orEmpty()
     val tag = FollowTags[key]
     val haptic = LocalHapticFeedback.current
-    // 顶栏的「更多」菜单要用到头像和昵称（二维码弹窗），而资料本身在内容区里加载，
-    // 这里只收一份镜像，不参与页面布局。
-    var profileUser by remember(uid) { mutableStateOf<User?>(null) }
+    val initialPreviewUser = remember(uid) { peekInitialProfileUser(uid) }
+    // 顶栏的「更多」菜单要用到头像和昵称（二维码弹窗），进入首帧优先复用内存预览避免闪白/加载中。
+    var profileUser by remember(uid) { mutableStateOf(initialPreviewUser) }
     var editProfileOpen by remember(uid) { mutableStateOf(false) }
     val blur = blurEffectsEnabled()
     val backdrop = rememberOffscreenCachedLayerBackdrop(blur)
@@ -451,11 +468,11 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         (TabRowDefaults.TabRowWithContourHeight + TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
     }
     val listState = rememberLazyListState()
-    val tabState = remember(uid) { ProfileTabState() }
+    val tabState = remember(uid) { ProfileTabState().apply { user = initialPreviewUser } }
     val topBarBounds = remember { TopBarBounds() }
     val coverTopBarOverlay = rememberCoverTopBarOverlay()
     val profileOrigins = LocalImageOrigins.current
-    var activeCoverUrl by remember(uid) { mutableStateOf<String?>(null) }
+    var activeCoverUrl by remember(uid) { mutableStateOf(initialPreviewUser?.covers?.firstOrNull()) }
     val scrollAlpha = remember(tabState, listState, barDensity) {
         {
             val scrolled = tabState.effectiveScrollOffsetPx(listState)
@@ -623,14 +640,10 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                             )
                         }
                         .background(
-                            if (bleedHasCover) {
-                                if (isDarkTheme()) {
-                                    Brush.linearGradient(listOf(Color(0xFF2B2C30), Color(0xFF1F2024)))
-                                } else {
-                                    Brush.linearGradient(listOf(Color(0xFFE7E9EC), Color(0xFFD9DCE2)))
-                                }
+                            if (isDarkTheme()) {
+                                Brush.linearGradient(listOf(Color(0xFF2B2C30), Color(0xFF1F2024)))
                             } else {
-                                Brush.linearGradient(listOf(bleedScheme.primaryContainer, bleedScheme.surfaceContainer))
+                                Brush.linearGradient(listOf(Color(0xFFE7E9EC), Color(0xFFD9DCE2)))
                             },
                         ),
                 ) {
@@ -811,6 +824,33 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                         .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
                         .then(if (!tabState.searchExpanded) Modifier.scrollToTopOnTap() else Modifier),
                 ) {
+                    val foldSearchToMore = App.settings.profileFoldSearchToMore
+                    val foldFilterToMore = App.settings.profileFoldFilterToMore
+                    val topBarAvatarCapsule = App.settings.profileTopBarAvatarCapsule
+                    val filterGroupByTime = App.settings.profileMediaGroupByTime
+                    val filterWaterfallAggregate = App.settings.profileMediaWaterfallAggregate
+                    val topBarNickname = resolveProfileTopBarNickname(profileUser, UserRemarks[dmTargetUid])
+                    val titleMorphStartPx = with(density) { (ProfileCoverExtraHeight - 8.dp).toPx() }
+                    val titleMorphEndPx = with(density) { (ProfileCoverExtraHeight + 48.dp).toPx() }
+                    val titleMorphProgress by remember(
+                        tabState,
+                        listState,
+                        titleMorphStartPx,
+                        titleMorphEndPx,
+                        topBarNickname,
+                    ) {
+                        derivedStateOf {
+                            if (topBarNickname.isBlank()) {
+                                0f
+                            } else {
+                                resolveProfileTopBarTitleMorph(
+                                    scrollOffsetPx = tabState.effectiveScrollOffsetPx(listState),
+                                    startPx = titleMorphStartPx,
+                                    endPx = titleMorphEndPx,
+                                )
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -826,18 +866,77 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                     BackIconButton { nav.pop() }
                                     Spacer(Modifier.width(TopAppBarDefaults.NavigationIconGap))
                                 }
-                                Text(
-                                    text = "主页",
-                                    fontSize = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() },
-                                    fontWeight = FontWeight(550),
-                                    color = animatedTitleColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    softWrap = false,
+                                val titleTextSp = with(LocalDensity.current) { TopAppBarDefaults.ToolbarTitleTextSize.toSp() }
+                                val titleSlidePx = with(LocalDensity.current) { 10.dp.toPx() }
+                                val capsuleBackdrop = LocalBackdrop.current
+                                BoxWithConstraints(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .fillMaxHeight()
                                         .padding(end = TopAppBarDefaults.ActionIconGap),
-                                )
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    val defaultTitleAlpha = (1f - titleMorphProgress * 1.35f).coerceIn(0f, 1f)
+                                    val scrolledTitleAlpha = ((titleMorphProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                                    if (defaultTitleAlpha > 0.01f) {
+                                        Text(
+                                            text = "主页",
+                                            fontSize = titleTextSp,
+                                            fontWeight = FontWeight(550),
+                                            color = animatedTitleColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            softWrap = false,
+                                            modifier = Modifier.graphicsLayer {
+                                                alpha = defaultTitleAlpha
+                                                translationY = -titleSlidePx * titleMorphProgress
+                                            },
+                                        )
+                                    }
+                                    if (scrolledTitleAlpha > 0.01f && topBarNickname.isNotBlank()) {
+                                        val useCapsule = shouldShowProfileTopBarAvatarCapsule(
+                                            settingEnabled = topBarAvatarCapsule,
+                                            availableSlotWidthDp = maxWidth.value,
+                                            hasNickname = topBarNickname.isNotBlank(),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .graphicsLayer {
+                                                    alpha = scrolledTitleAlpha
+                                                    translationY = titleSlidePx * (1f - titleMorphProgress)
+                                                },
+                                            contentAlignment = Alignment.CenterStart,
+                                        ) {
+                                            if (useCapsule) {
+                                                ProfileTopBarAvatarCapsule(
+                                                    avatarUrl = profileUser?.avatar,
+                                                    nickname = topBarNickname,
+                                                    textColor = animatedTitleColor,
+                                                    marqueeEnabled = titleMorphProgress >= 0.85f,
+                                                    backdrop = capsuleBackdrop,
+                                                    modifier = Modifier.testTag("profile_top_bar_avatar_capsule"),
+                                                )
+                                            } else {
+                                                MarqueeText(
+                                                    text = topBarNickname,
+                                                    color = animatedTitleColor,
+                                                    style = TextStyle(
+                                                        fontSize = titleTextSp,
+                                                        fontWeight = FontWeight(550),
+                                                        color = animatedTitleColor,
+                                                    ),
+                                                    marqueeEnabled = titleMorphProgress >= 0.85f,
+                                                    startLocation = 0.dp,
+                                                    fadingEdgeWidth = 18.dp,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("profile_top_bar_nickname"),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                         if (railActive) {
@@ -878,15 +977,17 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                             },
                             onSearch = { tabState.commitSearch(it) },
                             onCancel = { tabState.cancelSearch() },
-                            showSearchButton = true,
+                            showSearchButton = !foldSearchToMore,
                             cancelText = "取消",
                             modifier = Modifier.testTag("profile_search_bar"),
                             titleContent = profileTitleContent,
                             extraActions = {
-                                ProfileContentFilterAction(
-                                    filter = tabState.filter,
-                                    onOpenDateFilter = { tabState.filterSheetOpen = true },
-                                )
+                                if (!foldFilterToMore) {
+                                    ProfileContentFilterAction(
+                                        filter = tabState.filter,
+                                        onOpenDateFilter = { tabState.filterSheetOpen = true },
+                                    )
+                                }
                                 ProfileMoreAction(
                                     tag = tag,
                                     uid = resolvedUidForActions,
@@ -902,6 +1003,27 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                         null
                                     },
                                     onCopyDiagLog = copyDiagAction,
+                                    onFoldedSearch = if (foldSearchToMore) ({ tabState.openSearch() }) else null,
+                                    foldedSearchQuery = tabState.filter.query,
+                                    foldedFilterItems = if (foldFilterToMore) {
+                                        buildProfileFilterMenuItems(
+                                            filter = tabState.filter,
+                                            onOpenDateFilter = { tabState.filterSheetOpen = true },
+                                            groupByTime = filterGroupByTime,
+                                            waterfallAggregate = filterWaterfallAggregate,
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                    foldedFilterSummary = if (foldFilterToMore) {
+                                        profileFilterMenuSummary(
+                                            filter = tabState.filter,
+                                            groupByTime = filterGroupByTime,
+                                            waterfallAggregate = filterWaterfallAggregate,
+                                        )
+                                    } else {
+                                        null
+                                    },
                                 )
                             },
                         )
@@ -956,6 +1078,139 @@ fun ProfileScreen(nav: NavState, uid: String?) {
             )
         }
     }
+}
+
+internal const val ProfileTopBarCapsuleMinWidthDp = 145f
+private val ProfileCoverArchRadius = 22.dp
+
+internal fun resolveProfileTopBarNickname(
+    user: User?,
+    remark: String?,
+): String = remark?.trim()?.takeIf { it.isNotEmpty() }
+    ?: user?.name?.trim().orEmpty()
+
+internal fun resolveProfileTopBarTitleMorph(
+    scrollOffsetPx: Float,
+    startPx: Float,
+    endPx: Float,
+): Float {
+    if (scrollOffsetPx <= startPx) return 0f
+    val span = (endPx - startPx).coerceAtLeast(1f)
+    return ((scrollOffsetPx - startPx) / span).coerceIn(0f, 1f)
+}
+
+internal fun shouldShowProfileTopBarAvatarCapsule(
+    settingEnabled: Boolean,
+    availableSlotWidthDp: Float,
+    hasNickname: Boolean,
+): Boolean = settingEnabled && hasNickname && availableSlotWidthDp >= ProfileTopBarCapsuleMinWidthDp
+
+internal fun resolveProfileCoverArchRadiusDp(
+    baseRadiusDp: Float,
+    scrollOffsetPx: Float,
+    flattenDistancePx: Float,
+): Float {
+    if (baseRadiusDp <= 0f) return 0f
+    if (scrollOffsetPx <= 0f) return baseRadiusDp
+    val progress = (scrollOffsetPx / flattenDistancePx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    return (baseRadiusDp * (1f - progress)).coerceAtLeast(0f)
+}
+
+private fun peekInitialProfileUser(uid: String?): User? {
+    val target = uid?.trim()?.takeIf { it.isNotEmpty() }
+        ?: App.repo.session?.uid?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    val cachedUser = SharedProfileStatusesCache.get(profileCacheKey(target))?.user
+    val previewUser = peekUserPreview(target)
+    return when {
+        cachedUser != null && previewUser != null -> mergeUserPreview(previewUser, cachedUser)
+        cachedUser != null -> cachedUser
+        else -> previewUser
+    }
+}
+
+/** 与顶栏 40dp 圆形按钮严格等高的 COUI 玻璃头像胶囊（32dp 同心圆形头像 + 原生 MarqueeText）。 */
+@Composable
+private fun ProfileTopBarAvatarCapsule(
+    avatarUrl: String?,
+    nickname: String,
+    textColor: Color,
+    marqueeEnabled: Boolean,
+    backdrop: Backdrop?,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = isDarkTheme()
+    val blur = blurEffectsEnabled()
+    val density = LocalDensity.current
+    val squircleEnabled = isSquircleEnabled()
+    val shape = remember(squircleEnabled) { CapsuleOutlineShape(squircleEnabled = squircleEnabled) }
+    val fill = HighlightedIconButtonDefaults.fillCenter(isDark)
+        .copy(alpha = HighlightedIconButtonDefaults.FillAlpha)
+    val rim = if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.68f)
+    val blurRadius = remember(density) { with(density) { (18f / 0.45f).toDp().value } }
+    val surfaceMod = if (backdrop != null && blur) {
+        Modifier.couiGlassSurface(
+            backdrop = backdrop,
+            shape = shape,
+            containerColor = Color.Transparent,
+            fallback = Modifier.background(fill, shape),
+            blurRadius = blurRadius,
+            blendColors = TabRowDefaults.segmentBlurColors(isDark),
+        )
+    } else {
+        Modifier.background(fill, shape)
+    }
+    Row(
+        modifier = modifier
+            .height(HighlightedIconButtonDefaults.Size)
+            .clip(shape)
+            .then(surfaceMod)
+            .border(0.75.dp, rim, shape)
+            .padding(start = 4.dp, end = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Avatar(avatarUrl, 32.dp)
+        MarqueeText(
+            text = nickname,
+            color = textColor,
+            style = TextStyle(
+                fontSize = with(density) { 15.dp.toSp() },
+                fontWeight = FontWeight(550),
+                color = textColor,
+            ),
+            marqueeEnabled = marqueeEnabled,
+            startLocation = 0.dp,
+            fadingEdgeWidth = 14.dp,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
+/** C31: 按用户自定义顺序与显示设置编排个人主页「更多」菜单；默认顺序下保持经典分段，自定义顺序后按用户顺序平铺。 */
+internal fun resolveProfileMoreMenuGroups(
+    availableItems: Map<ProfileMoreMenuItem, DropdownItem>,
+    order: List<ProfileMoreMenuItem>,
+    hidden: Set<ProfileMoreMenuItem>,
+): List<List<DropdownItem>> {
+    val normalized = ProfileMoreMenuItem.normalizeOrder(order)
+    val visibleKeys = normalized.filter { it !in hidden && it in availableItems }
+    if (visibleKeys.isEmpty()) return emptyList()
+    if (normalized != ProfileMoreMenuItem.DefaultOrder) {
+        return listOf(visibleKeys.mapNotNull { availableItems[it] })
+    }
+    val groups = mutableListOf<MutableList<DropdownItem>>()
+    var lastGroup: Int? = null
+    visibleKeys.forEach { key ->
+        val item = availableItems[key] ?: return@forEach
+        if (lastGroup != key.defaultGroup) {
+            groups += mutableListOf(item)
+            lastGroup = key.defaultGroup
+        } else {
+            groups.last() += item
+        }
+    }
+    return groups
 }
 
 internal enum class ProfileDirectMessagePlacement {
@@ -1017,6 +1272,10 @@ private fun ProfileMoreAction(
     onSelect: (FollowTag?) -> Unit,
     onDirectMessage: (() -> Unit)? = null,
     onCopyDiagLog: (() -> Unit)? = null,
+    onFoldedSearch: (() -> Unit)? = null,
+    foldedSearchQuery: String = "",
+    foldedFilterItems: List<DropdownItem>? = null,
+    foldedFilterSummary: String? = null,
     railAnchored: Boolean = false,
     expandedOverride: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
@@ -1061,129 +1320,280 @@ private fun ProfileMoreAction(
         infoLoading = false
     }
 
-    val menuEntries = buildList {
-        add(
-            DropdownEntry(
-                items = buildList {
-                    FollowTag.entries.forEach { item ->
-                        add(
-                            DropdownItem(
-                                text = item.menuLabel,
-                                selected = item == tag,
-                                onClick = { onSelect(if (item == tag) null else item) },
-                            )
-                        )
-                    }
-                    if (canManage) {
-                        add(
-                            DropdownItem(
-                                text = "编辑关注分组",
-                                enabled = !loadingGroups,
-                                onClick = {
-                                    if (!loadingGroups) {
-                                        val effectiveFollowing = user?.let {
-                                            App.repo.isFollowingUser(uid, it.following)
-                                        }
-                                        if (effectiveFollowing == false) {
-                                            // 服务端对未关注的人只会静默吞掉，先在本地拦下来。
-                                            App.toast("先关注对方才能设置关注分组")
-                                        } else {
-                                            scope.launch {
-                                                loadingGroups = true
-                                                runCatching { App.repo.profileGroups(uid) }
-                                                    .onSuccess { groupSelection = it }
-                                                    .onFailure { App.toast(it.message ?: "分组加载失败") }
-                                                loadingGroups = false
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                        )
-                    }
+    val hiddenMenuItems = App.settings.hiddenProfileMoreMenuItems
+    val menuOrder = App.settings.profileMoreMenuOrder
+    val menuScheme = COUITheme.colorScheme
+
+    fun menuIcon(
+        item: ProfileMoreMenuItem,
+        selected: Boolean = false,
+        alert: Boolean = item.isAlert,
+    ): @Composable (Modifier) -> Unit = { iconModifier ->
+        Box(iconModifier, contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = profileMoreMenuItemIcon(item, selected = selected),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = when {
+                    alert -> menuScheme.error
+                    selected -> menuScheme.primary
+                    else -> menuScheme.onSurfaceContainer
                 },
             )
-        )
-        add(
-            DropdownEntry(
-                items = buildList {
-                    if (self) {
-                        add(DropdownItem(text = "设置", onClick = { nav.push(Route.Settings) }))
-                        add(DropdownItem(text = "编辑资料", onClick = { editOpen = true }))
-                        add(
-                            DropdownItem(
-                                text = "网页端编辑资料",
-                                onClick = { nav.push(Route.Web(WEIBO_PROFILE_EDIT_URL, "编辑资料")) },
-                            ),
-                        )
-                    }
-                    if (onDirectMessage != null) {
-                        add(DropdownItem(text = "发私信", onClick = onDirectMessage))
-                    }
-                    add(DropdownItem(text = "基本资料", onClick = { infoOpen = true }))
-                    if (canRemark) {
-                        add(
-                            DropdownItem(
-                                text = if (currentRemark != null) "修改本地备注" else "设置本地备注",
-                                summary = currentRemark,
-                                onClick = { remarkDialogOpen = true },
-                            ),
-                        )
-                    }
-                    add(DropdownItem(text = "复制链接", onClick = { copyLink() }))
-                    add(DropdownItem(text = "二维码", onClick = { qrOpen = true }))
-                    if (onCopyDiagLog != null) {
-                        add(DropdownItem(text = "复制加载日志", onClick = onCopyDiagLog))
-                    }
-                },
+        }
+    }
+
+    val availableItems: Map<ProfileMoreMenuItem, DropdownItem> = buildMap {
+        if (onFoldedSearch != null) {
+            val activeQuery = foldedSearchQuery.trim()
+            put(
+                ProfileMoreMenuItem.SearchProfile,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.SearchProfile.label,
+                    summary = activeQuery.takeIf { it.isNotEmpty() }?.let { "当前：$it" },
+                    icon = menuIcon(ProfileMoreMenuItem.SearchProfile, selected = activeQuery.isNotEmpty()),
+                    onClick = {
+                        setExpanded(false)
+                        onFoldedSearch()
+                    },
+                ),
             )
-        )
-        if (canLocalMute) {
-            add(
-                DropdownEntry(
-                    items = listOf(
-                        DropdownItem(
-                            text = "本地静音",
-                            selected = muteMode == MuteUserMode.All,
-                            onClick = {
-                                val next = if (muteMode == MuteUserMode.All) null else MuteUserMode.All
-                                ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
-                                App.toast(if (next == null) "已取消静音" else "已静音该用户")
+        }
+        if (foldedFilterItems != null) {
+            put(
+                ProfileMoreMenuItem.FilterProfile,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.FilterProfile.label,
+                    summary = foldedFilterSummary,
+                    icon = menuIcon(ProfileMoreMenuItem.FilterProfile, selected = !foldedFilterSummary.isNullOrBlank()),
+                    children = foldedFilterItems.map { child ->
+                        val origClick = child.onClick
+                        child.copy(
+                            onClick = if (origClick != null) {
+                                {
+                                    setExpanded(false)
+                                    origClick()
+                                }
+                            } else {
+                                null
                             },
-                        ),
-                        DropdownItem(
-                            text = "屏蔽其转发",
-                            selected = muteMode == MuteUserMode.RepostsOnly,
-                            onClick = {
-                                val next = if (muteMode == MuteUserMode.RepostsOnly) null else MuteUserMode.RepostsOnly
-                                ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
-                                App.toast(if (next == null) "已恢复显示其转发" else "已屏蔽该用户的转发")
-                            },
-                        ),
-                    ),
-                )
+                        )
+                    },
+                ),
+            )
+        }
+        FollowTag.entries.forEach { item ->
+            val menuKey = when (item) {
+                FollowTag.Special -> ProfileMoreMenuItem.SpecialFollow
+                FollowTag.Secret -> ProfileMoreMenuItem.SecretFollow
+                FollowTag.Local -> ProfileMoreMenuItem.LocalFollow
+            }
+            val isSelected = item == tag
+            put(
+                menuKey,
+                DropdownItem(
+                    text = menuKey.label,
+                    selected = isSelected,
+                    icon = menuIcon(menuKey, selected = isSelected),
+                    onClick = { onSelect(if (isSelected) null else item) },
+                ),
             )
         }
         if (canManage) {
-            add(
-                DropdownEntry(
-                    items = listOf(
-                        DropdownItem(
-                            text = "举报",
-                            alert = true,
-                            onClick = {
-                                nav.push(Route.Web(reportUrl(uid), "举报"))
-                            },
-                        ),
-                        DropdownItem(
-                            text = "加入黑名单",
-                            alert = true,
-                            onClick = { blockOpen = true },
-                        ),
-                    ),
-                )
+            put(
+                ProfileMoreMenuItem.EditFollowGroup,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.EditFollowGroup.label,
+                    enabled = !loadingGroups,
+                    icon = menuIcon(ProfileMoreMenuItem.EditFollowGroup),
+                    onClick = {
+                        if (!loadingGroups) {
+                            val effectiveFollowing = user?.let {
+                                App.repo.isFollowingUser(uid, it.following)
+                            }
+                            if (effectiveFollowing == false) {
+                                // 服务端对未关注的人只会静默吞掉，先在本地拦下来。
+                                App.toast("先关注对方才能设置关注分组")
+                            } else {
+                                scope.launch {
+                                    loadingGroups = true
+                                    runCatching { App.repo.profileGroups(uid) }
+                                        .onSuccess { groupSelection = it }
+                                        .onFailure { App.toast(it.message ?: "分组加载失败") }
+                                    loadingGroups = false
+                                }
+                            }
+                        }
+                    },
+                ),
             )
         }
+        if (self) {
+            put(
+                ProfileMoreMenuItem.Settings,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.Settings.label,
+                    icon = menuIcon(ProfileMoreMenuItem.Settings),
+                    onClick = { nav.push(Route.Settings) },
+                ),
+            )
+            put(
+                ProfileMoreMenuItem.EditProfile,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.EditProfile.label,
+                    icon = menuIcon(ProfileMoreMenuItem.EditProfile),
+                    onClick = { editOpen = true },
+                ),
+            )
+            put(
+                ProfileMoreMenuItem.WebEditProfile,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.WebEditProfile.label,
+                    icon = menuIcon(ProfileMoreMenuItem.WebEditProfile),
+                    onClick = { nav.push(Route.Web(WEIBO_PROFILE_EDIT_URL, "编辑资料")) },
+                ),
+            )
+        }
+        if (onDirectMessage != null) {
+            put(
+                ProfileMoreMenuItem.DirectMessage,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.DirectMessage.label,
+                    icon = menuIcon(ProfileMoreMenuItem.DirectMessage),
+                    onClick = onDirectMessage,
+                ),
+            )
+        }
+        put(
+            ProfileMoreMenuItem.BasicInfo,
+            DropdownItem(
+                text = ProfileMoreMenuItem.BasicInfo.label,
+                icon = menuIcon(ProfileMoreMenuItem.BasicInfo),
+                onClick = { infoOpen = true },
+            ),
+        )
+        if (canRemark) {
+            put(
+                ProfileMoreMenuItem.LocalRemark,
+                DropdownItem(
+                    text = if (currentRemark != null) "修改本地备注" else ProfileMoreMenuItem.LocalRemark.label,
+                    summary = currentRemark,
+                    icon = menuIcon(ProfileMoreMenuItem.LocalRemark),
+                    onClick = { remarkDialogOpen = true },
+                ),
+            )
+        }
+        put(
+            ProfileMoreMenuItem.CopyLink,
+            DropdownItem(
+                text = ProfileMoreMenuItem.CopyLink.label,
+                icon = menuIcon(ProfileMoreMenuItem.CopyLink),
+                onClick = { copyLink() },
+            ),
+        )
+        put(
+            ProfileMoreMenuItem.QrCode,
+            DropdownItem(
+                text = ProfileMoreMenuItem.QrCode.label,
+                icon = menuIcon(ProfileMoreMenuItem.QrCode),
+                onClick = { qrOpen = true },
+            ),
+        )
+        if (onCopyDiagLog != null) {
+            put(
+                ProfileMoreMenuItem.CopyDiagLog,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.CopyDiagLog.label,
+                    icon = menuIcon(ProfileMoreMenuItem.CopyDiagLog),
+                    onClick = onCopyDiagLog,
+                ),
+            )
+        }
+        if (canLocalMute) {
+            val muteAll = muteMode == MuteUserMode.All
+            val muteReposts = muteMode == MuteUserMode.RepostsOnly
+            put(
+                ProfileMoreMenuItem.LocalMute,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.LocalMute.label,
+                    selected = muteAll,
+                    icon = menuIcon(ProfileMoreMenuItem.LocalMute, selected = muteAll),
+                    onClick = {
+                        val next = if (muteAll) null else MuteUserMode.All
+                        ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
+                        App.toast(if (next == null) "已取消静音" else "已静音该用户")
+                    },
+                ),
+            )
+            put(
+                ProfileMoreMenuItem.MuteReposts,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.MuteReposts.label,
+                    selected = muteReposts,
+                    icon = menuIcon(ProfileMoreMenuItem.MuteReposts, selected = muteReposts),
+                    onClick = {
+                        val next = if (muteReposts) null else MuteUserMode.RepostsOnly
+                        ContentFilters.setMutedUser(targetUid, user?.name.orEmpty(), next)
+                        App.toast(if (next == null) "已恢复显示其转发" else "已屏蔽该用户的转发")
+                    },
+                ),
+            )
+        }
+        if (canManage) {
+            put(
+                ProfileMoreMenuItem.Report,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.Report.label,
+                    alert = true,
+                    icon = menuIcon(ProfileMoreMenuItem.Report, alert = true),
+                    onClick = {
+                        nav.push(Route.Web(reportUrl(uid), "举报"))
+                    },
+                ),
+            )
+            put(
+                ProfileMoreMenuItem.BlockUser,
+                DropdownItem(
+                    text = ProfileMoreMenuItem.BlockUser.label,
+                    alert = true,
+                    icon = menuIcon(ProfileMoreMenuItem.BlockUser, alert = true),
+                    onClick = { blockOpen = true },
+                ),
+            )
+        }
+    }
+
+    val menuEntries = buildList {
+        resolveProfileMoreMenuGroups(
+            availableItems = availableItems,
+            order = menuOrder,
+            hidden = hiddenMenuItems,
+        ).forEach { group ->
+            add(DropdownEntry(items = group))
+        }
+        add(
+            DropdownEntry(
+                items = listOf(
+                    DropdownItem(
+                        text = "自定义",
+                        icon = { iconModifier ->
+                            Box(iconModifier, contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = CoboIcons.TuneOutline,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = menuScheme.onSurfaceContainer,
+                                )
+                            }
+                        },
+                        onClick = {
+                            setExpanded(false)
+                            nav.push(Route.ProfileMoreMenuSettings)
+                        },
+                    ),
+                ),
+            ),
+        )
     }
 
     if (railAnchored) {
@@ -2530,7 +2940,13 @@ fun ProfileContent(
         }
         tabState.albumWall.reset()
         tabState.videoWall.reset()
-        tabState.user = runCatching { App.repo.profile(target) }.getOrNull()
+        if (tabState.user == null) {
+            tabState.user = peekUserPreview(target)
+        }
+        val fetchedUser = runCatching { App.repo.profile(target) }.getOrNull()
+        if (fetchedUser != null) {
+            tabState.user = mergeUserPreview(tabState.user, fetchedUser)
+        }
         loadStatuses(true, force = false)
     }
 
@@ -3137,6 +3553,7 @@ fun ProfileContent(
                         topInset = topInset,
                         pullState = pullState,
                         extraStretchPx = { tabState.topBouncePx },
+                        scrollOffsetPx = { tabState.headerCollapsePx },
                         editableProfile = isSelf,
                         followBackdrop = followBackdrop,
                         fanGroups = tabState.fanGroups,
@@ -3959,6 +4376,10 @@ fun ProfileHubContent(
                         tag = null,
                         topInset = topInset,
                         pullState = pullState,
+                        scrollOffsetPx = {
+                            if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE
+                            else listState.firstVisibleItemScrollOffset.toFloat()
+                        },
                         editableProfile = isSelf,
                         fanGroups = state.fanGroups,
                         onFanGroupClick = { group ->
@@ -4455,6 +4876,7 @@ private fun ProfileHeader(
     /** 顶栏（含状态栏）的高度：封面顶到屏幕最上沿，多出这一截藏在顶栏玻璃下面。 */
     topInset: Dp = 0.dp,
     extraStretchPx: () -> Float = { 0f },
+    scrollOffsetPx: () -> Float = { 0f },
     editableProfile: Boolean = false,
     followBackdrop: Backdrop? = null,
     fanGroups: List<FanGroup> = emptyList(),
@@ -4549,14 +4971,32 @@ private fun ProfileHeader(
         blurEffectsEnabled() &&
         !bleedActive &&
         hasCover
-    val coverPlaceholderBrush = if (hasCover) {
+    val coverPlaceholderBrush = if (hasCover || user == null) {
         if (isDark) {
-            Brush.linearGradient(listOf(Color(0xFF2B2C30), Color(0xFF1F2024)))
+            Brush.linearGradient(listOf(Color(0xFF282A30), Color(0xFF1E2025)))
         } else {
-            Brush.linearGradient(listOf(Color(0xFFE7E9EC), Color(0xFFD9DCE2)))
+            Brush.linearGradient(listOf(Color(0xFFE9ECF1), Color(0xFFDDE1E8)))
         }
     } else {
-        Brush.linearGradient(listOf(scheme.primaryContainer, scheme.surfaceContainer))
+        if (isDark) {
+            Brush.linearGradient(listOf(Color(0xFF24262C), Color(0xFF1A1C20)))
+        } else {
+            Brush.linearGradient(listOf(scheme.surfaceContainerHigh, scheme.surfaceContainer))
+        }
+    }
+    val userLoading = user == null
+    val headerShimmerProgress = if (userLoading) rememberCoboShimmerProgress() else null
+    val headerShimmerColors = if (userLoading) rememberCoboShimmerColors() else null
+    val archOverlap = if (bleedActive) 0.dp else ProfileCoverArchRadius
+    val density = LocalDensity.current
+    val archOverlapPx = with(density) { archOverlap.toPx() }
+    val archFlattenDistPx = with(density) { ProfileCoverExtraHeight.toPx().coerceAtLeast(1f) }
+    val maxParallaxPx = with(density) { 26.dp.toPx() }
+    val coverSquircleEnabled = isSquircleEnabled()
+    val archHighlightColor = if (isDark) {
+        Color.White.copy(alpha = 0.08f)
+    } else {
+        Color.White.copy(alpha = 0.42f)
     }
     Column(Modifier.fillMaxWidth()) {
         // 封面、下方留白底色、跨界头像与右侧统计/操作区放在同一个自定义 Layout 内：
@@ -4571,95 +5011,190 @@ private fun ProfileHeader(
                         .layoutId("cover")
                         .fillMaxWidth(),
                 ) {
-                    val dividerColor = scheme.dividerLine
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .layerBackdropIf(useCoverGlass, coverBackdrop)
                             .then(
                                 if (bleedActive) {
                                     Modifier
                                 } else {
                                     Modifier
+                                        .graphicsLayer {
+                                            compositingStrategy = CompositingStrategy.Offscreen
+                                        }
                                         .drawWithContent {
                                             drawContent()
-                                            val stroke = CoverDivider.toPx()
-                                            drawLine(
-                                                color = dividerColor,
-                                                start = Offset(0f, size.height - stroke / 2),
-                                                end = Offset(size.width, size.height - stroke / 2),
-                                                strokeWidth = stroke,
+                                            val archPx = archOverlap.toPx()
+                                            val archTop = (size.height - archPx).coerceAtLeast(0f)
+                                            val archBandH = archPx + 2f
+                                            val rDp = resolveProfileCoverArchRadiusDp(
+                                                baseRadiusDp = ProfileCoverArchRadius.value,
+                                                scrollOffsetPx = scrollOffsetPx(),
+                                                flattenDistancePx = archFlattenDistPx,
                                             )
+                                            if (rDp > 0.5f) {
+                                                val shape = SquircleShape(
+                                                    topStart = rDp.dp,
+                                                    topEnd = rDp.dp,
+                                                    bottomEnd = 0.dp,
+                                                    bottomStart = 0.dp,
+                                                    squircleEnabled = coverSquircleEnabled,
+                                                )
+                                                val outline = shape.createOutline(
+                                                    size = Size(size.width, archBandH),
+                                                    layoutDirection = layoutDirection,
+                                                    density = this,
+                                                )
+                                                translate(top = archTop) {
+                                                    drawOutline(
+                                                        outline = outline,
+                                                        color = Color.Black,
+                                                        blendMode = BlendMode.DstOut,
+                                                    )
+                                                }
+                                                val strokeTopEnd = (archTop + rDp.dp.toPx()).coerceAtMost(size.height)
+                                                clipRect(
+                                                    left = 0f,
+                                                    top = (archTop - 1f).coerceAtLeast(0f),
+                                                    right = size.width,
+                                                    bottom = strokeTopEnd,
+                                                ) {
+                                                    translate(top = archTop) {
+                                                        drawOutline(
+                                                            outline = outline,
+                                                            color = archHighlightColor,
+                                                            style = Stroke(width = 0.75.dp.toPx()),
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                translate(top = archTop) {
+                                                    drawRect(
+                                                        color = Color.Black,
+                                                        size = Size(size.width, archBandH),
+                                                        blendMode = BlendMode.DstOut,
+                                                    )
+                                                }
+                                            }
                                         }
-                                        .background(coverPlaceholderBrush)
                                 },
                             ),
                     ) {
-                        if (hasCover) {
-                            HorizontalPager(
-                                state = pagerState,
-                                modifier = Modifier.fillMaxSize().testTag("profile_cover"),
-                                userScrollEnabled = covers.size > 1,
-                            ) { page ->
-                                if (bleedActive) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .imageOrigin(
-                                                covers[page],
-                                                0.dp,
-                                                aspect = coverAspects[page],
-                                                model = covers[page],
-                                                topBarOverlay = coverOverlay,
-                                            )
-                                            .clickable {
-                                                coverOverlay?.requestCapture()
-                                                onCover(covers.map { Pic(thumb = it, large = it) }, page)
-                                            },
-                                    )
-                                } else {
-                                    AsyncImage(
-                                        model = covers[page],
-                                        contentDescription = "封面",
-                                        contentScale = ContentScale.Crop,
-                                        onSuccess = { state ->
-                                            coverOrigins.putCacheKey(covers[page], state.result.memoryCacheKey)
-                                            val size = state.painter.intrinsicSize
-                                            if (size.width > 0f && size.height > 0f) {
-                                                coverAspects[page] = size.width / size.height
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .imageOrigin(
-                                                covers[page],
-                                                0.dp,
-                                                aspect = coverAspects[page],
-                                                model = covers[page],
-                                                topBarOverlay = coverOverlay,
-                                            )
-                                            .clickable {
-                                                coverOverlay?.requestCapture()
-                                                onCover(covers.map { Pic(thumb = it, large = it) }, page)
-                                            },
-                                    )
-                                }
-                            }
-                            if (!bleedActive) {
-                                // 顶部轻暗渐变保证状态栏与顶栏标题在浅色封面上清晰。
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .layerBackdropIf(useCoverGlass, coverBackdrop)
+                                .then(if (bleedActive) Modifier else Modifier.background(coverPlaceholderBrush)),
+                        ) {
+                            if (userLoading && !bleedActive && headerShimmerProgress != null && headerShimmerColors != null) {
                                 Box(
                                     Modifier
-                                        .align(Alignment.TopCenter)
-                                        .fillMaxWidth()
-                                        .height(topInset + 32.dp)
-                                        .background(
-                                            Brush.verticalGradient(
-                                                0f to Color.Black.copy(alpha = 0.50f),
-                                                0.55f to Color.Black.copy(alpha = 0.24f),
-                                                1f to Color.Transparent,
-                                            ),
-                                        ),
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = 0.45f }
+                                        .shimmerPlaceholder(RectangleShape, headerShimmerProgress, headerShimmerColors),
                                 )
+                            }
+                            if (hasCover) {
+                                Box(
+                                    Modifier
+                                        .fillMaxSize()
+                                        .clipToBounds()
+                                        .graphicsLayer {
+                                            if (!bleedActive) {
+                                                val c = scrollOffsetPx().coerceAtLeast(0f)
+                                                translationY = (c * 0.25f).coerceAtMost(maxParallaxPx)
+                                            }
+                                        },
+                                ) {
+                                    HorizontalPager(
+                                        state = pagerState,
+                                        modifier = Modifier.fillMaxSize().testTag("profile_cover"),
+                                        userScrollEnabled = covers.size > 1,
+                                    ) { page ->
+                                        if (bleedActive) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .imageOrigin(
+                                                        covers[page],
+                                                        0.dp,
+                                                        aspect = coverAspects[page],
+                                                        model = covers[page],
+                                                        topBarOverlay = coverOverlay,
+                                                    )
+                                                    .clickable {
+                                                        coverOverlay?.requestCapture()
+                                                        onCover(covers.map { Pic(thumb = it, large = it) }, page)
+                                                    },
+                                            )
+                                        } else {
+                                            var coverLoaded by remember(covers[page]) { mutableStateOf(false) }
+                                            val coverAlpha by animateFloatAsState(
+                                                targetValue = if (coverLoaded) 1f else 0f,
+                                                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                                label = "profileCoverFade",
+                                            )
+                                            AsyncImage(
+                                                model = covers[page],
+                                                contentDescription = "封面",
+                                                contentScale = ContentScale.Crop,
+                                                onSuccess = { state ->
+                                                    coverLoaded = true
+                                                    coverOrigins.putCacheKey(covers[page], state.result.memoryCacheKey)
+                                                    val size = state.painter.intrinsicSize
+                                                    if (size.width > 0f && size.height > 0f) {
+                                                        coverAspects[page] = size.width / size.height
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .graphicsLayer { alpha = coverAlpha }
+                                                    .imageOrigin(
+                                                        covers[page],
+                                                        0.dp,
+                                                        aspect = coverAspects[page],
+                                                        model = covers[page],
+                                                        topBarOverlay = coverOverlay,
+                                                    )
+                                                    .pointerInput(covers, page, archOverlapPx) {
+                                                        detectTapGestures { offset ->
+                                                            if (offset.y <= size.height - archOverlapPx) {
+                                                                coverOverlay?.requestCapture()
+                                                                onCover(covers.map { Pic(thumb = it, large = it) }, page)
+                                                            }
+                                                        }
+                                                    },
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!bleedActive) {
+                                    // 上滑折叠时轻度压暗封面，增强顶栏过渡层次感。
+                                    Box(
+                                        Modifier
+                                            .fillMaxSize()
+                                            .drawBehind {
+                                                val p = (scrollOffsetPx() / archFlattenDistPx).coerceIn(0f, 1f)
+                                                if (p > 0.01f) {
+                                                    drawRect(Color.Black.copy(alpha = 0.16f * p))
+                                                }
+                                            },
+                                    )
+                                    // 顶部轻暗渐变保证状态栏与顶栏标题在浅色封面上清晰。
+                                    Box(
+                                        Modifier
+                                            .align(Alignment.TopCenter)
+                                            .fillMaxWidth()
+                                            .height(topInset + 32.dp)
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    0f to Color.Black.copy(alpha = 0.50f),
+                                                    0.55f to Color.Black.copy(alpha = 0.24f),
+                                                    1f to Color.Transparent,
+                                                ),
+                                            ),
+                                    )
+                                }
                             }
                         }
                     }
@@ -4667,7 +5202,7 @@ private fun ProfileHeader(
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 8.dp),
+                                .padding(bottom = 8.dp + archOverlap),
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             repeat(covers.size) { i ->
@@ -4684,12 +5219,12 @@ private fun ProfileHeader(
                             }
                         }
                     }
-                    if (headerStyle == ProfileHeaderStyle.CoverAction && headerAction != null) {
+                    if (headerStyle == ProfileHeaderStyle.CoverAction && headerAction != null && !userLoading) {
                         val coverActionBackdrop = if (useCoverGlass) coverBackdrop else null
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 14.dp, bottom = coverButtonBottomPadding)
+                                .padding(end = 14.dp, bottom = coverButtonBottomPadding + archOverlap)
                                 .then(
                                     if (coverOverlay != null && hasCover) {
                                         Modifier.recordCoverOverlayPart(
@@ -4788,7 +5323,15 @@ private fun ProfileHeader(
                                 },
                             ),
                     ) {
-                        Avatar(user?.avatar, avatarSize - 7.dp)
+                        if (userLoading && headerShimmerProgress != null && headerShimmerColors != null) {
+                            Box(
+                                Modifier
+                                    .fillMaxSize()
+                                    .shimmerPlaceholder(CircleShape, headerShimmerProgress, headerShimmerColors),
+                            )
+                        } else {
+                            Avatar(user?.avatar, avatarSize - 7.dp)
+                        }
                     }
                     if (user != null) {
                         VerifiedBadge(
@@ -4815,6 +5358,9 @@ private fun ProfileHeader(
                                     followBackdrop = followBackdrop,
                                     onStatusesClick = onStatusesClick,
                                     onRelations = onRelations,
+                                    loading = userLoading,
+                                    shimmerProgress = headerShimmerProgress,
+                                    shimmerColors = headerShimmerColors,
                                 )
                             }
                             ProfileHeaderStyle.RightStacked -> {
@@ -4833,34 +5379,43 @@ private fun ProfileHeader(
                                         horizontalArrangement = Arrangement.SpaceEvenly,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, testTag = "profile_statuses", onClick = onStatusesClick)
-                                        Stat("关注", user?.friends ?: 0, stacked = true, centered = true, testTag = "profile_following") {
+                                        Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_statuses", onClick = onStatusesClick)
+                                        Stat("关注", user?.friends ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_following") {
                                             onRelations(RelationKind.Following)
                                         }
-                                        Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, testTag = "profile_followers") {
+                                        Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_followers") {
                                             onRelations(RelationKind.Followers)
                                         }
                                     }
                                     if (headerAction != null) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            FollowCapsule(
-                                                text = headerActionLabel,
-                                                onClick = headerAction,
-                                                backdrop = followBackdrop,
-                                                height = 36.dp,
-                                                horizontalPadding = 12.dp,
-                                                modifier = Modifier.weight(1f).testTag(headerActionTag),
+                                        if (userLoading && headerShimmerProgress != null && headerShimmerColors != null) {
+                                            Box(
+                                                Modifier
+                                                    .fillMaxWidth()
+                                                    .height(36.dp)
+                                                    .shimmerPlaceholder(CircleShape, headerShimmerProgress, headerShimmerColors),
                                             )
-                                            if (headerDirectMessage != null) {
-                                                ProfileDirectMessageCircleButton(
-                                                    onClick = headerDirectMessage,
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                FollowCapsule(
+                                                    text = headerActionLabel,
+                                                    onClick = headerAction,
                                                     backdrop = followBackdrop,
-                                                    size = 36.dp,
+                                                    height = 36.dp,
+                                                    horizontalPadding = 12.dp,
+                                                    modifier = Modifier.weight(1f).testTag(headerActionTag),
                                                 )
+                                                if (headerDirectMessage != null) {
+                                                    ProfileDirectMessageCircleButton(
+                                                        onClick = headerDirectMessage,
+                                                        backdrop = followBackdrop,
+                                                        size = 36.dp,
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -4872,11 +5427,11 @@ private fun ProfileHeader(
                                     horizontalArrangement = Arrangement.SpaceEvenly,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, testTag = "profile_statuses", onClick = onStatusesClick)
-                                    Stat("关注", user?.friends ?: 0, stacked = true, centered = true, testTag = "profile_following") {
+                                    Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_statuses", onClick = onStatusesClick)
+                                    Stat("关注", user?.friends ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_following") {
                                         onRelations(RelationKind.Following)
                                     }
-                                    Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, testTag = "profile_followers") {
+                                    Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_followers") {
                                         onRelations(RelationKind.Followers)
                                     }
                                 }
@@ -4891,8 +5446,9 @@ private fun ProfileHeader(
             val baseH = duoAlignedCoverHeight ?: (topInset + ProfileCoverExtraHeight)
             val coverH = (baseH.roundToPx() + (pullState.dragOffset + extraStretchPx()).roundToInt())
                 .coerceAtLeast(avatarOverlap.roundToPx())
+            val archExtraPx = if (bleedActive) 0 else archOverlap.roundToPx()
             val coverP = measurables.first { it.layoutId == "cover" }
-                .measure(Constraints.fixed(maxW, coverH))
+                .measure(Constraints.fixed(maxW, coverH + archExtraPx))
             val avatarSizePx = avatarSize.roundToPx()
             val avatarOverlapPx = avatarOverlap.roundToPx()
             val avatarP = measurables.first { it.layoutId == "avatar" }
@@ -5138,6 +5694,31 @@ private fun ProfileHeader(
                         }
                     }
                 }
+            } else if (userLoading && headerShimmerProgress != null && headerShimmerColors != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = if (isCentered) Alignment.CenterHorizontally else Alignment.Start,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .width(148.dp)
+                            .height(22.dp)
+                            .shimmerPlaceholder(CircleShape, headerShimmerProgress, headerShimmerColors),
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.72f)
+                            .height(13.dp)
+                            .shimmerPlaceholder(CircleShape, headerShimmerProgress, headerShimmerColors),
+                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth(0.46f)
+                            .height(13.dp)
+                            .shimmerPlaceholder(CircleShape, headerShimmerProgress, headerShimmerColors),
+                    )
+                }
             } else {
                 val gender = if (App.settings.showGenderBadge) {
                     user?.gender.orEmpty().takeIf { it == "m" || it == "f" }
@@ -5286,33 +5867,42 @@ private fun ProfileHeader(
                     horizontalArrangement = Arrangement.spacedBy(28.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, testTag = "profile_statuses", onClick = onStatusesClick)
-                    Stat("关注", user?.friends ?: 0, stacked = true, centered = true, testTag = "profile_following") {
+                    Stat("微博", user?.statuses ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_statuses", onClick = onStatusesClick)
+                    Stat("关注", user?.friends ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_following") {
                         onRelations(RelationKind.Following)
                     }
-                    Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, testTag = "profile_followers") {
+                    Stat("粉丝", user?.followers ?: 0, stacked = true, centered = true, loading = userLoading, shimmerProgress = headerShimmerProgress, shimmerColors = headerShimmerColors, testTag = "profile_followers") {
                         onRelations(RelationKind.Followers)
                     }
                 }
                 if (headerAction != null) {
                     Spacer(Modifier.height(10.dp))
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        FollowCapsule(
-                            text = headerActionLabel,
-                            onClick = headerAction,
-                            backdrop = followBackdrop,
-                            horizontalPadding = 28.dp,
-                            modifier = Modifier.testTag(headerActionTag),
+                    if (userLoading && headerShimmerProgress != null && headerShimmerColors != null) {
+                        Box(
+                            Modifier
+                                .width(116.dp)
+                                .height(36.dp)
+                                .shimmerPlaceholder(CircleShape, headerShimmerProgress, headerShimmerColors),
                         )
-                        if (headerDirectMessage != null) {
-                            ProfileDirectMessageCircleButton(
-                                onClick = headerDirectMessage,
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FollowCapsule(
+                                text = headerActionLabel,
+                                onClick = headerAction,
                                 backdrop = followBackdrop,
-                                size = 36.dp,
+                                horizontalPadding = 28.dp,
+                                modifier = Modifier.testTag(headerActionTag),
                             )
+                            if (headerDirectMessage != null) {
+                                ProfileDirectMessageCircleButton(
+                                    onClick = headerDirectMessage,
+                                    backdrop = followBackdrop,
+                                    size = 36.dp,
+                                )
+                            }
                         }
                     }
                 }
@@ -5725,6 +6315,9 @@ private fun RightSingleRowStatsAndAction(
     followBackdrop: Backdrop?,
     onStatusesClick: (() -> Unit)?,
     onRelations: (RelationKind) -> Unit,
+    loading: Boolean = false,
+    shimmerProgress: State<Float>? = null,
+    shimmerColors: Pair<Color, Color>? = null,
 ) {
     Layout(
         modifier = Modifier.fillMaxWidth(),
@@ -5735,6 +6328,9 @@ private fun RightSingleRowStatsAndAction(
                     value = statuses,
                     stacked = true,
                     centered = headerAction == null,
+                    loading = loading,
+                    shimmerProgress = shimmerProgress,
+                    shimmerColors = shimmerColors,
                     testTag = "profile_statuses",
                     onClick = onStatusesClick,
                 )
@@ -5745,6 +6341,9 @@ private fun RightSingleRowStatsAndAction(
                     value = friends,
                     stacked = true,
                     centered = headerAction == null,
+                    loading = loading,
+                    shimmerProgress = shimmerProgress,
+                    shimmerColors = shimmerColors,
                     testTag = "profile_following",
                 ) {
                     onRelations(RelationKind.Following)
@@ -5756,6 +6355,9 @@ private fun RightSingleRowStatsAndAction(
                     value = followers,
                     stacked = true,
                     centered = headerAction == null,
+                    loading = loading,
+                    shimmerProgress = shimmerProgress,
+                    shimmerColors = shimmerColors,
                     testTag = "profile_followers",
                 ) {
                     onRelations(RelationKind.Followers)
@@ -5763,14 +6365,23 @@ private fun RightSingleRowStatsAndAction(
             }
             if (headerAction != null) {
                 Box(Modifier.layoutId("button")) {
-                    FollowCapsule(
-                        text = headerActionLabel,
-                        onClick = headerAction,
-                        backdrop = followBackdrop,
-                        height = 32.dp,
-                        horizontalPadding = 12.dp,
-                        modifier = Modifier.testTag(headerActionTag),
-                    )
+                    if (loading && shimmerProgress != null && shimmerColors != null) {
+                        Box(
+                            Modifier
+                                .width(64.dp)
+                                .height(32.dp)
+                                .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                        )
+                    } else {
+                        FollowCapsule(
+                            text = headerActionLabel,
+                            onClick = headerAction,
+                            backdrop = followBackdrop,
+                            height = 32.dp,
+                            horizontalPadding = 12.dp,
+                            modifier = Modifier.testTag(headerActionTag),
+                        )
+                    }
                 }
             }
         },
@@ -5857,6 +6468,9 @@ private fun Stat(
     value: Int,
     stacked: Boolean = false,
     centered: Boolean = false,
+    loading: Boolean = false,
+    shimmerProgress: State<Float>? = null,
+    shimmerColors: Pair<Color, Color>? = null,
     valueFontSize: TextUnit = if (stacked) 15.sp else 16.sp,
     valueLineHeight: TextUnit = 18.sp,
     labelFontSize: TextUnit = if (stacked) 11.sp else 12.sp,
@@ -5865,7 +6479,7 @@ private fun Stat(
     testTag: String? = null,
     onClick: (() -> Unit)? = null,
 ) {
-    val clickMod = if (onClick != null) {
+    val clickMod = if (onClick != null && !loading) {
         Modifier.clickable(role = Role.Button, onClick = onClick)
     } else {
         Modifier
@@ -5881,15 +6495,25 @@ private fun Stat(
             horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(1.dp),
         ) {
-            Text(
-                text = fmtCount(value),
-                fontSize = valueFontSize,
-                lineHeight = valueLineHeight,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-            )
+            if (loading && shimmerProgress != null && shimmerColors != null) {
+                Box(
+                    Modifier
+                        .width(30.dp)
+                        .height(16.dp)
+                        .padding(vertical = 1.dp)
+                        .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                )
+            } else {
+                Text(
+                    text = fmtCount(value),
+                    fontSize = valueFontSize,
+                    lineHeight = valueLineHeight,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
+            }
             Text(
                 text = label,
                 fontSize = labelFontSize,
@@ -5905,14 +6529,23 @@ private fun Stat(
             modifier = baseMod,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = fmtCount(value),
-                fontSize = valueFontSize,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip,
-            )
+            if (loading && shimmerProgress != null && shimmerColors != null) {
+                Box(
+                    Modifier
+                        .width(30.dp)
+                        .height(16.dp)
+                        .shimmerPlaceholder(CircleShape, shimmerProgress, shimmerColors),
+                )
+            } else {
+                Text(
+                    text = fmtCount(value),
+                    fontSize = valueFontSize,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
+            }
             Spacer(Modifier.width(4.dp))
             Text(
                 text = label,

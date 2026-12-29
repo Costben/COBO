@@ -381,6 +381,7 @@ sealed interface Route {
     data object BottomBarOrderSettings : Route
     data object CenterMenuSettings : Route
     data object StatusMoreMenuSettings : Route
+    data object ProfileMoreMenuSettings : Route
     data object AnywhereSettings : Route
     data object AnywhereRuleEditor : Route
     data object AnywherePageSelect : Route

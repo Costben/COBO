@@ -200,6 +200,8 @@ import com.cobo.app.screen.ProfileHubContent
 import com.cobo.app.screen.ProfileTabState
 import com.cobo.app.screen.ProfileTopAppBarSearchBar
 import com.cobo.app.screen.ProfileTwoRowBarUnderlay
+import com.cobo.app.screen.buildProfileFilterMenuItems
+import com.cobo.app.screen.profileFilterMenuSummary
 import com.cobo.app.screen.SearchDiscoverState
 import com.cobo.app.screen.SearchFilterMenu
 import com.cobo.app.screen.SearchResultsSkeleton
@@ -271,6 +273,7 @@ import io.github.suqi8.coui.kmp.icon.basic.ArrowUpDown
 import io.github.suqi8.coui.kmp.icon.extended.Add
 import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Edit
+import io.github.suqi8.coui.kmp.icon.extended.Filter
 import io.github.suqi8.coui.kmp.icon.extended.GridView
 import io.github.suqi8.coui.kmp.icon.extended.Messages
 import io.github.suqi8.coui.kmp.icon.extended.More
@@ -3365,6 +3368,10 @@ private fun MainTitleRow(
                         )
                         .then(meHeaderPadding),
                 ) {
+                    val meFoldSearch = showProfileFilter && App.settings.profileFoldSearchToMore
+                    val meFoldFilter = showProfileFilter && App.settings.profileFoldFilterToMore
+                    val meFilterGroupByTime = App.settings.profileMediaGroupByTime
+                    val meFilterWaterfall = App.settings.profileMediaWaterfallAggregate
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -3380,7 +3387,7 @@ private fun MainTitleRow(
                         },
                         onSearch = onProfileSearchSubmit,
                         onCancel = onProfileSearchCancel,
-                        showSearchButton = showProfileFilter,
+                        showSearchButton = showProfileFilter && !meFoldSearch,
                         modifier = Modifier.testTag("me_profile_search_bar"),
                         titleContent = {
                             Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
@@ -3395,7 +3402,7 @@ private fun MainTitleRow(
                             }
                         },
                         extraActions = {
-                            if (showProfileFilter) {
+                            if (showProfileFilter && !meFoldFilter) {
                                 ProfileContentFilterAction(
                                     filter = profileFilter,
                                     onOpenDateFilter = onOpenProfileFilter,
@@ -3422,9 +3429,71 @@ private fun MainTitleRow(
                                     }
                                 }
                                 val meMessagesUnread = if (App.isUnreadReady()) App.unread.state.messagesBadgeTotal else 0
-                                OverlayCascadingListPopup(
-                                    show = meMenuExpanded,
-                                    entries = listOf(
+                                val meMenuEntries = buildList {
+                                    if (meFoldSearch || meFoldFilter) {
+                                        add(
+                                            DropdownEntry(
+                                                items = buildList {
+                                                    if (meFoldSearch) {
+                                                        add(
+                                                            DropdownItem(
+                                                                text = "搜索主页微博",
+                                                                summary = profileFilter.query.trim().takeIf { it.isNotEmpty() }?.let { "当前：$it" },
+                                                                icon = { iconModifier ->
+                                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                                        Icon(
+                                                                            imageVector = COUIIcons.Search,
+                                                                            contentDescription = null,
+                                                                            modifier = Modifier.size(18.dp),
+                                                                            tint = menuScheme.onSurfaceContainer,
+                                                                        )
+                                                                    }
+                                                                },
+                                                                onClick = {
+                                                                    meMenuExpanded = false
+                                                                    onProfileSearchOpen()
+                                                                },
+                                                            ),
+                                                        )
+                                                    }
+                                                    if (meFoldFilter) {
+                                                        add(
+                                                            DropdownItem(
+                                                                text = "筛选与显示",
+                                                                summary = profileFilterMenuSummary(
+                                                                    filter = profileFilter,
+                                                                    groupByTime = meFilterGroupByTime,
+                                                                    waterfallAggregate = meFilterWaterfall,
+                                                                ),
+                                                                icon = { iconModifier ->
+                                                                    Box(iconModifier, contentAlignment = Alignment.Center) {
+                                                                        Icon(
+                                                                            imageVector = COUIIcons.Filter,
+                                                                            contentDescription = null,
+                                                                            modifier = Modifier.size(18.dp),
+                                                                            tint = if (profileFilter.sheetFilterActive) {
+                                                                                COUITheme.colorScheme.primary
+                                                                            } else {
+                                                                                menuScheme.onSurfaceContainer
+                                                                            },
+                                                                        )
+                                                                    }
+                                                                },
+                                                                children = buildProfileFilterMenuItems(
+                                                                    filter = profileFilter,
+                                                                    onOpenDateFilter = onOpenProfileFilter,
+                                                                    groupByTime = meFilterGroupByTime,
+                                                                    waterfallAggregate = meFilterWaterfall,
+                                                                    onDismiss = { meMenuExpanded = false },
+                                                                ),
+                                                            ),
+                                                        )
+                                                    }
+                                                },
+                                            ),
+                                        )
+                                    }
+                                    add(
                                         DropdownEntry(
                                             items = listOf(
                                                 DropdownItem(
@@ -3474,7 +3543,11 @@ private fun MainTitleRow(
                                                 ),
                                             ),
                                         ),
-                                    ),
+                                    )
+                                }
+                                OverlayCascadingListPopup(
+                                    show = meMenuExpanded,
+                                    entries = meMenuEntries,
                                     popupPositionProvider = ListPopupDefaults.DropdownPositionProvider,
                                     onDismissRequest = { meMenuExpanded = false },
                                 )

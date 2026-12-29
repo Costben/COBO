@@ -84,6 +84,8 @@ data class SettingsBackup(
     val linkLongPressCopy: Boolean? = null,
     val hiddenStatusMoreMenuKeys: List<String>? = null,
     val statusMoreMenuOrderKeys: List<String>? = null,
+    val hiddenProfileMoreMenuKeys: List<String>? = null,
+    val profileMoreMenuOrderKeys: List<String>? = null,
     val showVipLevel: Boolean? = null,
     val showFanLevel: Boolean? = null,
     val showVerifiedBadge: Boolean? = null,
@@ -114,6 +116,9 @@ data class SettingsBackup(
     val selfProfileHeaderStyleKey: String? = null,
     val showSelfEditProfileButton: Boolean? = null,
     val profileCoverCarousel: Boolean? = null,
+    val profileFoldSearchToMore: Boolean? = null,
+    val profileFoldFilterToMore: Boolean? = null,
+    val profileTopBarAvatarCapsule: Boolean? = null,
     val profileMediaGroupByTime: Boolean? = null,
     val profileMediaWaterfallAggregate: Boolean? = null,
     val imageBrowseQualityKey: String? = null,
@@ -569,6 +574,12 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.statusMoreMenuOrderKeys?.let { keys ->
         put("statusMoreMenuOrderKeys", JSONArray().apply { keys.forEach(::put) })
     }
+    s.hiddenProfileMoreMenuKeys?.let { keys ->
+        put("hiddenProfileMoreMenuKeys", JSONArray().apply { keys.forEach(::put) })
+    }
+    s.profileMoreMenuOrderKeys?.let { keys ->
+        put("profileMoreMenuOrderKeys", JSONArray().apply { keys.forEach(::put) })
+    }
     s.showVipLevel?.let { put("showVipLevel", it) }
     s.showFanLevel?.let { put("showFanLevel", it) }
     s.showVerifiedBadge?.let { put("showVerifiedBadge", it) }
@@ -599,6 +610,9 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.selfProfileHeaderStyleKey?.let { put("selfProfileHeaderStyleKey", it) }
     s.showSelfEditProfileButton?.let { put("showSelfEditProfileButton", it) }
     s.profileCoverCarousel?.let { put("profileCoverCarousel", it) }
+    s.profileFoldSearchToMore?.let { put("profileFoldSearchToMore", it) }
+    s.profileFoldFilterToMore?.let { put("profileFoldFilterToMore", it) }
+    s.profileTopBarAvatarCapsule?.let { put("profileTopBarAvatarCapsule", it) }
     s.profileMediaGroupByTime?.let { put("profileMediaGroupByTime", it) }
     s.profileMediaWaterfallAggregate?.let { put("profileMediaWaterfallAggregate", it) }
     s.imageBrowseQualityKey?.let { put("imageBrowseQualityKey", it) }
@@ -731,6 +745,8 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         linkLongPressCopy = optBoolOrNull("linkLongPressCopy"),
         hiddenStatusMoreMenuKeys = optStringListOrNull("hiddenStatusMoreMenuKeys"),
         statusMoreMenuOrderKeys = optStringListOrNull("statusMoreMenuOrderKeys"),
+        hiddenProfileMoreMenuKeys = optStringListOrNull("hiddenProfileMoreMenuKeys"),
+        profileMoreMenuOrderKeys = optStringListOrNull("profileMoreMenuOrderKeys"),
         showVipLevel = optBoolOrNull("showVipLevel"),
         showFanLevel = optBoolOrNull("showFanLevel"),
         showVerifiedBadge = optBoolOrNull("showVerifiedBadge"),
@@ -761,6 +777,9 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         selfProfileHeaderStyleKey = optStrOrNull("selfProfileHeaderStyleKey"),
         showSelfEditProfileButton = optBoolOrNull("showSelfEditProfileButton"),
         profileCoverCarousel = optBoolOrNull("profileCoverCarousel"),
+        profileFoldSearchToMore = optBoolOrNull("profileFoldSearchToMore"),
+        profileFoldFilterToMore = optBoolOrNull("profileFoldFilterToMore"),
+        profileTopBarAvatarCapsule = optBoolOrNull("profileTopBarAvatarCapsule"),
         profileMediaGroupByTime = optBoolOrNull("profileMediaGroupByTime"),
         profileMediaWaterfallAggregate = optBoolOrNull("profileMediaWaterfallAggregate"),
         imageBrowseQualityKey = optStrOrNull("imageBrowseQualityKey"),

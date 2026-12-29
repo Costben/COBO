@@ -790,6 +790,7 @@ internal fun isSameLogicalRoute(
     Route.BottomBarOrderSettings -> b is Route.BottomBarOrderSettings
     Route.CenterMenuSettings -> b is Route.CenterMenuSettings
     Route.StatusMoreMenuSettings -> b is Route.StatusMoreMenuSettings
+    Route.ProfileMoreMenuSettings -> b is Route.ProfileMoreMenuSettings
     Route.AnywhereSettings -> b is Route.AnywhereSettings
     Route.AnywhereRuleEditor -> b is Route.AnywhereRuleEditor
     Route.AnywherePageSelect -> b is Route.AnywherePageSelect

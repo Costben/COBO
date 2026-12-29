@@ -185,6 +185,51 @@ enum class StatusMoreMenuItem(
     }
 }
 
+/** C31: 个人主页右上角三点菜单中可排序与开关显示的操作项（默认顺序与经典菜单分组一致）。 */
+enum class ProfileMoreMenuItem(
+    val key: String,
+    val label: String,
+    val summary: String? = null,
+    val defaultGroup: Int = 2,
+) {
+    SearchProfile("search_profile", "搜索主页微博", "开启「将搜索收进更多」时显示", defaultGroup = 0),
+    FilterProfile("filter_profile", "筛选与显示", "开启「将筛选收进更多」时显示", defaultGroup = 0),
+    SpecialFollow("special_follow", "特别关注", "本地特别关注标记", defaultGroup = 1),
+    SecretFollow("secret_follow", "悄悄关注", "本地悄悄关注标记", defaultGroup = 1),
+    LocalFollow("local_follow", "本地关注", "本地关注标记", defaultGroup = 1),
+    EditFollowGroup("edit_follow_group", "编辑关注分组", "需登录，仅他人主页显示", defaultGroup = 1),
+    Settings("settings", "设置", "仅自己的主页显示", defaultGroup = 2),
+    EditProfile("edit_profile", "编辑资料", "仅自己的主页显示", defaultGroup = 2),
+    WebEditProfile("web_edit_profile", "网页端编辑资料", "仅自己的主页显示", defaultGroup = 2),
+    DirectMessage("direct_message", "发私信", "部分头部样式下仅他人主页显示", defaultGroup = 2),
+    BasicInfo("basic_info", "基本资料", defaultGroup = 2),
+    LocalRemark("local_remark", "设置本地备注", "仅他人主页显示（已设备注时显示为修改本地备注）", defaultGroup = 2),
+    CopyLink("copy_link", "复制链接", defaultGroup = 2),
+    QrCode("qr_code", "二维码", defaultGroup = 2),
+    CopyDiagLog("copy_diag_log", "复制加载日志", defaultGroup = 2),
+    LocalMute("local_mute", "本地静音", "仅他人主页显示", defaultGroup = 3),
+    MuteReposts("mute_reposts", "屏蔽其转发", "仅他人主页显示", defaultGroup = 3),
+    Report("report", "举报", "需登录，仅他人主页显示", defaultGroup = 4),
+    BlockUser("block_user", "加入黑名单", "需登录，仅他人主页显示", defaultGroup = 4),
+    ;
+
+    val isAlert: Boolean
+        get() = this == Report || this == BlockUser
+
+    companion object {
+        val DefaultOrder: List<ProfileMoreMenuItem> = entries.toList()
+
+        fun fromKey(key: String?): ProfileMoreMenuItem? =
+            entries.firstOrNull { it.key == key }
+
+        /** C31: 规范化个人主页三点菜单顺序：保留去重后的自定义顺序并补齐新增枚举项。 */
+        fun normalizeOrder(items: List<ProfileMoreMenuItem>): List<ProfileMoreMenuItem> = buildList(entries.size) {
+            items.forEach { item -> if (item !in this) add(item) }
+            entries.forEach { item -> if (item !in this) add(item) }
+        }
+    }
+}
+
 enum class PredictiveBackBackdropStyle(val key: String, val label: String) {
     Coui("coui", "COUI 风格"),
     Blur("blur", "统一模糊"),
@@ -1062,6 +1107,18 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var profileCoverCarousel by mutableStateOf(sp.getBoolean("profile_cover_carousel", false))
         private set
 
+    /** C27: 将个人主页顶栏的独立「搜索」按钮收进右上角「更多」菜单，默认关闭。 */
+    var profileFoldSearchToMore by mutableStateOf(sp.getBoolean("profile_fold_search_to_more", false))
+        private set
+
+    /** C27: 将个人主页顶栏的独立「筛选」按钮收进右上角「更多」菜单，默认关闭。 */
+    var profileFoldFilterToMore by mutableStateOf(sp.getBoolean("profile_fold_filter_to_more", false))
+        private set
+
+    /** C27: 个人主页向上滑动吸顶时在顶栏显示与按钮等高的玻璃头像胶囊，默认关闭（默认显示纯昵称跑马灯）。 */
+    var profileTopBarAvatarCapsule by mutableStateOf(sp.getBoolean("profile_top_bar_avatar_capsule", false))
+        private set
+
     var labUnlocked by mutableStateOf(sp.getBoolean("lab_unlocked", false))
         private set
 
@@ -1104,6 +1161,18 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     /** C31: 微博长按与右上角三点菜单的操作项排列顺序。 */
     var statusMoreMenuOrder by mutableStateOf(
         parseStatusMoreMenuOrder(sp.getString("status_more_menu_order", null)),
+    )
+        private set
+
+    /** C31: 个人主页右上角三点菜单中隐藏的操作项集合（默认全部显示；底部「自定义」入口始终保留）。 */
+    var hiddenProfileMoreMenuItems by mutableStateOf(
+        parseHiddenProfileMoreMenuItems(sp.getString("hidden_profile_more_menu_items", null)),
+    )
+        private set
+
+    /** C31: 个人主页右上角三点菜单的操作项排列顺序。 */
+    var profileMoreMenuOrder by mutableStateOf(
+        parseProfileMoreMenuOrder(sp.getString("profile_more_menu_order", null)),
     )
         private set
 
@@ -1881,6 +1950,21 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("profile_cover_carousel", value).apply()
     }
 
+    fun applyProfileFoldSearchToMore(value: Boolean) {
+        profileFoldSearchToMore = value
+        sp.edit().putBoolean("profile_fold_search_to_more", value).apply()
+    }
+
+    fun applyProfileFoldFilterToMore(value: Boolean) {
+        profileFoldFilterToMore = value
+        sp.edit().putBoolean("profile_fold_filter_to_more", value).apply()
+    }
+
+    fun applyProfileTopBarAvatarCapsule(value: Boolean) {
+        profileTopBarAvatarCapsule = value
+        sp.edit().putBoolean("profile_top_bar_avatar_capsule", value).apply()
+    }
+
     fun applyLabUnlocked(value: Boolean) {
         labUnlocked = value
         sp.edit().putBoolean("lab_unlocked", value).apply()
@@ -1943,6 +2027,35 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     fun resetStatusMoreMenuItems() {
         applyHiddenStatusMoreMenuItems(emptySet())
         applyStatusMoreMenuOrder(StatusMoreMenuItem.DefaultOrder)
+    }
+
+    fun applyHiddenProfileMoreMenuItems(items: Set<ProfileMoreMenuItem>) {
+        val ordered = ProfileMoreMenuItem.entries.filter { it in items }.toSet()
+        hiddenProfileMoreMenuItems = ordered
+        if (ordered.isEmpty()) {
+            sp.edit().remove("hidden_profile_more_menu_items").apply()
+        } else {
+            sp.edit()
+                .putString("hidden_profile_more_menu_items", ordered.joinToString(",") { it.key })
+                .apply()
+        }
+    }
+
+    fun applyProfileMoreMenuOrder(order: List<ProfileMoreMenuItem>) {
+        val normalized = ProfileMoreMenuItem.normalizeOrder(order)
+        profileMoreMenuOrder = normalized
+        if (normalized == ProfileMoreMenuItem.DefaultOrder) {
+            sp.edit().remove("profile_more_menu_order").apply()
+        } else {
+            sp.edit()
+                .putString("profile_more_menu_order", normalized.joinToString(",") { it.key })
+                .apply()
+        }
+    }
+
+    fun resetProfileMoreMenuItems() {
+        applyHiddenProfileMoreMenuItems(emptySet())
+        applyProfileMoreMenuOrder(ProfileMoreMenuItem.DefaultOrder)
     }
 
     fun applyShowVipLevel(value: Boolean) {
@@ -2441,6 +2554,8 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         linkLongPressCopy = linkLongPressCopy,
         hiddenStatusMoreMenuKeys = hiddenStatusMoreMenuItems.map { it.key },
         statusMoreMenuOrderKeys = statusMoreMenuOrder.map { it.key },
+        hiddenProfileMoreMenuKeys = hiddenProfileMoreMenuItems.map { it.key },
+        profileMoreMenuOrderKeys = profileMoreMenuOrder.map { it.key },
         showVipLevel = showVipLevel,
         showFanLevel = showFanLevel,
         showVerifiedBadge = showVerifiedBadge,
@@ -2471,6 +2586,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         selfProfileHeaderStyleKey = selfProfileHeaderStyle.key,
         showSelfEditProfileButton = showSelfEditProfileButton,
         profileCoverCarousel = profileCoverCarousel,
+        profileFoldSearchToMore = profileFoldSearchToMore,
+        profileFoldFilterToMore = profileFoldFilterToMore,
+        profileTopBarAvatarCapsule = profileTopBarAvatarCapsule,
         profileMediaGroupByTime = profileMediaGroupByTime,
         profileMediaWaterfallAggregate = profileMediaWaterfallAggregate,
         imageBrowseQualityKey = imageBrowseQuality.key,
@@ -2638,6 +2756,12 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.statusMoreMenuOrderKeys?.let { keys ->
             applyStatusMoreMenuOrder(keys.mapNotNull(StatusMoreMenuItem::fromKey))
         }
+        backup.hiddenProfileMoreMenuKeys?.let { keys ->
+            applyHiddenProfileMoreMenuItems(keys.mapNotNull(ProfileMoreMenuItem::fromKey).toSet())
+        }
+        backup.profileMoreMenuOrderKeys?.let { keys ->
+            applyProfileMoreMenuOrder(keys.mapNotNull(ProfileMoreMenuItem::fromKey))
+        }
         backup.showVipLevel?.let(::applyShowVipLevel)
         backup.showFanLevel?.let(::applyShowFanLevel)
         backup.showVerifiedBadge?.let(::applyShowVerifiedBadge)
@@ -2675,6 +2799,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         }
         backup.showSelfEditProfileButton?.let(::applyShowSelfEditProfileButton)
         backup.profileCoverCarousel?.let(::applyProfileCoverCarousel)
+        backup.profileFoldSearchToMore?.let(::applyProfileFoldSearchToMore)
+        backup.profileFoldFilterToMore?.let(::applyProfileFoldFilterToMore)
+        backup.profileTopBarAvatarCapsule?.let(::applyProfileTopBarAvatarCapsule)
         backup.profileMediaGroupByTime?.let(::applyProfileMediaGroupByTime)
         backup.profileMediaWaterfallAggregate?.let(::applyProfileMediaWaterfallAggregate)
         backup.imageBrowseQualityKey?.let { key ->
@@ -2758,6 +2885,20 @@ internal fun parseStatusMoreMenuOrder(raw: String?): List<StatusMoreMenuItem> {
     if (raw.isNullOrBlank()) return StatusMoreMenuItem.DefaultOrder
     val parsed = raw.split(',').mapNotNull { StatusMoreMenuItem.fromKey(it.trim()) }
     return StatusMoreMenuItem.normalizeOrder(parsed)
+}
+
+internal fun parseHiddenProfileMoreMenuItems(raw: String?): Set<ProfileMoreMenuItem> {
+    if (raw.isNullOrBlank()) return emptySet()
+    return raw.split(',')
+        .mapNotNull { ProfileMoreMenuItem.fromKey(it.trim()) }
+        .toSet()
+}
+
+/** C31: 解析个人主页三点菜单操作项顺序；空串或 null 返回默认顺序，同时补齐未列出的枚举项。 */
+internal fun parseProfileMoreMenuOrder(raw: String?): List<ProfileMoreMenuItem> {
+    if (raw.isNullOrBlank()) return ProfileMoreMenuItem.DefaultOrder
+    val parsed = raw.split(',').mapNotNull { ProfileMoreMenuItem.fromKey(it.trim()) }
+    return ProfileMoreMenuItem.normalizeOrder(parsed)
 }
 
 /**

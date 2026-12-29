@@ -1,5 +1,6 @@
 package com.cobo.app.data
 
+import com.cobo.app.platform.SynchronizedMap
 import com.cobo.app.platform.putIfAbsent
 
 import com.cobo.app.platform.currentTimeMillis
@@ -272,7 +273,7 @@ data class User(
             val mbrank = o.int("mbrank").let { if (it > 0) it else vipData?.int("mbrank") ?: 0 }
             val svip = o.int("svip") > 0 || (vipData?.int("svip") ?: 0) > 0
             val vvip = o.int("vvip") > 0 || (vipData?.int("vvip") ?: 0) > 0
-            return User(
+            val user = User(
                 id = id,
                 name = o.str("screen_name").ifBlank { o.str("name") },
                 // 没换过头像的账号，`avatar_hd` 会给 `.../default_avatar_male_180&690` 这种占位地址（404），
@@ -308,8 +309,57 @@ data class User(
                 svip = svip,
                 vvip = vvip,
             )
+            recordUserPreview(user)
+            return user
         }
     }
+}
+
+private const val USER_PREVIEW_CACHE_MAX = 400
+private val userPreviewCache = SynchronizedMap<String, User>()
+
+internal fun mergeUserPreview(existing: User?, incoming: User): User {
+    if (existing == null || existing.id != incoming.id) return incoming
+    return User(
+        id = incoming.id,
+        name = incoming.name.ifBlank { existing.name },
+        avatar = incoming.avatar.ifBlank { existing.avatar },
+        verified = incoming.verified || existing.verified,
+        verifiedType = if (incoming.verifiedType >= 0) incoming.verifiedType else existing.verifiedType,
+        gender = incoming.gender.ifBlank { existing.gender },
+        verifiedReason = incoming.verifiedReason.ifBlank { existing.verifiedReason },
+        following = incoming.following,
+        description = incoming.description.ifBlank { existing.description },
+        followers = if (incoming.followers > 0) incoming.followers else existing.followers,
+        friends = if (incoming.friends > 0) incoming.friends else existing.friends,
+        statuses = if (incoming.statuses > 0) incoming.statuses else existing.statuses,
+        covers = if (incoming.covers.isNotEmpty()) incoming.covers else existing.covers,
+        specialFollow = incoming.specialFollow || existing.specialFollow,
+        mbtype = if (incoming.mbtype > 0) incoming.mbtype else existing.mbtype,
+        mbrank = if (incoming.mbrank > 0) incoming.mbrank else existing.mbrank,
+        svip = incoming.svip || existing.svip,
+        vvip = incoming.vvip || existing.vvip,
+    )
+}
+
+fun recordUserPreview(user: User) {
+    val id = user.id.trim()
+    if (id.isEmpty()) return
+    if (userPreviewCache.size >= USER_PREVIEW_CACHE_MAX && userPreviewCache[id] == null) {
+        val drop = userPreviewCache.toMap().keys.take(USER_PREVIEW_CACHE_MAX / 4)
+        drop.forEach { userPreviewCache.remove(it) }
+    }
+    userPreviewCache[id] = mergeUserPreview(userPreviewCache[id], user)
+}
+
+fun peekUserPreview(uid: String?): User? {
+    val id = uid?.trim().orEmpty()
+    if (id.isEmpty()) return null
+    return userPreviewCache[id]
+}
+
+internal fun clearUserPreviewCacheForTest() {
+    userPreviewCache.clear()
 }
 
 private fun vipIconDataOf(o: JSONObject): JSONObject? {

@@ -67,6 +67,7 @@ import com.cobo.app.ui.LocalVerticalRailActive
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.PublishVerticalRailTopButtons
+import com.cobo.app.ui.Route
 import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.backRailButton
 import com.cobo.app.ui.blurEffectsEnabled
@@ -99,6 +100,7 @@ import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Ok
+import io.github.suqi8.coui.kmp.preference.ArrowPreference
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
@@ -127,6 +129,9 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
     val haptic = LocalHapticFeedback.current
     val showSelfEditButton = App.settings.showSelfEditProfileButton
     val coverCarouselEnabled = App.settings.profileCoverCarousel
+    val foldSearchToMore = App.settings.profileFoldSearchToMore
+    val foldFilterToMore = App.settings.profileFoldFilterToMore
+    val topBarAvatarCapsule = App.settings.profileTopBarAvatarCapsule
     var selfProfile by remember { mutableStateOf<User?>(null) }
     var bloggerProfile by remember { mutableStateOf<User?>(null) }
     val selfUid = App.repo.session?.uid.orEmpty()
@@ -213,6 +218,7 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                                 showAction = pageShowAction,
                                 showDirectMessage = !isSelfPage && pageShowAction,
                                 compact = false,
+                                topBarRightCount = 1 + (if (!foldSearchToMore) 1 else 0) + (if (!foldFilterToMore) 1 else 0),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -252,6 +258,45 @@ fun ProfileHeaderStyleScreen(nav: NavState) {
                                 checked = coverCarouselEnabled,
                                 onCheckedChange = { App.settings.applyProfileCoverCarousel(it) },
                                 modifier = Modifier.testTag("toggle_profile_cover_carousel"),
+                            )
+                        }
+                    }
+
+                    item {
+                        SmallTitle("顶栏与标题")
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = CardDefaults.GroupCornerRadius,
+                            insideMargin = PaddingValues(0.dp),
+                            colors = wallpaperCardColors(),
+                            weight = CardDefaults.GroupWeight,
+                        ) {
+                            SwitchPreference(
+                                title = "将「搜索」按钮收进「更多」",
+                                summary = "隐藏主页顶栏独立的搜索按钮，并在右上角「更多」菜单中提供「搜索主页微博」入口",
+                                checked = foldSearchToMore,
+                                onCheckedChange = { App.settings.applyProfileFoldSearchToMore(it) },
+                                modifier = Modifier.testTag("toggle_profile_fold_search_to_more"),
+                            )
+                            SwitchPreference(
+                                title = "将「筛选」按钮收进「更多」",
+                                summary = "隐藏主页顶栏独立的筛选按钮，并在右上角「更多」菜单中提供「筛选与显示」子菜单",
+                                checked = foldFilterToMore,
+                                onCheckedChange = { App.settings.applyProfileFoldFilterToMore(it) },
+                                modifier = Modifier.testTag("toggle_profile_fold_filter_to_more"),
+                            )
+                            SwitchPreference(
+                                title = "吸顶顶栏显示头像胶囊",
+                                summary = "开启后上滑吸顶时在顶栏显示与按钮等高的头像胶囊；小屏高缩放宽度不足时自动回退为纯昵称跑马灯",
+                                checked = topBarAvatarCapsule,
+                                onCheckedChange = { App.settings.applyProfileTopBarAvatarCapsule(it) },
+                                modifier = Modifier.testTag("toggle_profile_top_bar_avatar_capsule"),
+                            )
+                            ArrowPreference(
+                                title = "自定义「更多」菜单",
+                                summary = formatProfileMoreMenuSummary(),
+                                onClick = { nav.push(Route.ProfileMoreMenuSettings) },
+                                modifier = Modifier.testTag("entry_profile_more_menu_settings"),
                             )
                         }
                     }
@@ -462,6 +507,7 @@ private fun ProfileHeaderMockup(
     showAction: Boolean,
     compact: Boolean,
     showDirectMessage: Boolean = false,
+    topBarRightCount: Int = if (compact) 2 else 3,
     modifier: Modifier = Modifier,
 ) {
     val scheme = COUITheme.colorScheme
@@ -559,7 +605,7 @@ private fun ProfileHeaderMockup(
                                 .background(coverPillBg),
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp)) {
-                            repeat(if (compact) 2 else 3) {
+                            repeat(topBarRightCount.coerceIn(1, 3)) {
                                 Box(
                                     Modifier
                                         .size(if (compact) 11.dp else 20.dp)
@@ -569,19 +615,29 @@ private fun ProfileHeaderMockup(
                             }
                         }
                     }
-                    // 封面直边 0.5dp 分割线（无渐隐过渡）
+                    // 封面底部圆角衔接示意（与真实主页连续圆角一致）
+                    val mockArchHeight = if (compact) 7.dp else 13.dp
                     Box(
                         Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(0.5.dp)
-                            .background(scheme.dividerLine),
+                            .height(mockArchHeight)
+                            .clip(
+                                RoundedCornerShape(
+                                    topStart = mockArchHeight,
+                                    topEnd = mockArchHeight,
+                                ),
+                            )
+                            .background(frameBg),
                     )
                     if (style == ProfileHeaderStyle.CoverAction && showAction) {
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = if (compact) 6.dp else 12.dp, bottom = coverPillBottom),
+                                .padding(
+                                    end = if (compact) 6.dp else 12.dp,
+                                    bottom = coverPillBottom + mockArchHeight / 2,
+                                ),
                             horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {

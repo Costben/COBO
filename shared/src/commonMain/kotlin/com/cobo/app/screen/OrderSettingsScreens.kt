@@ -68,6 +68,7 @@ import com.cobo.app.data.FeedTabSelection
 import com.cobo.app.data.FollowGroup
 import com.cobo.app.data.HotBoardTab
 import com.cobo.app.data.ImageTopBarButton
+import com.cobo.app.data.ProfileMoreMenuItem
 import com.cobo.app.data.StatusMoreMenuItem
 import com.cobo.app.data.VideoTopBarButton
 import com.cobo.app.ui.AppBarSurface
@@ -112,18 +113,29 @@ import io.github.suqi8.coui.kmp.blur.LocalBackdrop
 import io.github.suqi8.coui.kmp.blur.rememberLayerBackdrop
 import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Back
+import io.github.suqi8.coui.kmp.icon.extended.Blocklist
 import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.Contacts
 import io.github.suqi8.coui.kmp.icon.extended.Copy
 import io.github.suqi8.coui.kmp.icon.extended.Delete
 import io.github.suqi8.coui.kmp.icon.extended.Download
 import io.github.suqi8.coui.kmp.icon.extended.Edit
+import io.github.suqi8.coui.kmp.icon.extended.Filter
+import io.github.suqi8.coui.kmp.icon.extended.Folder
 import io.github.suqi8.coui.kmp.icon.extended.Forward
+import io.github.suqi8.coui.kmp.icon.extended.Hide
+import io.github.suqi8.coui.kmp.icon.extended.Info
+import io.github.suqi8.coui.kmp.icon.extended.Link
 import io.github.suqi8.coui.kmp.icon.extended.More
+import io.github.suqi8.coui.kmp.icon.extended.Notes
 import io.github.suqi8.coui.kmp.icon.extended.Refresh
+import io.github.suqi8.coui.kmp.icon.extended.Rename
 import io.github.suqi8.coui.kmp.icon.extended.Report
+import io.github.suqi8.coui.kmp.icon.extended.Scan
 import io.github.suqi8.coui.kmp.icon.extended.Search
+import io.github.suqi8.coui.kmp.icon.extended.Settings
 import io.github.suqi8.coui.kmp.icon.extended.Share
+import io.github.suqi8.coui.kmp.icon.extended.VolumeOff
 import io.github.suqi8.coui.kmp.preference.SwitchPreference
 import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
@@ -2005,6 +2017,354 @@ private fun StatusMoreMenuPreviewContent(visibleItems: List<StatusMoreMenuItem>)
 
         Text(
             text = "长按微博或点右上角三点菜单按以上顺序显示，底部「自定义」入口始终保留。",
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = scheme.onSurfaceSecondary,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4b. 自定义个人主页菜单（严格三段结构：效果预览 → 排序项 → 选项与开关）
+// ---------------------------------------------------------------------------
+
+private fun isProfileMoreMenuItemActiveInConfig(
+    item: ProfileMoreMenuItem,
+    foldSearchToMore: Boolean,
+    foldFilterToMore: Boolean,
+): Boolean = when (item) {
+    ProfileMoreMenuItem.SearchProfile -> foldSearchToMore
+    ProfileMoreMenuItem.FilterProfile -> foldFilterToMore
+    else -> true
+}
+
+private fun isProfileMoreMenuItemForSelf(item: ProfileMoreMenuItem): Boolean = when (item) {
+    ProfileMoreMenuItem.EditFollowGroup,
+    ProfileMoreMenuItem.DirectMessage,
+    ProfileMoreMenuItem.LocalRemark,
+    ProfileMoreMenuItem.LocalMute,
+    ProfileMoreMenuItem.MuteReposts,
+    ProfileMoreMenuItem.Report,
+    ProfileMoreMenuItem.BlockUser,
+    -> false
+    else -> true
+}
+
+private fun isProfileMoreMenuItemForOther(item: ProfileMoreMenuItem): Boolean = when (item) {
+    ProfileMoreMenuItem.Settings,
+    ProfileMoreMenuItem.EditProfile,
+    ProfileMoreMenuItem.WebEditProfile,
+    -> false
+    else -> true
+}
+
+private fun profileMoreMenuItemScopeTag(item: ProfileMoreMenuItem): String? = when (item) {
+    ProfileMoreMenuItem.SearchProfile,
+    ProfileMoreMenuItem.FilterProfile,
+    -> "顶栏收纳"
+    ProfileMoreMenuItem.Settings,
+    ProfileMoreMenuItem.EditProfile,
+    ProfileMoreMenuItem.WebEditProfile,
+    -> "仅我的主页"
+    ProfileMoreMenuItem.EditFollowGroup,
+    ProfileMoreMenuItem.DirectMessage,
+    ProfileMoreMenuItem.LocalRemark,
+    ProfileMoreMenuItem.LocalMute,
+    ProfileMoreMenuItem.MuteReposts,
+    ProfileMoreMenuItem.Report,
+    ProfileMoreMenuItem.BlockUser,
+    -> "仅他人主页"
+    else -> null
+}
+
+internal fun formatProfileMoreMenuSummary(): String {
+    val foldSearch = App.settings.profileFoldSearchToMore
+    val foldFilter = App.settings.profileFoldFilterToMore
+    val activeAll = ProfileMoreMenuItem.entries.filter {
+        isProfileMoreMenuItemActiveInConfig(it, foldSearch, foldFilter)
+    }
+    val total = activeAll.size
+    val hidden = activeAll.count { it in App.settings.hiddenProfileMoreMenuItems }
+    val visible = (total - hidden).coerceAtLeast(0)
+    return when {
+        hidden > 0 -> "已显示 $visible/$total 项"
+        App.settings.profileMoreMenuOrder != ProfileMoreMenuItem.DefaultOrder -> "已调整顺序（$total 项）"
+        else -> "全部显示（$total 项）"
+    }
+}
+
+internal fun profileMoreMenuItemIcon(
+    item: ProfileMoreMenuItem,
+    selected: Boolean = false,
+): ImageVector = when (item) {
+    ProfileMoreMenuItem.SearchProfile -> COUIIcons.Search
+    ProfileMoreMenuItem.FilterProfile -> COUIIcons.Filter
+    ProfileMoreMenuItem.SpecialFollow -> if (selected) CoboIcons.StarFill else CoboIcons.Star
+    ProfileMoreMenuItem.SecretFollow -> COUIIcons.Hide
+    ProfileMoreMenuItem.LocalFollow -> CoboIcons.Follow
+    ProfileMoreMenuItem.EditFollowGroup -> COUIIcons.Folder
+    ProfileMoreMenuItem.Settings -> COUIIcons.Settings
+    ProfileMoreMenuItem.EditProfile -> COUIIcons.Edit
+    ProfileMoreMenuItem.WebEditProfile -> CoboIcons.Globe
+    ProfileMoreMenuItem.DirectMessage -> CoboIcons.MessagesOutline
+    ProfileMoreMenuItem.BasicInfo -> COUIIcons.Info
+    ProfileMoreMenuItem.LocalRemark -> COUIIcons.Rename
+    ProfileMoreMenuItem.CopyLink -> COUIIcons.Link
+    ProfileMoreMenuItem.QrCode -> COUIIcons.Scan
+    ProfileMoreMenuItem.CopyDiagLog -> COUIIcons.Notes
+    ProfileMoreMenuItem.LocalMute -> COUIIcons.VolumeOff
+    ProfileMoreMenuItem.MuteReposts -> CoboIcons.Block
+    ProfileMoreMenuItem.Report -> COUIIcons.Report
+    ProfileMoreMenuItem.BlockUser -> COUIIcons.Blocklist
+}
+
+/** C31: 「设置 → 外观 → 个人主页头部样式 → 自定义「更多」菜单」（也可由个人主页三点菜单底部「自定义」直达）。 */
+@Composable
+fun ProfileMoreMenuSettingsScreen(nav: NavState) {
+    val hiddenItems = App.settings.hiddenProfileMoreMenuItems
+    val savedOrder = App.settings.profileMoreMenuOrder
+    val foldSearch = App.settings.profileFoldSearchToMore
+    val foldFilter = App.settings.profileFoldFilterToMore
+    val activeAllItems = remember(foldSearch, foldFilter) {
+        ProfileMoreMenuItem.entries.filter {
+            isProfileMoreMenuItemActiveInConfig(it, foldSearch, foldFilter)
+        }
+    }
+    val visibleSavedOrder = remember(savedOrder, hiddenItems, foldSearch, foldFilter) {
+        ProfileMoreMenuItem.normalizeOrder(savedOrder).filter {
+            isProfileMoreMenuItemActiveInConfig(it, foldSearch, foldFilter) && it !in hiddenItems
+        }
+    }
+    var previewVisibleOrder by remember(visibleSavedOrder) { mutableStateOf(visibleSavedOrder) }
+    var draggingAny by remember { mutableStateOf(false) }
+
+    val total = activeAllItems.size
+
+    val resetMenu = {
+        App.settings.resetProfileMoreMenuItems()
+        previewVisibleOrder = ProfileMoreMenuItem.DefaultOrder.filter {
+            isProfileMoreMenuItemActiveInConfig(it, foldSearch, foldFilter)
+        }
+        App.toast("已恢复默认个人主页菜单")
+    }
+
+    OptionOrderPageScaffold(
+        nav = nav,
+        title = "自定义个人主页菜单",
+        ownerKey = "profile_more_menu_settings",
+        onReset = resetMenu,
+        draggingAny = draggingAny,
+        rootModifier = Modifier.testTag("profile_more_menu_settings_screen"),
+        previewTitle = "效果预览",
+        previewContent = {
+            ProfileMoreMenuPreviewContent(visibleItems = previewVisibleOrder)
+        },
+        optionsTitle = "选项与开关（已显示 ${previewVisibleOrder.size}/$total）",
+        optionsContent = {
+            val commonItems = activeAllItems.filter {
+                isProfileMoreMenuItemForOther(it) && isProfileMoreMenuItemForSelf(it)
+            }
+            val otherOnlyItems = activeAllItems.filter {
+                isProfileMoreMenuItemForOther(it) && !isProfileMoreMenuItemForSelf(it)
+            }
+            val selfOnlyItems = activeAllItems.filter {
+                isProfileMoreMenuItemForSelf(it) && !isProfileMoreMenuItemForOther(it)
+            }
+            val sections = listOf(
+                "通用操作" to commonItems,
+                "他人主页专属" to otherOnlyItems,
+                "我的主页专属" to selfOnlyItems,
+            ).filter { it.second.isNotEmpty() }
+            sections.forEachIndexed { sectionIdx, (sectionTitle, sectionItems) ->
+                OptionCardGroupLabel(text = sectionTitle, showTopDivider = sectionIdx > 0)
+                sectionItems.forEachIndexed { idx, item ->
+                    val visible = item !in hiddenItems
+                    SwitchPreference(
+                        checked = visible,
+                        onCheckedChange = { show ->
+                            val nextHidden = if (show) hiddenItems - item else hiddenItems + item
+                            App.settings.applyHiddenProfileMoreMenuItems(nextHidden)
+                        },
+                        title = item.label,
+                        summary = item.summary,
+                        startAction = {
+                            Icon(
+                                imageVector = profileMoreMenuItemIcon(item),
+                                contentDescription = null,
+                                tint = when {
+                                    !visible -> COUITheme.colorScheme.onSurfaceSecondary.copy(alpha = 0.45f)
+                                    item.isAlert -> COUITheme.colorScheme.error
+                                    else -> COUITheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        },
+                        modifier = Modifier.testTag("profile_menu_item_${item.key}"),
+                        cardListPosition = cardListPositionOf(idx, sectionItems.size),
+                    )
+                }
+            }
+        },
+        orderTitle = "排序项（长按拖动）",
+        orderContent = {
+            DraggableOrderCard(
+                items = visibleSavedOrder,
+                emptyText = "已隐藏全部普通操作项，仅保留底部「自定义」入口；在下方开启后可长按拖动排序",
+                onPreviewChange = { previewVisibleOrder = it },
+                onCommit = { reorderedVisible ->
+                    previewVisibleOrder = reorderedVisible
+                    val reorderedSet = reorderedVisible.toSet()
+                    val merged = reorderedVisible + savedOrder.filter { it !in reorderedSet }
+                    App.settings.applyProfileMoreMenuOrder(merged)
+                },
+                onDraggingChange = { draggingAny = it },
+            ) { index, item, isDragging ->
+                val scopeTag = profileMoreMenuItemScopeTag(item)
+                DraggableOrderRowContent(
+                    icon = profileMoreMenuItemIcon(item),
+                    title = item.label,
+                    subtitle = if (scopeTag != null) "菜单第 ${index + 1} 位 · $scopeTag" else "菜单第 ${index + 1} 位",
+                    isDragging = isDragging,
+                    canRemove = true,
+                    removeDescription = "隐藏操作项",
+                    removeTestTag = "profile_menu_remove_${item.key}",
+                    alertTint = item.isAlert,
+                    onRemove = {
+                        App.settings.applyHiddenProfileMoreMenuItems(hiddenItems + item)
+                    },
+                )
+            }
+        },
+    )
+}
+
+@Composable
+private fun ProfileMoreMenuPreviewContent(visibleItems: List<ProfileMoreMenuItem>) {
+    val scheme = COUITheme.colorScheme
+    var previewSelf by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+    val scopedItems = remember(visibleItems, previewSelf) {
+        visibleItems.filter {
+            if (previewSelf) isProfileMoreMenuItemForSelf(it) else isProfileMoreMenuItemForOther(it)
+        }
+    }
+    val previewLimit = 6
+    val shownItems = if (expanded || scopedItems.size <= previewLimit) scopedItems else scopedItems.take(previewLimit)
+    val hiddenPreviewCount = (scopedItems.size - shownItems.size).coerceAtLeast(0)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        TabRowWithContour(
+            tabs = listOf("他人主页", "我的主页"),
+            selectedTabIndex = if (previewSelf) 1 else 0,
+            onTabSelected = { previewSelf = it == 1 },
+            modifier = Modifier.fillMaxWidth(0.72f),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.78f)
+                .clip(RoundedCornerShape(16.dp))
+                .background(scheme.surfaceContainerHigh)
+                .border(0.5.dp, scheme.dividerLine.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                .padding(vertical = 4.dp),
+        ) {
+            if (shownItems.isEmpty()) {
+                Text(
+                    text = "已隐藏所有普通操作项",
+                    fontSize = 12.5.sp,
+                    color = scheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            } else {
+                shownItems.forEach { item ->
+                    val tint = if (item.isAlert) scheme.error else scheme.onSurfaceContainer
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = profileMoreMenuItemIcon(item),
+                            contentDescription = null,
+                            tint = tint,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = item.label,
+                            fontSize = 13.5.sp,
+                            color = tint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (item == ProfileMoreMenuItem.FilterProfile) {
+                            Text(
+                                text = "›",
+                                fontSize = 14.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (hiddenPreviewCount > 0 || (expanded && scopedItems.size > previewLimit)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expanded = !expanded }
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = if (expanded) "收起预览" else "展开其余 $hiddenPreviewCount 项",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.primary,
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                thickness = 0.5.dp,
+                color = scheme.dividerLine.copy(alpha = 0.65f),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = CoboIcons.TuneOutline,
+                    contentDescription = null,
+                    tint = scheme.onSurfaceContainer,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "自定义",
+                    fontSize = 13.5.sp,
+                    color = scheme.onSurfaceContainer,
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    text = "固定",
+                    fontSize = 11.sp,
+                    color = scheme.onSurfaceSecondary,
+                )
+            }
+        }
+
+        Text(
+            text = "个人主页右上角三点菜单按以上顺序与图标显示，底部「自定义」入口始终保留。",
             fontSize = 12.sp,
             lineHeight = 17.sp,
             color = scheme.onSurfaceSecondary,

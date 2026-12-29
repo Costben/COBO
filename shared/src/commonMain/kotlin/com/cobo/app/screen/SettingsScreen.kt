@@ -334,6 +334,9 @@ private class SettingsUiState(context: PlatformContext) {
     var profileHeaderStyle by mutableStateOf(App.settings.profileHeaderStyle)
     var selfProfileHeaderStyle by mutableStateOf(App.settings.selfProfileHeaderStyle)
     var profileCoverCarousel by mutableStateOf(App.settings.profileCoverCarousel)
+    var profileFoldSearchToMore by mutableStateOf(App.settings.profileFoldSearchToMore)
+    var profileFoldFilterToMore by mutableStateOf(App.settings.profileFoldFilterToMore)
+    var profileTopBarAvatarCapsule by mutableStateOf(App.settings.profileTopBarAvatarCapsule)
     var reverseBrowse by mutableStateOf(App.settings.reverseBrowse)
     var searchAutoFocus by mutableStateOf(App.settings.searchAutoFocus)
     var searchHistoryEnabled by mutableStateOf(App.settings.searchHistoryEnabled)
@@ -438,6 +441,9 @@ private class SettingsUiState(context: PlatformContext) {
         profileHeaderStyle = App.settings.profileHeaderStyle
         selfProfileHeaderStyle = App.settings.selfProfileHeaderStyle
         profileCoverCarousel = App.settings.profileCoverCarousel
+        profileFoldSearchToMore = App.settings.profileFoldSearchToMore
+        profileFoldFilterToMore = App.settings.profileFoldFilterToMore
+        profileTopBarAvatarCapsule = App.settings.profileTopBarAvatarCapsule
         reverseBrowse = App.settings.reverseBrowse
         searchAutoFocus = App.settings.searchAutoFocus
         searchHistoryEnabled = App.settings.searchHistoryEnabled
@@ -2745,6 +2751,78 @@ private fun displayAllSearchableEntries(
                 summary = "个人主页及博主主页有多张封面时自动切换；需客户端登录，网页登录下可能仅返回 1 张封面",
                 modifier = Modifier.testTag("settings_profile_cover_carousel"),
                 cardListPosition = pos,
+            )
+        } +
+        SettingsEntry(
+            id = "profile_fold_search_to_more",
+            title = "将「搜索」按钮收进「更多」",
+            summary = "隐藏主页顶栏独立的搜索按钮，并在右上角「更多」菜单中提供「搜索主页微博」入口",
+            keywords = "个人主页 博主主页 顶栏 搜索 折叠 收纳 更多 按钮 search more",
+            rowType = SettingsRowType.Switch,
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.profileFoldSearchToMore,
+                onCheckedChange = {
+                    state.profileFoldSearchToMore = it
+                    App.settings.applyProfileFoldSearchToMore(it)
+                },
+                title = "将「搜索」按钮收进「更多」",
+                summary = "隐藏主页顶栏独立的搜索按钮，并在右上角「更多」菜单中提供「搜索主页微博」入口",
+                modifier = Modifier.testTag("settings_profile_fold_search_to_more"),
+                cardListPosition = pos,
+            )
+        } +
+        SettingsEntry(
+            id = "profile_fold_filter_to_more",
+            title = "将「筛选」按钮收进「更多」",
+            summary = "隐藏主页顶栏独立的筛选按钮，并在右上角「更多」菜单中提供「筛选与显示」子菜单",
+            keywords = "个人主页 博主主页 顶栏 筛选 过滤 折叠 收纳 更多 按钮 filter more",
+            rowType = SettingsRowType.Switch,
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.profileFoldFilterToMore,
+                onCheckedChange = {
+                    state.profileFoldFilterToMore = it
+                    App.settings.applyProfileFoldFilterToMore(it)
+                },
+                title = "将「筛选」按钮收进「更多」",
+                summary = "隐藏主页顶栏独立的筛选按钮，并在右上角「更多」菜单中提供「筛选与显示」子菜单",
+                modifier = Modifier.testTag("settings_profile_fold_filter_to_more"),
+                cardListPosition = pos,
+            )
+        } +
+        SettingsEntry(
+            id = "profile_top_bar_avatar_capsule",
+            title = "吸顶顶栏显示头像胶囊",
+            summary = "开启后上滑吸顶时在顶栏显示与按钮等高的头像胶囊；小屏高缩放宽度不足时自动回退为纯昵称跑马灯",
+            keywords = "个人主页 博主主页 顶栏 吸顶 头像 胶囊 跑马灯 昵称 avatar capsule marquee",
+            rowType = SettingsRowType.Switch,
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.profileTopBarAvatarCapsule,
+                onCheckedChange = {
+                    state.profileTopBarAvatarCapsule = it
+                    App.settings.applyProfileTopBarAvatarCapsule(it)
+                },
+                title = "吸顶顶栏显示头像胶囊",
+                summary = "开启后上滑吸顶时在顶栏显示与按钮等高的头像胶囊；小屏高缩放宽度不足时自动回退为纯昵称跑马灯",
+                modifier = Modifier.testTag("settings_profile_top_bar_avatar_capsule"),
+                cardListPosition = pos,
+            )
+        } +
+        SettingsEntry(
+            id = "profile_more_menu",
+            title = "自定义个人主页菜单",
+            summary = formatProfileMoreMenuSummary(),
+            keywords = "个人主页 博主主页 三点 更多 菜单 排序 隐藏 显示 自定义 profile more menu",
+            rowType = SettingsRowType.Arrow,
+        ) { pos ->
+            ArrowPreference(
+                title = "自定义个人主页菜单",
+                summary = formatProfileMoreMenuSummary(),
+                cardListPosition = pos,
+                onClick = { nav.push(Route.ProfileMoreMenuSettings) },
+                modifier = Modifier.testTag("settings_profile_more_menu"),
             )
         } +
         displayAppearanceSubEntries(state) +

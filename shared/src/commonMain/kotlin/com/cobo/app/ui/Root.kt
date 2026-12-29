@@ -165,6 +165,7 @@ import com.cobo.app.screen.MediaTopBarSettingsScreen
 import com.cobo.app.screen.BottomBarOrderSettingsScreen
 import com.cobo.app.screen.CenterMenuSettingsScreen
 import com.cobo.app.screen.StatusMoreMenuSettingsScreen
+import com.cobo.app.screen.ProfileMoreMenuSettingsScreen
 import com.cobo.app.screen.PredictiveBackSettingsScreen
 import com.cobo.app.screen.WallpaperSettingsScreen
 import com.cobo.app.screen.ProfileScreen
@@ -2800,6 +2801,7 @@ private fun RouteContent(route: Route, nav: NavState) {
         Route.BottomBarOrderSettings,
         Route.CenterMenuSettings,
         Route.StatusMoreMenuSettings,
+        Route.ProfileMoreMenuSettings,
         Route.AnywhereSettings,
         Route.AnywhereRuleEditor,
         Route.AnywherePageSelect,
@@ -2908,6 +2910,7 @@ private fun RouteContentBody(route: Route, nav: NavState) {
         Route.BottomBarOrderSettings -> BottomBarOrderSettingsScreen(nav)
         Route.CenterMenuSettings -> CenterMenuSettingsScreen(nav)
         Route.StatusMoreMenuSettings -> StatusMoreMenuSettingsScreen(nav)
+        Route.ProfileMoreMenuSettings -> ProfileMoreMenuSettingsScreen(nav)
         Route.AnywhereSettings -> AnywhereSettingsScreen(nav)
         Route.AnywhereRuleEditor -> AnywhereRuleEditorScreen(nav)
         Route.AnywherePageSelect -> AnywherePageSelectScreen(nav)

@@ -273,6 +273,80 @@ private fun matchesQuery(status: Status, query: String): Boolean {
     return quoted.video?.title?.contains(keyword, ignoreCase = true) == true
 }
 
+/** 为顶栏「更多」菜单折叠后的「筛选与显示」二级菜单生成选项列表。 */
+fun buildProfileFilterMenuItems(
+    filter: ProfileFilterState,
+    onOpenDateFilter: () -> Unit,
+    groupByTime: Boolean = App.settings.profileMediaGroupByTime,
+    onToggleGroupByTime: () -> Unit = {
+        App.settings.applyProfileMediaGroupByTime(!App.settings.profileMediaGroupByTime)
+    },
+    waterfallAggregate: Boolean = App.settings.profileMediaWaterfallAggregate,
+    onToggleWaterfallAggregate: () -> Unit = {
+        App.settings.applyProfileMediaWaterfallAggregate(!App.settings.profileMediaWaterfallAggregate)
+    },
+    onDismiss: () -> Unit = {},
+): List<DropdownItem> = buildList {
+    ProfileContentFilter.entries.forEach { option ->
+        add(
+            DropdownItem(
+                text = option.label,
+                selected = filter.content == option,
+                onClick = {
+                    onDismiss()
+                    filter.update(content = option)
+                },
+            ),
+        )
+    }
+    add(
+        DropdownItem(
+            text = "按时间过滤",
+            summary = filter.date.describe(),
+            selected = filter.date.active,
+            onClick = {
+                onDismiss()
+                onOpenDateFilter()
+            },
+        ),
+    )
+    add(
+        DropdownItem(
+            text = "按时间分组",
+            selected = groupByTime,
+            onClick = {
+                onDismiss()
+                onToggleGroupByTime()
+            },
+        ),
+    )
+    add(
+        DropdownItem(
+            text = "瀑布流聚合",
+            selected = waterfallAggregate,
+            onClick = {
+                onDismiss()
+                onToggleWaterfallAggregate()
+            },
+        ),
+    )
+}
+
+/** 折叠到「更多」菜单后在「筛选与显示」项下方展示当前激活筛选摘要。 */
+fun profileFilterMenuSummary(
+    filter: ProfileFilterState,
+    groupByTime: Boolean = App.settings.profileMediaGroupByTime,
+    waterfallAggregate: Boolean = App.settings.profileMediaWaterfallAggregate,
+): String? {
+    val parts = buildList {
+        if (filter.content != ProfileContentFilter.All) add(filter.content.label)
+        if (filter.date.active) add(filter.date.describe() ?: "时间范围")
+        if (groupByTime) add("按时间分组")
+        if (waterfallAggregate) add("瀑布流聚合")
+    }
+    return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
 /** 主页右上角「微博筛选」下拉菜单（全部 / 视频 / 图片 + 底部「按时间过滤」/「按时间分组」），复用顶栏「更多」下拉菜单样式。 */
 @OptIn(ExperimentalCOUIApi::class)
 @Composable
