@@ -121,4 +121,92 @@ class UserStatusesFilterTest {
             url,
         )
     }
+
+    @Test
+    fun detectsMobileLoginGateCardOnlyWhenNoMblogsPresent() {
+        val loginGate = JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "cardlistInfo": {"containerid": "1076036395846936", "total": 0, "page": null},
+                "cards": [
+                  {
+                    "card_type": 7,
+                    "desc": "登录注册后查看更多微博\n立即查看&gt;",
+                    "scheme": "https://m.weibo.cn/feature/applink?scheme=sinaweibo%3A%2F%2Fwblogin%26needStayCurrentView%3Dtrue"
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val loginGateInGroup = JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "cards": [
+                  {
+                    "card_type": 11,
+                    "card_group": [
+                      {"card_type": 7, "desc": "登录后查看更多", "scheme": "https://m.weibo.cn/u/1"}
+                    ]
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val withMblogAndGate = JSONObject(
+            """
+            {
+              "ok": 1,
+              "data": {
+                "cards": [
+                  {"card_type": 9, "mblog": {"id": "1001", "text": "hello"}},
+                  {"card_type": 7, "desc": "登录注册后查看更多微博", "scheme": "sinaweibo://wblogin"}
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val emptyCards = JSONObject("""{"ok": 1, "data": {"cards": []}}""")
+
+        assertTrue(isMobileLoginGateResponse(loginGate))
+        assertTrue(isMobileLoginGateResponse(loginGateInGroup))
+        assertFalse(isMobileLoginGateResponse(withMblogAndGate))
+        assertFalse(isMobileLoginGateResponse(emptyCards))
+    }
+
+    @Test
+    fun mergePublicProfileFallbackDedupesFiltersAndSortsNewestFirst() {
+        val picStatus = statusOf("100", "6395846936").copy(
+            pics = listOf(Pic(thumb = "https://example.com/t.jpg", large = "https://example.com/l.jpg")),
+        )
+        val videoShared = statusOf("200", "6395846936").copy(
+            video = VideoInfo(title = "视频", cover = "", url = "https://example.com/v.mp4"),
+        )
+        val videoNewest = statusOf("300", "6395846936").copy(
+            video = VideoInfo(title = "新视频", cover = "", url = "https://example.com/v2.mp4"),
+        )
+        val repost = statusOf("150", "6395846936", retweetedUid = "9999")
+        val foreign = statusOf("400", "other_uid")
+
+        val featured = FeedPage(items = listOf(picStatus, videoShared, repost, foreign), sinceId = "ignored_1")
+        val video = FeedPage(items = listOf(videoNewest, videoShared), sinceId = "ignored_2")
+
+        val all = mergePublicProfileFallbackPages("6395846936", null, featured, video)
+        assertEquals(listOf("300", "200", "150", "100"), all.items.map { it.id })
+        assertNull(all.sinceId)
+
+        val original = mergePublicProfileFallbackPages("6395846936", 1, featured, video)
+        assertEquals(listOf("300", "200", "100"), original.items.map { it.id })
+
+        val images = mergePublicProfileFallbackPages("6395846936", 2, featured, video)
+        assertEquals(listOf("100"), images.items.map { it.id })
+
+        val videos = mergePublicProfileFallbackPages("6395846936", 3, featured, video)
+        assertEquals(listOf("300", "200"), videos.items.map { it.id })
+    }
 }
