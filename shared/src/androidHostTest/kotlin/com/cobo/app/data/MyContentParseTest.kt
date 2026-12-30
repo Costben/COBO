@@ -148,6 +148,59 @@ class MyContentParseTest {
     }
 
     @Test
+    fun parseCloudFavoritesPayload_handlesRawCountServerPageSizeTotalAliasAndPromotedPosts() {
+        val rawTwentyWithOneInvalid = (1..19).joinToString(",") { idx ->
+            """{"id":"900$idx","text":"收藏 $idx"}"""
+        } + """,{"text":"缺失 id 的失效占位"}"""
+        val noTotalRoot = JSONObject("""{"ok":1,"data":[$rawTwentyWithOneInvalid]}""")
+        val noTotalPage = parseCloudFavoritesPayload(noTotalRoot, page = 1, pageSize = 20)
+        assertEquals(19, noTotalPage.items.size)
+        assertEquals("2", noTotalPage.sinceId)
+
+        val sixteenItems = (1..16).joinToString(",") { idx ->
+            """{"id":"910$idx","text":"16条页 $idx"}"""
+        }
+        val customPageSizeRoot = JSONObject(
+            """{"ok":1,"count":16,"data":{"status":[$sixteenItems],"total_number":55}}""",
+        )
+        val page3 = parseCloudFavoritesPayload(customPageSizeRoot, page = 3, pageSize = 20)
+        assertEquals(16, page3.items.size)
+        assertEquals("4", page3.sinceId)
+
+        val totalAliasRoot = JSONObject(
+            """{"ok":1,"total":40,"data":[{"id":"9201","text":"total 别名"}]}""",
+        )
+        assertEquals("2", parseCloudFavoritesPayload(totalAliasRoot, page = 1, pageSize = 20).sinceId)
+
+        val nestedDataRoot = JSONObject(
+            """
+            {
+              "ok": 1,
+              "total_page": 5,
+              "data": {
+                "data": [
+                  {
+                    "favorited_time": "2026-11-22",
+                    "status": {"id": "9301", "text": "嵌套收藏", "mblogtypename": "推广", "ad_info": {"id": "1"}}
+                  }
+                ]
+              }
+            }
+            """.trimIndent(),
+        )
+        val nestedPage = parseCloudFavoritesPayload(nestedDataRoot, page = 1, pageSize = 20)
+        assertEquals(listOf("9301"), nestedPage.items.map { it.id })
+        assertTrue(nestedPage.items.single().favoritedTimeMillis > 0L)
+        assertEquals("2", nestedPage.sinceId)
+
+        val allInvalidPage = JSONObject("""{"ok":1,"total_page":5,"data":{"status":[{"text":"坏数据"}]}}""")
+        assertEquals("3", parseCloudFavoritesPayload(allInvalidPage, page = 2, pageSize = 20).sinceId)
+
+        val emptyServerPage = JSONObject("""{"ok":1,"total_page":5,"data":{"status":[]}}""")
+        assertNull(parseCloudFavoritesPayload(emptyServerPage, page = 3, pageSize = 20).sinceId)
+    }
+
+    @Test
     fun parseCloudFavoritesPayload_throwsOnErrorOk() {
         val expiredRoot = JSONObject("""{"ok": -100, "msg": "登录已过期"}""")
         try {

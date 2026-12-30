@@ -323,6 +323,26 @@ class FeedStoreRefreshTest {
     }
 
     @Test
+    fun loadMoreSkipsFullyFilteredIntermediatePageWhenCursorAdvances() = runBlocking {
+        val store = FeedStore("cloud_favorites_u1", isStatusDeleted = { false }) { cursor, _ ->
+            when (cursor) {
+                null -> FeedPage(listOf(sampleStatus("p1_1")), sinceId = "2")
+                "2" -> FeedPage(emptyList(), sinceId = "3")
+                "3" -> FeedPage(listOf(sampleStatus("p3_1")), sinceId = null)
+                else -> FeedPage(emptyList(), sinceId = null)
+            }
+        }
+
+        store.loadInitial()
+        assertEquals(listOf("p1_1"), store.items.map { it.id })
+        assertFalse(store.end)
+
+        store.loadMore()
+        assertEquals(listOf("p1_1", "p3_1"), store.items.map { it.id })
+        assertTrue(store.end)
+    }
+
+    @Test
     fun immediatePullRefreshGateStartsOnReleaseAndDeduplicatesContainerCallback() {
         val gate = ImmediatePullRefreshGate()
         assertFalse(gate.onPullStateChanged(FullPageRefreshState.Pulling, externalRefreshing = false))

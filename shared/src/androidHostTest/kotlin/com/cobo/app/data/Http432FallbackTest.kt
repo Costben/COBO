@@ -193,6 +193,107 @@ class Http432FallbackTest {
     }
 
     @Test
+    fun likedStatuses_clientEmptyOrTruncatedFallsBackToDesktop() = runBlocking {
+        var desktopCalls = 0
+        val fromEmptyClient = resolveLikedStatusesWithFallback(
+            cursor = null,
+            isClientChannel = true,
+            fetchClient = { FeedPage(emptyList(), null) },
+            fetchDesktop = {
+                desktopCalls++
+                FeedPage(listOf(statusOf("7001")), "ml:2")
+            },
+            fetchMobile = { FeedPage(emptyList(), null) },
+        )
+        assertEquals(1, desktopCalls)
+        assertEquals(listOf("7001"), fromEmptyClient.items.map { it.id })
+        assertEquals("ml:2", fromEmptyClient.sinceId)
+
+        val fromTruncatedClient = resolveLikedStatusesWithFallback(
+            cursor = null,
+            isClientChannel = true,
+            fetchClient = { FeedPage(listOf(statusOf("7002")), null) },
+            fetchDesktop = {
+                desktopCalls++
+                FeedPage(listOf(statusOf("7002"), statusOf("7003")), "ml:2")
+            },
+            fetchMobile = { FeedPage(emptyList(), null) },
+        )
+        assertEquals(2, desktopCalls)
+        assertEquals(listOf("7002", "7003"), fromTruncatedClient.items.map { it.id })
+        assertEquals("ml:2", fromTruncatedClient.sinceId)
+
+        val keepClientWhenPaginated = resolveLikedStatusesWithFallback(
+            cursor = null,
+            isClientChannel = true,
+            fetchClient = { FeedPage(listOf(statusOf("7004")), "c2") },
+            fetchDesktop = {
+                desktopCalls++
+                FeedPage(emptyList(), null)
+            },
+            fetchMobile = { FeedPage(emptyList(), null) },
+        )
+        assertEquals(2, desktopCalls)
+        assertEquals("c2", keepClientWhenPaginated.sinceId)
+
+        val keepClientWhenDesktopFails = resolveLikedStatusesWithFallback(
+            cursor = null,
+            isClientChannel = true,
+            fetchClient = { FeedPage(listOf(statusOf("7005")), null) },
+            fetchDesktop = { throw ApiHttpException(432, "blocked") },
+            fetchMobile = { FeedPage(emptyList(), null) },
+        )
+        assertEquals(listOf("7005"), keepClientWhenDesktopFails.items.map { it.id })
+    }
+
+    @Test
+    fun parseDesktopLikedStatuses_usesRawCountTotalPageAndKeepsCommercialPosts() {
+        val rawSixteenWithFourInvalid = (1..12).joinToString(",") { idx ->
+            """{"id":"800$idx","text":"点赞 $idx","mblogtypename":"推广","ad_info":{"id":"$idx"}}"""
+        } + "," + (1..4).joinToString(",") { """{"text":"缺少id占位"}""" }
+        val noTotalRoot = JSONObject("""{"ok":1,"data":{"list":[$rawSixteenWithFourInvalid]}}""")
+        val noTotalPage = parseDesktopLikedStatuses(noTotalRoot, page = 1)
+        assertEquals(12, noTotalPage.items.size)
+        assertEquals("ml:2", noTotalPage.sinceId)
+
+        val twelveItems = (1..12).joinToString(",") { idx ->
+            """{"id":"810$idx","text":"分页 $idx"}"""
+        }
+        val customCountRoot = JSONObject("""{"ok":1,"data":{"count":16,"list":[$twelveItems],"total_number":55}}""")
+        assertEquals("ml:4", parseDesktopLikedStatuses(customCountRoot, page = 3).sinceId)
+
+        val allInvalidWithTotalPage = JSONObject("""{"ok":1,"total_page":4,"data":{"list":[{"text":"坏条目"}]}}""")
+        assertEquals("ml:3", parseDesktopLikedStatuses(allInvalidWithTotalPage, page = 2).sinceId)
+
+        val finalTotalPage = JSONObject("""{"ok":1,"total_page":2,"data":{"list":[$twelveItems]}}""")
+        assertNull(parseDesktopLikedStatuses(finalTotalPage, page = 2).sinceId)
+    }
+
+    @Test
+    fun likeContainerParsing_keepsLikedCommercialPostsAndExtractsPageFallback() {
+        val root = JSONObject(
+            """
+            {
+              "cardlistInfo": {"since_id": "0"},
+              "pageData": {"page": 2},
+              "pageInfo": {"since_id": "999999"},
+              "cards": [
+                {"card_type": 9, "itemid": "is_ad_pos:1", "mblog": {"id": "100", "text": "广告位"}},
+                {"card_type": 9, "mblog": {"id": "200", "text": "赞过的推广微博", "mblogtypename": "推广", "ad_info": {"id": "1"}}}
+              ]
+            }
+            """.trimIndent(),
+        )
+        val parsed = parseContainerCards(root, filterPromoted = false)
+        assertEquals(listOf("200"), parsed.items.map { it.id })
+        assertEquals("999999", parsed.sinceId)
+
+        val pageDataOnly = JSONObject("""{"cardlistInfo":{"since_id":"0"},"pageData":{"page":2}}""")
+        assertEquals("pg:2", extractContainerPageFallbackCursor(pageDataOnly, currentPage = 1, hasItems = true))
+        assertEquals("999999", extractRawStatusesNextCursor(root))
+    }
+
+    @Test
     fun relationsFallback_coversClient432AndWebDesktopFirst() = runBlocking {
         val fromDesktop = resolveRelationsWithFallback(
             isClientChannel = true,
