@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
@@ -53,11 +54,15 @@ import com.cobo.app.data.FilterSurface
 import com.cobo.app.data.TopicChannel
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.LocalBottomBarBounds
 import com.cobo.app.ui.LocalScreenConfig
+import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.TopBarBounds
 import com.cobo.app.ui.components.navBottomPadding
+import com.cobo.app.ui.reportTopBarBottom
 import com.cobo.app.ui.shouldUseWaterfallFeed
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.BackIconButton
@@ -127,6 +132,12 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
         }
     }
     val listStates = remember(topic) { List(channels.size) { LazyListState() } }
+    val gridStates = remember(topic) { List(channels.size) { LazyStaggeredGridState() } }
+    val topBarBounds = remember { TopBarBounds() }
+    val useWaterfall = shouldUseWaterfallFeed(
+        isWide = LocalScreenConfig.current.isWide,
+        mode = App.settings.landscapeLayoutMode,
+    )
     val backdrop = rememberLayerBackdrop()
     val blur = blurEffectsEnabled()
     val density = LocalDensity.current
@@ -153,7 +164,11 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                 .background(pageSurfaceColor()),
         ) {
             WallpaperBackdropLayer()
-            CompositionLocalProvider(LocalBackdrop provides if (blur) backdrop else null) {
+            CompositionLocalProvider(
+                LocalBackdrop provides if (blur) backdrop else null,
+                LocalTopBarBounds provides topBarBounds,
+                LocalBottomBarBounds provides null,
+            ) {
                 HorizontalPager(
                 state = pagerState,
                 beyondViewportPageCount = 1,
@@ -162,14 +177,20 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                 val channel = channels[pageIndex]
                 val store = stores[pageIndex]
                 val listState = listStates[pageIndex]
-                BindScrollToTop(listState, enabled = pageIndex == pagerState.settledPage)
+                val gridState = gridStates[pageIndex]
+                if (useWaterfall) {
+                    BindScrollToTop(gridState, enabled = pageIndex == pagerState.settledPage)
+                } else {
+                    BindScrollToTop(listState, enabled = pageIndex == pagerState.settledPage)
+                }
                 val pullState = rememberFullPagePullToRefreshState()
 
                 SyncDeletedStatuses(store)
                 LaunchedEffect(store) {
                     if (!store.loaded) store.loadInitial()
                 }
-                LaunchedEffect(listState, store) {
+                LaunchedEffect(listState, store, useWaterfall) {
+                    if (useWaterfall) return@LaunchedEffect
                     snapshotFlow {
                         val info = listState.layoutInfo
                         (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
@@ -190,34 +211,32 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                     refreshTexts = FullPageRefreshTexts,
                     completeHoldDurationMillis = FullPageRefreshHoldMillis,
                 ) {
-                    val useWaterfall = shouldUseWaterfallFeed(
-                        isWide = LocalScreenConfig.current.isWide,
-                        mode = App.settings.landscapeLayoutMode,
-                    )
                     if (useWaterfall) {
-                        val filterRules = ContentFilters.rules
-                        val selfUid = App.repo.session?.uid
-                        val emptyText = when {
-                            channel == TopicChannel.Following && App.repo.guest -> "登录后可查看关注中的结果"
-                            else -> "没有找到相关微博"
+                        val emptyText = if (channel == TopicChannel.Following && App.repo.guest) {
+                            "登录后可查看关注中的结果"
+                        } else {
+                            "没有找到相关微博"
                         }
                         StatusWaterfallGrid(
-                            items = store.items.filterNot {
-                                shouldFilterStatus(it, filterRules, FilterSurface.SearchAndHot, selfUid)
-                            },
+                            items = store.items,
+                            gridState = gridState,
                             loading = shouldShowTopicFeedLoading(store.refreshing, store.loaded, store.error),
                             loadingMore = store.loading,
                             endReached = store.end || store.sinceId == null,
                             error = store.error,
-                            emptyText = if (store.items.isNotEmpty() && store.items.any { shouldFilterStatus(it, filterRules, FilterSurface.SearchAndHot, selfUid) }) "当前内容均已被屏蔽规则隐藏" else emptyText,
+                            emptyText = emptyText,
                             topPadding = topBarHeight,
                             bottomPadding = 16.dp + navBottomPadding(),
                             onLoadMore = { scope.launch { store.loadMore() } },
                             onRetry = { scope.launch { store.refresh() } },
                             onDeleteItem = { status -> store.items.removeAll { it.id == status.id } },
-                            onLikeItem = { idx -> scope.launch { store.like(idx) } },
+                            onLikeItem = { status ->
+                                scope.launch {
+                                    val realIndex = store.items.indexOfFirst { it.id == status.id }
+                                    if (realIndex >= 0) store.like(realIndex)
+                                }
+                            },
                             nav = nav,
-                            scope = scope,
                         )
                     } else {
                     LazyColumn(
@@ -316,6 +335,7 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .reportTopBarBottom(topBarBounds)
                         .onSizeChanged { barHeightPx = it.height },
                     firstRowHeight = TwoRowTopAppBarDefaults.FirstRowHeight,
                     filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
@@ -331,7 +351,11 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                             density = barDensity,
                             contentGap = 8.dp,
                         ) { idx ->
-                            listStates[idx].topBarScrollPx()
+                            if (useWaterfall) {
+                                gridStates[idx].topBarScrollPx()
+                            } else {
+                                listStates[idx].topBarScrollPx()
+                            }
                         }
                     },
                 ) {
