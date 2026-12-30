@@ -308,10 +308,18 @@ internal fun shouldShowImageViewerSystemBars(
     shareSheetOpen: Boolean = false,
 ): Boolean = chromeVisible || menuOpen || avatarMoreOpen || cropDialogOpen || shareSheetOpen || exiting
 
+// C1: 双端看图页在隐藏顶栏模式下拖拽、回弹或拖拽退场时保持系统栏所有权与隐藏状态，避免中途切换引发重排与卡顿。
 internal fun shouldImageViewerOwnSystemBars(
     exiting: Boolean,
     bgAlpha: Float,
-): Boolean = !exiting && bgAlpha >= 0.5f
+    dismissInProgress: Boolean = false,
+    transitionExiting: Boolean = exiting,
+    systemBarsVisible: Boolean = true,
+): Boolean {
+    if (transitionExiting) return false
+    if (dismissInProgress && !systemBarsVisible) return true
+    return !exiting && bgAlpha >= 0.5f
+}
 
 // C1: 跨平台不同屏宽、字号缩放与折叠态外屏可用宽度下，看图页顶栏需计算页码可用宽度并防止与左右控件重叠。
 internal fun resolveImageViewerTopBarCenterMaxWidth(
@@ -818,7 +826,7 @@ fun ImageViewerScreen(
         menuOpen = menuOpen,
         avatarMoreOpen = avatarMoreOpen,
         cropDialogOpen = pendingCropUri != null,
-        exiting = frame.dismiss.exiting || transitionExiting,
+        exiting = transitionExiting,
         shareSheetOpen = shareTarget != null,
     )
     DisposableEffect(viewerOwner) {
@@ -833,13 +841,22 @@ fun ImageViewerScreen(
         navigationBarVisible = systemBarsVisible,
         active = {
             val d = frame.dismiss
-            val exitingNow = d.exiting || transition?.exiting?.invoke() == true
+            val transitionExitingNow = transition?.exiting?.invoke() == true
+            val dismissInProgress = d.active || d.exiting
             val bgAlpha = when {
+                transitionExitingNow -> 0f
+                dismissInProgress && !systemBarsVisible -> 1f
                 d.exiting -> d.currentExitBgAlpha()
                 d.active -> d.currentBgAlpha()
                 else -> progress()
             }
-            shouldImageViewerOwnSystemBars(exiting = exitingNow, bgAlpha = bgAlpha)
+            shouldImageViewerOwnSystemBars(
+                exiting = d.exiting || transitionExitingNow,
+                bgAlpha = bgAlpha,
+                dismissInProgress = dismissInProgress,
+                transitionExiting = transitionExitingNow,
+                systemBarsVisible = systemBarsVisible,
+            )
         },
     )
     LaunchedEffect(current, frame.dismiss.boxSize) {
