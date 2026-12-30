@@ -877,7 +877,7 @@ class FeedStore(
                     added += pageAdded
                     val advanced = page.sinceId?.takeIf { it.isNotBlank() && it != activeCursor }
                     nextCursor = advanced
-                    lastPageEmpty = page.items.isEmpty()
+                    lastPageEmpty = page.items.isEmpty() && nextCursor == null
                     if (added > 0 || lastPageEmpty || nextCursor == null) break
                 }
                 sinceId = nextCursor

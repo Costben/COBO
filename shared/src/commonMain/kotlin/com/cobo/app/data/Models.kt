@@ -5707,13 +5707,25 @@ internal fun statusesOf(
     return filtered
 }
 
-fun parseCards(root: JSONObject?, preserveAuthorUid: String? = null): FeedPage =
-    parseCardsFromData(root?.optJSONObject("data"), preserveAuthorUid)
+fun parseCards(
+    root: JSONObject?,
+    preserveAuthorUid: String? = null,
+    filterPromoted: Boolean = true,
+): FeedPage =
+    parseCardsFromData(root?.optJSONObject("data"), preserveAuthorUid, filterPromoted)
 
-fun parseContainerCards(root: JSONObject?, preserveAuthorUid: String? = null): FeedPage =
-    parseCardsFromData(root, preserveAuthorUid)
+fun parseContainerCards(
+    root: JSONObject?,
+    preserveAuthorUid: String? = null,
+    filterPromoted: Boolean = true,
+): FeedPage =
+    parseCardsFromData(root, preserveAuthorUid, filterPromoted)
 
-private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = null): FeedPage {
+private fun parseCardsFromData(
+    data: JSONObject?,
+    preserveAuthorUid: String? = null,
+    filterPromoted: Boolean = true,
+): FeedPage {
     val items = ArrayList<Status>()
     val recommended = LinkedHashMap<String, User>()
     val featured = LinkedHashMap<String, SearchFeaturedUser>()
@@ -5747,7 +5759,8 @@ private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = n
         val subs = obj.optJSONArray("sub_cards") ?: return
         for (k in 0 until subs.length()) {
             val sub = subs.optJSONObject(k) ?: continue
-            sub.optJSONObject("mblog")?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
+            sub.optJSONObject("mblog")
+                ?.takeUnless { filterPromoted && it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
                 ?.let { Status.from(it)?.let(items::add) }
         }
     }
@@ -5756,7 +5769,8 @@ private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = n
         if (card.str("itemid").contains("is_ad_pos") || card.str("card_type_name").trim() in PromotedTypeNames) {
             return
         }
-        card.optJSONObject("mblog")?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
+        card.optJSONObject("mblog")
+            ?.takeUnless { filterPromoted && it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
             ?.let { Status.from(it)?.let(items::add) }
         collectCardUsers(card)
         collectSubCardsMblogs(card)
@@ -5768,7 +5782,7 @@ private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = n
                     continue
                 }
                 g.optJSONObject("mblog")
-                    ?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
+                    ?.takeUnless { filterPromoted && it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
                     ?.let { Status.from(it)?.let(items::add) }
                 collectCardUsers(g)
                 collectSubCardsMblogs(g)
@@ -5786,7 +5800,7 @@ private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = n
             when (category) {
                 "feed" -> {
                     val mblog = payload?.optJSONObject("mblog") ?: payload
-                    mblog?.takeUnless { it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
+                    mblog?.takeUnless { filterPromoted && it.shouldDropAsPromoted(preserveAuthorUid = preserveAuthorUid) }
                         ?.let { Status.from(it)?.let(items::add) }
                 }
                 "card" -> if (payload != null) collectCardNode(payload)
@@ -5813,11 +5827,13 @@ private fun parseCardsFromData(data: JSONObject?, preserveAuthorUid: String? = n
     val cardlistInfo = data?.optJSONObject("cardlistInfo")
     val loadedInfo = data?.optJSONObject("loadedInfo")
     val pageData = data?.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
+    val pageInfo = data?.optJSONObject("pageInfo")
     val since = listOf(
         cardlistInfo?.str("since_id").orEmpty(),
         loadedInfo?.str("since_id").orEmpty(),
         pageData?.str("since_id").orEmpty(),
         pageData?.str("next_cursor").orEmpty(),
+        pageInfo?.str("since_id").orEmpty(),
         data?.str("since_id").orEmpty(),
     ).map { it.trim() }
         .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
@@ -5834,16 +5850,19 @@ internal fun extractContainerPageFallbackCursor(
     val info = data.optJSONObject("cardlistInfo")
     val loadedInfo = data.optJSONObject("loadedInfo")
     val pageData = data.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
+    val pageInfo = data.optJSONObject("pageInfo")
     val since = listOf(
         info?.str("since_id").orEmpty(),
         loadedInfo?.str("since_id").orEmpty(),
         pageData?.str("since_id").orEmpty(),
         pageData?.str("next_cursor").orEmpty(),
+        pageInfo?.str("since_id").orEmpty(),
     ).map { it.trim() }
         .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
     if (since != null) return since
-    val nextPage = info?.int("page", 0)
-        ?: pageData?.int("page", 0)
+    val nextPage = info?.int("page", 0)?.takeIf { it > 0 }
+        ?: pageData?.int("page", 0)?.takeIf { it > 0 }
+        ?: pageInfo?.int("page", 0)?.takeIf { it > 0 }
         ?: 0
     return if (nextPage > currentPage) "pg:$nextPage" else null
 }
