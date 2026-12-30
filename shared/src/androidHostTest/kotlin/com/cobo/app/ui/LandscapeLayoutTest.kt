@@ -49,9 +49,9 @@ class LandscapeLayoutTest {
         assertEquals(3, resolveWaterfallColumns(3))
         assertEquals(MaxLandscapeFeedColumns, resolveWaterfallColumns(99))
 
-        assertTrue(shouldUseWaterfallFeed(isLandscape = true, mode = LandscapeLayoutMode.Waterfall))
-        assertFalse(shouldUseWaterfallFeed(isLandscape = false, mode = LandscapeLayoutMode.Waterfall))
-        assertFalse(shouldUseWaterfallFeed(isLandscape = true, mode = LandscapeLayoutMode.DualPane))
+        assertTrue(shouldUseWaterfallFeed(isWide = true, mode = LandscapeLayoutMode.Waterfall))
+        assertFalse(shouldUseWaterfallFeed(isWide = false, mode = LandscapeLayoutMode.Waterfall))
+        assertFalse(shouldUseWaterfallFeed(isWide = true, mode = LandscapeLayoutMode.DualPane))
 
         assertTrue(shouldUseDualPane(isWide = true, mode = LandscapeLayoutMode.DualPane))
         assertFalse(shouldUseDualPane(isWide = false, mode = LandscapeLayoutMode.DualPane))

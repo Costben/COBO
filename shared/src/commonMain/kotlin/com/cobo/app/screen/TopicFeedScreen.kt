@@ -53,9 +53,12 @@ import com.cobo.app.data.FilterSurface
 import com.cobo.app.data.TopicChannel
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.LocalScreenConfig
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PinnedBarDensity
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.components.navBottomPadding
+import com.cobo.app.ui.shouldUseWaterfallFeed
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.EmptyState
@@ -65,7 +68,6 @@ import com.cobo.app.ui.components.FullPageRefreshHoldMillis
 import com.cobo.app.ui.components.FullPageRefreshTexts
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.StatusCard
-import com.cobo.app.ui.components.navBottomPadding
 import com.cobo.app.ui.expandOrigin
 import com.cobo.app.ui.WallpaperBackdropLayer
 import com.cobo.app.ui.layerBackdropIf
@@ -188,6 +190,36 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                     refreshTexts = FullPageRefreshTexts,
                     completeHoldDurationMillis = FullPageRefreshHoldMillis,
                 ) {
+                    val useWaterfall = shouldUseWaterfallFeed(
+                        isWide = LocalScreenConfig.current.isWide,
+                        mode = App.settings.landscapeLayoutMode,
+                    )
+                    if (useWaterfall) {
+                        val filterRules = ContentFilters.rules
+                        val selfUid = App.repo.session?.uid
+                        val emptyText = when {
+                            channel == TopicChannel.Following && App.repo.guest -> "登录后可查看关注中的结果"
+                            else -> "没有找到相关微博"
+                        }
+                        StatusWaterfallGrid(
+                            items = store.items.filterNot {
+                                shouldFilterStatus(it, filterRules, FilterSurface.SearchAndHot, selfUid)
+                            },
+                            loading = shouldShowTopicFeedLoading(store.refreshing, store.loaded, store.error),
+                            loadingMore = store.loading,
+                            endReached = store.end || store.sinceId == null,
+                            error = store.error,
+                            emptyText = if (store.items.isNotEmpty() && store.items.any { shouldFilterStatus(it, filterRules, FilterSurface.SearchAndHot, selfUid) }) "当前内容均已被屏蔽规则隐藏" else emptyText,
+                            topPadding = topBarHeight,
+                            bottomPadding = 16.dp + navBottomPadding(),
+                            onLoadMore = { scope.launch { store.loadMore() } },
+                            onRetry = { scope.launch { store.refresh() } },
+                            onDeleteItem = { status -> store.items.removeAll { it.id == status.id } },
+                            onLikeItem = { idx -> scope.launch { store.like(idx) } },
+                            nav = nav,
+                            scope = scope,
+                        )
+                    } else {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
@@ -261,6 +293,7 @@ fun TopicFeedScreen(nav: NavState, topic: String) {
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

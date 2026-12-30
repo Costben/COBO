@@ -221,6 +221,7 @@ import com.cobo.app.screen.rememberSearchResultsState
 import com.cobo.app.screen.searchDiscoverItems
 import com.cobo.app.screen.searchHorizontalPadding
 import com.cobo.app.screen.searchResultsItems
+import com.cobo.app.screen.SearchWaterfallResultsGrid
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.ProfileEditDialog
 import com.cobo.app.ui.components.navBottomPadding
@@ -1214,7 +1215,7 @@ fun MainShell(nav: NavState) {
 
     val feedPanelCovering = tab == 0 && panelMounted
     val isWaterfall = shouldUseWaterfallFeed(
-        isLandscape = LocalScreenConfig.current.isWide,
+        isWide = LocalScreenConfig.current.isWide,
         mode = App.settings.landscapeLayoutMode,
     )
     var feedFilterMenuExpanded by remember { mutableStateOf(false) }
@@ -3120,27 +3121,41 @@ private fun HomeSearchOverlay(
                                 )
                             },
                         ) {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                                contentPadding = PaddingValues(
-                                    start = 0.dp,
-                                    top = resultsBarTopPadding,
-                                    end = 0.dp,
-                                    bottom = 16.dp + navBottomPadding(),
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                searchResultsItems(
+                            val isWideSearch = LocalScreenConfig.current.isWide
+                            if (shouldUseWaterfallFeed(isWide = isWideSearch, mode = App.settings.landscapeLayoutMode)) {
+                                SearchWaterfallResultsGrid(
                                     state = resultsState,
                                     nav = nav,
-                                    horizontalPadding = horizontalPadding,
                                     scope = scope,
                                     onSelectKeyword = activeSelectKeyword,
+                                    topPadding = resultsBarTopPadding,
+                                    bottomPadding = 16.dp + navBottomPadding(),
                                     filterRules = filterRules,
                                     selfUid = selfUid,
-                                    listState = listState,
                                 )
+                            } else {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                                    contentPadding = PaddingValues(
+                                        start = 0.dp,
+                                        top = resultsBarTopPadding,
+                                        end = 0.dp,
+                                        bottom = 16.dp + navBottomPadding(),
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    searchResultsItems(
+                                        state = resultsState,
+                                        nav = nav,
+                                        horizontalPadding = horizontalPadding,
+                                        scope = scope,
+                                        onSelectKeyword = activeSelectKeyword,
+                                        filterRules = filterRules,
+                                        selfUid = selfUid,
+                                        listState = listState,
+                                    )
+                                }
                             }
                         }
                     }
