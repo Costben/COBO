@@ -118,13 +118,6 @@ private final class CoboLandscapeViewController: UIViewController {
     var systemBarsVisible: Bool
     var statusBarDarkIcons: Bool?
 
-    private var flip180Token: Int = 0
-    private var didAnimateNativeFlip: Bool = false
-    private weak var flipBackdropView: UIView?
-    private weak var flipPlayerHost: TransitionPlayerHostView?
-    private var flipAnimator: UIViewPropertyAnimator?
-    private var flipSceneObservation: NSKeyValueObservation?
-
     init(
         targetOrientationMask: UIInterfaceOrientationMask,
         preferredOrientation: UIInterfaceOrientation,
@@ -153,89 +146,11 @@ private final class CoboLandscapeViewController: UIViewController {
         NotificationCenter.default.post(name: Notification.Name("CoboSafeAreaChanged"), object: nil)
     }
 
-    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
-        super.viewWillTransition(to: size, with: coordinator)
-        if coordinator.isAnimated && coordinator.transitionDuration > 0.05 && flipBackdropView != nil {
-            didAnimateNativeFlip = true
-            cleanupFlip180()
-        }
-    }
-
     func performFlip180(to nextMask: UIInterfaceOrientationMask, in windowScene: UIWindowScene) {
-        flipAnimator?.stopAnimation(true)
-        cleanupFlip180()
-
         targetOrientationMask = nextMask
         preferredOrientation = nextMask == .landscapeLeft ? .landscapeLeft : .landscapeRight
         setNeedsUpdateOfSupportedInterfaceOrientations()
-
-        let backdrop = UIView(frame: view.bounds)
-        backdrop.backgroundColor = .black
-        backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        view.addSubview(backdrop)
-        flipBackdropView = backdrop
-
-        let borrowedLayer = IosFullscreenTransitionBridge.shared.borrowPlayerLayer()
-        let host = TransitionPlayerHostView(playerLayer: borrowedLayer)
-        host.frame = view.bounds
-        view.addSubview(host)
-        host.layoutIfNeeded()
-        flipPlayerHost = host
-
-        didAnimateNativeFlip = false
-        flip180Token &+= 1
-        let token = flip180Token
-        let expectedOrientation: UIInterfaceOrientation = nextMask == .landscapeLeft ? .landscapeLeft : .landscapeRight
-
-        func startFallbackSpinIfNeeded() {
-            guard self.flip180Token == token, self.flipAnimator == nil else { return }
-            self.flipSceneObservation?.invalidate()
-            self.flipSceneObservation = nil
-            if self.didAnimateNativeFlip {
-                self.cleanupFlip180()
-                return
-            }
-            UIView.performWithoutAnimation {
-                host.transform = CGAffineTransform(rotationAngle: .pi)
-            }
-            let animator = UIViewPropertyAnimator(duration: 0.36, dampingRatio: 0.90) {
-                host.transform = .identity
-            }
-            animator.addCompletion { [weak self] _ in
-                guard let self, self.flip180Token == token else { return }
-                self.cleanupFlip180()
-            }
-            self.flipAnimator = animator
-            animator.startAnimation()
-        }
-
-        flipSceneObservation = windowScene.observe(\.effectiveGeometry, options: [.new]) { [weak self] scene, _ in
-            guard scene.effectiveGeometry.interfaceOrientation == expectedOrientation else { return }
-            if Thread.isMainThread {
-                startFallbackSpinIfNeeded()
-            } else {
-                DispatchQueue.main.async {
-                    startFallbackSpinIfNeeded()
-                }
-            }
-        }
-
         windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: nextMask))
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-            startFallbackSpinIfNeeded()
-        }
-    }
-
-    private func cleanupFlip180() {
-        flipSceneObservation?.invalidate()
-        flipSceneObservation = nil
-        flipAnimator = nil
-        IosFullscreenTransitionBridge.shared.restorePlayerLayer()
-        flipPlayerHost?.removeFromSuperview()
-        flipPlayerHost = nil
-        flipBackdropView?.removeFromSuperview()
-        flipBackdropView = nil
     }
 
     override var shouldAutorotate: Bool {
@@ -339,7 +254,10 @@ private final class CoboOrientationTransition: NSObject, UIViewControllerTransit
         backdropView.backgroundColor = .black
         containerView.addSubview(backdropView)
 
-        let rotAngle = shouldRotateOnPresent ? rotationAngle(from: fromOrientation, to: toOrientation) : 0
+        let containerIsLandscape = containerView.bounds.width > containerView.bounds.height
+        let rotAngle = (shouldRotateOnPresent && containerIsLandscape)
+            ? rotationAngle(from: fromOrientation, to: toOrientation)
+            : 0
         let rootSize = portraitRootSize.width > 1 && portraitRootSize.height > 1
             ? portraitRootSize
             : CGSize(
@@ -385,7 +303,12 @@ private final class CoboOrientationTransition: NSObject, UIViewControllerTransit
 
             let expected = self?.toOrientation ?? .landscapeRight
             let shouldRotate = self?.shouldRotateOnPresent ?? false
-            self?.waitForExpectedOrientation(expected: expected, viewController: landscapeVC, shouldRotate: shouldRotate) {
+            self?.waitForExpectedOrientation(
+                expected: expected,
+                viewController: landscapeVC,
+                shouldRotate: shouldRotate,
+                requestedMask: landscapeVC.targetOrientationMask
+            ) {
                 self?.onDidEnter?()
             }
         }
@@ -503,6 +426,7 @@ private final class CoboOrientationTransition: NSObject, UIViewControllerTransit
         expected: UIInterfaceOrientation,
         viewController: UIViewController,
         shouldRotate: Bool,
+        requestedMask: UIInterfaceOrientationMask? = nil,
         completion: @escaping () -> Void
     ) {
         stopObserving()
@@ -515,6 +439,9 @@ private final class CoboOrientationTransition: NSObject, UIViewControllerTransit
             return
         }
         viewController.setNeedsUpdateOfSupportedInterfaceOrientations()
+        if let requestedMask {
+            windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: requestedMask))
+        }
         if currentOrientation(windowScene: windowScene) == expected {
             completion()
             return

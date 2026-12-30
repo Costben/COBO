@@ -497,8 +497,6 @@ actual class PlatformVideoPlayer actual constructor() {
         _currentPositionMs = safeStartMs
         _durationMs = 0L
         _bufferedPositionMs = 0L
-        _videoWidth = 0
-        _videoHeight = 0
         _isBuffering = item.status != AVPlayerItemStatusReadyToPlay
 
         val weakSelf = WeakReference(this)
@@ -746,6 +744,8 @@ actual class PlatformVideoPlayer actual constructor() {
             _isEnded = false
             _hasRenderedFirstFrame = false
             _isLayerReady = false
+            _videoWidth = 0
+            _videoHeight = 0
             clearNowPlaying()
             IosPlaybackAudioSession.deactivate(this)
         }

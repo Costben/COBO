@@ -817,21 +817,33 @@ internal actual fun rememberLiveWindowLandscapeSide(): Int? = currentWindowLands
 internal actual fun rememberDeviceOrientationSide(
     enabled: Boolean,
     requireMatchedSideBeforeFlip: Boolean,
+    lockedLandscapeSide: Int?,
 ): Int {
     val isTop = LocalBackRouteIsTop.current
-    var side by remember { mutableIntStateOf(currentWindowLandscapeSide() ?: 0) }
-    DisposableEffect(enabled, requireMatchedSideBeforeFlip, isTop) {
-        if (!enabled || !isTop) {
+    val sessionKey = remember(enabled, requireMatchedSideBeforeFlip, lockedLandscapeSide, isTop) { Any() }
+    val sessionSeedSide = if (enabled) lockedLandscapeSide ?: currentWindowLandscapeSide() ?: 0 else 0
+    var initializedSessionKey by remember { mutableStateOf<Any?>(null) }
+    var side by remember { mutableIntStateOf(sessionSeedSide) }
+    DisposableEffect(enabled, requireMatchedSideBeforeFlip, lockedLandscapeSide, isTop) {
+        if (!enabled) {
+            initializedSessionKey = null
+            side = 0
+            return@DisposableEffect onDispose {}
+        }
+        if (!isTop) {
             return@DisposableEffect onDispose {}
         }
         val manager = CMMotionManager()
         if (!manager.accelerometerAvailable) {
+            initializedSessionKey = sessionKey
+            side = sessionSeedSide
             return@DisposableEffect onDispose {}
         }
         val gate = com.cobo.app.screen.TiltFlipGate(
-            initialSide = currentWindowLandscapeSide() ?: 0,
+            initialSide = lockedLandscapeSide ?: currentWindowLandscapeSide() ?: 0,
             requireMatchedSideBeforeFlip = requireMatchedSideBeforeFlip,
         )
+        initializedSessionKey = sessionKey
         side = gate.currentSide
         manager.accelerometerUpdateInterval = 0.1
         manager.startAccelerometerUpdatesToQueue(NSOperationQueue.mainQueue) { data, _ ->
@@ -858,7 +870,7 @@ internal actual fun rememberDeviceOrientationSide(
         }
         onDispose { manager.stopAccelerometerUpdates() }
     }
-    return side
+    return if (!enabled) 0 else if (isTop && initializedSessionKey !== sessionKey) sessionSeedSide else side
 }
 
 @Composable

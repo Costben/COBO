@@ -693,6 +693,26 @@ class VideoSupportTest {
                 hasModifiedOrientation = true,
             ),
         )
+        // 播放器正在退场时不再重新下发横屏方向，避免返回退出横屏播放器时二次请求横屏。
+        assertFalse(
+            shouldApplyVideoOrientation(
+                isLargeDisplay = false,
+                orientationOverride = PlatformOrientation.LandscapeLeft,
+                hasModifiedOrientation = false,
+                isExiting = true,
+            ),
+        )
+        assertFalse(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = false,
+                isWideVideo = true,
+                orientationOverride = PlatformOrientation.LandscapeLeft,
+                isLandscapeView = true,
+                seamlessStage = false,
+                prefersExplicitTiltOrientation = true,
+                isExiting = true,
+            ),
+        )
 
         // 大屏元数据未就绪、竖屏视频、横屏视频在未手动覆盖时均保持 appOrientation，不强锁竖屏。
         assertEquals(
@@ -1208,11 +1228,90 @@ class VideoSupportTest {
     }
 
     @Test
-    fun tiltFlipGateImmediatelyArmsWhenWindowSideIsUnavailable() {
+    fun tiltFlipGateStaysDisarmedWhenInitialSideIsUnavailable() {
         val gate = TiltFlipGate(initialSide = 0, requireMatchedSideBeforeFlip = true)
-        assertTrue(gate.baselineConfirmed)
-        assertNull(gate.onSample(observedSide = 1, nowMs = 0L, debounceMs = 400L))
-        assertEquals(1, gate.onSample(observedSide = 1, nowMs = 400L, debounceMs = 400L))
+        assertFalse(gate.baselineConfirmed)
+        assertNull(gate.onSample(observedSide = 0, nowMs = 0L, debounceMs = 400L))
+        assertNull(gate.onSample(observedSide = 1, nowMs = 400L, debounceMs = 400L))
+        assertNull(gate.onSample(observedSide = -1, nowMs = 1000L, debounceMs = 400L))
+        assertNull(gate.onSample(observedSide = -1, nowMs = 1600L, debounceMs = 400L))
+        assertFalse(gate.baselineConfirmed)
+        assertEquals(0, gate.currentSide)
+    }
+
+    @Test
+    fun lockedLandscapeSideMatchesBothAndroidAndIosSignConventions() {
+        val androidLandscapeForSide: (Int) -> PlatformOrientation = { side ->
+            if (side < 0) PlatformOrientation.LandscapeRight else PlatformOrientation.LandscapeLeft
+        }
+        val iosLandscapeForSide: (Int) -> PlatformOrientation = { side ->
+            if (side < 0) PlatformOrientation.LandscapeLeft else PlatformOrientation.LandscapeRight
+        }
+
+        assertEquals(1, lockedLandscapeSideForOrientation(PlatformOrientation.LandscapeLeft, androidLandscapeForSide))
+        assertEquals(-1, lockedLandscapeSideForOrientation(PlatformOrientation.LandscapeRight, androidLandscapeForSide))
+        assertEquals(1, lockedLandscapeSideForOrientation(PlatformOrientation.LandscapeRight, iosLandscapeForSide))
+        assertEquals(-1, lockedLandscapeSideForOrientation(PlatformOrientation.LandscapeLeft, iosLandscapeForSide))
+        assertNull(lockedLandscapeSideForOrientation(PlatformOrientation.Portrait, androidLandscapeForSide))
+        assertNull(lockedLandscapeSideForOrientation(PlatformOrientation.Landscape, iosLandscapeForSide))
+        assertNull(lockedLandscapeSideForOrientation(PlatformOrientation.Sensor, androidLandscapeForSide))
+        assertNull(lockedLandscapeSideForOrientation(null, iosLandscapeForSide))
+    }
+
+    @Test
+    fun wideVideoStatePersistsAcrossQualitySwitchAndResetsForNewItem() {
+        assertFalse(resolveWideVideoState(rememberedWide = false, videoWidth = 0, videoHeight = 0))
+        val confirmedWide = resolveWideVideoState(rememberedWide = false, videoWidth = 1920, videoHeight = 1080)
+        assertTrue(confirmedWide)
+        // 同源切换清晰度期间临时宽高归零，仍保持宽屏判断。
+        assertTrue(resolveWideVideoState(rememberedWide = confirmedWide, videoWidth = 0, videoHeight = 0))
+        assertTrue(resolveWideVideoState(rememberedWide = confirmedWide, videoWidth = 1280, videoHeight = 720))
+        // 切换新条目后重置 rememberedWide，真竖版视频返回 false。
+        assertFalse(resolveWideVideoState(rememberedWide = false, videoWidth = 1080, videoHeight = 1920))
+    }
+
+    @Test
+    fun defersPortraitLockOnlyWhenEnteringLandscapeWithUnknownSize() {
+        assertTrue(
+            shouldDeferPortraitLockForUnknownSize(
+                isVideoSizeKnown = false,
+                orientationOverride = null,
+                disableAutoRotate = false,
+                isLandscapeView = true,
+            ),
+        )
+        assertFalse(
+            shouldDeferPortraitLockForUnknownSize(
+                isVideoSizeKnown = true,
+                orientationOverride = null,
+                disableAutoRotate = false,
+                isLandscapeView = true,
+            ),
+        )
+        assertFalse(
+            shouldDeferPortraitLockForUnknownSize(
+                isVideoSizeKnown = false,
+                orientationOverride = PlatformOrientation.Portrait,
+                disableAutoRotate = false,
+                isLandscapeView = true,
+            ),
+        )
+        assertFalse(
+            shouldDeferPortraitLockForUnknownSize(
+                isVideoSizeKnown = false,
+                orientationOverride = null,
+                disableAutoRotate = true,
+                isLandscapeView = true,
+            ),
+        )
+        assertFalse(
+            shouldDeferPortraitLockForUnknownSize(
+                isVideoSizeKnown = false,
+                orientationOverride = null,
+                disableAutoRotate = false,
+                isLandscapeView = false,
+            ),
+        )
     }
 
     @Test
