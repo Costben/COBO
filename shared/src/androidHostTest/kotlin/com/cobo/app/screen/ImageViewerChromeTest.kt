@@ -100,6 +100,94 @@ class ImageViewerChromeTest {
         assertFalse(shouldImageViewerOwnSystemBars(exiting = true, bgAlpha = 1f))
     }
 
+    // C1: 隐藏顶栏模式下，拖拽、回弹和拖拽退场期间保留系统栏所有权与隐藏态，仅路由级退场立即释放。
+    @Test
+    fun keepsSystemBarOwnershipWhileHiddenChromeDismissInProgress() {
+        assertTrue(
+            shouldImageViewerOwnSystemBars(
+                exiting = false,
+                bgAlpha = 0.2f,
+                dismissInProgress = true,
+                transitionExiting = false,
+                systemBarsVisible = false,
+            ),
+        )
+        assertTrue(
+            shouldImageViewerOwnSystemBars(
+                exiting = false,
+                bgAlpha = 0.5f,
+                dismissInProgress = true,
+                transitionExiting = false,
+                systemBarsVisible = false,
+            ),
+        )
+        assertTrue(
+            shouldImageViewerOwnSystemBars(
+                exiting = true,
+                bgAlpha = 0f,
+                dismissInProgress = true,
+                transitionExiting = false,
+                systemBarsVisible = false,
+            ),
+        )
+        assertFalse(
+            shouldImageViewerOwnSystemBars(
+                exiting = true,
+                bgAlpha = 1f,
+                dismissInProgress = true,
+                transitionExiting = true,
+                systemBarsVisible = false,
+            ),
+        )
+        assertFalse(
+            shouldImageViewerOwnSystemBars(
+                exiting = false,
+                bgAlpha = 0.4f,
+                dismissInProgress = false,
+                transitionExiting = false,
+                systemBarsVisible = false,
+            ),
+        )
+        assertFalse(
+            shouldImageViewerOwnSystemBars(
+                exiting = false,
+                bgAlpha = 0.4f,
+                dismissInProgress = true,
+                transitionExiting = false,
+                systemBarsVisible = true,
+            ),
+        )
+        assertFalse(
+            shouldImageViewerOwnSystemBars(
+                exiting = true,
+                bgAlpha = 0.8f,
+                dismissInProgress = true,
+                transitionExiting = false,
+                systemBarsVisible = true,
+            ),
+        )
+        assertFalse(
+            shouldShowImageViewerSystemBars(
+                chromeVisible = false,
+                menuOpen = false,
+                avatarMoreOpen = false,
+                cropDialogOpen = false,
+                exiting = false,
+                shareSheetOpen = false,
+            ),
+        )
+        assertTrue(
+            shouldShowImageViewerSystemBars(
+                chromeVisible = false,
+                menuOpen = false,
+                avatarMoreOpen = false,
+                cropDialogOpen = false,
+                exiting = true,
+                shareSheetOpen = false,
+            ),
+        )
+    }
+
     @Test
     fun dragDismissExitDrivesScrimAndTranslationFromSingleUnifiedProgress() {
         assertEquals(340, resolveDismissExitMillis(startBgAlpha = 1f, needsLongScroll = false))
