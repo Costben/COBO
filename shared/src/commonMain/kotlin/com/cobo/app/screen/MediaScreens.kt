@@ -3218,12 +3218,30 @@ fun VideoScreen(
             // 点旋转按钮时锁定到指定方向，直到再次切换或退出播放器。
             // 竖屏内容只按竖屏播放；只有画面本身是宽比高大的视频才允许重力感应横屏。
             // 大屏/平板未手动覆盖时保持当前/应用级方向，居中缩放显示，不强转竖屏。
-            val isWideVideo = player.videoWidth > 0 && player.videoWidth > player.videoHeight
+            var rememberedWideVideo by remember(url, fid, statusId) { mutableStateOf(false) }
+            val isVideoSizeKnown = player.videoWidth > 0 && player.videoHeight > 0
+            val isWideVideo = resolveWideVideoState(
+                rememberedWide = rememberedWideVideo,
+                videoWidth = player.videoWidth,
+                videoHeight = player.videoHeight,
+            )
+            SideEffect {
+                if (isWideVideo && !rememberedWideVideo) {
+                    rememberedWideVideo = true
+                }
+            }
+            val deferPortraitLock = shouldDeferPortraitLockForUnknownSize(
+                isVideoSizeKnown = isVideoSizeKnown,
+                orientationOverride = orientationOverride,
+                disableAutoRotate = disableAutoRotate,
+                isLandscapeView = isLandscapeView,
+            )
             val currentIsLandscape by rememberUpdatedState(isLandscapeView)
             // C1, C2: 触发横竖屏切换时直接收起播放控件，避免旋转完成后横屏再弹出一遍遮挡画面。
             var lastControlsOrientationTarget by remember { mutableStateOf<Boolean?>(null) }
             val liveWindowSide = rememberLiveWindowLandscapeSide()
             val currentLiveWindowSide by rememberUpdatedState(liveWindowSide)
+            val lockedLandscapeSide = lockedLandscapeSideForOrientation(orientationOverride)
             val sensorTiltSide = rememberDeviceOrientationSide(
                 enabled = shouldEnableVideoTiltSensor(
                     isLargeDisplay = screenConfig.isLargeDisplay,
@@ -3237,6 +3255,7 @@ fun VideoScreen(
                 requireMatchedSideBeforeFlip = isLandscapeView &&
                     orientationOverride != null &&
                     orientationOverride != PlatformOrientation.Portrait,
+                lockedLandscapeSide = lockedLandscapeSide,
             )
             LaunchedEffect(sensorTiltSide, isLandscapeView, screenConfig.isLargeDisplay, disableAutoRotate) {
                 if (!screenConfig.isLargeDisplay &&
@@ -3318,6 +3337,7 @@ fun VideoScreen(
                             snapshotFlow { currentIsLandscape }.first { it }
                         } != null
                         if (!rotated && stageEntering) {
+                            setScreenOrientation(PlatformOrientation.Portrait)
                             stageProgress.animateTo(0f, tween(durationMillis = 240, easing = stageEasing))
                             stageEntering = false
                             stageTargetOrientation = null
@@ -3408,7 +3428,8 @@ fun VideoScreen(
                 disableAutoRotate = disableAutoRotate,
             )
 
-            LaunchedEffect(resolvedTargetOrientation, isLandscapeView) {
+            LaunchedEffect(resolvedTargetOrientation, isLandscapeView, deferPortraitLock) {
+                if (deferPortraitLock) return@LaunchedEffect
                 val targetIsLandscape = when (resolvedTargetOrientation) {
                     PlatformOrientation.Portrait -> false
                     PlatformOrientation.Landscape,
@@ -3432,7 +3453,11 @@ fun VideoScreen(
                 isLandscapeView,
                 screenConfig.isLargeDisplay,
                 orientationOverride,
+                deferPortraitLock,
             ) {
+                if (deferPortraitLock) {
+                    return@LaunchedEffect
+                }
                 if (!shouldApplyVideoOrientation(
                         isLargeDisplay = screenConfig.isLargeDisplay,
                         orientationOverride = orientationOverride,
@@ -3462,6 +3487,7 @@ fun VideoScreen(
                 } else if (shouldCancelEnteringSeamlessStage(isLandscapeView, wantedLandscape, stageEntering)) {
                     portraitStageJob?.cancel()
                     stageTargetOrientation = null
+                    setScreenOrientation(PlatformOrientation.Portrait)
                     portraitStageJob = stageScope.launch {
                         try {
                             stageProgress.animateTo(0f, tween(durationMillis = 240, easing = stageEasing))
@@ -4122,7 +4148,7 @@ fun VideoScreen(
 
                 @Composable
                 fun VideoOrientationControl() {
-                    if (player.videoWidth <= player.videoHeight || player.videoWidth <= 0) return
+                    if (!isWideVideo) return
                     HighlightedIconButton(
                         onClick = {
                             if (!rotateControlsWithLandscape) {

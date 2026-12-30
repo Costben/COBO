@@ -778,30 +778,11 @@ actual fun setScreenOrientation(orientation: PlatformOrientation) {
     }
 }
 
-private val SEAMLESS_ROTATION_VENDORS = setOf(
-    "oneplus",
-    "oppo",
-    "realme",
-    "xiaomi",
-    "redmi",
-    "poco",
-    "vivo",
-    "iqoo",
-    "honor",
-    "huawei",
-)
-
-private val isSeamlessRotationVendor: Boolean by lazy {
-    val brand = Build.BRAND.orEmpty().trim().lowercase()
-    val manufacturer = Build.MANUFACTURER.orEmpty().trim().lowercase()
-    brand in SEAMLESS_ROTATION_VENDORS || manufacturer in SEAMLESS_ROTATION_VENDORS
-}
-
 internal actual val supportsAppDrivenSeamlessRotation: Boolean
-    get() = isSeamlessRotationVendor
+    get() = false
 
 internal actual val prefersExplicitTiltOrientation: Boolean
-    get() = isSeamlessRotationVendor
+    get() = true
 
 internal actual fun landscapeOrientationForSide(side: Int): PlatformOrientation =
     if (side < 0) PlatformOrientation.LandscapeRight else PlatformOrientation.LandscapeLeft
@@ -850,25 +831,34 @@ internal actual fun rememberLiveWindowLandscapeSide(): Int? {
 internal actual fun rememberDeviceOrientationSide(
     enabled: Boolean,
     requireMatchedSideBeforeFlip: Boolean,
+    lockedLandscapeSide: Int?,
 ): Int {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    var side by remember { mutableIntStateOf(currentWindowLandscapeSide() ?: 0) }
+    val sessionKey = remember(enabled, requireMatchedSideBeforeFlip, lockedLandscapeSide, context, lifecycleOwner) { Any() }
+    val sessionSeedSide = if (enabled) lockedLandscapeSide ?: currentWindowLandscapeSide() ?: 0 else 0
+    var initializedSessionKey by remember { mutableStateOf<Any?>(null) }
+    var side by remember { mutableIntStateOf(sessionSeedSide) }
 
-    DisposableEffect(enabled, requireMatchedSideBeforeFlip, context, lifecycleOwner) {
+    DisposableEffect(enabled, requireMatchedSideBeforeFlip, lockedLandscapeSide, context, lifecycleOwner) {
         if (!enabled) {
+            initializedSessionKey = null
+            side = 0
             return@DisposableEffect onDispose {}
         }
         val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val sensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
         if (sensorManager == null || sensor == null) {
+            initializedSessionKey = sessionKey
+            side = sessionSeedSide
             return@DisposableEffect onDispose {}
         }
         val gate = com.cobo.app.screen.TiltFlipGate(
-            initialSide = currentWindowLandscapeSide() ?: 0,
+            initialSide = lockedLandscapeSide ?: currentWindowLandscapeSide() ?: 0,
             requireMatchedSideBeforeFlip = requireMatchedSideBeforeFlip,
         )
+        initializedSessionKey = sessionKey
         side = gate.currentSide
 
         val listener = object : SensorEventListener {
@@ -939,25 +929,20 @@ internal actual fun rememberDeviceOrientationSide(
             unregisterSensor()
         }
     }
-    return side
+    return if (!enabled) 0 else if (initializedSessionKey !== sessionKey) sessionSeedSide else side
 }
 
 @Composable
 internal actual fun VideoWindowRotationEffect() {
     val activity = AndroidPlatformHolder.currentActivity() ?: return
-    val useSeamless = isSeamlessRotationVendor
-    DisposableEffect(activity, useSeamless) {
+    DisposableEffect(activity) {
         val window = activity.window
-        val prevRotationAnimation = window.attributes.rotationAnimation
         val prevCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes.layoutInDisplayCutoutMode
         } else {
             0
         }
         val attrs = window.attributes
-        if (useSeamless) {
-            attrs.rotationAnimation = WindowManager.LayoutParams.ROTATION_ANIMATION_SEAMLESS
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -966,7 +951,6 @@ internal actual fun VideoWindowRotationEffect() {
         window.attributes = attrs
         onDispose {
             val restore = window.attributes
-            restore.rotationAnimation = prevRotationAnimation
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 restore.layoutInDisplayCutoutMode = prevCutoutMode
             }

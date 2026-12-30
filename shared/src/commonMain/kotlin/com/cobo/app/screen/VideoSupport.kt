@@ -1516,6 +1516,37 @@ internal fun resolveVideoManualToggleOrientation(
 }
 
 /**
+ * 将手动锁定的横屏方向映射为当前平台统一的物理旋转侧（1 / -1），
+ * 避免切换过渡期窗口尚未离开竖屏时回落为 `null` 而绕过翻转门控。
+ */
+internal fun lockedLandscapeSideForOrientation(
+    orientation: PlatformOrientation?,
+    landscapeForSide: (Int) -> PlatformOrientation = ::landscapeOrientationForSide,
+): Int? = when (orientation) {
+    PlatformOrientation.LandscapeLeft,
+    PlatformOrientation.LandscapeRight -> if (orientation == landscapeForSide(-1)) -1 else 1
+    else -> null
+}
+
+/** 同一视频条目一旦确认过宽大于高，在同源切清晰度或备流期间保持宽屏判断。 */
+internal fun resolveWideVideoState(
+    rememberedWide: Boolean,
+    videoWidth: Int,
+    videoHeight: Int,
+): Boolean = rememberedWide || (videoWidth > 0 && videoHeight > 0 && videoWidth > videoHeight)
+
+/** 横屏进场且元数据尚未就绪时暂不下发强制竖屏，避免横版视频先竖后横二次旋转。 */
+internal fun shouldDeferPortraitLockForUnknownSize(
+    isVideoSizeKnown: Boolean,
+    orientationOverride: PlatformOrientation?,
+    disableAutoRotate: Boolean,
+    isLandscapeView: Boolean,
+): Boolean = !isVideoSizeKnown &&
+    orientationOverride == null &&
+    !disableAutoRotate &&
+    isLandscapeView
+
+/**
  * 倾角传感器翻转门控：
  * 手动点击旋转按钮进入横屏时（`requireMatchedSideBeforeFlip = true`），
  * 须先观测到设备物理倾角与当前锁定横屏侧一致后才武装 180° 自动翻转，
@@ -1527,7 +1558,7 @@ internal class TiltFlipGate(
 ) {
     var currentSide: Int = initialSide
         private set
-    var baselineConfirmed: Boolean = !requireMatchedSideBeforeFlip || initialSide == 0
+    var baselineConfirmed: Boolean = !requireMatchedSideBeforeFlip
         private set
     private var pendingSide: Int? = null
     private var pendingSinceMs: Long = 0L
@@ -1538,7 +1569,7 @@ internal class TiltFlipGate(
         debounceMs: Long,
     ): Int? {
         if (!baselineConfirmed) {
-            if (observedSide != null && observedSide == currentSide) {
+            if (currentSide != 0 && observedSide != null && observedSide == currentSide) {
                 baselineConfirmed = true
             }
             pendingSide = null

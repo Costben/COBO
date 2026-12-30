@@ -200,6 +200,7 @@ internal expect fun rememberLiveWindowLandscapeSide(): Int?
 internal expect fun rememberDeviceOrientationSide(
     enabled: Boolean,
     requireMatchedSideBeforeFlip: Boolean = false,
+    lockedLandscapeSide: Int? = null,
 ): Int
 
 @Composable
