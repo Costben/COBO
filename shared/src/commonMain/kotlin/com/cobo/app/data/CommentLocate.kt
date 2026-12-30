@@ -45,6 +45,55 @@ sealed interface CommentLocateSubReplyOutcome {
     data class NotFound(val reason: CommentLocateMissReason) : CommentLocateSubReplyOutcome
 }
 
+sealed interface CommentLocateVisibility {
+    data class Visible(val index: Int) : CommentLocateVisibility
+    data object Deleted : CommentLocateVisibility
+    data object HiddenByFilterRule : CommentLocateVisibility
+    data object HiddenByViewFilter : CommentLocateVisibility
+    data object NotPresent : CommentLocateVisibility
+}
+
+/**
+ * 依据最新评论列表与屏蔽规则判定目标评论的可见索引及不可见原因，
+ * 避免异步翻页结束后继续读取协程启动时捕获的旧列表快照。
+ */
+internal fun resolveLocatedCommentVisibility(
+    targetCommentId: String,
+    sourceComments: List<Comment>,
+    visibleComments: List<Comment>,
+    filterRules: ContentFilterRules,
+    selfUid: String?,
+    isDeleted: (String) -> Boolean = { false },
+): CommentLocateVisibility {
+    val targetId = targetCommentId.trim()
+    if (targetId.isBlank()) return CommentLocateVisibility.NotPresent
+    if (isDeleted(targetId)) return CommentLocateVisibility.Deleted
+    val visibleIdx = visibleComments.indexOfFirst { it.id == targetId }
+    if (visibleIdx >= 0) return CommentLocateVisibility.Visible(visibleIdx)
+    val sourceComment = sourceComments.firstOrNull { it.id == targetId }
+        ?: return CommentLocateVisibility.NotPresent
+    return if (shouldFilterComment(sourceComment, filterRules, selfUid)) {
+        CommentLocateVisibility.HiddenByFilterRule
+    } else {
+        CommentLocateVisibility.HiddenByViewFilter
+    }
+}
+
+internal fun commentLocateVisibilityToast(
+    visibility: CommentLocateVisibility,
+    isSubReply: Boolean,
+): String? = when (visibility) {
+    is CommentLocateVisibility.Visible -> null
+    CommentLocateVisibility.Deleted -> "该评论已删除"
+    CommentLocateVisibility.HiddenByFilterRule -> "目标评论已被屏蔽规则隐藏"
+    CommentLocateVisibility.HiddenByViewFilter -> "目标评论已被当前筛选隐藏"
+    CommentLocateVisibility.NotPresent -> if (isSubReply) {
+        "未找到对应回复，可能已删除或较早"
+    } else {
+        "未找到对应评论，可能已删除或较早"
+    }
+}
+
 /**
  * 详情页 LazyColumn 中指定可见主评论所在的条目索引。
  * 非分栏模式下前面依次为可选归档横幅、主贴卡片、可选编辑记录与评论分组头；
