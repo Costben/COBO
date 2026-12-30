@@ -1617,6 +1617,7 @@ fun MainShell(nav: NavState) {
                                                         LocalVerticalRailActive provides mainDualPaneGeo.leftPaneVerticalRailActive,
                                                         LocalConsumedSideSafePadding provides mainDualPaneGeo.leftPaneConsumedSideSafe,
                                                         LocalExpandedInlineHeader provides mainDualPaneGeo.leftPaneExpandedInlineHeader,
+                                                        LocalVerticalRailBleedSlot provides null,
                                                         content = tabBody,
                                                     )
                                                 } else {

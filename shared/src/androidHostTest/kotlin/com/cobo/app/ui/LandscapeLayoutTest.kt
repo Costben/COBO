@@ -921,4 +921,79 @@ class LandscapeLayoutTest {
         assertEquals(PinchStepMode.Continuous.code, decoded.settings?.pinchStepModeCode)
         assertEquals(80, decoded.settings?.pinchZoomSensitivity)
     }
+
+    // C1: iPhone Duo 展开横屏瀑布流模式未开启单栏时，全宽常驻主壳仍须避让右侧垂直系统栏，纯双栏左栏保持不缩进。
+    @Test
+    fun verticalRailSidePaddingAppliesToWaterfallSplitHostMainShell() {
+        assertTrue(
+            shouldApplyRouteSideSafePadding(
+                verticalRailActive = true,
+                inPane = true,
+                isRightPaneEntry = false,
+                fullWidthInSplitHost = true,
+                routeFullBleed = false,
+                sideSafeLeftDp = 0f,
+                sideSafeRightDp = 84f,
+            ),
+        )
+        assertFalse(
+            shouldApplyRouteSideSafePadding(
+                verticalRailActive = true,
+                inPane = true,
+                isRightPaneEntry = false,
+                fullWidthInSplitHost = false,
+                routeFullBleed = false,
+                sideSafeLeftDp = 0f,
+                sideSafeRightDp = 84f,
+            ),
+        )
+        assertTrue(
+            shouldApplyRouteSideSafePadding(
+                verticalRailActive = true,
+                inPane = true,
+                isRightPaneEntry = true,
+                fullWidthInSplitHost = false,
+                routeFullBleed = false,
+                sideSafeLeftDp = 0f,
+                sideSafeRightDp = 84f,
+            ),
+        )
+        assertTrue(
+            shouldApplyRouteSideSafePadding(
+                verticalRailActive = true,
+                inPane = false,
+                isRightPaneEntry = false,
+                fullWidthInSplitHost = false,
+                routeFullBleed = false,
+                sideSafeLeftDp = 0f,
+                sideSafeRightDp = 84f,
+            ),
+        )
+        assertFalse(
+            shouldApplyRouteSideSafePadding(
+                verticalRailActive = true,
+                inPane = true,
+                isRightPaneEntry = false,
+                fullWidthInSplitHost = true,
+                routeFullBleed = true,
+                sideSafeLeftDp = 0f,
+                sideSafeRightDp = 84f,
+            ),
+        )
+        assertFalse(
+            shouldApplyRouteSideSafePadding(
+                verticalRailActive = false,
+                inPane = true,
+                isRightPaneEntry = false,
+                fullWidthInSplitHost = true,
+                routeFullBleed = false,
+                sideSafeLeftDp = 0f,
+                sideSafeRightDp = 84f,
+            ),
+        )
+
+        assertEquals(398f, resolveMainShellLeftPaneWidthDp(398f, verticalRailActive = true, rootStartPadDp = 0f))
+        assertEquals(314f, resolveMainShellLeftPaneWidthDp(398f, verticalRailActive = true, rootStartPadDp = 84f))
+        assertEquals(398f, resolveMainShellLeftPaneWidthDp(398f, verticalRailActive = false, rootStartPadDp = 84f))
+    }
 }

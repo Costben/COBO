@@ -225,6 +225,31 @@ internal fun shouldScopeMainShellLayerToLeftPane(
     hasDualPaneGeometry: Boolean,
 ): Boolean = tab != WeiboMainTabIndex && hasDualPaneGeometry
 
+// C1: iPhone Duo 展开横屏在瀑布流常驻双栏宿主下，主壳占满全窗宽，必须同样避让侧边垂直系统栏。
+internal fun shouldApplyRouteSideSafePadding(
+    verticalRailActive: Boolean,
+    inPane: Boolean,
+    isRightPaneEntry: Boolean,
+    fullWidthInSplitHost: Boolean,
+    routeFullBleed: Boolean,
+    sideSafeLeftDp: Float,
+    sideSafeRightDp: Float,
+): Boolean = verticalRailActive &&
+    (!inPane || isRightPaneEntry || fullWidthInSplitHost) &&
+    !routeFullBleed &&
+    (sideSafeLeftDp > 0f || sideSafeRightDp > 0f)
+
+// C1: 常驻双栏宿主避让起始侧垂直栏时，主壳内左栏宽度扣除起始侧留白以与分栏中线对齐。
+internal fun resolveMainShellLeftPaneWidthDp(
+    listPaneWidthDp: Float,
+    verticalRailActive: Boolean,
+    rootStartPadDp: Float,
+): Float = if (verticalRailActive) {
+    (listPaneWidthDp - rootStartPadDp).coerceAtLeast(1f)
+} else {
+    listPaneWidthDp
+}
+
 internal fun resolveDualPaneBottomBarPlacement(
     dualPaneLayout: Boolean,
     topRightPaneRoute: Route?,

@@ -868,14 +868,19 @@ fun CoboRoot(
                         0.dp
                     }
                     val mainDualPaneGeometry = if (keepWaterfallSplitHost) {
+                        val effectiveLeftPaneWidth = resolveMainShellLeftPaneWidthDp(
+                            listPaneWidthDp = listPaneWidth.value,
+                            verticalRailActive = verticalRailActive,
+                            rootStartPadDp = rootStartPad.value,
+                        ).dp
                         remember(
-                            listPaneWidth,
+                            effectiveLeftPaneWidth,
                             leftPaneExpandedInlineHeader,
                             leftPaneConsumed,
                             hasWindowVerticalRail,
                         ) {
                             MainShellDualPaneGeometry(
-                                leftPaneWidth = listPaneWidth,
+                                leftPaneWidth = effectiveLeftPaneWidth,
                                 leftPaneExpandedInlineHeader = leftPaneExpandedInlineHeader,
                                 leftPaneConsumedSideSafe = leftPaneConsumed,
                                 leftPaneVerticalRailActive = hasWindowVerticalRail,
@@ -952,6 +957,7 @@ fun CoboRoot(
                                         lastIndex = 0,
                                         inPane = if (keepWaterfallSplitHost) true else dualPaneLayout,
                                         isRightPaneEntry = false,
+                                        fullWidthInSplitHost = keepWaterfallSplitHost,
                                         widthPx = if (keepWaterfallSplitHost) widthPx else listPaneWidthPx,
                                         screenCorners = screenCorners,
                                         nav = nav,
@@ -1654,6 +1660,7 @@ private fun RouteLayer(
     mainPaneNav: NavState,
     mainLinkHandler: (String) -> Unit,
     firstFullscreenIndex: Int,
+    fullWidthInSplitHost: Boolean = false,
     dualPaneOverlay: Boolean = false,
     dualPaneFreezeEnabled: Boolean = false,
     rightPaneAnimating: Boolean = false,
@@ -1918,10 +1925,15 @@ private fun RouteLayer(
     val sideSafe = LocalConsumedSideSafePadding.current
     val routeDir = LocalLayoutDirection.current
     val routeFullBleed = entry.route is Route.Images || entry.route is Route.Video
-    val needsRouteSidePad = verticalRailActive &&
-        (!inPane || isRightPaneEntry) &&
-        !routeFullBleed &&
-        (sideSafe.left > 0.dp || sideSafe.right > 0.dp)
+    val needsRouteSidePad = shouldApplyRouteSideSafePadding(
+        verticalRailActive = verticalRailActive,
+        inPane = inPane,
+        isRightPaneEntry = isRightPaneEntry,
+        fullWidthInSplitHost = fullWidthInSplitHost,
+        routeFullBleed = routeFullBleed,
+        sideSafeLeftDp = sideSafe.left.value,
+        sideSafeRightDp = sideSafe.right.value,
+    )
     val routePadStart = if (routeDir == LayoutDirection.Rtl) sideSafe.right else sideSafe.left
     val routePadEnd = if (routeDir == LayoutDirection.Rtl) sideSafe.left else sideSafe.right
     val routeSurfaceColor = pageContainerColor()
