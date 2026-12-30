@@ -20,9 +20,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridScope
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed as staggeredItemsIndexed
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -65,11 +75,20 @@ import com.cobo.app.data.TopicItem
 import com.cobo.app.data.User
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.ui.CoboIcons
+import com.cobo.app.ui.LocalActiveDivisionGap
 import com.cobo.app.ui.LocalBottomBarBounds
 import com.cobo.app.ui.LocalLinkHandler
 import com.cobo.app.ui.LocalTopBarBounds
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.Route
+import com.cobo.app.ui.attachToGridRow
+import com.cobo.app.ui.attachToRow
+import com.cobo.app.ui.components.PinchColumnsContainer
+import com.cobo.app.ui.components.pinchReflowItemScale
+import com.cobo.app.ui.components.rememberPinchReflowPlacementSpec
+import com.cobo.app.ui.rememberHorizontalSafePadding
+import com.cobo.app.ui.rememberSingleColumnHorizontalPadding
+import com.cobo.app.ui.resolveWaterfallColumns
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.CoboFeedCardSurface
 import com.cobo.app.ui.components.EmptyState
@@ -109,6 +128,8 @@ import io.github.suqi8.coui.kmp.overlay.OverlayCascadingListPopup
 import io.github.suqi8.coui.kmp.squircle.SquircleShape
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
 import io.github.suqi8.coui.kmp.theme.COUITheme
+import io.github.suqi8.coui.kmp.utils.overScrollVertical
+import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -1085,61 +1106,664 @@ private fun LazyListScope.searchStatusTabItems(
         key = { _, s -> "${tabKey}_${s.id}" },
         contentType = { _, _ -> "search_status_$tabKey" },
     ) { idx, status ->
-        val origin = rememberExpandOrigin()
-        val topBar = LocalTopBarBounds.current
-        val bottomBar = LocalBottomBarBounds.current
-        val rowKey = "${tabKey}_${status.id}"
-        SideEffect {
-            origin.listState = listState
-            origin.rowKey = rowKey
-            origin.originKey = "card:${status.id}"
-            origin.topBar = topBar
-            origin.bottomBar = bottomBar
+        SearchStatusCardItem(
+            status = status,
+            idx = idx,
+            feedCardFrame = feedCardFrame,
+            showBottomDivider = !feedCardFrame && idx < lastVisibleIdx,
+            compact = false,
+            tabKey = tabKey,
+            items = items,
+            nav = nav,
+            scope = scope,
+            listState = listState,
+        )
+    }
+}
+
+@Composable
+private fun rememberWaterfallGridLayout(columns: Int): Pair<Dp, PaddingValues> {
+    val divisionGap = LocalActiveDivisionGap.current
+    val gridSpacing = if (divisionGap != null && columns == 2) {
+        (divisionGap.second - divisionGap.first).coerceAtLeast(10f).dp
+    } else if (columns >= 3) {
+        8.dp
+    } else {
+        10.dp
+    }
+    val layoutDirection = LocalLayoutDirection.current
+    val horizontalPadding = if (columns <= 1) {
+        rememberSingleColumnHorizontalPadding()
+    } else {
+        val safe = rememberHorizontalSafePadding()
+        PaddingValues(
+            start = safe.calculateLeftPadding(layoutDirection) + 12.dp,
+            end = safe.calculateRightPadding(layoutDirection) + 12.dp,
+        )
+    }
+    return gridSpacing to horizontalPadding
+}
+
+@Composable
+private fun SearchStatusCardItem(
+    status: Status,
+    idx: Int,
+    feedCardFrame: Boolean,
+    showBottomDivider: Boolean,
+    compact: Boolean,
+    tabKey: String,
+    items: MutableList<Status>,
+    nav: NavState,
+    scope: CoroutineScope,
+    listState: LazyListState? = null,
+    gridState: LazyStaggeredGridState? = null,
+) {
+    val origin = rememberExpandOrigin()
+    val topBar = LocalTopBarBounds.current
+    val bottomBar = LocalBottomBarBounds.current
+    val rowKey = "${tabKey}_${status.id}"
+    SideEffect {
+        if (gridState != null) {
+            origin.attachToGridRow(gridState, rowKey, topBar, bottomBar)
+        } else {
+            origin.attachToRow(listState, rowKey, topBar, bottomBar)
         }
-        val showDivider = !feedCardFrame && idx < lastVisibleIdx
-        Box(Modifier.padding(horizontal = 12.dp)) {
-            StatusCard(
-                status = status,
-                modifier = Modifier
-                    .expandOrigin(origin)
-                    .then(if (tabKey == "weibo") Modifier.testTag("search_card_$idx") else Modifier.testTag("search_${tabKey}_$idx")),
-                keepFrame = feedCardFrame,
-                showBottomDivider = showDivider,
-                onOpen = { nav.push(Route.Detail(status.id, status.mid), origin) },
-                onDeleted = { items.removeAll { it.id == status.id } },
-                onOpenQuoted = { quoted, quotedOrigin ->
-                    nav.push(Route.Detail(quoted.id, quoted.mid), quotedOrigin)
-                },
-                onUser = { nav.push(Route.Profile(it.id)) },
-                onImage = { pics, i -> nav.push(Route.Images(pics, i)) },
-                onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
-                onLike = {
-                    scope.launch {
-                        val updated = App.toggleStatusLike(status) ?: return@launch
-                        val realIdx = items.indexOfFirst { it.id == status.id }
-                        if (realIdx >= 0) {
-                            items[realIdx] = updated
-                        }
+        origin.originKey = "card:${status.id}"
+    }
+    Box(Modifier.padding(horizontal = if (gridState != null) 0.dp else 12.dp)) {
+        StatusCard(
+            status = status,
+            modifier = Modifier
+                .expandOrigin(origin)
+                .then(if (tabKey == "weibo") Modifier.testTag("search_card_$idx") else Modifier.testTag("search_${tabKey}_$idx")),
+            keepFrame = feedCardFrame,
+            showBottomDivider = showBottomDivider,
+            compact = compact,
+            onOpen = { nav.push(Route.Detail(status.id, status.mid), origin) },
+            onDeleted = { items.removeAll { it.id == status.id } },
+            onOpenQuoted = { quoted, quotedOrigin ->
+                if (gridState != null) {
+                    quotedOrigin.attachToGridRow(gridState, rowKey, topBar, bottomBar)
+                } else {
+                    quotedOrigin.attachToRow(listState, rowKey, topBar, bottomBar)
+                }
+                nav.push(Route.Detail(quoted.id, quoted.mid), quotedOrigin)
+            },
+            onUser = { nav.push(Route.Profile(it.id)) },
+            onImage = { pics, i -> nav.push(Route.Images(pics, i), origin) },
+            onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
+            onLike = {
+                scope.launch {
+                    val updated = App.toggleStatusLike(status) ?: return@launch
+                    val realIdx = items.indexOfFirst { it.id == status.id }
+                    if (realIdx >= 0) {
+                        items[realIdx] = updated
                     }
-                },
-                onRepost = {
+                }
+            },
+            onRepost = {
+                nav.push(
+                    Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Reposts),
+                    origin,
+                )
+            },
+            onComment = {
+                if (!App.maybeOpenQuickCommentComposer(status)) {
                     nav.push(
-                        Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Reposts),
+                        Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
                         origin,
                     )
-                },
-                onComment = {
-                    if (!App.maybeOpenQuickCommentComposer(status)) {
-                        nav.push(
-                            Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
-                            origin,
+                }
+            },
+        )
+    }
+}
+
+/**
+ * 宽屏瀑布流模式下的搜索结果网格：微博卡片按多列瀑布流展示，其他内容（用户/话题/超话/地点）跨列排布。
+ */
+@Composable
+fun SearchWaterfallResultsGrid(
+    state: SearchResultsState,
+    gridState: LazyStaggeredGridState,
+    nav: NavState,
+    scope: CoroutineScope,
+    onSelectKeyword: (String) -> Unit,
+    topPadding: Dp,
+    bottomPadding: Dp,
+    filterRules: ContentFilterRules = ContentFilters.rules,
+    selfUid: String? = App.repo.session?.uid,
+    modifier: Modifier = Modifier,
+) {
+    val columns = resolveWaterfallColumns(App.settings.landscapeFeedColumns)
+    val (gridSpacing, horizontalInsets) = rememberWaterfallGridLayout(columns)
+    val direction = LocalLayoutDirection.current
+    val fullLineExtraPadding = if (columns >= 2) (searchHorizontalPadding() - 12.dp).coerceAtLeast(0.dp) else 0.dp
+    val effectiveKeepFrame = App.settings.feedCardFrame || columns >= 2
+    val compactCards = columns >= 3
+    val pinchZoomEnabled = App.settings.pinchZoomEnabled
+    val isStatusTab = state.tab != SearchTab.Users &&
+        state.tab != SearchTab.Topics &&
+        state.tab != SearchTab.SuperTopics &&
+        state.tab != SearchTab.Places
+
+    LaunchedEffect(state.submitted, state.tab, state.sort, state.stateFor(state.tab).count, gridState) {
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val tabState = state.stateFor(state.tab)
+            val canLoadMore = state.submitted.isNotBlank() &&
+                tabState.started &&
+                !tabState.end &&
+                !tabState.autoLoadMorePaused &&
+                tabState.count > 0 &&
+                !state.loading &&
+                !state.loadingMore &&
+                state.error == null
+            Triple(info.visibleItemsInfo.lastOrNull()?.index ?: -1, info.totalItemsCount, canLoadMore)
+        }.collect { (last, total, canLoadMore) ->
+            if (canLoadMore && total > 0 && last >= total - 3) {
+                state.load(state.tab, reset = false, force = true)
+            }
+        }
+    }
+
+    PinchColumnsContainer(
+        enabled = isStatusTab,
+        columns = columns,
+        onColumnsChange = App.settings::applyLandscapeFeedColumns,
+        scrollableState = gridState,
+        hudTopOffset = topPadding + 8.dp,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        val placementSpec = rememberPinchReflowPlacementSpec()
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(columns),
+            state = gridState,
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical()
+                .testTag("search_waterfall_grid"),
+            contentPadding = PaddingValues(
+                start = horizontalInsets.calculateLeftPadding(direction),
+                top = topPadding,
+                end = horizontalInsets.calculateRightPadding(direction),
+                bottom = bottomPadding,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+            verticalItemSpacing = 8.dp,
+        ) {
+            if (state.loading) return@LazyVerticalStaggeredGrid
+            if (isStatusTab) {
+                searchStatusStaggeredItems(
+                    state = state,
+                    fullLineExtraPadding = fullLineExtraPadding,
+                    feedCardFrame = effectiveKeepFrame,
+                    compactCards = compactCards,
+                    pinchZoomEnabled = pinchZoomEnabled,
+                    placementSpec = placementSpec,
+                    scope = scope,
+                    filterRules = filterRules,
+                    selfUid = selfUid,
+                    nav = nav,
+                    gridState = gridState,
+                )
+            } else {
+                searchOtherStaggeredItems(
+                    state = state,
+                    fullLineExtraPadding = fullLineExtraPadding,
+                    scope = scope,
+                    nav = nav,
+                    onSelectKeyword = onSelectKeyword,
+                )
+            }
+            item(key = "search_waterfall_footer", span = StaggeredGridItemSpan.FullLine) {
+                val tabState = state.stateFor(state.tab)
+                val scheme = COUITheme.colorScheme
+                when {
+                    state.loadingMore -> LoadingState()
+                    state.error != null && tabState.count > 0 -> Box(Modifier.padding(horizontal = fullLineExtraPadding)) {
+                        ErrorState(
+                            message = state.error!!,
+                            onRetry = {
+                                tabState.autoLoadMorePaused = false
+                                scope.launch { state.load(state.tab, reset = false, force = true) }
+                            },
                         )
                     }
-                },
-            )
+                    tabState.end && (tabState.count > 0 || (state.tab == SearchTab.Weibo && state.featuredUsers.isNotEmpty())) -> Text(
+                        "没有更多了",
+                        fontSize = 12.sp,
+                        color = scheme.onSurfaceSecondary,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = fullLineExtraPadding, vertical = 16.dp),
+                    )
+                    tabState.started && !tabState.end && tabState.count > 0 -> Box(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        TextButton(
+                            text = "轻点继续加载",
+                            onClick = {
+                                tabState.autoLoadMorePaused = false
+                                scope.launch { state.load(state.tab, reset = false, force = true) }
+                            },
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
+
+private fun LazyStaggeredGridScope.searchStatusStaggeredItems(
+    state: SearchResultsState,
+    fullLineExtraPadding: Dp,
+    feedCardFrame: Boolean,
+    compactCards: Boolean,
+    pinchZoomEnabled: Boolean,
+    placementSpec: androidx.compose.animation.core.FiniteAnimationSpec<androidx.compose.ui.unit.IntOffset>,
+    scope: CoroutineScope,
+    filterRules: ContentFilterRules,
+    selfUid: String?,
+    nav: NavState,
+    gridState: LazyStaggeredGridState,
+) {
+    val items = when (state.tab) {
+        SearchTab.Weibo -> state.weibo.items
+        SearchTab.Pictures -> state.pictures.items
+        SearchTab.Videos -> state.videos.items
+        SearchTab.Following -> state.following.items
+        else -> state.weibo.items
+    }
+    val tabKey = when (state.tab) {
+        SearchTab.Weibo -> "weibo"
+        SearchTab.Pictures -> "pictures"
+        SearchTab.Videos -> "videos"
+        SearchTab.Following -> "following"
+        else -> "weibo"
+    }
+    val emptyText = when (state.tab) {
+        SearchTab.Weibo -> "没有找到相关微博"
+        SearchTab.Pictures -> "没有找到相关图片微博"
+        SearchTab.Videos -> "没有找到相关视频"
+        else -> if (App.repo.guest) "登录后可查看关注的人里的搜索结果" else "关注的人里没有找到相关微博"
+    }
+    if (state.tab == SearchTab.Weibo && state.sort == SearchSort.Comprehensive && state.featuredUsers.isNotEmpty()) {
+        staggeredItemsIndexed(
+            items = state.featuredUsers,
+            key = { _, f -> "featured_${f.user.id}" },
+            contentType = { _, _ -> "search_featured_user" },
+            span = { _, _ -> StaggeredGridItemSpan.FullLine },
+        ) { idx, featured ->
+            val linkHandler = LocalLinkHandler.current
+            val haptic = LocalHapticFeedback.current
+            val effectiveUser = featured.user.copy(
+                following = App.repo.isFollowingUser(featured.user.id, featured.user.following),
+            )
+            Box(Modifier.fillMaxWidth()) {
+                SearchFeaturedUserCard(
+                    featured = featured.copy(user = effectiveUser),
+                    onOpenProfile = { nav.push(Route.Profile(featured.user.id)) },
+                    onFollowClick = {
+                        val target = effectiveUser
+                        if (!App.repo.isFollowInFlight(target.id)) {
+                            val targetFollow = !target.following
+                            haptic.performToggleFeedback(targetFollow)
+                            scope.launch {
+                                runCatching { App.repo.follow(target.id, targetFollow) }
+                                    .onSuccess { applied ->
+                                        if (applied) {
+                                            val realIdx = state.featuredUsers.indexOfFirst { it.user.id == target.id }
+                                            if (realIdx >= 0) {
+                                                state.featuredUsers[realIdx] = state.featuredUsers[realIdx].copy(
+                                                    user = target.copy(following = targetFollow),
+                                                )
+                                            }
+                                            App.notifyFollowChanged()
+                                            App.toast(if (targetFollow) "已关注" else "已取消关注")
+                                            if (targetFollow) App.maybePromptFollowGroup(target.id)
+                                        }
+                                    }
+                                    .onFailure {
+                                        if (!App.requestRiskVerify(it, "关注")) {
+                                            App.toast(it.message ?: "操作失败")
+                                        }
+                                    }
+                            }
+                        }
+                    },
+                    onOpenLink = { url -> linkHandler(url) },
+                    modifier = Modifier.testTag("search_featured_user_$idx"),
+                )
+            }
+        }
+    }
+    if (items.isEmpty()) {
+        if (state.error != null || state.stateFor(state.tab).started) {
+            item(key = "search_wf_${tabKey}_empty", span = StaggeredGridItemSpan.FullLine) {
+                Box(Modifier.fillMaxWidth().padding(horizontal = fullLineExtraPadding)) {
+                    ResultState(
+                        loading = false,
+                        error = state.error,
+                        emptyText = emptyText,
+                        onRetry = { scope.launch { state.load(state.tab, reset = true, force = true) } },
+                    )
+                }
+            }
+        }
+        return
+    }
+    val visibleItems = items.filterNot {
+        shouldFilterStatus(it, filterRules, FilterSurface.SearchAndHot, selfUid)
+    }
+    if (visibleItems.isEmpty()) {
+        item(key = "search_wf_${tabKey}_filtered_empty", span = StaggeredGridItemSpan.FullLine) {
+            Box(Modifier.fillMaxWidth().padding(horizontal = fullLineExtraPadding)) {
+                EmptyState("当前结果均已被屏蔽规则隐藏")
+            }
+        }
+        return
+    }
+    staggeredItemsIndexed(
+        items = visibleItems,
+        key = { _, s -> "${tabKey}_${s.id}" },
+        contentType = { _, _ -> "search_status_wf_$tabKey" },
+    ) { idx, status ->
+        val itemContent: @Composable () -> Unit = {
+            SearchStatusCardItem(
+                status = status,
+                idx = idx,
+                feedCardFrame = feedCardFrame,
+                showBottomDivider = false,
+                compact = compactCards,
+                tabKey = tabKey,
+                items = items,
+                nav = nav,
+                scope = scope,
+                gridState = gridState,
+            )
+        }
+        if (pinchZoomEnabled) {
+            Box(
+                modifier = Modifier
+                    .animateItem(
+                        fadeInSpec = null,
+                        placementSpec = placementSpec,
+                        fadeOutSpec = null,
+                    )
+                    .pinchReflowItemScale(
+                        index = idx,
+                        itemKey = "${tabKey}_${status.id}",
+                    ),
+            ) {
+                itemContent()
+            }
+        } else {
+            itemContent()
+        }
+    }
+}
+
+private fun LazyStaggeredGridScope.searchOtherStaggeredItems(
+    state: SearchResultsState,
+    fullLineExtraPadding: Dp,
+    scope: CoroutineScope,
+    nav: NavState,
+    onSelectKeyword: (String) -> Unit,
+) {
+    when (state.tab) {
+        SearchTab.Users -> {
+            if (state.users.items.isEmpty()) {
+                if (state.error != null || state.users.started) {
+                    item(key = "search_users_empty", span = StaggeredGridItemSpan.FullLine) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = fullLineExtraPadding)) {
+                            ResultState(
+                                loading = false,
+                                error = state.error,
+                                emptyText = "没有找到相关用户",
+                            ) { scope.launch { state.load(SearchTab.Users, reset = true, force = true) } }
+                        }
+                    }
+                }
+            } else {
+                staggeredItemsIndexed(
+                    items = state.users.items,
+                    key = { _, u -> "user_${u.id}" },
+                    contentType = { _, _ -> "search_user" },
+                    span = { _, _ -> StaggeredGridItemSpan.FullLine },
+                ) { index, user ->
+                    Box(Modifier.fillMaxWidth().padding(horizontal = fullLineExtraPadding)) {
+                        UserRow(
+                            user = user,
+                            modifier = Modifier.testTag("search_user_$index"),
+                            onClick = { nav.push(Route.Profile(user.id)) },
+                        )
+                    }
+                }
+            }
+        }
+        else -> {
+            val config = when (state.tab) {
+                SearchTab.Topics -> SearchTopicTabConfig(state.topics.items, state.topics.started, "topic", "没有找到相关话题", true) { t ->
+                    openTopicDestination(nav = nav, topic = t, onSearchKeyword = onSelectKeyword)
+                }
+                SearchTab.SuperTopics -> SearchTopicTabConfig(state.superTopics.items, state.superTopics.started, "supertopic", "没有找到相关超话", false) { t ->
+                    openTopicDestination(nav = nav, topic = t, onSearchKeyword = onSelectKeyword)
+                }
+                else -> SearchTopicTabConfig(state.places.items, state.places.started, "place", "没有找到相关地点", false) { t ->
+                    val url = resolveWeiboLink(t.scheme)
+                    if (url != null) nav.push(Route.Web(url, t.title)) else onSelectKeyword(t.title)
+                }
+            }
+            if (config.items.isEmpty()) {
+                if (state.error != null || config.started) {
+                    item(key = "search_wf_${config.tabKey}_empty", span = StaggeredGridItemSpan.FullLine) {
+                        Box(Modifier.fillMaxWidth().padding(horizontal = fullLineExtraPadding)) {
+                            ResultState(
+                                loading = false,
+                                error = state.error,
+                                emptyText = config.emptyText,
+                            ) { scope.launch { state.load(state.tab, reset = true, force = true) } }
+                        }
+                    }
+                }
+            } else {
+                staggeredItemsIndexed(
+                    items = config.items,
+                    key = { idx, t -> "${config.tabKey}_${idx}_${t.containerId ?: t.title}" },
+                    contentType = { _, _ -> "search_topic_wf_${config.tabKey}" },
+                    span = { _, _ -> StaggeredGridItemSpan.FullLine },
+                ) { index, topic ->
+                    Box(Modifier.fillMaxWidth().padding(horizontal = fullLineExtraPadding)) {
+                        TopicRow(
+                            topic = topic,
+                            hashWrap = config.hashWrap,
+                            modifier = Modifier.testTag("search_${config.tabKey}_$index"),
+                            onClick = { config.onClick(topic) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatusWaterfallGrid(
+    items: List<Status>,
+    gridState: LazyStaggeredGridState,
+    loading: Boolean,
+    loadingMore: Boolean,
+    endReached: Boolean,
+    error: String?,
+    emptyText: String,
+    topPadding: Dp,
+    bottomPadding: Dp,
+    onLoadMore: () -> Unit,
+    onRetry: () -> Unit,
+    onDeleteItem: (Status) -> Unit,
+    onLikeItem: (Status) -> Unit,
+    nav: NavState,
+    modifier: Modifier = Modifier,
+) {
+    val columns = resolveWaterfallColumns(App.settings.landscapeFeedColumns)
+    val (gridSpacing, horizontalInsets) = rememberWaterfallGridLayout(columns)
+    val direction = LocalLayoutDirection.current
+    val effectiveKeepFrame = App.settings.feedCardFrame || columns >= 2
+    val compactCards = columns >= 3
+    val pinchZoomEnabled = App.settings.pinchZoomEnabled
+    val filterRules = ContentFilters.rules
+    val selfUid = App.repo.session?.uid
+    val visibleItems = items.filterNot {
+        shouldFilterStatus(it, filterRules, FilterSurface.SearchAndHot, selfUid)
+    }
+
+    LaunchedEffect(items.size, loadingMore, endReached, error, gridState) {
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            last to info.totalItemsCount
+        }.collect { (last, total) ->
+            if (total > 0 && last >= total - 3 && items.isNotEmpty() && !loadingMore && !endReached && error == null) {
+                onLoadMore()
+            }
+        }
+    }
+
+    PinchColumnsContainer(
+        enabled = true,
+        columns = columns,
+        onColumnsChange = App.settings::applyLandscapeFeedColumns,
+        scrollableState = gridState,
+        hudTopOffset = topPadding + 16.dp,
+        modifier = modifier.fillMaxSize(),
+    ) {
+        val placementSpec = rememberPinchReflowPlacementSpec()
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(columns),
+            state = gridState,
+            modifier = Modifier
+                .fillMaxSize()
+                .scrollEndHaptic()
+                .overScrollVertical()
+                .testTag("status_waterfall_grid"),
+            contentPadding = PaddingValues(
+                start = horizontalInsets.calculateLeftPadding(direction),
+                top = topPadding + 8.dp,
+                end = horizontalInsets.calculateRightPadding(direction),
+                bottom = bottomPadding,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(gridSpacing),
+            verticalItemSpacing = 8.dp,
+        ) {
+            if (visibleItems.isEmpty()) {
+                item(key = "wf_empty", span = StaggeredGridItemSpan.FullLine) {
+                    when {
+                        loading -> LoadingState()
+                        error != null -> ErrorState(error, onRetry = onRetry)
+                        items.isNotEmpty() -> EmptyState("当前内容均已被屏蔽规则隐藏")
+                        else -> EmptyState(emptyText)
+                    }
+                }
+            } else {
+                staggeredItemsIndexed(
+                    items = visibleItems,
+                    key = { _, s -> s.id },
+                    contentType = { _, _ -> "status_wf" },
+                ) { idx, status ->
+                    val origin = rememberExpandOrigin()
+                    val topBar = LocalTopBarBounds.current
+                    val bottomBar = LocalBottomBarBounds.current
+                    SideEffect {
+                        origin.attachToGridRow(gridState, status.id, topBar, bottomBar)
+                        origin.originKey = "card:${status.id}"
+                    }
+                    val itemContent: @Composable () -> Unit = {
+                        StatusCard(
+                            status = status,
+                            modifier = Modifier
+                                .expandOrigin(origin)
+                                .testTag("status_wf_card_$idx"),
+                            keepFrame = effectiveKeepFrame,
+                            compact = compactCards,
+                            showBottomDivider = false,
+                            onOpen = { nav.push(Route.Detail(status.id, status.mid), origin) },
+                            onDeleted = { onDeleteItem(status) },
+                            onOpenQuoted = { quoted, quotedOrigin ->
+                                quotedOrigin.attachToGridRow(gridState, status.id, topBar, bottomBar)
+                                nav.push(Route.Detail(quoted.id, quoted.mid), quotedOrigin)
+                            },
+                            onUser = { nav.push(Route.Profile(it.id)) },
+                            onImage = { pics, i -> nav.push(Route.Images(pics, i), origin) },
+                            onVideo = { nav.push(Route.Video(it.url, it.title, it.isLive, it.fid, it.statusId, it.cover)) },
+                            onLike = { onLikeItem(status) },
+                            onRepost = {
+                                nav.push(
+                                    Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Reposts),
+                                    origin,
+                                )
+                            },
+                            onComment = {
+                                if (!App.maybeOpenQuickCommentComposer(status)) {
+                                    nav.push(
+                                        Route.Detail(status.id, status.mid, initialSection = DetailInitialSection.Comments),
+                                        origin,
+                                    )
+                                }
+                            },
+                        )
+                    }
+                    if (pinchZoomEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    placementSpec = placementSpec,
+                                    fadeOutSpec = null,
+                                )
+                                .pinchReflowItemScale(
+                                    index = idx,
+                                    itemKey = status.id,
+                                ),
+                        ) {
+                            itemContent()
+                        }
+                    } else {
+                        itemContent()
+                    }
+                }
+            }
+            if (items.isNotEmpty()) {
+                item(key = "wf_footer", span = StaggeredGridItemSpan.FullLine) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        when {
+                            loadingMore -> LoadingState()
+                            error != null -> ErrorState(error, onRetry = onLoadMore)
+                            endReached -> Text(
+                                "没有更多了",
+                                fontSize = 12.sp,
+                                color = COUITheme.colorScheme.onSurfaceSecondary,
+                                modifier = Modifier.padding(vertical = 16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private data class SearchTopicTabConfig(
+    val items: List<TopicItem>,
+    val started: Boolean,
+    val tabKey: String,
+    val emptyText: String,
+    val hashWrap: Boolean,
+    val onClick: (TopicItem) -> Unit,
+)
 
 private fun LazyListScope.searchTopicTabItems(
     items: List<TopicItem>,

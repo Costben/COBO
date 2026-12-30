@@ -55,6 +55,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
@@ -221,6 +223,7 @@ import com.cobo.app.screen.rememberSearchResultsState
 import com.cobo.app.screen.searchDiscoverItems
 import com.cobo.app.screen.searchHorizontalPadding
 import com.cobo.app.screen.searchResultsItems
+import com.cobo.app.screen.SearchWaterfallResultsGrid
 import com.cobo.app.ui.components.Avatar
 import com.cobo.app.ui.components.ProfileEditDialog
 import com.cobo.app.ui.components.navBottomPadding
@@ -830,6 +833,7 @@ fun MainShell(nav: NavState) {
 
     val homeResultsState = rememberSearchResultsState(scope)
     val searchListState = rememberLazyListState()
+    val searchGridState = rememberLazyStaggeredGridState()
     val discoverListState = rememberLazyListState()
 
     // 搜索面板的两种中间态：关键词还没提交（「建议中」，底下仍是热搜/历史），以及已有结果在显示。
@@ -1214,7 +1218,7 @@ fun MainShell(nav: NavState) {
 
     val feedPanelCovering = tab == 0 && panelMounted
     val isWaterfall = shouldUseWaterfallFeed(
-        isLandscape = LocalScreenConfig.current.isWide,
+        isWide = LocalScreenConfig.current.isWide,
         mode = App.settings.landscapeLayoutMode,
     )
     var feedFilterMenuExpanded by remember { mutableStateOf(false) }
@@ -2314,6 +2318,7 @@ fun MainShell(nav: NavState) {
         }
 
         // Layer 4: 首页搜索向下展开的整屏面板（从屏幕顶 0 铺满到屏幕底部，位于顶栏渐变材质之下、底栏之上）。
+        val useSearchWaterfall = isWaterfall && searchTransition.shownResults
         if (tab == 0 && panelMounted) {
             HomeSearchOverlay(
                 topBarHeight = topBarHeight,
@@ -2329,6 +2334,8 @@ fun MainShell(nav: NavState) {
                 resultsState = homeResultsState,
                 transitionState = searchTransition,
                 mainListState = searchListState,
+                mainGridState = searchGridState,
+                useWaterfallResults = useSearchWaterfall,
                 discoverListState = discoverListState,
                 searchTopBarBounds = searchTopBarBounds,
                 nav = nav,
@@ -2435,6 +2442,7 @@ fun MainShell(nav: NavState) {
                         discoverListState = discoverListState,
                         resultsListState = searchListState,
                     ),
+                    searchGridState = if (useSearchWaterfall) searchGridState else null,
                     searchTopBarBounds = searchTopBarBounds,
                     panelAlpha = { panelAlpha.value },
                     onFilterMenuOpen = { searchFilterMenuOpen = true },
@@ -2856,6 +2864,8 @@ private fun HomeSearchOverlay(
     resultsState: SearchResultsState,
     transitionState: SearchResultsTransitionState,
     mainListState: LazyListState,
+    mainGridState: LazyStaggeredGridState,
+    useWaterfallResults: Boolean,
     discoverListState: LazyListState,
     searchTopBarBounds: TopBarBounds,
     nav: NavState,
@@ -2883,7 +2893,11 @@ private fun HomeSearchOverlay(
     )
     val hotList = discoverState.currentList
     LaunchedEffect(hotList) { hotList?.load() }
-    BindScrollToTop(listState)
+    if (useWaterfallResults) {
+        BindScrollToTop(mainGridState)
+    } else {
+        BindScrollToTop(listState)
+    }
     val horizontalPadding = searchHorizontalPadding()
     val density = LocalDensity.current
     val topBarHeightPx = with(density) { topBarHeight.toPx() }
@@ -2892,11 +2906,13 @@ private fun HomeSearchOverlay(
 
     LaunchedEffect(
         listState,
+        useWaterfallResults,
         resultsState.submitted,
         resultsState.tab,
         resultsState.sort,
         resultsState.stateFor(resultsState.tab).count,
     ) {
+        if (useWaterfallResults) return@LaunchedEffect
         snapshotFlow {
             val info = listState.layoutInfo
             val tabState = resultsState.stateFor(resultsState.tab)
@@ -2923,11 +2939,15 @@ private fun HomeSearchOverlay(
         }
     }
 
-    LaunchedEffect(transitionState.shownResults, resultsState.submitted, suggesting, resultsState.tab, resultsState.sort) {
+    LaunchedEffect(transitionState.shownResults, useWaterfallResults, resultsState.submitted, suggesting, resultsState.tab, resultsState.sort) {
         // 淡出过程中旧内容还在画，先把滚动位置钉住；换完内容再回到顶部。
         // 热搜主榜与二级子榜各自持有独立的滚动状态，从搜索结果或联想词退回时保留原阅读位置。
         if (transitionState.shownResults != showingResults) return@LaunchedEffect
-        if (listState === mainListState) mainListState.scrollToItem(0)
+        if (useWaterfallResults) {
+            mainGridState.scrollToItem(0)
+        } else if (listState === mainListState) {
+            mainListState.scrollToItem(0)
+        }
     }
     var lastHotBoard by remember { mutableStateOf(discoverState.hotBoard) }
     LaunchedEffect(discoverState.hotBoard) {
@@ -2945,14 +2965,23 @@ private fun HomeSearchOverlay(
         if (searchExpanded) onSelectHotKeyword(keyword)
     }
 
-    val searchScrolling = searchExpanded && listState.isScrollInProgress
+    val searchScrolling = searchExpanded && if (useWaterfallResults) {
+        mainGridState.isScrollInProgress
+    } else {
+        listState.isScrollInProgress
+    }
     ReportPaneScrolling(inDetailPane = false, active = searchScrolling)
     TrackRecomposeCount("search_overlay")
     TrackScrollFramePerf(
         tag = "search_results:${if (transitionState.shownResults) resultsState.tab.name else "discover"}",
         active = searchScrolling,
         infoProvider = {
-            "blur=$blur shown=${transitionState.shownResults} tab=${resultsState.tab.name} count=${resultsState.stateFor(resultsState.tab).count} idx=${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset}"
+            val scrollPos = if (useWaterfallResults) {
+                "${mainGridState.firstVisibleItemIndex}:${mainGridState.firstVisibleItemScrollOffset}"
+            } else {
+                "${listState.firstVisibleItemIndex}:${listState.firstVisibleItemScrollOffset}"
+            }
+            "blur=$blur shown=${transitionState.shownResults} tab=${resultsState.tab.name} count=${resultsState.stateFor(resultsState.tab).count} idx=$scrollPos"
         },
     )
 
@@ -3120,27 +3149,41 @@ private fun HomeSearchOverlay(
                                 )
                             },
                         ) {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
-                                contentPadding = PaddingValues(
-                                    start = 0.dp,
-                                    top = resultsBarTopPadding,
-                                    end = 0.dp,
-                                    bottom = 16.dp + navBottomPadding(),
-                                ),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                searchResultsItems(
+                            if (useWaterfallResults) {
+                                SearchWaterfallResultsGrid(
                                     state = resultsState,
+                                    gridState = mainGridState,
                                     nav = nav,
-                                    horizontalPadding = horizontalPadding,
                                     scope = scope,
                                     onSelectKeyword = activeSelectKeyword,
+                                    topPadding = resultsBarTopPadding,
+                                    bottomPadding = 16.dp + navBottomPadding(),
                                     filterRules = filterRules,
                                     selfUid = selfUid,
-                                    listState = listState,
                                 )
+                            } else {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize().scrollEndHaptic().overScrollVertical(),
+                                    contentPadding = PaddingValues(
+                                        start = 0.dp,
+                                        top = resultsBarTopPadding,
+                                        end = 0.dp,
+                                        bottom = 16.dp + navBottomPadding(),
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    searchResultsItems(
+                                        state = resultsState,
+                                        nav = nav,
+                                        horizontalPadding = horizontalPadding,
+                                        scope = scope,
+                                        onSelectKeyword = activeSelectKeyword,
+                                        filterRules = filterRules,
+                                        selfUid = selfUid,
+                                        listState = listState,
+                                    )
+                                }
                             }
                         }
                     }
@@ -3219,6 +3262,7 @@ private fun MainTitleRow(
     filtersAlpha: () -> Float,
     resultsState: SearchResultsState,
     searchListState: LazyListState,
+    searchGridState: LazyStaggeredGridState? = null,
     searchTopBarBounds: TopBarBounds? = null,
     panelAlpha: () -> Float,
     feedTitleBackdrop: Backdrop? = null,
@@ -3305,6 +3349,7 @@ private fun MainTitleRow(
                 filtersAlpha = filtersAlpha,
                 resultsState = resultsState,
                 searchListState = searchListState,
+                searchGridState = searchGridState,
                 searchTopBarBounds = searchTopBarBounds,
                 panelAlpha = panelAlpha,
                 feedTitleBackdrop = feedTitleBackdrop,
@@ -3769,6 +3814,7 @@ private fun FeedTitleRow(
     filtersAlpha: () -> Float,
     resultsState: SearchResultsState,
     searchListState: LazyListState,
+    searchGridState: LazyStaggeredGridState? = null,
     searchTopBarBounds: TopBarBounds? = null,
     panelAlpha: () -> Float,
     feedTitleBackdrop: Backdrop? = null,
@@ -3884,10 +3930,11 @@ private fun FeedTitleRow(
             if (base <= 0f) {
                 0f
             } else {
-                val scroll = if (filtersVisible) {
-                    twoRowListScrollAlpha(searchListState, barDensity)
-                } else {
-                    listScrollAlpha(searchListState, barDensity)
+                val scroll = when {
+                    searchGridState != null && filtersVisible -> twoRowStaggeredGridScrollAlpha(searchGridState, barDensity)
+                    searchGridState != null -> staggeredGridScrollAlpha(searchGridState, barDensity)
+                    filtersVisible -> twoRowListScrollAlpha(searchListState, barDensity)
+                    else -> listScrollAlpha(searchListState, barDensity)
                 }
                 base * scroll
             }

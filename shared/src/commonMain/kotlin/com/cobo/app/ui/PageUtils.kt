@@ -161,11 +161,11 @@ fun resolveEffectiveWide(
 internal fun resolveWaterfallColumns(configuredColumns: Int): Int =
     configuredColumns.coerceIn(MinLandscapeFeedColumns, MaxLandscapeFeedColumns)
 
-/** 当前窗口是否应在主页使用横屏瀑布流布局。 */
+/** 当前窗口是否应在主页与搜索使用宽屏多列瀑布流布局。 */
 internal fun shouldUseWaterfallFeed(
-    isLandscape: Boolean,
+    isWide: Boolean,
     mode: LandscapeLayoutMode,
-): Boolean = isLandscape && mode == LandscapeLayoutMode.Waterfall
+): Boolean = isWide && mode == LandscapeLayoutMode.Waterfall
 
 /** 当前窗口是否应在根容器启用左右双栏（左列表 + 右详情/提示）。 */
 internal fun shouldUseDualPane(
