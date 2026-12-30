@@ -5464,6 +5464,81 @@ fun formatWeiboTime(raw: String?): String {
 private val PromotedTypeNames = setOf("广告", "推广", "品牌推广", "热推", "商业推广")
 private val PromotedTitleKeywords = setOf("广告", "推广", "品牌推广", "热推", "商业推广", "为你推荐", "你可能感兴趣", "猜你喜欢")
 
+// C35: 关注流中允许逆序热推判定的标记与时间解析。
+private val FollowFeedOutOfOrderTypeNames = PromotedTypeNames + setOf("粉丝头条", "置顶")
+private val FollowFeedOutOfOrderTitleKeywords = PromotedTitleKeywords + setOf("粉丝头条", "置顶")
+private const val FOLLOW_FEED_OUT_OF_ORDER_PROMO_TOLERANCE_MS = 5 * 60 * 1000L
+private val RelativeSecondsRegex = Regex("""^(\d+)\s*秒前$""")
+private val RelativeMinutesRegex = Regex("""^(\d+)\s*分钟前$""")
+private val RelativeHoursRegex = Regex("""^(\d+)\s*小时前$""")
+private val RelativeYesterdayRegex = Regex("""^昨天\s+(\d{1,2}):(\d{2})$""")
+private val ShortMonthDayRegex = Regex("""^(\d{1,2})-(\d{1,2})$""")
+private val FullDateOnlyRegex = Regex("""^(\d{4})-(\d{1,2})-(\d{1,2})$""")
+
+internal fun parseFollowFeedTimeMillis(
+    raw: String?,
+    nowMs: Long = currentTimeMillis(),
+): Long {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return 0L
+    val direct = parseWeiboTimeMillis(trimmed)
+    if (direct > 0L) return direct
+    if (trimmed == "刚刚") return nowMs
+    RelativeSecondsRegex.matchEntire(trimmed)?.groupValues?.get(1)?.toLongOrNull()?.let { n ->
+        return (nowMs - n * 1_000L).coerceAtLeast(1L)
+    }
+    RelativeMinutesRegex.matchEntire(trimmed)?.groupValues?.get(1)?.toLongOrNull()?.let { n ->
+        return (nowMs - n * 60_000L).coerceAtLeast(1L)
+    }
+    RelativeHoursRegex.matchEntire(trimmed)?.groupValues?.get(1)?.toLongOrNull()?.let { n ->
+        return (nowMs - n * 3_600_000L).coerceAtLeast(1L)
+    }
+    RelativeYesterdayRegex.matchEntire(trimmed)?.let { m ->
+        val dayStr = formatEpochMillis(nowMs - 86_400_000L, "yyyy-MM-dd")
+        val hh = m.groupValues[1].padStart(2, '0')
+        val mm = m.groupValues[2].padStart(2, '0')
+        return runCatching { parseWeiboDateMillis("$dayStr $hh:$mm:00") }.getOrNull()?.takeIf { it > 0L } ?: 0L
+    }
+    ShortMonthDayRegex.matchEntire(trimmed)?.let { m ->
+        val year = epochYear(nowMs)
+        val mo = m.groupValues[1].padStart(2, '0')
+        val da = m.groupValues[2].padStart(2, '0')
+        val candidate = runCatching { parseWeiboDateMillis("$year-$mo-$da 00:00:00") }.getOrNull() ?: 0L
+        if (candidate > nowMs + 86_400_000L) {
+            return runCatching { parseWeiboDateMillis("${year - 1}-$mo-$da 00:00:00") }.getOrNull()?.takeIf { it > 0L } ?: candidate
+        }
+        return candidate.takeIf { it > 0L } ?: 0L
+    }
+    FullDateOnlyRegex.matchEntire(trimmed)?.let { m ->
+        val yr = m.groupValues[1]
+        val mo = m.groupValues[2].padStart(2, '0')
+        val da = m.groupValues[3].padStart(2, '0')
+        return runCatching { parseWeiboDateMillis("$yr-$mo-$da 00:00:00") }.getOrNull()?.takeIf { it > 0L } ?: 0L
+    }
+    return 0L
+}
+
+// C35: 关注流中用于识别已关注博主热推/粉丝头条/超话置顶推送插队候选的标记判定。
+internal fun JSONObject.hasFollowFeedPromotedOrTopMarker(): Boolean {
+    if (isPromotedStatus()) return true
+    val mark = optString("mark")
+    if (mark.contains("followtop", ignoreCase = true) || mark.contains("topweibo", ignoreCase = true)) return true
+    val mblogType = optInt("mblogtype", 0)
+    if (mblogType == 1 || mblogType == 2) return true
+    if (optInt("ad_state", 0) == 1) return true
+    if (optInt("is_ad", 0) == 1) return true
+    if (str("readtimetype").equals("adMblog", ignoreCase = true)) return true
+    if (optInt("isTop", 0) == 1 || optBoolean("isTop", false)) return true
+    if (optInt("is_top", 0) == 1 || optBoolean("is_top", false)) return true
+    val typeName = str("mblogtypename").trim()
+    if (typeName in FollowFeedOutOfOrderTypeNames) return true
+    val titleText = optJSONObject("title")?.str("text")?.trim().orEmpty()
+    if (titleText.isNotEmpty() && (titleText in FollowFeedOutOfOrderTitleKeywords || titleText.contains("热推") || titleText.contains("置顶") || titleText.contains("推荐"))) {
+        return true
+    }
+    return false
+}
+
 /**
  * 服务端塞进时间线的推广博 / 信息流广告。
  *
@@ -5572,21 +5647,64 @@ internal fun JSONObject.isUnfollowedInjectedInFollowFeed(selfUid: String? = null
     return true
 }
 
-/** `statuses` 数组 → 微博列表，顺手丢掉推广博；关注流保留已关注博主内容并拦截未关注作者的硬塞投放。 */
+/** `statuses` 数组 → 微博列表，顺手丢掉推广博；关注流保留已关注博主内容并拦截未关注作者的硬塞投放及（按开关）逆序插队的旧热推（C35）。 */
 internal fun statusesOf(
     arr: JSONArray,
     requireFollowedAuthor: Boolean = false,
     selfUid: String? = null,
     preserveAuthorUid: String? = null,
+    filterOutOfOrderFollowPromoted: Boolean = true,
 ): List<Status> {
-    val items = ArrayList<Status>(arr.length())
+    val dropOutOfOrderFollowPromo =
+        filterOutOfOrderFollowPromoted && requireFollowedAuthor && preserveAuthorUid.isNullOrBlank()
+    if (!dropOutOfOrderFollowPromo) {
+        val items = ArrayList<Status>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.shouldDropAsPromoted(requireFollowedAuthor, selfUid, preserveAuthorUid)) continue
+            if (requireFollowedAuthor && o.isUnfollowedInjectedInFollowFeed(selfUid)) continue
+            Status.from(o)?.let(items::add)
+        }
+        return items
+    }
+
+    val statuses = ArrayList<Status>(arr.length())
+    val promotedFlags = BooleanArray(arr.length())
+    val timeMillis = LongArray(arr.length())
+    val nowMs = currentTimeMillis()
     for (i in 0 until arr.length()) {
         val o = arr.optJSONObject(i) ?: continue
         if (o.shouldDropAsPromoted(requireFollowedAuthor, selfUid, preserveAuthorUid)) continue
-        if (requireFollowedAuthor && o.isUnfollowedInjectedInFollowFeed(selfUid)) continue
-        Status.from(o)?.let(items::add)
+        if (o.isUnfollowedInjectedInFollowFeed(selfUid)) continue
+        val status = Status.from(o) ?: continue
+        val idx = statuses.size
+        statuses.add(status)
+        promotedFlags[idx] = o.hasFollowFeedPromotedOrTopMarker()
+        timeMillis[idx] = parseFollowFeedTimeMillis(status.createdAt, nowMs)
     }
-    return items
+    if (statuses.size < 2) return statuses
+
+    // C35: 从后往前记录后续正常微博的最大发布时间，拦截逆序插队到前面的旧热推/粉丝头条。
+    val keep = BooleanArray(statuses.size)
+    var maxLaterOrganicMs = 0L
+    for (i in statuses.lastIndex downTo 0) {
+        val ts = timeMillis[i]
+        if (!promotedFlags[i]) {
+            keep[i] = true
+            if (ts > maxLaterOrganicMs) maxLaterOrganicMs = ts
+        } else {
+            val outOfOrderOld = ts > 0L &&
+                maxLaterOrganicMs > 0L &&
+                (maxLaterOrganicMs - ts) > FOLLOW_FEED_OUT_OF_ORDER_PROMO_TOLERANCE_MS
+            keep[i] = !outOfOrderOld
+        }
+    }
+
+    val filtered = ArrayList<Status>(statuses.size)
+    for (i in statuses.indices) {
+        if (keep[i]) filtered.add(statuses[i])
+    }
+    return filtered
 }
 
 fun parseCards(root: JSONObject?, preserveAuthorUid: String? = null): FeedPage =

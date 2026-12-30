@@ -344,6 +344,7 @@ private class SettingsUiState(context: PlatformContext) {
     var showHotDetail by mutableStateOf(App.settings.showHotDetail)
     var showHotBadge by mutableStateOf(App.settings.showHotBadge)
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
+    var showFollowFeedPromotedTop by mutableStateOf(App.settings.showFollowFeedPromotedTop)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
     var autoRefreshOnLaunch by mutableStateOf(App.settings.autoRefreshOnLaunch)
@@ -451,6 +452,7 @@ private class SettingsUiState(context: PlatformContext) {
         showHotDetail = App.settings.showHotDetail
         showHotBadge = App.settings.showHotBadge
         filterSeenRecommend = App.settings.filterSeenRecommend
+        showFollowFeedPromotedTop = App.settings.showFollowFeedPromotedTop
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
         autoRefreshOnLaunch = App.settings.autoRefreshOnLaunch
@@ -3478,6 +3480,25 @@ private fun feedFilterCoreEntries(
                 summary = filterSummary,
                 cardListPosition = pos,
                 onClick = { nav.push(Route.ContentFilterSettings) },
+            )
+        },
+        SettingsEntry(
+            id = "show_follow_feed_promoted_top",
+            title = "显示关注流热推与置顶推送",
+            summary = "关闭时隐藏已关注博主逆序插队的旧热推与超话置顶推送",
+            keywords = "关注流 热推 置顶 超话 推送 插队 粉丝头条 广告 过滤 显示 隐藏 follow top promo fanstop",
+            rowType = SettingsRowType.Switch,
+        ) { pos ->
+            SettingsSwitchRow(
+                checked = state.showFollowFeedPromotedTop,
+                onCheckedChange = {
+                    state.showFollowFeedPromotedTop = it
+                    App.settings.applyShowFollowFeedPromotedTop(it)
+                },
+                title = "显示关注流热推与置顶推送",
+                summary = "关闭时隐藏已关注博主逆序插队的旧热推与超话置顶推送",
+                modifier = Modifier.testTag("settings_show_follow_feed_promoted_top"),
+                cardListPosition = pos,
             )
         },
         SettingsEntry(

@@ -184,4 +184,160 @@ class PromotionFilterTest {
             parseCards(profileRoot, preserveAuthorUid = "3828809034").items.map { it.id },
         )
     }
+
+    // C35
+    @Test
+    fun followFeedDropsOutOfOrderOldPromotedPostsFromFollowedAuthorsWhileKeepingInOrderOnes() {
+        fun followedStatus(
+            id: String,
+            createdAt: String,
+            mark: String? = null,
+            adState: Int? = null,
+            mblogType: Int? = null,
+            isAd: Int? = null,
+            promotionType: String? = null,
+            isTop: Int? = null,
+        ): JSONObject = JSONObject()
+            .put("id", id)
+            .put("mid", id)
+            .put("text", "正文 $id")
+            .put("created_at", createdAt)
+            .put("user", JSONObject().put("id", "101").put("screen_name", "已关注博主").put("following", true))
+            .apply {
+                if (mark != null) put("mark", mark)
+                if (adState != null) put("ad_state", adState)
+                if (mblogType != null) put("mblogtype", mblogType)
+                if (isAd != null) put("is_ad", isAd)
+                if (promotionType != null) put("promotion", JSONObject().put("type", promotionType))
+                if (isTop != null) put("isTop", isTop)
+            }
+
+        val arr = JSONArray()
+            // 11 小时前粉丝头条插队到顶部 -> 过滤
+            .put(
+                followedStatus(
+                    id = "old_fanstop_head",
+                    createdAt = "Tue Dec 29 22:06:00 +0800 2026",
+                    mark = "followtopweibo",
+                    adState = 1,
+                    mblogType = 1,
+                    isAd = 1,
+                    promotionType = "fanstop",
+                ),
+            )
+            // 连续第二条旧热推（6 小时前，仅带 reallog_mark_ad）-> 过滤
+            .put(
+                followedStatus(
+                    id = "old_reallog_head_2",
+                    createdAt = "Wed Dec 30 03:06:00 +0800 2026",
+                    mark = "3_reallog_mark_ad:10|3_U",
+                ),
+            )
+            // 刚刚正常发的商业博（比后面正常博新）-> 保留
+            .put(
+                followedStatus(
+                    id = "fresh_in_order_commercial",
+                    createdAt = "Wed Dec 30 08:55:00 +0800 2026",
+                    adState = 1,
+                    promotionType = "fanstop",
+                ),
+            )
+            // 17 分钟前正常博 -> 保留
+            .put(
+                followedStatus(
+                    id = "organic_17m",
+                    createdAt = "Wed Dec 30 08:49:00 +0800 2026",
+                ),
+            )
+            // 5 分钟容差内的商业博（比后一条正常博早 3 分钟）-> 保留
+            .put(
+                followedStatus(
+                    id = "within_tolerance_commercial",
+                    createdAt = "Wed Dec 30 08:42:00 +0800 2026",
+                    adState = 1,
+                ),
+            )
+            // 插在中间位置的 10 小时前商业热推 -> 过滤
+            .put(
+                followedStatus(
+                    id = "old_mid_injected_ad_state",
+                    createdAt = "Tue Dec 29 23:00:00 +0800 2026",
+                    adState = 1,
+                ),
+            )
+            // 21 分钟前正常博 -> 保留
+            .put(
+                followedStatus(
+                    id = "organic_21m",
+                    createdAt = "Wed Dec 30 08:45:00 +0800 2026",
+                ),
+            )
+            // 按时间顺序排在 21 分钟前之后的商业博（30 分钟前）-> 保留
+            .put(
+                followedStatus(
+                    id = "in_order_commercial_30m",
+                    createdAt = "Wed Dec 30 08:36:00 +0800 2026",
+                    promotionType = "self",
+                ),
+            )
+            // 普通不带推广标记的微博即使早 1 小时 -> 不误杀
+            .put(
+                followedStatus(
+                    id = "plain_slightly_older",
+                    createdAt = "Wed Dec 30 07:30:00 +0800 2026",
+                ),
+            )
+            // 35 分钟前正常博 -> 保留
+            .put(
+                followedStatus(
+                    id = "organic_35m",
+                    createdAt = "Wed Dec 30 08:31:00 +0800 2026",
+                ),
+            )
+
+        assertEquals(
+            listOf(
+                "fresh_in_order_commercial",
+                "organic_17m",
+                "within_tolerance_commercial",
+                "organic_21m",
+                "in_order_commercial_30m",
+                "plain_slightly_older",
+                "organic_35m",
+            ),
+            statusesOf(arr, requireFollowedAuthor = true, selfUid = "777").map { it.id },
+        )
+
+        // 移动端相对时间格式同样生效
+        val mobileArr = JSONArray()
+            .put(followedStatus("mobile_old_top", createdAt = "11小时前", adState = 1, mblogType = 1))
+            .put(followedStatus("mobile_yesterday_top", createdAt = "昨天 22:00", isTop = 1))
+            .put(followedStatus("mobile_fresh_promo", createdAt = "刚刚", promotionType = "fanstop"))
+            .put(followedStatus("mobile_organic_17m", createdAt = "17分钟前"))
+
+        assertEquals(
+            listOf("mobile_fresh_promo", "mobile_organic_17m"),
+            statusesOf(mobileArr, requireFollowedAuthor = true, selfUid = "777").map { it.id },
+        )
+
+        // 个人主页（preserveAuthorUid 非空）不受关注流逆序热推过滤影响
+        val profileArr = JSONArray()
+            .put(followedStatus("profile_pinned_old", createdAt = "Tue Dec 29 22:06:00 +0800 2026", isTop = 1, mblogType = 2))
+            .put(followedStatus("profile_latest", createdAt = "Wed Dec 30 08:49:00 +0800 2026"))
+        assertEquals(
+            listOf("profile_pinned_old", "profile_latest"),
+            statusesOf(profileArr, requireFollowedAuthor = true, selfUid = "777", preserveAuthorUid = "101").map { it.id },
+        )
+
+        // C35: 开启「显示关注流热推与置顶推送」开关（filterOutOfOrderFollowPromoted = false）时原样保留
+        assertEquals(
+            listOf("mobile_old_top", "mobile_yesterday_top", "mobile_fresh_promo", "mobile_organic_17m"),
+            statusesOf(
+                mobileArr,
+                requireFollowedAuthor = true,
+                selfUid = "777",
+                filterOutOfOrderFollowPromoted = false,
+            ).map { it.id },
+        )
+    }
 }

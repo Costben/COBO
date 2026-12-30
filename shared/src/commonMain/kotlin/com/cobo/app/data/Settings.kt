@@ -1200,6 +1200,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var filterSeenRecommend by mutableStateOf(sp.getBoolean("filter_seen_recommend", false))
         private set
 
+    /** 显示关注流热推与置顶推送：关闭时隐藏已关注博主逆序插队的旧热推与超话置顶推送，开启后按服务端原序显示。默认关（C27 / C35）。 */
+    var showFollowFeedPromotedTop by mutableStateOf(sp.getBoolean("show_follow_feed_promoted_top", false))
+        private set
+
     /** 推荐已看记录保留天数，默认 7 天（可选 3 / 7 / 14 / 30 天）。 */
     var recommendSeenRetentionDays by mutableIntStateOf(
         RecommendSeenRetention.fromDays(
@@ -2088,6 +2092,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("filter_seen_recommend", value).apply()
     }
 
+    fun applyShowFollowFeedPromotedTop(value: Boolean) {
+        showFollowFeedPromotedTop = value
+        sp.edit().putBoolean("show_follow_feed_promoted_top", value).apply()
+    }
+
     fun applyRecommendSeenRetentionDays(days: Int) {
         val normalized = RecommendSeenRetention.fromDays(days).days
         recommendSeenRetentionDays = normalized
@@ -2545,6 +2554,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         showHotBadge = showHotBadge,
         reverseBrowse = reverseBrowse,
         filterSeenRecommend = filterSeenRecommend,
+        showFollowFeedPromotedTop = showFollowFeedPromotedTop,
         recommendSeenRetentionDays = recommendSeenRetentionDays,
         feedCardFrame = feedCardFrame,
         detailCardFrame = detailCardFrame,
@@ -2743,6 +2753,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.showHotBadge?.let(::applyShowHotBadge)
         backup.reverseBrowse?.let(::applyReverseBrowse)
         backup.filterSeenRecommend?.let(::applyFilterSeenRecommend)
+        backup.showFollowFeedPromotedTop?.let(::applyShowFollowFeedPromotedTop)
         backup.recommendSeenRetentionDays?.let(::applyRecommendSeenRetentionDays)
         backup.feedCardFrame?.let(::applyFeedCardFrame)
         backup.detailCardFrame?.let(::applyDetailCardFrame)

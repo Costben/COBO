@@ -2086,6 +2086,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         if (mblogs.isNotEmpty()) enrichContainerLongTextObjects(mblogs)
     }
 
+    private fun shouldFilterOutOfOrderFollowPromoted(): Boolean =
+        !App.isSettingsReady() || !App.settings.showFollowFeedPromotedTop
+
     private fun parseContainerStatusPage(
         root: JSONObject,
         boundaryId: String? = null,
@@ -2097,6 +2100,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             arr = arr,
             requireFollowedAuthor = requireFollowedAuthor,
             selfUid = session?.uid,
+            filterOutOfOrderFollowPromoted = shouldFilterOutOfOrderFollowPromoted(),
         )
         val items = if (boundaryId.isNullOrBlank()) rawItems else rawItems.filter { it.id != boundaryId }
         val cursor = root.str("next_cursor_str")
@@ -2562,6 +2566,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             arr = statuses,
             requireFollowedAuthor = requireFollowedAuthor,
             selfUid = session?.uid,
+            filterOutOfOrderFollowPromoted = shouldFilterOutOfOrderFollowPromoted(),
         )
         if (items.isEmpty() && root.optInt("ok", 1) != 1) {
             // 网页版两种字段名都出现过：老接口回 msg，新接口回 message。
@@ -3084,6 +3089,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             arr = arr,
             requireFollowedAuthor = requireFollowedAuthor,
             selfUid = if (cookie == this.cookie()) session?.uid else null,
+            filterOutOfOrderFollowPromoted = shouldFilterOutOfOrderFollowPromoted(),
         )
         val next = data.str("max_id").ifBlank { data.str("since_id") }
         return FeedPage(items, next.ifBlank { null })

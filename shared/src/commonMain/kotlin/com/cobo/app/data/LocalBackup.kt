@@ -75,6 +75,7 @@ data class SettingsBackup(
     val showHotBadge: Boolean? = null,
     val reverseBrowse: Boolean? = null,
     val filterSeenRecommend: Boolean? = null,
+    val showFollowFeedPromotedTop: Boolean? = null,
     val recommendSeenRetentionDays: Int? = null,
     val feedCardFrame: Boolean? = null,
     val detailCardFrame: Boolean? = null,
@@ -561,6 +562,7 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.showHotBadge?.let { put("showHotBadge", it) }
     s.reverseBrowse?.let { put("reverseBrowse", it) }
     s.filterSeenRecommend?.let { put("filterSeenRecommend", it) }
+    s.showFollowFeedPromotedTop?.let { put("showFollowFeedPromotedTop", it) }
     s.recommendSeenRetentionDays?.let { put("recommendSeenRetentionDays", it) }
     s.feedCardFrame?.let { put("feedCardFrame", it) }
     s.detailCardFrame?.let { put("detailCardFrame", it) }
@@ -736,6 +738,7 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         showHotBadge = optBoolOrNull("showHotBadge"),
         reverseBrowse = optBoolOrNull("reverseBrowse"),
         filterSeenRecommend = optBoolOrNull("filterSeenRecommend"),
+        showFollowFeedPromotedTop = optBoolOrNull("showFollowFeedPromotedTop"),
         recommendSeenRetentionDays = optIntOrNull("recommendSeenRetentionDays"),
         feedCardFrame = optBoolOrNull("feedCardFrame"),
         detailCardFrame = optBoolOrNull("detailCardFrame"),
