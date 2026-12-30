@@ -1450,8 +1450,9 @@ internal fun shouldEnableVideoTiltSensor(
     seamlessStage: Boolean,
     prefersExplicitTiltOrientation: Boolean,
     disableAutoRotate: Boolean = false,
+    isExiting: Boolean = false,
 ): Boolean {
-    if (isLargeDisplay || disableAutoRotate) return false
+    if (isExiting || isLargeDisplay || disableAutoRotate) return false
     return isWideVideo &&
         (orientationOverride == null || (isLandscapeView && orientationOverride != PlatformOrientation.Portrait)) &&
         (seamlessStage || prefersExplicitTiltOrientation)
@@ -1487,12 +1488,13 @@ internal fun resolveVideoTargetOrientation(
     }
 }
 
-/** 大屏/平板未手动覆盖且播放器未改过方向时，跳过方向请求以保持当前窗口方向。 */
+/** 大屏/平板未手动覆盖且播放器未改过方向时，或播放器正在退出时，跳过方向请求以避免退场二次转屏。 */
 internal fun shouldApplyVideoOrientation(
     isLargeDisplay: Boolean,
     orientationOverride: PlatformOrientation?,
     hasModifiedOrientation: Boolean,
-): Boolean = !isLargeDisplay || orientationOverride != null || hasModifiedOrientation
+    isExiting: Boolean = false,
+): Boolean = !isExiting && (!isLargeDisplay || orientationOverride != null || hasModifiedOrientation)
 
 /**
  * 解析点击视频旋转按钮后的手动锁定方向。

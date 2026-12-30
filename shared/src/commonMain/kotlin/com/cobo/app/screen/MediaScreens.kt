@@ -3165,10 +3165,39 @@ fun VideoScreen(
                 }
             }
 
+            val videoTransition = LocalRouteTransition.current
+            val stageScope = rememberCoroutineScope()
+            VideoWindowRotationEffect()
+            val appOrientation = resolveAppOrientation(
+                allowLandscape = App.settings.allowLandscape,
+                foldableMode = App.settings.foldableMode,
+                isLargeDisplay = screenConfig.isLargeDisplay,
+            )
+            val seamlessStage = shouldUseVideoSeamlessStage(
+                supportsAppDrivenSeamlessRotation = supportsAppDrivenSeamlessRotation,
+                isLargeDisplay = screenConfig.isLargeDisplay,
+            )
+            var hasModifiedOrientation by remember { mutableStateOf(false) }
+            var exitingVideo by remember { mutableStateOf(false) }
+            val isExitingVideo = exitingVideo || videoTransition?.exiting?.invoke() == true
+            fun restoreAppOrientation() {
+                if (!hasModifiedOrientation) return
+                hasModifiedOrientation = false
+                setScreenOrientation(
+                    resolveAppOrientation(
+                        allowLandscape = App.settings.allowLandscape,
+                        foldableMode = App.settings.foldableMode,
+                        isLargeDisplay = screenConfig.isLargeDisplay,
+                    ),
+                )
+            }
+
             LaunchedEffect(player.isEnded, player.hasRenderedFirstFrame, App.settings.videoCompleteAction) {
                 if (!player.isEnded) return@LaunchedEffect
                 val action = App.settings.videoCompleteAction
                 if (shouldAutoCloseVideoOnComplete(currentStream.isLive, action, player.hasRenderedFirstFrame)) {
+                    exitingVideo = true
+                    restoreAppOrientation()
                     nav.pop()
                 } else if (!currentStream.isLive && action == VideoCompleteAction.None) {
                     controlsVisible = true
@@ -3188,31 +3217,6 @@ fun VideoScreen(
                     delay(3000L)
                     controlsVisible = false
                 }
-            }
-
-            val videoTransition = LocalRouteTransition.current
-            val stageScope = rememberCoroutineScope()
-            VideoWindowRotationEffect()
-            val appOrientation = resolveAppOrientation(
-                allowLandscape = App.settings.allowLandscape,
-                foldableMode = App.settings.foldableMode,
-                isLargeDisplay = screenConfig.isLargeDisplay,
-            )
-            val seamlessStage = shouldUseVideoSeamlessStage(
-                supportsAppDrivenSeamlessRotation = supportsAppDrivenSeamlessRotation,
-                isLargeDisplay = screenConfig.isLargeDisplay,
-            )
-            var hasModifiedOrientation by remember { mutableStateOf(false) }
-            fun restoreAppOrientation() {
-                if (!hasModifiedOrientation) return
-                hasModifiedOrientation = false
-                setScreenOrientation(
-                    resolveAppOrientation(
-                        allowLandscape = App.settings.allowLandscape,
-                        foldableMode = App.settings.foldableMode,
-                        isLargeDisplay = screenConfig.isLargeDisplay,
-                    ),
-                )
             }
             // 播放器单独跟随重力感应自动横竖屏，不受「允许横屏」设置与系统自动旋转开关限制；
             // 点旋转按钮时锁定到指定方向，直到再次切换或退出播放器。
@@ -3251,13 +3255,15 @@ fun VideoScreen(
                     seamlessStage = seamlessStage,
                     prefersExplicitTiltOrientation = prefersExplicitTiltOrientation,
                     disableAutoRotate = disableAutoRotate,
+                    isExiting = isExitingVideo,
                 ),
                 requireMatchedSideBeforeFlip = isLandscapeView &&
                     orientationOverride != null &&
                     orientationOverride != PlatformOrientation.Portrait,
                 lockedLandscapeSide = lockedLandscapeSide,
             )
-            LaunchedEffect(sensorTiltSide, isLandscapeView, screenConfig.isLargeDisplay, disableAutoRotate) {
+            LaunchedEffect(sensorTiltSide, isLandscapeView, screenConfig.isLargeDisplay, disableAutoRotate, isExitingVideo) {
+                if (isExitingVideo) return@LaunchedEffect
                 if (!screenConfig.isLargeDisplay &&
                     !disableAutoRotate &&
                     isLandscapeView &&
@@ -3428,8 +3434,8 @@ fun VideoScreen(
                 disableAutoRotate = disableAutoRotate,
             )
 
-            LaunchedEffect(resolvedTargetOrientation, isLandscapeView, deferPortraitLock) {
-                if (deferPortraitLock) return@LaunchedEffect
+            LaunchedEffect(resolvedTargetOrientation, isLandscapeView, deferPortraitLock, isExitingVideo) {
+                if (deferPortraitLock || isExitingVideo) return@LaunchedEffect
                 val targetIsLandscape = when (resolvedTargetOrientation) {
                     PlatformOrientation.Portrait -> false
                     PlatformOrientation.Landscape,
@@ -3454,6 +3460,7 @@ fun VideoScreen(
                 screenConfig.isLargeDisplay,
                 orientationOverride,
                 deferPortraitLock,
+                isExitingVideo,
             ) {
                 if (deferPortraitLock) {
                     return@LaunchedEffect
@@ -3462,6 +3469,7 @@ fun VideoScreen(
                         isLargeDisplay = screenConfig.isLargeDisplay,
                         orientationOverride = orientationOverride,
                         hasModifiedOrientation = hasModifiedOrientation,
+                        isExiting = isExitingVideo,
                     )
                 ) {
                     return@LaunchedEffect
@@ -3518,7 +3526,7 @@ fun VideoScreen(
                     (controlsVisible || speedMenu || qualityMenu || moreMenu),
                 navigationBarVisible = !isLandscapeView && !stageEntering &&
                     (controlsVisible || speedMenu || qualityMenu || moreMenu),
-                active = { videoTransition?.exiting?.invoke() != true },
+                active = { !isExitingVideo },
             )
 
             DisposableEffect(Unit) {
@@ -3540,6 +3548,12 @@ fun VideoScreen(
             fun enterFloatingAndClose() {
                 if (handedOffToFloating) return
                 handedOffToFloating = true
+                exitingVideo = true
+                portraitStageJob?.cancel()
+                stageEntering = false
+                stageExiting = false
+                stageFlipping = false
+                restoreAppOrientation()
                 floatingController.startFloating(
                     FloatingVideoSession(
                         request = FloatingVideoRequest(
@@ -3587,6 +3601,7 @@ fun VideoScreen(
             }
 
             fun closeVideo() {
+                exitingVideo = true
                 portraitStageJob?.cancel()
                 stageEntering = false
                 stageExiting = false
@@ -3606,6 +3621,7 @@ fun VideoScreen(
                 }
                 // 返回键直接退出播放器，不先退出横屏；退出时恢复 App 的方向设置，
                 // 避免返回上一层后仍停留在横屏的双栏 / 瀑布流排版。
+                exitingVideo = true
                 portraitStageJob?.cancel()
                 stageEntering = false
                 stageExiting = false

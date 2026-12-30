@@ -693,6 +693,26 @@ class VideoSupportTest {
                 hasModifiedOrientation = true,
             ),
         )
+        // 播放器正在退场时不再重新下发横屏方向，避免返回退出横屏播放器时二次请求横屏。
+        assertFalse(
+            shouldApplyVideoOrientation(
+                isLargeDisplay = false,
+                orientationOverride = PlatformOrientation.LandscapeLeft,
+                hasModifiedOrientation = false,
+                isExiting = true,
+            ),
+        )
+        assertFalse(
+            shouldEnableVideoTiltSensor(
+                isLargeDisplay = false,
+                isWideVideo = true,
+                orientationOverride = PlatformOrientation.LandscapeLeft,
+                isLandscapeView = true,
+                seamlessStage = false,
+                prefersExplicitTiltOrientation = true,
+                isExiting = true,
+            ),
+        )
 
         // 大屏元数据未就绪、竖屏视频、横屏视频在未手动覆盖时均保持 appOrientation，不强锁竖屏。
         assertEquals(
