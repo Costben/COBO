@@ -1148,13 +1148,37 @@ fun CoboRoot(
                         }
                     }
                 }
-                // 横滑转场时补齐四角底色，并缓存超椭圆轮廓避免每帧重复构路。
+                val rootCornerMask = remember {
+                    if (supportsGpuSquircleCornerMask()) GpuSquircleCornerMask() else null
+                }
+                // 横滑转场时补齐四角底色，优先走 AGSL 仅绘制 4 个圆角小块，避免整屏 Difference clipPath。
                 Box(
                     Modifier
                         .fillMaxSize()
                         .zIndex(3f)
                         .drawBehind {
                             if (!showCornerMask) return@drawBehind
+                            if (rootCornerMask != null) {
+                                val isRtl = layoutDirection == LayoutDirection.Rtl
+                                val tl = (if (isRtl) screenCorners.topRight else screenCorners.topLeft).dp.toPx()
+                                val tr = (if (isRtl) screenCorners.topLeft else screenCorners.topRight).dp.toPx()
+                                val br = (if (isRtl) screenCorners.bottomLeft else screenCorners.bottomRight).dp.toPx()
+                                val bl = (if (isRtl) screenCorners.bottomRight else screenCorners.bottomLeft).dp.toPx()
+                                rootCornerMask.drawInverseFill(
+                                    scope = this,
+                                    width = size.width,
+                                    height = size.height,
+                                    topLeft = tl,
+                                    topRight = tr,
+                                    bottomRight = br,
+                                    bottomLeft = bl,
+                                    weight = SquircleDefaults.WeightNormal,
+                                    squircleEnabled = rootSquircleEnabled,
+                                    color = pageSurface,
+                                    aaPx = 1f,
+                                )
+                                return@drawBehind
+                            }
                             val cached = cornerMaskCache.path?.takeIf {
                                 cornerMaskCache.size == size && cornerMaskCache.layoutDirection == layoutDirection
                             }
@@ -1173,27 +1197,59 @@ fun CoboRoot(
             }
             }
 
-            // 预热 ExitSnapshotHost 离屏录制与 Squircle 差集裁切路径（16x16 极低透明度，不可见）。
+            // 预热 ExitSnapshotHost 离屏录制与 Squircle 裁切管线（16x16 极低透明度，不可见）。
             if (gpuWarmup.active) {
+                val warmupCornerMask = remember {
+                    if (supportsGpuSquircleCornerMask()) GpuSquircleCornerMask() else null
+                }
                 Box(
                     Modifier
                         .fillMaxSize()
                         .drawBehind {
                             warmupExitLayer.alpha = 0.004f
+                            warmupExitLayer.setOffscreenCaching(warmupCornerMask != null)
                             warmupExitLayer.record(size = IntSize(16, 16)) {
                                 drawRect(pageSurface, size = Size(16f, 16f))
+                                warmupCornerMask?.drawMask(
+                                    scope = this,
+                                    width = 16f,
+                                    height = 16f,
+                                    topLeft = 4f,
+                                    topRight = 4f,
+                                    bottomRight = 4f,
+                                    bottomLeft = 4f,
+                                    weight = SquircleDefaults.WeightNormal,
+                                    squircleEnabled = rootSquircleEnabled,
+                                    aaPx = 1f,
+                                )
                             }
                             drawLayer(warmupExitLayer)
-                            val patchSize = Size(16f, 16f)
-                            val outline = cornerShape.createOutline(patchSize, layoutDirection, this)
-                            val cut = when (outline) {
-                                is Outline.Generic -> outline.path
-                                is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
-                                else -> null
-                            }
-                            if (cut != null) {
-                                clipPath(cut, ClipOp.Difference) {
-                                    drawRect(pageSurface.copy(alpha = 0.004f), size = patchSize)
+                            if (warmupCornerMask != null) {
+                                warmupCornerMask.drawInverseFill(
+                                    scope = this,
+                                    width = 16f,
+                                    height = 16f,
+                                    topLeft = 4f,
+                                    topRight = 4f,
+                                    bottomRight = 4f,
+                                    bottomLeft = 4f,
+                                    weight = SquircleDefaults.WeightNormal,
+                                    squircleEnabled = rootSquircleEnabled,
+                                    color = pageSurface.copy(alpha = 0.004f),
+                                    aaPx = 1f,
+                                )
+                            } else {
+                                val patchSize = Size(16f, 16f)
+                                val outline = cornerShape.createOutline(patchSize, layoutDirection, this)
+                                val cut = when (outline) {
+                                    is Outline.Generic -> outline.path
+                                    is Outline.Rounded -> Path().apply { addRoundRect(outline.roundRect) }
+                                    else -> null
+                                }
+                                if (cut != null) {
+                                    clipPath(cut, ClipOp.Difference) {
+                                        drawRect(pageSurface.copy(alpha = 0.004f), size = patchSize)
+                                    }
                                 }
                             }
                         },
@@ -1787,6 +1843,10 @@ private fun RouteLayer(
         }
     }
     val mirrorLayer = rememberGraphicsLayer()
+    val slideSquircleEnabled = isSquircleEnabled()
+    val slideCornerMask = remember {
+        if (supportsGpuSquircleCornerMask()) GpuSquircleCornerMask() else null
+    }
     val baseZ = when {
         inPane -> 1f
         dualPaneOverlay -> 3.5f
@@ -1848,15 +1908,42 @@ private fun RouteLayer(
                     else -> 0f
                 }
                 if (isSlidingTop && progress() < 1f) {
-                    shape = cornerShape
-                    clip = true
+                    if (slideCornerMask != null) {
+                        clip = false
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    } else {
+                        shape = cornerShape
+                        clip = true
+                        compositingStrategy = CompositingStrategy.Auto
+                    }
                 } else {
                     clip = false
+                    compositingStrategy = CompositingStrategy.Auto
                 }
             }
         }
         .drawWithContent {
             if (!covered) drawContent()
+            val isSlidingTop = slide && (entry === driver || (!inPane && entry.exiting))
+            if (slideCornerMask != null && isSlidingTop && progress() < 1f) {
+                val isRtl = layoutDirection == LayoutDirection.Rtl
+                val tl = (if (isRtl) screenCorners.topRight else screenCorners.topLeft).dp.toPx()
+                val tr = (if (isRtl) screenCorners.topLeft else screenCorners.topRight).dp.toPx()
+                val br = (if (isRtl) screenCorners.bottomLeft else screenCorners.bottomRight).dp.toPx()
+                val bl = (if (isRtl) screenCorners.bottomRight else screenCorners.bottomLeft).dp.toPx()
+                slideCornerMask.drawMask(
+                    scope = this,
+                    width = size.width,
+                    height = size.height,
+                    topLeft = tl,
+                    topRight = tr,
+                    bottomRight = br,
+                    bottomLeft = bl,
+                    weight = SquircleDefaults.WeightNormal,
+                    squircleEnabled = slideSquircleEnabled,
+                    aaPx = 1f,
+                )
+            }
         }
         .then(
             if (needsBlurBackdrop) {
@@ -3337,6 +3424,7 @@ private fun Modifier.fastTransitionBackdrop(
     val density = LocalDensity.current
     val maxBlurRadiusPx = with(density) { style.maxBlurRadius.toPx() }
     val useBlur = style.blurEnabled && isPredictiveBackBlurSupported() && maxBlurRadiusPx > 0f
+    val sourceLayer = rememberGraphicsLayer()
     val midLayer = rememberGraphicsLayer()
     val heavyLayer = rememberGraphicsLayer()
     val useOffscreen = platformUsesNativeOffscreenLayerCache
@@ -3345,6 +3433,14 @@ private fun Modifier.fastTransitionBackdrop(
     val midBlurRadiusPx = with(density) { 10.dp.toPx() }.coerceAtMost(maxBlurRadiusPx * 0.45f)
     val featherEdgeXPx = with(density) { 28.dp.toPx() }
     val featherEdgeYPx = with(density) { 38.dp.toPx() }
+    val blurEffectCache = remember { HashMap<Int, BlurEffect>(64) }
+    fun obtainBlurEffect(radiusPx: Float): BlurEffect {
+        val quantized = (kotlin.math.round(radiusPx * 2f) / 2f).coerceAtLeast(1.2f)
+        val key = (quantized * 2f).roundToInt()
+        blurEffectCache[key]?.let { return it }
+        if (blurEffectCache.size >= 128) blurEffectCache.clear()
+        return BlurEffect(quantized, quantized, TileMode.Clamp).also { blurEffectCache[key] = it }
+    }
     val midEffect = remember(midBlurRadiusPx, useBlur) {
         if (useBlur && midBlurRadiusPx > 0f) {
             val r = (midBlurRadiusPx * midDownscale).coerceAtLeast(1f)
@@ -3366,6 +3462,8 @@ private fun Modifier.fastTransitionBackdrop(
     SideEffect {
         if (covered && captureState.captured) {
             captureState.reset(midLayer, heavyLayer)
+            sourceLayer.setOffscreenCaching(false)
+            if (!sourceLayer.isReleased) sourceLayer.renderEffect = null
         }
     }
 
@@ -3373,6 +3471,8 @@ private fun Modifier.fastTransitionBackdrop(
         if (!active()) {
             if (captureState.captured) {
                 captureState.reset(midLayer, heavyLayer)
+                sourceLayer.setOffscreenCaching(false)
+                if (!sourceLayer.isReleased) sourceLayer.renderEffect = null
             }
             drawContent()
             return@drawWithContent
@@ -3392,10 +3492,14 @@ private fun Modifier.fastTransitionBackdrop(
         val edgeX = minOf(featherEdgeXPx, size.width * 0.12f)
         val edgeY = minOf(featherEdgeYPx, size.height * 0.10f)
         val infiniteBackdropScale = minScale < 0.999f
-        val layerReady = !midLayer.isReleased && !heavyLayer.isReleased &&
+        val layerReady = !sourceLayer.isReleased && !midLayer.isReleased && !heavyLayer.isReleased &&
             size.width >= 4f && size.height >= 4f && heavyEffect != null
         val canBlur = p > 0.01f && layerReady
-        val shouldCapture = layerReady && (p > 0.01f || (!useOffscreen && freezeKey))
+        val shouldCapture = layerReady && if (useOffscreen) {
+            p > 0.005f || freezeKey
+        } else {
+            p > 0.01f || freezeKey
+        }
 
         if (shouldCapture) {
             val enteredFreeze = !captureState.freezeKey && freezeKey
@@ -3443,20 +3547,42 @@ private fun Modifier.fastTransitionBackdrop(
                     captureState.freezeKey = freezeKey
                 }
             } else {
-                val targetHeavyW = (size.width * heavyDownscale).roundToInt().coerceAtLeast(1)
-                val targetHeavyH = (size.height * heavyDownscale).roundToInt().coerceAtLeast(1)
+                val srcW = size.width.roundToInt().coerceAtLeast(1)
+                val srcH = size.height.roundToInt().coerceAtLeast(1)
                 if (!captureState.captured ||
-                    captureState.heavy.width != targetHeavyW ||
-                    captureState.heavy.height != targetHeavyH ||
+                    captureState.sourceWidth != srcW ||
+                    captureState.sourceHeight != srcH ||
+                    captureState.maxBlurRadiusPx != maxBlurRadiusPx ||
                     enteredFreeze
                 ) {
+                    val onsetPivot = 0.08f
+                    val scaledW = (size.width * midDownscale).roundToInt().coerceAtLeast(1)
+                    val scaledH = (size.height * midDownscale).roundToInt().coerceAtLeast(1)
+                    val sx = scaledW / size.width
+                    val sy = scaledH / size.height
                     captureState.mpsTiers = null
-                    if (midEffect != null) {
-                        recordBlurTier(midLayer, captureState.mid, midDownscale, midEffect)
-                    } else {
-                        captureState.mid.reset(midLayer)
+                    captureState.heavy.reset(heavyLayer)
+                    sourceLayer.setRectOutline(Offset.Zero, Size(srcW.toFloat(), srcH.toFloat()))
+                    sourceLayer.clip = true
+                    sourceLayer.setOffscreenCaching(false)
+                    sourceLayer.renderEffect = null
+                    sourceLayer.record(size = IntSize(srcW, srcH)) {
+                        this@drawWithContent.drawContent()
                     }
-                    recordBlurTier(heavyLayer, captureState.heavy, heavyDownscale, heavyEffect)
+                    midLayer.setRectOutline(Offset.Zero, Size(scaledW.toFloat(), scaledH.toFloat()))
+                    midLayer.clip = true
+                    midLayer.setOffscreenCaching(true)
+                    midLayer.renderEffect = obtainBlurEffect((maxBlurRadiusPx * onsetPivot * midDownscale).coerceAtLeast(1.2f))
+                    midLayer.record(size = IntSize(scaledW, scaledH)) {
+                        withTransform({ scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero) }) {
+                            drawLayer(sourceLayer)
+                        }
+                    }
+                    captureState.mid.width = scaledW
+                    captureState.mid.height = scaledH
+                    captureState.sourceWidth = srcW
+                    captureState.sourceHeight = srcH
+                    captureState.maxBlurRadiusPx = maxBlurRadiusPx
                     captureState.captured = true
                     captureState.freezeKey = freezeKey
                 }
@@ -3470,8 +3596,27 @@ private fun Modifier.fastTransitionBackdrop(
         withTransform({
             if (scale != 1f) scale(scaleX = scale, scaleY = scale, pivot = center)
         }) {
-            drawBackdropLayers(p, canBlur, captureState, midLayer, heavyLayer) {
-                this@drawWithContent.drawContent()
+            if (useOffscreen) {
+                if (!captureState.captured) {
+                    this@drawWithContent.drawContent()
+                } else if (p <= 0.005f) {
+                    sourceLayer.alpha = 1f
+                    drawLayer(sourceLayer)
+                } else if (p < 0.08f) {
+                    val effect = obtainBlurEffect((maxBlurRadiusPx * 0.08f * midDownscale).coerceAtLeast(1.2f))
+                    if (midLayer.renderEffect != effect) midLayer.renderEffect = effect
+                    sourceLayer.alpha = 1f
+                    drawLayer(sourceLayer)
+                    drawBlurTier(midLayer, captureState.mid, (p / 0.08f).coerceIn(0f, 1f))
+                } else {
+                    val effect = obtainBlurEffect((maxBlurRadiusPx * p * midDownscale).coerceAtLeast(1.2f))
+                    if (midLayer.renderEffect != effect) midLayer.renderEffect = effect
+                    drawBlurTier(midLayer, captureState.mid, 1f)
+                }
+            } else {
+                drawBackdropLayers(p, canBlur, captureState, midLayer, heavyLayer) {
+                    this@drawWithContent.drawContent()
+                }
             }
             if (!hasWallpaper && infiniteBackdropScale && scale < 0.999f) {
                 captureState.drawEdgeFeathers(
