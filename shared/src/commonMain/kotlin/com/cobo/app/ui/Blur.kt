@@ -112,19 +112,7 @@ fun Modifier.layerBackdropIf(enabled: Boolean, backdrop: LayerBackdrop): Modifie
 @Composable
 internal fun rememberOffscreenCachedLayerBackdrop(
     enabled: Boolean = blurEffectsEnabled(),
-): LayerBackdrop {
-    val backdrop = rememberLayerBackdrop()
-    val cacheOffscreen = enabled && platformUsesNativeOffscreenLayerCache
-    SideEffect {
-        backdrop.graphicsLayer.setOffscreenCaching(cacheOffscreen)
-    }
-    DisposableEffect(backdrop) {
-        onDispose {
-            backdrop.graphicsLayer.setOffscreenCaching(false)
-        }
-    }
-    return backdrop
-}
+): LayerBackdrop = rememberLayerBackdrop()
 
 /**
  * 根据 [LazyListState] 的纵向滚动偏移换算顶栏材质透明度：

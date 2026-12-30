@@ -97,6 +97,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -201,7 +202,9 @@ import com.cobo.app.ui.TopBarBounds
 import com.cobo.app.ui.blurEffectsEnabled
 import com.cobo.app.ui.isDarkTheme
 import com.cobo.app.ui.layerBackdropIf
+import com.cobo.app.ui.recordTopStrip
 import com.cobo.app.ui.rememberOffscreenCachedLayerBackdrop
+import com.cobo.app.ui.rememberSharedTopStripBackdrop
 import com.cobo.app.ui.LocalActiveFeedWallpaper
 import com.cobo.app.ui.LocalFeedWallpaperActive
 import com.cobo.app.ui.PinnedBarDensity
@@ -305,6 +308,7 @@ import io.github.suqi8.coui.kmp.theme.COUITheme
 import io.github.suqi8.coui.kmp.utils.overScrollVertical
 import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -450,7 +454,8 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     val key = uid.orEmpty()
     val tag = FollowTags[key]
     val haptic = LocalHapticFeedback.current
-    val initialPreviewUser = remember(uid) { peekInitialProfileUser(uid) }
+    val tabState = remember(uid) { initialProfileTabState(uid) }
+    val initialPreviewUser = remember(tabState) { tabState.user }
     // 顶栏的「更多」菜单要用到头像和昵称（二维码弹窗），进入首帧优先复用内存预览避免闪白/加载中。
     var profileUser by remember(uid) { mutableStateOf(initialPreviewUser) }
     var editProfileOpen by remember(uid) { mutableStateOf(false) }
@@ -468,17 +473,17 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         (TabRowDefaults.TabRowWithContourHeight + TwoRowTopAppBarDefaults.SecondRowBottom).toPx()
     }
     val listState = rememberLazyListState()
-    val tabState = remember(uid) { ProfileTabState().apply { user = initialPreviewUser } }
     val topBarBounds = remember { TopBarBounds() }
     val coverTopBarOverlay = rememberCoverTopBarOverlay()
     val profileOrigins = LocalImageOrigins.current
     var activeCoverUrl by remember(uid) { mutableStateOf(initialPreviewUser?.covers?.firstOrNull()) }
-    val scrollAlpha = remember(tabState, listState, barDensity) {
-        {
+    val barAlpha by remember(tabState, listState, barDensity) {
+        derivedStateOf {
             val scrolled = tabState.effectiveScrollOffsetPx(listState)
             AppBarBlurOverlayDefaults.scrollAlpha(scrolled, barDensity)
         }
     }
+    val scrollAlpha = { barAlpha }
     val scrolledPastCover by remember(scrollAlpha) {
         derivedStateOf { scrollAlpha() >= 0.45f }
     }
@@ -716,6 +721,29 @@ fun ProfileScreen(nav: NavState, uid: String?) {
     val hasWallpaper = LocalActiveFeedWallpaper.current != null
     val wallpaperBackdrop = rememberLayerBackdrop()
     val followBackdrop = if (blur && hasWallpaper && !useBleedCover) wallpaperBackdrop else null
+    val tabBandTopPx = with(density) { ProfileTabBandTop.toPx() }
+    val dockedStripBottomPx = (tabDockedBottomPx + with(barDensity) { (TwoRowTopAppBarDefaults.ExtraHeight + 16.dp).toPx() }).roundToInt()
+    val tabOverlaySpanPx = with(barDensity) { (TabRowDefaults.TabRowWithContourHeight + 24.dp).toPx() }
+    val topStrip = rememberSharedTopStripBackdrop(
+        source = backdrop,
+        enabled = blur && !tabState.searchExpanded,
+        stripHeightPx = {
+            if (tabState.baseHeaderHeightPx <= 0) {
+                dockedStripBottomPx
+            } else {
+                val currentTabTopPx = tabState.tabCurrentTopPx(tabBandTopPx, tabDockedTopPx)
+                if (currentTabTopPx <= tabDockedTopPx + 1f) {
+                    dockedStripBottomPx
+                } else {
+                    maxOf(
+                        dockedStripBottomPx,
+                        (((currentTabTopPx + tabOverlaySpanPx).roundToInt() + 255) / 256) * 256,
+                    )
+                }
+            }
+        },
+    )
+    val topBarBackdrop = if (blur) topStrip.backdrop else null
     Box(Modifier.fillMaxSize().background(if (useBleedCover) Color.Transparent else pageSurfaceColor())) {
         if (followBackdrop != null) {
             Box(Modifier.matchParentSize().layerBackdropIf(true, wallpaperBackdrop)) {
@@ -727,7 +755,12 @@ fun ProfileScreen(nav: NavState, uid: String?) {
             LocalTopBarBounds provides topBarBounds,
             LocalCoverTopBarOverlay provides coverTopBarOverlay,
         ) {
-            Box(Modifier.fillMaxSize().layerBackdropIf(blur, backdrop)) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .then(if (blur) Modifier.recordTopStrip(topStrip) else Modifier)
+                    .layerBackdropIf(blur, backdrop),
+            ) {
                 if (useBleedCover && !feedWallpaperActive) {
                     // 仅在封面底边以下铺设不透明底色：既保持上方封面穿透至右侧垂直栏（方案 A），
                     // 又消除 backdrop 录到 alpha=0 透明空洞导致的顶栏/搜索栏/标签栏脏灰模糊与右边缘阶梯切缝（C1）。
@@ -784,14 +817,14 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         val row1Backdrop = rememberAppBarVeiledBackdrop(
             scrollFraction = scrollAlpha,
             containerColor = pageContainerColor(),
-            backdrop = if (blur) backdrop else null,
+            backdrop = topBarBackdrop,
         )
         ProvideAppBarMaterialRecorder(null) {
             ProfileTwoRowBarUnderlay(
                 tabState = tabState,
                 firstRowHeight = firstRowHeight,
                 tabDockedTopPx = tabDockedTopPx,
-                backdrop = if (blur) backdrop else null,
+                backdrop = topBarBackdrop,
                 row1Alpha = scrollAlpha,
                 topBarBounds = topBarBounds,
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
@@ -802,12 +835,12 @@ fun ProfileScreen(nav: NavState, uid: String?) {
         ProfileFloatingTabBar(
             tabState = tabState,
             tabDockedTopPx = tabDockedTopPx,
-            backdrop = if (blur) backdrop else null,
+            backdrop = topBarBackdrop,
             row1Alpha = scrollAlpha,
         )
 
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur) (row1Backdrop ?: backdrop) else null,
+            LocalBackdrop provides (row1Backdrop ?: topBarBackdrop),
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
@@ -832,7 +865,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                     val topBarNickname = resolveProfileTopBarNickname(profileUser, UserRemarks[dmTargetUid])
                     val titleMorphStartPx = with(density) { (ProfileCoverExtraHeight - 8.dp).toPx() }
                     val titleMorphEndPx = with(density) { (ProfileCoverExtraHeight + 48.dp).toPx() }
-                    val titleMorphProgress by remember(
+                    val titleMorphProgress = remember(
                         tabState,
                         listState,
                         titleMorphStartPx,
@@ -876,9 +909,18 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                         .padding(end = TopAppBarDefaults.ActionIconGap),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
-                                    val defaultTitleAlpha = (1f - titleMorphProgress * 1.35f).coerceIn(0f, 1f)
-                                    val scrolledTitleAlpha = ((titleMorphProgress - 0.15f) / 0.85f).coerceIn(0f, 1f)
-                                    if (defaultTitleAlpha > 0.01f) {
+                                    val defaultTitleAlpha = { (1f - titleMorphProgress.value * 1.35f).coerceIn(0f, 1f) }
+                                    val scrolledTitleAlpha = { ((titleMorphProgress.value - 0.15f) / 0.85f).coerceIn(0f, 1f) }
+                                    val showDefault by remember(titleMorphProgress) {
+                                        derivedStateOf { defaultTitleAlpha() > 0.01f }
+                                    }
+                                    val showNickname by remember(titleMorphProgress) {
+                                        derivedStateOf { scrolledTitleAlpha() > 0.01f }
+                                    }
+                                    val marqueeEnabled by remember(titleMorphProgress) {
+                                        derivedStateOf { titleMorphProgress.value >= 0.85f }
+                                    }
+                                    if (showDefault) {
                                         Text(
                                             text = "主页",
                                             fontSize = titleTextSp,
@@ -888,12 +930,12 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                             overflow = TextOverflow.Ellipsis,
                                             softWrap = false,
                                             modifier = Modifier.graphicsLayer {
-                                                alpha = defaultTitleAlpha
-                                                translationY = -titleSlidePx * titleMorphProgress
+                                                alpha = defaultTitleAlpha()
+                                                translationY = -titleSlidePx * titleMorphProgress.value
                                             },
                                         )
                                     }
-                                    if (scrolledTitleAlpha > 0.01f && topBarNickname.isNotBlank()) {
+                                    if (showNickname && topBarNickname.isNotBlank()) {
                                         val useCapsule = shouldShowProfileTopBarAvatarCapsule(
                                             settingEnabled = topBarAvatarCapsule,
                                             availableSlotWidthDp = maxWidth.value,
@@ -903,8 +945,8 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .graphicsLayer {
-                                                    alpha = scrolledTitleAlpha
-                                                    translationY = titleSlidePx * (1f - titleMorphProgress)
+                                                    alpha = scrolledTitleAlpha()
+                                                    translationY = titleSlidePx * (1f - titleMorphProgress.value)
                                                 },
                                             contentAlignment = Alignment.CenterStart,
                                         ) {
@@ -913,7 +955,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                                     avatarUrl = profileUser?.avatar,
                                                     nickname = topBarNickname,
                                                     textColor = animatedTitleColor,
-                                                    marqueeEnabled = titleMorphProgress >= 0.85f,
+                                                    marqueeEnabled = marqueeEnabled,
                                                     backdrop = capsuleBackdrop,
                                                     modifier = Modifier.testTag("profile_top_bar_avatar_capsule"),
                                                 )
@@ -926,7 +968,7 @@ fun ProfileScreen(nav: NavState, uid: String?) {
                                                         fontWeight = FontWeight(550),
                                                         color = animatedTitleColor,
                                                     ),
-                                                    marqueeEnabled = titleMorphProgress >= 0.85f,
+                                                    marqueeEnabled = marqueeEnabled,
                                                     startLocation = 0.dp,
                                                     fadingEdgeWidth = 18.dp,
                                                     modifier = Modifier
@@ -1116,17 +1158,18 @@ internal fun resolveProfileCoverArchRadiusDp(
     return (baseRadiusDp * (1f - progress)).coerceAtLeast(0f)
 }
 
-private fun peekInitialProfileUser(uid: String?): User? {
+private fun initialProfileTabState(uid: String?): ProfileTabState {
+    val state = ProfileTabState()
     val target = uid?.trim()?.takeIf { it.isNotEmpty() }
         ?: App.repo.session?.uid?.trim()?.takeIf { it.isNotEmpty() }
-        ?: return null
-    val cachedUser = SharedProfileStatusesCache.get(profileCacheKey(target))?.user
-    val previewUser = peekUserPreview(target)
-    return when {
-        cachedUser != null && previewUser != null -> mergeUserPreview(previewUser, cachedUser)
-        cachedUser != null -> cachedUser
-        else -> previewUser
+        ?: return state
+    val cached = SharedProfileStatusesCache.get(profileCacheKey(target))
+    val preview = peekUserPreview(target)
+    state.user = cached?.user?.let { if (preview != null) mergeUserPreview(preview, it) else it } ?: preview
+    if (uid == target && cached?.user != null && cached.items.isNotEmpty() && App.repo.deletedStatusIds.isEmpty()) {
+        state.restoreProfilePage(target, cached, cached.items, emptyMap(), restoreMediaWalls = false)
     }
+    return state
 }
 
 /** 与顶栏 40dp 圆形按钮严格等高的 COUI 玻璃头像胶囊（32dp 同心圆形头像 + 原生 MarqueeText）。 */
@@ -2069,6 +2112,46 @@ class ProfileTabState {
     }
 }
 
+private fun ProfileTabState.restoreMediaWalls(
+    cached: CachedProfileStatuses,
+    deleted: Map<String, Boolean>,
+) {
+    fun ProfileMediaWallState.restore(wall: CachedProfileMediaWall) {
+        items.clear()
+        items.addAll(if (deleted.isEmpty()) wall.items else wall.items.filterNot { it.status.id in deleted })
+        cursor = wall.cursor
+        end = wall.end
+        loaded = wall.loaded
+        error = null
+        jumpedToLabel = null
+        jumpedHint = null
+        jumping = false
+    }
+    albumWall.restore(cached.albumWall)
+    videoWall.restore(cached.videoWall)
+}
+
+private fun ProfileTabState.restoreProfilePage(
+    target: String,
+    cached: CachedProfileStatuses,
+    liveItems: List<Status>,
+    deleted: Map<String, Boolean>,
+    restoreMediaWalls: Boolean = true,
+) {
+    resolvedUid = target
+    loadedUid = target
+    items.clear()
+    items.addAll(liveItems)
+    sinceId = cached.sinceId
+    end = cached.end
+    filterScanPaused = false
+    error = null
+    clearDiag("enter target=$target cacheHit=true items=${liveItems.size} since=${cached.sinceId ?: "null"} end=${cached.end}")
+    if (restoreMediaWalls) {
+        restoreMediaWalls(cached, deleted)
+    }
+}
+
 private enum class ProfileContentTab(val label: String) {
     Posts("微博"),
     Album("相册"),
@@ -2472,6 +2555,8 @@ fun ProfileContent(
             var pages = 0
             var ended = false
             var lastRawId: String? = null
+            val staggerInitial = reset && !showRefresh && tabState.items.isEmpty()
+            val matchedBatch = if (staggerInitial) ArrayList<Status>() else null
             while (true) {
                 val beforeId = lastRawId ?: if (reset) null else {
                     tabState.items.lastOrNull { !it.isTop }?.id ?: tabState.items.lastOrNull()?.id
@@ -2508,7 +2593,11 @@ fun ProfileContent(
                 page.items.forEach { status ->
                     if (!filter.matches(status, matchQuery = !usedServerSearch)) return@forEach
                     if (known.add(status.id)) {
-                        tabState.items.add(status)
+                        if (matchedBatch != null) {
+                            matchedBatch.add(status)
+                        } else {
+                            tabState.items.add(status)
+                        }
                         added++
                     }
                 }
@@ -2527,6 +2616,20 @@ fun ProfileContent(
                 // 未筛选或命中服务端搜索时有新增即可结束本轮；仅本地时间线兜底扫描时扩大每轮扫描页数。
                 if ((!filter.active || usedServerSearch) && (added > 0 || pages >= 3)) break
                 if (filter.active && !usedServerSearch && (added >= 10 || pages >= 8)) break
+            }
+            if (matchedBatch != null && matchedBatch.isNotEmpty()) {
+                if (matchedBatch.size > 2) {
+                    tabState.items.addAll(matchedBatch.subList(0, 2))
+                    var index = 2
+                    while (index < matchedBatch.size) {
+                        withFrameNanos { }
+                        val next = minOf(index + 3, matchedBatch.size)
+                        tabState.items.addAll(matchedBatch.subList(index, next))
+                        index = next
+                    }
+                } else {
+                    tabState.items.addAll(matchedBatch)
+                }
             }
             val outcome = evaluateProfileLoadBatchOutcome(
                 filterActive = filter.active,
@@ -2886,6 +2989,12 @@ fun ProfileContent(
         }
         tabState.resolvedUid = target
         if (tabState.loadedUid == target && tabState.user != null) {
+            if (!tabState.filter.active && !tabState.albumWall.loaded && !tabState.videoWall.loaded) {
+                val cached = SharedProfileStatusesCache.get(profileCacheKey(target))
+                if (cached != null) {
+                    tabState.restoreMediaWalls(cached, App.repo.deletedStatusIds)
+                }
+            }
             return@LaunchedEffect
         }
         // 优先命中内存缓存：刚看过该博主的微博/相册/视频再进来时直接复用已加载分页，减少重复请求。
@@ -2899,39 +3008,7 @@ fun ProfileContent(
             }
             if (liveItems.isNotEmpty()) {
                 tabState.user = cached.user ?: runCatching { App.repo.profile(target) }.getOrNull()
-                tabState.items.clear()
-                tabState.items.addAll(liveItems)
-                tabState.sinceId = cached.sinceId
-                tabState.end = cached.end
-                tabState.filterScanPaused = false
-                tabState.error = null
-                tabState.loadedUid = target
-                tabState.clearDiag(
-                    "enter target=$target cacheHit=true items=${liveItems.size} " +
-                        "since=${cached.sinceId ?: "null"} end=${cached.end}",
-                )
-                tabState.albumWall.apply {
-                    items.clear()
-                    items.addAll(cached.albumWall.items.filterNot { it.status.id in deleted })
-                    cursor = cached.albumWall.cursor
-                    end = cached.albumWall.end
-                    loaded = cached.albumWall.loaded
-                    error = null
-                    jumpedToLabel = null
-                    jumpedHint = null
-                    jumping = false
-                }
-                tabState.videoWall.apply {
-                    items.clear()
-                    items.addAll(cached.videoWall.items.filterNot { it.status.id in deleted })
-                    cursor = cached.videoWall.cursor
-                    end = cached.videoWall.end
-                    loaded = cached.videoWall.loaded
-                    error = null
-                    jumpedToLabel = null
-                    jumpedHint = null
-                    jumping = false
-                }
+                tabState.restoreProfilePage(target, cached, liveItems, deleted)
                 if (cached.user == null && tabState.user != null || liveItems.size != cached.items.size) {
                     persistProfileCache(target, cachedAtMs = cached.cachedAtMs)
                 }
@@ -2943,11 +3020,17 @@ fun ProfileContent(
         if (tabState.user == null) {
             tabState.user = peekUserPreview(target)
         }
-        val fetchedUser = runCatching { App.repo.profile(target) }.getOrNull()
-        if (fetchedUser != null) {
-            tabState.user = mergeUserPreview(tabState.user, fetchedUser)
+        coroutineScope {
+            val profileJob = launch {
+                val fetchedUser = runCatching { App.repo.profile(target) }.getOrNull()
+                if (fetchedUser != null) {
+                    tabState.user = mergeUserPreview(tabState.user, fetchedUser)
+                }
+            }
+            loadStatuses(true, force = false)
+            profileJob.join()
         }
-        loadStatuses(true, force = false)
+        persistProfileCache(target)
     }
 
     suspend fun ensureMediaYearsResolved(
@@ -3352,7 +3435,6 @@ fun ProfileContent(
         ) {
             HorizontalPager(
                 state = pagerState,
-                beyondViewportPageCount = 1,
                 modifier = Modifier
                     .fillMaxSize()
                     .offset {

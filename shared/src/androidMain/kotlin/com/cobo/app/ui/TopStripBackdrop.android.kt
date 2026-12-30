@@ -30,9 +30,10 @@ import io.github.suqi8.coui.kmp.blur.BackdropEffectScope
 import io.github.suqi8.coui.kmp.blur.DelegatingBackdrop
 import io.github.suqi8.coui.kmp.blur.InternalCouiBlurApi
 import io.github.suqi8.coui.kmp.blur.LayerBackdrop
+import io.github.suqi8.coui.kmp.blur.PreDownscaledBackdrop
 import io.github.suqi8.coui.kmp.blur.isReadyForSampling
 
-private const val TOP_STRIP_SCALE = 4
+private const val TOP_STRIP_SCALE = 2
 
 @Stable
 actual class SharedTopStripHost internal constructor(
@@ -76,6 +77,8 @@ actual class SharedTopStripHost internal constructor(
         if (stripLayer.compositingStrategy != CompositingStrategy.Offscreen) {
             stripLayer.compositingStrategy = CompositingStrategy.Offscreen
         }
+        stripLayer.setRectOutline(Offset.Zero, androidx.compose.ui.geometry.Size(qW.toFloat(), qH.toFloat()))
+        stripLayer.clip = true
         val inv = 1f / TOP_STRIP_SCALE
         stripLayer.record(
             density = scope,
@@ -112,15 +115,22 @@ actual class SharedTopStripHost internal constructor(
 
 private class SharedQuarterTopStripBackdrop(
     private val host: SharedTopStripHost,
-) : DelegatingBackdrop {
+) : DelegatingBackdrop, PreDownscaledBackdrop {
+
+    override fun hasHalfResSourceFor(
+        coordinates: LayoutCoordinates?,
+        consumerHeightPx: Float,
+    ): Boolean = TOP_STRIP_SCALE == 2 && host.canServeRegion(coordinates, consumerHeightPx) != null
 
     override val upstreamBackdrop: Backdrop
         get() = host.source
 
     override val isCoordinatesDependent: Boolean = true
 
-    override val offsetResidualX: Float = 0f
-    override val offsetResidualY: Float = 0f
+    override var offsetResidualX: Float = 0f
+        private set
+    override var offsetResidualY: Float = 0f
+        private set
 
     override fun DrawScope.drawBackdrop(
         density: Density,
@@ -144,16 +154,34 @@ private class SharedQuarterTopStripBackdrop(
                     downscaleFactor = downscaleFactor,
                 )
             }
+            offsetResidualX = host.source.offsetResidualX
+            offsetResidualY = host.source.offsetResidualY
             return
         }
         val strip = host.stripLayer
-        val inv = if (downscaleFactor > 1) 1f / downscaleFactor else 1f
-        val s = TOP_STRIP_SCALE.toFloat() * inv
-        translate(-offset.x * inv, -offset.y * inv) {
-            if (s == 1f) {
-                drawLayer(strip)
-            } else {
-                scale(s, s, Offset.Zero) {
+        if (downscaleFactor > 1) {
+            val inv = 1f / downscaleFactor
+            val scaledX = offset.x * inv
+            val scaledY = offset.y * inv
+            val roundedX = kotlin.math.round(scaledX * 0.5f).toInt().toFloat() * 2f
+            val roundedY = kotlin.math.round(scaledY * 0.5f).toInt().toFloat() * 2f
+            offsetResidualX = (scaledX - roundedX) * downscaleFactor
+            offsetResidualY = (scaledY - roundedY) * downscaleFactor
+            val s = TOP_STRIP_SCALE.toFloat() * inv
+            translate(-roundedX, -roundedY) {
+                if (s == 1f) {
+                    drawLayer(strip)
+                } else {
+                    scale(s, s, Offset.Zero) {
+                        drawLayer(strip)
+                    }
+                }
+            }
+        } else {
+            offsetResidualX = 0f
+            offsetResidualY = 0f
+            translate(-offset.x, -offset.y) {
+                scale(TOP_STRIP_SCALE.toFloat(), TOP_STRIP_SCALE.toFloat(), Offset.Zero) {
                     drawLayer(strip)
                 }
             }
