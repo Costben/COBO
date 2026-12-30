@@ -251,4 +251,21 @@ class ImageViewerChromeTest {
             ),
         )
     }
+
+    @Test
+    fun dragReturnVelocityIsClampedToAvoidOvershoot() {
+        assertEquals(Offset.Zero, clampDismissReturnVelocity(Offset(1200f, -800f), Offset.Zero))
+        assertEquals(Offset.Zero, clampDismissReturnVelocity(Offset(1f, 2f), Offset(0.005f, 0.004f)))
+
+        val start = Offset(0f, 100f)
+        val small = Offset(0f, -400f)
+        assertEquals(small, clampDismissReturnVelocity(small, start))
+
+        val large = Offset(0f, 4000f)
+        val clamped = clampDismissReturnVelocity(large, start)
+        val expected = 22f * 100f + 120f
+        assertEquals(expected, clamped.getDistance(), 0.01f)
+        assertEquals(0f, clamped.x, 0.001f)
+        assertTrue(clamped.y < large.y)
+    }
 }

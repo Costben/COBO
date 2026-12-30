@@ -787,6 +787,18 @@ fun ImageViewerScreen(
 
     val transitionExiting = transition?.exiting?.invoke() == true
     val dismissOwnsFreeze = frame.dismiss.active || frame.dismiss.exiting
+    val ownsSystemBars = remember(frame.dismiss, transition) {
+        derivedStateOf {
+            val d = frame.dismiss
+            val exitingNow = d.exiting || transition?.exiting?.invoke() == true
+            val bgAlpha = when {
+                d.exiting -> d.currentExitBgAlpha()
+                d.active || d.returning -> d.currentBgAlpha()
+                else -> progress()
+            }
+            shouldImageViewerOwnSystemBars(exiting = exitingNow, bgAlpha = bgAlpha)
+        }
+    }
     SideEffect {
         transition?.onSetBelowFrozen?.invoke(dismissOwnsFreeze)
     }
@@ -831,16 +843,7 @@ fun ImageViewerScreen(
         darkNavigationBarIcons = false,
         statusBarVisible = systemBarsVisible,
         navigationBarVisible = systemBarsVisible,
-        active = {
-            val d = frame.dismiss
-            val exitingNow = d.exiting || transition?.exiting?.invoke() == true
-            val bgAlpha = when {
-                d.exiting -> d.currentExitBgAlpha()
-                d.active -> d.currentBgAlpha()
-                else -> progress()
-            }
-            shouldImageViewerOwnSystemBars(exiting = exitingNow, bgAlpha = bgAlpha)
-        },
+        active = { ownsSystemBars.value },
     )
     LaunchedEffect(current, frame.dismiss.boxSize) {
         val scaleDensity = density.coerceAtLeast(1f)
@@ -900,7 +903,7 @@ fun ImageViewerScreen(
                     val d = frame.dismiss
                     val bgAlpha = when {
                         d.exiting -> d.currentExitBgAlpha()
-                        d.active -> d.currentBgAlpha()
+                        d.active || d.returning -> d.currentBgAlpha()
                         else -> progress()
                     }
                     if (bgAlpha > 0f) drawRect(Color.Black, alpha = bgAlpha)
@@ -911,7 +914,7 @@ fun ImageViewerScreen(
             state = pagerState,
             pageSpacing = 16.dp,
             beyondViewportPageCount = if (enterSettled) 1 else 0,
-            userScrollEnabled = urls.size > 1 && !frame.dismiss.active && !frame.dismiss.exiting && !transitionExiting,
+            userScrollEnabled = urls.size > 1 && !frame.dismiss.active && !frame.dismiss.returning && !frame.dismiss.exiting && !transitionExiting,
             modifier = Modifier.fillMaxSize(),
         ) { page ->
             Box(
@@ -962,7 +965,7 @@ fun ImageViewerScreen(
                         }
                     },
                     onLongPress = {
-                        if (!pagePic.isVideo && !saveState.saving && shareTarget == null && !frame.dismiss.exiting && !frame.dismiss.active) {
+                        if (!pagePic.isVideo && !saveState.saving && shareTarget == null && !frame.dismiss.exiting && !frame.dismiss.active && !frame.dismiss.returning) {
                             menuOpen = true
                             chromeVisible = true
                         }
@@ -1001,7 +1004,7 @@ fun ImageViewerScreen(
                         val d = frame.dismiss
                         val bgAlpha = when {
                             d.exiting -> d.currentExitBgAlpha()
-                            d.active -> d.currentBgAlpha()
+                            d.active || d.returning -> d.currentBgAlpha()
                             else -> progress()
                         }
                         alpha = (1f - bgAlpha).coerceIn(0f, 1f)
@@ -1545,6 +1548,7 @@ private fun ZoomableImage(
                 progress() >= 0.98f &&
                 !isPagerScrolling() &&
                 !frame.dismiss.active &&
+                !frame.dismiss.returning &&
                 !frame.dismiss.exiting &&
                 transition?.exiting?.invoke() != true &&
                 scale <= 1f + ZoomEpsilon
@@ -1703,6 +1707,12 @@ private fun ZoomableImage(
         if (dismissingNow) {
             glide.value?.cancel()
         }
+        if (transition?.exiting?.invoke() == true && frame.dismiss.returning) {
+            frame.dismiss.animJob?.cancel()
+            frame.dismiss.returning = false
+            frame.dismiss.dragOffset = Offset.Zero
+            frame.dismiss.pivot = Offset.Zero
+        }
     }
 
     LaunchedEffect(loaded, skipNextFade) {
@@ -1732,7 +1742,7 @@ private fun ZoomableImage(
                     val d = frame.dismiss
                     when {
                         d.exiting -> applyDismissExit(d, squircleEnabled = squircleEnabled)
-                        d.active -> applyDismissDrag(d)
+                        d.active || d.returning -> applyDismissDrag(d)
                         else -> {
                             val p = progress()
                             val off = transitionOffset()
@@ -1778,7 +1788,7 @@ private fun ZoomableImage(
                 liveFile != null &&
                 (playingLive || liveAlpha > 0.005f) &&
                 isCurrent &&
-                !dismissingNow &&
+                !frame.dismiss.exiting &&
                 progress() >= 0.98f
             val rest = shown()
             val restPos = if (box != IntSize.Zero && effectiveAspect != null) restPosition() else Offset.Zero
@@ -1917,7 +1927,7 @@ private fun ZoomableImage(
                             }
                         },
                     )
-                    if (isCurrent && !frame.dismiss.active && !frame.dismiss.exiting && live.isBlank() && videoUrl.isBlank() && !com.cobo.app.ui.components.isWeiboGifUrl(targetUrl)) {
+                    if (isCurrent && !frame.dismiss.exiting && live.isBlank() && videoUrl.isBlank() && !com.cobo.app.ui.components.isWeiboGifUrl(targetUrl)) {
                         PlatformTiledLongImageOverlay(
                             url = targetUrl,
                             original = original,
@@ -2235,6 +2245,8 @@ private suspend fun PointerInputScope.detectZoomAndPan(
     awaitEachGesture {
         var zoom = 1f
         var pan = Offset.Zero
+        var appliedZoom = 1f
+        var appliedPan = Offset.Zero
         var pastTouchSlop = false
         var taken = false
         val tracker = VelocityTracker()
@@ -2258,22 +2270,28 @@ private suspend fun PointerInputScope.detectZoomAndPan(
                 val zoomChange = event.calculateZoom()
                 val panChange = event.calculatePan()
                 var direction = panChange
+                zoom *= zoomChange
+                pan += panChange
                 if (!pastTouchSlop) {
-                    zoom *= zoomChange
-                    pan += panChange
                     val zoomMotion = abs(1f - zoom) * event.calculateCentroidSize(useCurrent = false)
                     if (zoomMotion > touchSlop || pan.getDistance() > touchSlop) {
                         pastTouchSlop = true
                         direction = pan
                     }
                 }
-                if (pastTouchSlop && (zoomChange != 1f || panChange != Offset.Zero)) {
-                    val pointers = event.changes.count { it.pressed }
-                    val focus = event.calculateCentroid(useCurrent = false)
-                    if (onGesture(focus, panChange, direction, zoomChange, pointers)) {
-                        taken = true
-                        event.changes.fastForEach { change: PointerInputChange ->
-                            if (change.positionChanged()) change.consume()
+                if (pastTouchSlop) {
+                    val gestureZoom = if (appliedZoom > 0f) zoom / appliedZoom else zoomChange
+                    val gesturePan = pan - appliedPan
+                    if (gestureZoom != 1f || gesturePan != Offset.Zero) {
+                        val pointers = event.changes.count { it.pressed }
+                        val focus = event.calculateCentroid(useCurrent = false)
+                        if (onGesture(focus, gesturePan, direction, gestureZoom, pointers)) {
+                            appliedZoom = zoom
+                            appliedPan = pan
+                            taken = true
+                            event.changes.fastForEach { change: PointerInputChange ->
+                                if (change.positionChanged()) change.consume()
+                            }
                         }
                     }
                 }
@@ -2377,6 +2395,7 @@ internal fun computeDismissExitTranslation(
 @Stable
 private class DragDismissState {
     var active by mutableStateOf(false)
+    var returning by mutableStateOf(false)
     var dragging by mutableStateOf(false)
     var exiting by mutableStateOf(false)
     var dragOffset by mutableStateOf(Offset.Zero)
@@ -2423,6 +2442,9 @@ private class DragDismissState {
 
     fun startDrag(focus: Offset) {
         animJob?.cancel()
+        val wasActive = active || returning
+        val curScale = if (wasActive) currentScale() else 1f
+        val curTrans = if (wasActive) currentTranslation() else Offset.Zero
         exitProgress = 0f
         exitStartBgAlpha = 1f
         exitVelocityOffset = Offset.Zero
@@ -2430,8 +2452,10 @@ private class DragDismissState {
         exitThumb = null
         exitStartImageOffset = Offset.Zero
         exitTargetImageOffset = Offset.Zero
-        pivot = focus - Offset(boxSize.width / 2f, boxSize.height / 2f)
-        dragOffset = Offset.Zero
+        val newPivot = focus - Offset(boxSize.width / 2f, boxSize.height / 2f)
+        pivot = newPivot
+        dragOffset = if (wasActive) curTrans - newPivot * (1f - curScale) else Offset.Zero
+        returning = false
         active = true
         dragging = true
     }
@@ -2448,6 +2472,7 @@ private class DragDismissState {
         animJob?.cancel()
         dragging = false
         active = false
+        returning = false
         dragOffset = Offset.Zero
         exitProgress = 0f
         exitStartBgAlpha = 1f
@@ -2458,6 +2483,15 @@ private class DragDismissState {
         exitTargetImageOffset = Offset.Zero
         pendingImageOffset = Offset.Zero
     }
+}
+
+internal fun clampDismissReturnVelocity(velocity: Offset, start: Offset): Offset {
+    val distance = start.getDistance()
+    if (distance <= 0.01f) return Offset.Zero
+    val speed = velocity.getDistance()
+    if (speed <= 0f) return Offset.Zero
+    val maxSpeed = 22f * distance + 120f
+    return if (speed > maxSpeed) velocity * (maxSpeed / speed) else velocity
 }
 
 private fun handleDismissRelease(
@@ -2488,22 +2522,29 @@ private fun handleDismissRelease(
 
     if (!shouldDismiss) {
         dismiss.animJob?.cancel()
+        dismiss.dragging = false
+        dismiss.active = false
+        dismiss.returning = true
+        val startOffset = dismiss.dragOffset
+        val returnVelocity = clampDismissReturnVelocity(vel, startOffset)
         dismiss.animJob = scope.launch {
             animate(
                 typeConverter = Offset.VectorConverter,
-                initialValue = dismiss.dragOffset,
+                initialValue = startOffset,
                 targetValue = Offset.Zero,
-                initialVelocity = vel,
+                initialVelocity = returnVelocity,
                 animationSpec = spring(
                     dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = 500f,
-                    visibilityThreshold = Offset(0.5f, 0.5f),
+                    stiffness = 560f,
+                    visibilityThreshold = Offset(0.25f, 0.25f),
                 ),
             ) { value, _ ->
                 dismiss.dragOffset = value
             }
             dismiss.dragOffset = Offset.Zero
-            dismiss.active = false
+            dismiss.pivot = Offset.Zero
+            dismiss.pendingImageOffset = Offset.Zero
+            dismiss.returning = false
         }
         return
     }
@@ -2514,12 +2555,12 @@ private fun handleDismissRelease(
     val startBgAlpha = dismiss.currentBgAlpha()
 
     val host = frame.host
-    val live = if (url != null && host != null && !frame.zoomed) {
+    val live = if (url != null && host != null) {
         origins.boundsOf(url, host, density)?.also { frame.thumbs[url] = it }
     } else {
         null
     }
-    val thumb = live ?: url?.takeIf { !frame.zoomed }?.let { frame.thumbs[it] }
+    val thumb = live ?: url?.let { frame.thumbs[it] }
     val aspect = url?.let { frame.aspects[it] ?: thumb?.aspect }
 
     val w = dismiss.boxSize.width.toFloat()
