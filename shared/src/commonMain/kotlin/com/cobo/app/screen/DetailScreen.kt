@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -131,6 +132,7 @@ import com.cobo.app.data.CommentFilterState
 import com.cobo.app.data.CommentLocateMissReason
 import com.cobo.app.data.CommentLocateOutcome
 import com.cobo.app.data.CommentLocateRequest
+import com.cobo.app.data.CommentLocateVisibility
 import com.cobo.app.data.CommentSort
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.DetailInitialSection
@@ -151,6 +153,7 @@ import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.buildRepostInitialText
 import com.cobo.app.data.commentFilterEmptyMessage
 import com.cobo.app.data.commentFilterTriggerLabel
+import com.cobo.app.data.commentLocateVisibilityToast
 import com.cobo.app.data.computeDetailSectionFillerHeightPx
 import com.cobo.app.data.detailCommentItemIndex
 import com.cobo.app.data.detailSectionHeaderIndex
@@ -159,6 +162,7 @@ import com.cobo.app.data.formatWeiboTime
 import com.cobo.app.data.isDeletedStatusThrowable
 import com.cobo.app.data.locateCommentAcrossPages
 import com.cobo.app.data.resolveHistoryFallbackStatus
+import com.cobo.app.data.resolveLocatedCommentVisibility
 import com.cobo.app.data.sanitizeStatusForHistory
 import com.cobo.app.data.shouldFilterComment
 import com.cobo.app.data.shouldFilterStatus
@@ -1003,6 +1007,8 @@ fun DetailScreen(
     val postAuthorUid = status?.user?.id
     val filterRules = ContentFilters.rules
     val selfUid = App.repo.session?.uid
+    val latestCommentFilter by rememberUpdatedState(commentFilter)
+    val latestPostAuthorUid by rememberUpdatedState(postAuthorUid)
     val unmutedComments by remember(comments, filterRules, selfUid) {
         derivedStateOf {
             comments.filterNot { App.repo.deletedCommentIds[it.id] == true || shouldFilterComment(it, filterRules, selfUid) }
@@ -1108,23 +1114,52 @@ fun DetailScreen(
                         }
                     }
                     if (userScrolled) return@LaunchedEffect
-                    val visibleIdx = visibleComments.indexOfFirst { it.id == match.rootComment.id }
-                    if (visibleIdx < 0) {
-                        App.toast("目标评论已被屏蔽规则隐藏")
+                    fun resolveRootVisibility(): CommentLocateVisibility {
+                        val snapshotComments = comments.toList()
+                        val latestRules = ContentFilters.rules
+                        val latestSelfUid = App.repo.session?.uid
+                        val isDeleted: (String) -> Boolean = { cid -> App.repo.deletedCommentIds[cid] == true }
+                        val latestUnmuted = snapshotComments.filterNot {
+                            isDeleted(it.id) || shouldFilterComment(it, latestRules, latestSelfUid)
+                        }
+                        val latestVisible = filterComments(
+                            latestUnmuted,
+                            latestCommentFilter,
+                            latestPostAuthorUid,
+                            includeReplies = true,
+                        )
+                        return resolveLocatedCommentVisibility(
+                            targetCommentId = match.rootComment.id,
+                            sourceComments = snapshotComments,
+                            visibleComments = latestVisible,
+                            filterRules = latestRules,
+                            selfUid = latestSelfUid,
+                            isDeleted = isDeleted,
+                        )
+                    }
+                    // 直接基于最新列表与过滤状态计算，避免协程持有旧 derivedStateOf 快照误报。
+                    val initialVisibility = resolveRootVisibility()
+                    if (initialVisibility !is CommentLocateVisibility.Visible) {
+                        commentLocateVisibilityToast(initialVisibility, isSubReply = false)?.let(App::toast)
                         return@LaunchedEffect
                     }
                     pendingSectionJump = false
                     pinSectionMinHeight = true
                     commentLocateScrolled = true
+                    repeat(2) { withFrameNanos { } }
+                    if (userScrolled) return@LaunchedEffect
+                    val finalVisibility = resolveRootVisibility()
+                    if (finalVisibility !is CommentLocateVisibility.Visible) {
+                        commentLocateVisibilityToast(finalVisibility, isSubReply = false)?.let(App::toast)
+                        return@LaunchedEffect
+                    }
                     val hasArchiveBanner = status != null && (isDeletedArchive || offlineHistoryFallback)
                     val targetItemIdx = detailCommentItemIndex(
                         isSplitLandscape = useSplitLayout,
                         hasArchiveBanner = hasArchiveBanner,
                         hasEditHistory = !isDeletedArchive && (status?.editCount ?: 0) > 0,
-                        visibleCommentIndex = visibleIdx,
+                        visibleCommentIndex = finalVisibility.index,
                     )
-                    repeat(2) { withFrameNanos { } }
-                    if (userScrolled) return@LaunchedEffect
                     if (abs(activeInteractionListState.firstVisibleItemIndex - targetItemIdx) > 12) {
                         activeInteractionListState.scrollToItem(targetItemIdx, 0)
                     } else {

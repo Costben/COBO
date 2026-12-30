@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -61,16 +62,20 @@ import com.cobo.app.data.Comment
 import com.cobo.app.data.CommentFilterState
 import com.cobo.app.data.CommentLocateMissReason
 import com.cobo.app.data.CommentLocateSubReplyOutcome
+import com.cobo.app.data.CommentLocateVisibility
+import com.cobo.app.data.ContentFilterRules
 import com.cobo.app.data.ContentFilters
 import com.cobo.app.data.Pic
 import com.cobo.app.data.User
 import com.cobo.app.data.UserRemarks
 import com.cobo.app.data.VerifiedKind
 import com.cobo.app.data.commentFilterEmptyMessage
+import com.cobo.app.data.commentLocateVisibilityToast
 import com.cobo.app.data.filterComments
 import com.cobo.app.data.formatWeiboTime
 import com.cobo.app.data.locateSubReplyInThread
 import com.cobo.app.data.parseWeiboTimeMillis
+import com.cobo.app.data.resolveLocatedCommentVisibility
 import com.cobo.app.data.shouldFilterComment
 import com.cobo.app.data.subReplyLazyIndex
 import com.cobo.app.ui.AppBarSurface
@@ -146,6 +151,26 @@ internal fun orderSubReplies(list: List<Comment>, sort: SubReplySort): List<Comm
                 .thenByDescending { it.id },
         )
     }
+}
+
+internal fun visibleSubReplies(
+    rawReplies: List<Comment>,
+    sort: SubReplySort,
+    subFilter: CommentFilterState,
+    postAuthorUid: String?,
+    filterRules: ContentFilterRules,
+    selfUid: String?,
+    isDeleted: (String) -> Boolean,
+): List<Comment> {
+    val visible = orderSubReplies(rawReplies, sort).filterNot {
+        isDeleted(it.id) || shouldFilterComment(it, filterRules, selfUid)
+    }
+    return filterComments(
+        comments = visible,
+        filter = subFilter,
+        authorUid = postAuthorUid,
+        includeReplies = false,
+    )
 }
 
 /**
@@ -310,8 +335,11 @@ private fun CommentDetailSheetContent(
         cursorType = 0
         end = false
         initialRepliesLoadDone = false
-        fetchNextPage(force = false)
-        initialRepliesLoadDone = true
+        try {
+            fetchNextPage(force = false)
+        } finally {
+            initialRepliesLoadDone = true
+        }
     }
 
     // 切到正序或倒序时，如果当前线程还有少量未拉取分页，尽量拉齐前几页（最多 4 页）后再按时间排序，
@@ -326,14 +354,14 @@ private fun CommentDetailSheetContent(
         }
     }
 
-    LaunchedEffect(listState, rawReplies.size) {
+    LaunchedEffect(listState, rawReplies.size, initialRepliesLoadDone) {
         snapshotFlow {
             val info = listState.layoutInfo
             info.visibleItemsInfo.lastOrNull()?.index to info.totalItemsCount
         }
             .distinctUntilChanged()
             .collect { (lastVisible, total) ->
-                if (!locatingSubReply && lastVisible != null && rawReplies.isNotEmpty() && total > 0 && lastVisible >= total - 2) {
+                if (initialRepliesLoadDone && !locatingSubReply && error == null && lastVisible != null && rawReplies.isNotEmpty() && total > 0 && lastVisible >= total - 2) {
                     fetchNextPage(force = false)
                 }
             }
@@ -341,17 +369,20 @@ private fun CommentDetailSheetContent(
 
     val filterRules = ContentFilters.rules
     val selfUid = App.repo.session?.uid
+    val latestSort by rememberUpdatedState(sort)
+    val latestSubFilter by rememberUpdatedState(subFilter)
+    val latestPostAuthorUid by rememberUpdatedState(postAuthorUid)
 
     val deletedCommentCount = App.repo.deletedCommentIds.size
     val sortedReplies = remember(rawReplies.toList(), sort, subFilter, postAuthorUid, filterRules, selfUid, deletedCommentCount) {
-        val visible = orderSubReplies(rawReplies.toList(), sort).filterNot {
-            App.repo.deletedCommentIds[it.id] == true || shouldFilterComment(it, filterRules, selfUid)
-        }
-        filterComments(
-            comments = visible,
-            filter = subFilter,
-            authorUid = postAuthorUid,
-            includeReplies = false,
+        visibleSubReplies(
+            rawReplies = rawReplies.toList(),
+            sort = sort,
+            subFilter = subFilter,
+            postAuthorUid = postAuthorUid,
+            filterRules = filterRules,
+            selfUid = selfUid,
+            isDeleted = { cid -> App.repo.deletedCommentIds[cid] == true },
         )
     }
 
@@ -376,6 +407,29 @@ private fun CommentDetailSheetContent(
             onTargetReplyConsumed()
             return@LaunchedEffect
         }
+        fun resolveTargetVisibility(): CommentLocateVisibility {
+            val currentRaw = rawReplies.toList()
+            val currentRules = ContentFilters.rules
+            val currentSelfUid = App.repo.session?.uid
+            val isDeleted: (String) -> Boolean = { cid -> App.repo.deletedCommentIds[cid] == true }
+            val currentVisible = visibleSubReplies(
+                rawReplies = currentRaw,
+                sort = latestSort,
+                subFilter = latestSubFilter,
+                postAuthorUid = latestPostAuthorUid,
+                filterRules = currentRules,
+                selfUid = currentSelfUid,
+                isDeleted = isDeleted,
+            )
+            return resolveLocatedCommentVisibility(
+                targetCommentId = targetId,
+                sourceComments = currentRaw,
+                visibleComments = currentVisible,
+                filterRules = currentRules,
+                selfUid = currentSelfUid,
+                isDeleted = isDeleted,
+            )
+        }
         locatingSubReply = true
         try {
             val outcome = locateSubReplyInThread(
@@ -392,15 +446,22 @@ private fun CommentDetailSheetContent(
                         onTargetReplyConsumed()
                         return@LaunchedEffect
                     }
-                    val subIdx = sortedReplies.indexOfFirst { it.id == targetId }
-                    if (subIdx < 0) {
-                        App.toast("目标评论已被屏蔽规则隐藏")
+                    // 使用最新列表与规则判定，避免协程启动时捕获的旧 sortedReplies 导致误报。
+                    val initialVisibility = resolveTargetVisibility()
+                    if (initialVisibility !is CommentLocateVisibility.Visible) {
+                        commentLocateVisibilityToast(initialVisibility, isSubReply = true)?.let(App::toast)
                         onTargetReplyConsumed()
                         return@LaunchedEffect
                     }
-                    val itemIdx = subReplyLazyIndex(subIdx)
                     repeat(2) { withFrameNanos { } }
                     if (!userSubScrolled) {
+                        val finalVisibility = resolveTargetVisibility()
+                        if (finalVisibility !is CommentLocateVisibility.Visible) {
+                            commentLocateVisibilityToast(finalVisibility, isSubReply = true)?.let(App::toast)
+                            onTargetReplyConsumed()
+                            return@LaunchedEffect
+                        }
+                        val itemIdx = subReplyLazyIndex(finalVisibility.index)
                         if (abs(listState.firstVisibleItemIndex - itemIdx) > 12) {
                             listState.scrollToItem(itemIdx, 0)
                         } else {

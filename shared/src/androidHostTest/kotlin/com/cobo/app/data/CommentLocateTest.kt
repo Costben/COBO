@@ -1,6 +1,8 @@
 package com.cobo.app.data
 
+import com.cobo.app.screen.SubReplySort
 import com.cobo.app.screen.detailRouteForNotification
+import com.cobo.app.screen.visibleSubReplies
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -313,5 +315,83 @@ class CommentLocateTest {
             fetchNextPage = { error("should not fetch") },
         )
         assertEquals(CommentLocateSubReplyOutcome.NotFound(CommentLocateMissReason.Deleted), deleted)
+    }
+
+    @Test
+    fun resolveLocatedCommentVisibilityDistinguishesVisibleDeletedFilterRuleViewFilterAndMissing() {
+        val op = User(id = "op", name = "OP", avatar = "")
+        val other = User(id = "u1", name = "User1", avatar = "")
+        val blocked = User(id = "u_blocked", name = "Blocked", avatar = "")
+        val r1 = Comment("r1", "first", other, "Wed Nov 19 19:00:00 +0800 2026", 1)
+        val r2 = Comment("r2", "reply from other", other, "Wed Nov 19 19:01:00 +0800 2026", 2)
+        val rBlocked = Comment("r3", "spoiler text", blocked, "Wed Nov 19 19:02:00 +0800 2026", 3)
+        val rOp = Comment("r4", "author reply", op, "Wed Nov 19 19:03:00 +0800 2026", 4)
+        val allReplies = listOf(r1, r2, rBlocked, rOp)
+
+        val noRules = ContentFilterRules(applyToComments = false)
+        // 即使初始预览列表不含 r2，只要最新可见列表包含 r2，应返回真实索引且不弹提示
+        val liveNoFilter = visibleSubReplies(
+            rawReplies = allReplies,
+            sort = SubReplySort.Old,
+            subFilter = CommentFilterState(),
+            postAuthorUid = "op",
+            filterRules = noRules,
+            selfUid = null,
+            isDeleted = { false },
+        )
+        val visR2 = resolveLocatedCommentVisibility("r2", allReplies, liveNoFilter, noRules, null)
+        assertEquals(CommentLocateVisibility.Visible(1), visR2)
+        assertNull(commentLocateVisibilityToast(visR2, isSubReply = true))
+
+        // 真正命中屏蔽规则时才返回 HiddenByFilterRule 并提示屏蔽规则隐藏
+        val muteRules = ContentFilterRules(
+            mutedUsers = listOf(MutedUser(uid = "u_blocked", mode = MuteUserMode.All)),
+            applyToComments = true,
+        )
+        val liveMuted = visibleSubReplies(
+            rawReplies = allReplies,
+            sort = SubReplySort.Old,
+            subFilter = CommentFilterState(),
+            postAuthorUid = "op",
+            filterRules = muteRules,
+            selfUid = null,
+            isDeleted = { false },
+        )
+        val visBlocked = resolveLocatedCommentVisibility("r3", allReplies, liveMuted, muteRules, null)
+        assertEquals(CommentLocateVisibility.HiddenByFilterRule, visBlocked)
+        assertEquals("目标评论已被屏蔽规则隐藏", commentLocateVisibilityToast(visBlocked, isSubReply = true))
+
+        // 被「仅看博主」等视图筛选隐藏时不应误报屏蔽规则
+        val authorOnly = CommentFilterState(authorOnly = true)
+        val liveAuthorOnly = visibleSubReplies(
+            rawReplies = allReplies,
+            sort = SubReplySort.Old,
+            subFilter = authorOnly,
+            postAuthorUid = "op",
+            filterRules = noRules,
+            selfUid = null,
+            isDeleted = { false },
+        )
+        val visFiltered = resolveLocatedCommentVisibility("r2", allReplies, liveAuthorOnly, noRules, null)
+        assertEquals(CommentLocateVisibility.HiddenByViewFilter, visFiltered)
+        assertEquals("目标评论已被当前筛选隐藏", commentLocateVisibilityToast(visFiltered, isSubReply = true))
+
+        // 已删除评论优先返回 Deleted
+        val visDeleted = resolveLocatedCommentVisibility(
+            targetCommentId = "r2",
+            sourceComments = allReplies,
+            visibleComments = emptyList(),
+            filterRules = muteRules,
+            selfUid = null,
+            isDeleted = { it == "r2" },
+        )
+        assertEquals(CommentLocateVisibility.Deleted, visDeleted)
+        assertEquals("该评论已删除", commentLocateVisibilityToast(visDeleted, isSubReply = false))
+
+        // 目标不在当前源列表（如并发切排序）时返回 NotPresent，不应误报屏蔽规则
+        val visMissing = resolveLocatedCommentVisibility("missing", allReplies, liveNoFilter, noRules, null)
+        assertEquals(CommentLocateVisibility.NotPresent, visMissing)
+        assertEquals("未找到对应回复，可能已删除或较早", commentLocateVisibilityToast(visMissing, isSubReply = true))
+        assertEquals("未找到对应评论，可能已删除或较早", commentLocateVisibilityToast(visMissing, isSubReply = false))
     }
 }
