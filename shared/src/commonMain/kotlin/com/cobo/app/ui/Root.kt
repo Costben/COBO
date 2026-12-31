@@ -3496,16 +3496,16 @@ private fun Modifier.fastTransitionBackdrop(
             size.width >= 4f && size.height >= 4f && heavyEffect != null
         val canBlur = p > 0.01f && layerReady
         val shouldCapture = layerReady && if (useOffscreen) {
-            p > 0.005f || freezeKey
+            p > OffscreenBackdropMinProgress || freezeKey
         } else {
             p > 0.01f || freezeKey
         }
 
+        if (!freezeKey && captureState.freezeKey) {
+            captureState.freezeKey = false
+        }
         if (shouldCapture) {
             val enteredFreeze = !captureState.freezeKey && freezeKey
-            if (!freezeKey && captureState.freezeKey) {
-                captureState.freezeKey = false
-            }
             if (!useOffscreen) {
                 val srcW = size.width.roundToInt().coerceAtLeast(1)
                 val srcH = size.height.roundToInt().coerceAtLeast(1)
@@ -3555,7 +3555,7 @@ private fun Modifier.fastTransitionBackdrop(
                     captureState.maxBlurRadiusPx != maxBlurRadiusPx ||
                     enteredFreeze
                 ) {
-                    val onsetPivot = 0.08f
+                    val onsetPivot = OffscreenBackdropOnsetPivot
                     val scaledW = (size.width * midDownscale).roundToInt().coerceAtLeast(1)
                     val scaledH = (size.height * midDownscale).roundToInt().coerceAtLeast(1)
                     val sx = scaledW / size.width
@@ -3597,21 +3597,38 @@ private fun Modifier.fastTransitionBackdrop(
             if (scale != 1f) scale(scaleX = scale, scaleY = scale, pivot = center)
         }) {
             if (useOffscreen) {
-                if (!captureState.captured) {
-                    this@drawWithContent.drawContent()
-                } else if (p <= 0.005f) {
-                    sourceLayer.alpha = 1f
-                    drawLayer(sourceLayer)
-                } else if (p < 0.08f) {
-                    val effect = obtainBlurEffect((maxBlurRadiusPx * 0.08f * midDownscale).coerceAtLeast(1.2f))
-                    if (midLayer.renderEffect != effect) midLayer.renderEffect = effect
-                    sourceLayer.alpha = 1f
-                    drawLayer(sourceLayer)
-                    drawBlurTier(midLayer, captureState.mid, (p / 0.08f).coerceIn(0f, 1f))
-                } else {
-                    val effect = obtainBlurEffect((maxBlurRadiusPx * p * midDownscale).coerceAtLeast(1.2f))
-                    if (midLayer.renderEffect != effect) midLayer.renderEffect = effect
-                    drawBlurTier(midLayer, captureState.mid, 1f)
+                when (
+                    resolveOffscreenBackdropDrawMode(
+                        captured = captureState.captured,
+                        freezeKey = freezeKey,
+                        progress = p,
+                    )
+                ) {
+                    OffscreenBackdropDrawMode.LiveContentOnly -> {
+                        this@drawWithContent.drawContent()
+                    }
+                    OffscreenBackdropDrawMode.CachedSourceOnly -> {
+                        sourceLayer.alpha = 1f
+                        drawLayer(sourceLayer)
+                    }
+                    OffscreenBackdropDrawMode.LiveContentWithBlur -> {
+                        val effect = obtainBlurEffect((maxBlurRadiusPx * OffscreenBackdropOnsetPivot * midDownscale).coerceAtLeast(1.2f))
+                        if (midLayer.renderEffect != effect) midLayer.renderEffect = effect
+                        this@drawWithContent.drawContent()
+                        drawBlurTier(midLayer, captureState.mid, (p / OffscreenBackdropOnsetPivot).coerceIn(0f, 1f))
+                    }
+                    OffscreenBackdropDrawMode.CachedSourceWithBlur -> {
+                        val effect = obtainBlurEffect((maxBlurRadiusPx * OffscreenBackdropOnsetPivot * midDownscale).coerceAtLeast(1.2f))
+                        if (midLayer.renderEffect != effect) midLayer.renderEffect = effect
+                        sourceLayer.alpha = 1f
+                        drawLayer(sourceLayer)
+                        drawBlurTier(midLayer, captureState.mid, (p / OffscreenBackdropOnsetPivot).coerceIn(0f, 1f))
+                    }
+                    OffscreenBackdropDrawMode.BlurOnly -> {
+                        val effect = obtainBlurEffect((maxBlurRadiusPx * p * midDownscale).coerceAtLeast(1.2f))
+                        if (midLayer.renderEffect != effect) midLayer.renderEffect = effect
+                        drawBlurTier(midLayer, captureState.mid, 1f)
+                    }
                 }
             } else {
                 drawBackdropLayers(p, canBlur, captureState, midLayer, heavyLayer) {

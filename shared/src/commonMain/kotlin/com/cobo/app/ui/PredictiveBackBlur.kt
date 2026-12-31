@@ -2,6 +2,30 @@ package com.cobo.app.ui
 
 import com.cobo.app.data.PredictiveBackBackdropStyle
 
+internal const val OffscreenBackdropMinProgress = 0.005f
+internal const val OffscreenBackdropOnsetPivot = 0.08f
+
+internal enum class OffscreenBackdropDrawMode {
+    LiveContentOnly,
+    CachedSourceOnly,
+    LiveContentWithBlur,
+    CachedSourceWithBlur,
+    BlurOnly,
+}
+
+internal fun resolveOffscreenBackdropDrawMode(
+    captured: Boolean,
+    freezeKey: Boolean,
+    progress: Float,
+): OffscreenBackdropDrawMode = when {
+    !captured -> OffscreenBackdropDrawMode.LiveContentOnly
+    progress <= OffscreenBackdropMinProgress ->
+        if (freezeKey) OffscreenBackdropDrawMode.CachedSourceOnly else OffscreenBackdropDrawMode.LiveContentOnly
+    progress < OffscreenBackdropOnsetPivot ->
+        if (freezeKey) OffscreenBackdropDrawMode.CachedSourceWithBlur else OffscreenBackdropDrawMode.LiveContentWithBlur
+    else -> OffscreenBackdropDrawMode.BlurOnly
+}
+
 internal enum class RouteBackdropMode {
     None,
     CardExpandBackdrop,

@@ -290,4 +290,66 @@ class PredictiveBackBlurTest {
             assertEquals(1f, calculateCardExpandBackdropScale(landed.progress), 0.001f)
         }
     }
+
+    @Test
+    fun offscreenBackdropDrawsLiveContentWhenUnfrozenDuringReturnTail() {
+        assertEquals(
+            OffscreenBackdropDrawMode.LiveContentOnly,
+            resolveOffscreenBackdropDrawMode(captured = false, freezeKey = false, progress = 0f),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.LiveContentOnly,
+            resolveOffscreenBackdropDrawMode(captured = false, freezeKey = true, progress = 0f),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.LiveContentOnly,
+            resolveOffscreenBackdropDrawMode(captured = false, freezeKey = false, progress = 0.5f),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.LiveContentOnly,
+            resolveOffscreenBackdropDrawMode(captured = false, freezeKey = true, progress = 0.5f),
+        )
+
+        assertEquals(
+            OffscreenBackdropDrawMode.LiveContentOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = false, progress = 0f),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.LiveContentOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = false, progress = OffscreenBackdropMinProgress),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.LiveContentWithBlur,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = false, progress = 0.04f),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.BlurOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = false, progress = OffscreenBackdropOnsetPivot),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.BlurOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = false, progress = 0.5f),
+        )
+
+        assertEquals(
+            OffscreenBackdropDrawMode.CachedSourceOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = true, progress = 0f),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.CachedSourceOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = true, progress = OffscreenBackdropMinProgress),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.CachedSourceWithBlur,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = true, progress = 0.04f),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.BlurOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = true, progress = OffscreenBackdropOnsetPivot),
+        )
+        assertEquals(
+            OffscreenBackdropDrawMode.BlurOnly,
+            resolveOffscreenBackdropDrawMode(captured = true, freezeKey = true, progress = 0.5f),
+        )
+    }
 }
