@@ -1732,7 +1732,22 @@ private fun ZoomableImage(
     }
 
     val squircleEnabled = isSquircleEnabled()
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val activeBox = if (constraints.hasBoundedWidth && constraints.hasBoundedHeight && constraints.maxWidth > 0 && constraints.maxHeight > 0) {
+            IntSize(constraints.maxWidth, constraints.maxHeight)
+        } else {
+            box
+        }
+        val activeRest = if (effectiveAspect != null && activeBox != IntSize.Zero) {
+            restSize(activeBox.width.toFloat(), activeBox.height.toFloat(), effectiveAspect)
+        } else {
+            ComposeSize(activeBox.width.toFloat(), activeBox.height.toFloat())
+        }
+        val activeRestPos = if (activeBox != IntSize.Zero && effectiveAspect != null) {
+            Offset(0f, max(0f, (activeRest.height - activeBox.height) / 2f))
+        } else {
+            Offset.Zero
+        }
         // 视觉层独立做进场与拖拽退出变换；手势层留在原位不跟着移动，保证拖拽距离与甩出速度采样不失真。
         Box(
             Modifier
@@ -1767,14 +1782,14 @@ private fun ZoomableImage(
                                         null
                                     }
                                     val thumb = liveThumb ?: frame.thumbs[url]
-                                    val rest = shown()
-                                    val restPos = if (box != IntSize.Zero && effectiveAspect != null) restPosition() else Offset.Zero
+                                    val rest = activeRest
+                                    val restPos = activeRestPos
                                     val baseOffset = if (isCurrent && !placed && effectiveAspect != null) restPos else offset
                                     val isExiting = transition?.exiting?.invoke() == true
                                     val zoomedNow = abs(scale - 1f) > ZoomEpsilon
                                     val needsScroll = isExiting &&
-                                        box != IntSize.Zero &&
-                                        rest.height > box.height + 0.5f &&
+                                        activeBox != IntSize.Zero &&
+                                        rest.height > activeBox.height + 0.5f &&
                                         (zoomedNow || (baseOffset - restPos).getDistance() > LongImageScrollEpsilon)
                                     openFrame(
                                         progress = p,
@@ -1797,8 +1812,8 @@ private fun ZoomableImage(
                 isCurrent &&
                 !dismissingNow &&
                 progress() >= 0.98f
-            val rest = shown()
-            val restPos = if (box != IntSize.Zero && effectiveAspect != null) restPosition() else Offset.Zero
+            val rest = activeRest
+            val restPos = activeRestPos
             val baseOffset = if (isCurrent && !placed && effectiveAspect != null) restPos else offset
             Box(
                 Modifier
@@ -1806,7 +1821,7 @@ private fun ZoomableImage(
                     .onSizeChanged { box = it }
                     .graphicsLayer {
                         val d = frame.dismiss
-                        val isLong = rest.height > box.height + 0.5f
+                        val isLong = rest.height > activeBox.height + 0.5f
                         val exitTransform = when {
                             isCurrent && d.exiting && d.exitHasThumb -> {
                                 val startOff = d.exitStartImageOffset
@@ -1827,7 +1842,7 @@ private fun ZoomableImage(
                                 val hasTargetThumb = (host != null && origins.boundsOf(url, host, density.density) != null) ||
                                     frame.thumbs[url] != null
                                 val zoomedNow = abs(scale - 1f) > ZoomEpsilon
-                                val needsLongScroll = box != IntSize.Zero &&
+                                val needsLongScroll = activeBox != IntSize.Zero &&
                                     isLong &&
                                     (zoomedNow || (baseOffset - restPos).getDistance() > LongImageScrollEpsilon)
                                 resolveZoomExitTransform(
@@ -1848,7 +1863,7 @@ private fun ZoomableImage(
                         translationY = exitTransform.offset.y
                     },
             ) {
-                val resting = if (rest.height > box.height + 0.5f) {
+                val resting = if (rest.height > activeBox.height + 0.5f) {
                     Modifier.requiredSize(
                         with(density) { rest.width.toDp() },
                         with(density) { rest.height.toDp() },
@@ -1857,8 +1872,8 @@ private fun ZoomableImage(
                     Modifier.fillMaxSize()
                 }
                 Box(Modifier.align(Alignment.Center).then(resting)) {
-                    val thumbScale = if (rest.height > box.height + 0.5f) ContentScale.FillWidth else ContentScale.Fit
-                    val thumbAlign = if (rest.height > box.height + 0.5f) Alignment.TopCenter else Alignment.Center
+                    val thumbScale = if (rest.height > activeBox.height + 0.5f) ContentScale.FillWidth else ContentScale.Fit
+                    val thumbAlign = if (rest.height > activeBox.height + 0.5f) Alignment.TopCenter else Alignment.Center
                     val currentTargetLoaded = loaded && loadedTargetUrl == targetUrl
                     if (!currentTargetLoaded || reveal < 1f) {
                         if (syncThumbPainter != null) {
@@ -1938,10 +1953,10 @@ private fun ZoomableImage(
                         PlatformTiledLongImageOverlay(
                             url = targetUrl,
                             original = original,
-                            screenWidthPx = box.width,
-                            box = box,
+                            screenWidthPx = activeBox.width,
+                            box = activeBox,
                             scale = scale,
-                            offset = offset,
+                            offset = baseOffset,
                             rest = rest,
                             onAspect = { aspect -> frame.aspects[url] = aspect },
                         )
