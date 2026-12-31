@@ -9,18 +9,28 @@ import com.cobo.app.platform.ioDispatcher
 import com.cobo.app.platform.rememberPhotoPicker
 import org.jetbrains.compose.resources.painterResource as kmpPainterResource
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,25 +38,37 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil3.compose.AsyncImage
 import com.cobo.app.App
 import com.cobo.app.data.MotionPhotoParser
@@ -96,6 +118,118 @@ import io.github.suqi8.coui.kmp.utils.scrollEndHaptic
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+
+internal const val PUBLISH_GRID_COLUMNS = 3
+internal const val PUBLISH_GRID_HYSTERESIS_FRACTION = 0.18f
+
+internal data class PublishGridPoint(
+    val x: Float,
+    val y: Float,
+)
+
+internal fun remainingPublishMediaCount(maxCount: Int, currentCount: Int): Int =
+    (maxCount - currentCount).coerceAtLeast(0)
+
+internal fun publishGridRowCount(
+    itemCount: Int,
+    maxCount: Int,
+    columns: Int = PUBLISH_GRID_COLUMNS,
+): Int {
+    if (columns <= 0) return 0
+    val slotCount = if (itemCount < maxCount) itemCount + 1 else itemCount
+    if (slotCount <= 0) return 0
+    return (slotCount + columns - 1) / columns
+}
+
+internal fun publishGridSlotOffset(
+    index: Int,
+    cellSizePx: Float,
+    spacingPx: Float,
+    columns: Int = PUBLISH_GRID_COLUMNS,
+): PublishGridPoint {
+    val step = cellSizePx + spacingPx
+    val col = index % columns
+    val row = index / columns
+    return PublishGridPoint(x = col * step, y = row * step)
+}
+
+internal fun publishGridSlotCenter(
+    index: Int,
+    cellSizePx: Float,
+    spacingPx: Float,
+    columns: Int = PUBLISH_GRID_COLUMNS,
+): PublishGridPoint {
+    val topLeft = publishGridSlotOffset(index, cellSizePx, spacingPx, columns)
+    val half = cellSizePx / 2f
+    return PublishGridPoint(x = topLeft.x + half, y = topLeft.y + half)
+}
+
+internal fun hitTestPublishImageIndex(
+    x: Float,
+    y: Float,
+    itemCount: Int,
+    cellSizePx: Float,
+    spacingPx: Float,
+    columns: Int = PUBLISH_GRID_COLUMNS,
+): Int? {
+    if (itemCount < 2 || cellSizePx <= 0f || spacingPx < 0f || columns <= 0) return null
+    if (x < 0f || y < 0f) return null
+    val step = cellSizePx + spacingPx
+    val col = (x / step).toInt()
+    val row = (y / step).toInt()
+    if (col !in 0 until columns) return null
+    if (x - col * step > cellSizePx || y - row * step > cellSizePx) return null
+    val index = row * columns + col
+    return index.takeIf { it in 0 until itemCount }
+}
+
+internal fun resolvePublishGridTargetIndex(
+    pointerX: Float,
+    pointerY: Float,
+    currentIndex: Int,
+    itemCount: Int,
+    maxCount: Int,
+    cellSizePx: Float,
+    spacingPx: Float,
+    columns: Int = PUBLISH_GRID_COLUMNS,
+    hysteresisFraction: Float = PUBLISH_GRID_HYSTERESIS_FRACTION,
+): Int {
+    if (itemCount < 2 || cellSizePx <= 0f || spacingPx < 0f || columns <= 0) return currentIndex
+    if (currentIndex !in 0 until itemCount) return currentIndex
+    val totalRows = publishGridRowCount(itemCount, maxCount, columns)
+    if (totalRows <= 0) return currentIndex
+    val step = cellSizePx + spacingPx
+    val gridWidth = (columns * step - spacingPx).coerceAtLeast(0f)
+    val gridHeight = (totalRows * step - spacingPx).coerceAtLeast(0f)
+    val clampedX = pointerX.coerceIn(0f, gridWidth)
+    val clampedY = pointerY.coerceIn(0f, gridHeight)
+    val col = (clampedX / step).toInt().coerceIn(0, columns - 1)
+    val row = (clampedY / step).toInt().coerceIn(0, totalRows - 1)
+    val rawSlot = row * columns + col
+    if (rawSlot !in 0 until itemCount || rawSlot == currentIndex) return currentIndex
+
+    val hysteresisPx = step * hysteresisFraction.coerceAtLeast(0f)
+    val currentCenter = publishGridSlotCenter(currentIndex, cellSizePx, spacingPx, columns)
+    val candidateCenter = publishGridSlotCenter(rawSlot, cellSizePx, spacingPx, columns)
+    val currentDist = hypot(clampedX - currentCenter.x, clampedY - currentCenter.y)
+    val candidateDist = hypot(clampedX - candidateCenter.x, clampedY - candidateCenter.y)
+    return if (currentDist - candidateDist > hysteresisPx) rawSlot else currentIndex
+}
+
+internal fun <T> movePublishGridItem(
+    items: List<T>,
+    fromIndex: Int,
+    toIndex: Int,
+): List<T> {
+    if (items.size < 2) return items
+    if (fromIndex !in items.indices || toIndex !in items.indices) return items
+    if (fromIndex == toIndex) return items
+    return items.toMutableList().apply {
+        add(toIndex, removeAt(fromIndex))
+    }
+}
 
 private sealed interface ComposerMediaItem {
     val key: String
@@ -145,6 +279,8 @@ fun PublishScreen(
     var userEditedText by remember(editStatusId) { mutableStateOf(false) }
     var userEditedMedia by remember(editStatusId) { mutableStateOf(false) }
     var userEditedVisibility by remember(editStatusId) { mutableStateOf(false) }
+    var isDraggingMedia by remember(editStatusId) { mutableStateOf(false) }
+    var deferredFreshPics by remember(editStatusId) { mutableStateOf<List<Pic>?>(null) }
 
     var field by rememberSaveable(editStatusId, draft, initialMediaUris, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
@@ -154,7 +290,7 @@ fun PublishScreen(
             if (isEditMode) {
                 initialStatus?.pics.orEmpty().toExistingComposerMedia()
             } else {
-                initialMediaUris.take(9).map { ComposerMediaItem.Local(PlatformUri(it)) }
+                initialMediaUris.distinct().take(9).map { ComposerMediaItem.Local(PlatformUri(it)) }
             },
         )
     }
@@ -220,11 +356,15 @@ fun PublishScreen(
                     field = TextFieldValue(freshText, TextRange(freshText.length))
                 }
                 if (!userEditedMedia) {
-                    val existing = fresh.pics.toExistingComposerMedia()
-                    mediaItems = existing
-                    liveEnabled = existing
-                        .filter { it.pic.isLive }
-                        .associate { it.key to true } + liveEnabled
+                    if (isDraggingMedia) {
+                        deferredFreshPics = fresh.pics
+                    } else {
+                        val existing = fresh.pics.toExistingComposerMedia()
+                        mediaItems = existing
+                        liveEnabled = existing
+                            .filter { it.pic.isLive }
+                            .associate { it.key to true } + liveEnabled
+                    }
                 }
                 if (!userEditedVisibility) {
                     val mapped = fresh.visibility.toWeiboVisibility()
@@ -247,6 +387,21 @@ fun PublishScreen(
         } finally {
             loadingEditTarget = false
         }
+    }
+
+    LaunchedEffect(isDraggingMedia, deferredFreshPics, userEditedMedia) {
+        val pendingPics = deferredFreshPics ?: return@LaunchedEffect
+        if (userEditedMedia) {
+            deferredFreshPics = null
+            return@LaunchedEffect
+        }
+        if (isDraggingMedia) return@LaunchedEffect
+        deferredFreshPics = null
+        val existing = pendingPics.toExistingComposerMedia()
+        mediaItems = existing
+        liveEnabled = existing
+            .filter { it.pic.isLive }
+            .associate { it.key to true } + liveEnabled
     }
 
     LaunchedEffect(mediaItems, supportsLivePhoto) {
@@ -294,7 +449,8 @@ fun PublishScreen(
         field = TextFieldValue(next, TextRange(nextPos))
     }
 
-    val picker = rememberPhotoPicker(maxSelection = 9) { picked ->
+    val remainingMediaCount = remainingPublishMediaCount(maxMediaCount, mediaItems.size)
+    val picker = rememberPhotoPicker(maxSelection = remainingMediaCount.coerceAtLeast(1)) { picked ->
         val uris = picked.map { PickedMediaRegistry.register(it) }
         if (uris.isNotEmpty()) {
             userEditedMedia = true
@@ -302,6 +458,14 @@ fun PublishScreen(
             val additions = uris.distinct().filter { it !in existingLocal }.map { ComposerMediaItem.Local(it) }
             mediaItems = (mediaItems + additions).take(maxMediaCount)
         }
+    }
+
+    fun openPhotoPicker() {
+        if (remainingMediaCount <= 0) {
+            App.toast("最多只能选择 $maxMediaCount 张图片")
+            return
+        }
+        picker()
     }
 
     fun leave() {
@@ -438,7 +602,7 @@ fun PublishScreen(
                 .padding(padding)
                 .imePadding()
                 .scrollEndHaptic()
-                .verticalScroll(pageScrollState)
+                .verticalScroll(pageScrollState, enabled = !isDraggingMedia)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             if (loadingEditTarget) {
@@ -519,9 +683,18 @@ fun PublishScreen(
                 ImagePickerGrid(
                     items = mediaItems,
                     maxCount = maxMediaCount,
+                    enabled = !publishing,
                     liveDetected = liveDetected,
                     liveEnabled = liveEnabled,
                     supportsLivePhoto = supportsLivePhoto,
+                    modifier = Modifier.zIndex(if (isDraggingMedia) 1f else 0f),
+                    onDraggingChange = { isDraggingMedia = it },
+                    onReorder = { reordered ->
+                        if (reordered != mediaItems) {
+                            userEditedMedia = true
+                            mediaItems = reordered
+                        }
+                    },
                     onToggleLive = { item ->
                         if (supportsLivePhoto) {
                             userEditedMedia = true
@@ -534,7 +707,7 @@ fun PublishScreen(
                         mediaItems = mediaItems.filterNot { it.key == item.key }
                     },
                     onAdd = {
-                        picker()
+                        openPhotoPicker()
                     },
                 )
                 val hasLocalMotion = mediaItems.any { it is ComposerMediaItem.Local && liveDetected[it.uri] == true }
@@ -554,7 +727,7 @@ fun PublishScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(COUITheme.colorScheme.surfaceContainerHigh)
                             .clickable {
-                                picker()
+                                openPhotoPicker()
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -644,7 +817,7 @@ fun PublishScreen(
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ActionIcon(COUIIcons.Image, "", onClick = {
-                    picker()
+                    openPhotoPicker()
                 })
                 ActionIcon(CoboIcons.Emoji, "", onClick = { emojiOpen = true })
                 ActionIcon(CoboIcons.At, "", onClick = { insertAtSelection("@") })
@@ -729,104 +902,381 @@ fun PublishScreen(
 private fun ImagePickerGrid(
     items: List<ComposerMediaItem>,
     maxCount: Int,
+    enabled: Boolean,
     liveDetected: Map<PlatformUri, Boolean>,
     liveEnabled: Map<String, Boolean>,
     supportsLivePhoto: Boolean,
+    modifier: Modifier = Modifier,
+    onDraggingChange: (Boolean) -> Unit,
+    onReorder: (List<ComposerMediaItem>) -> Unit,
     onToggleLive: (ComposerMediaItem) -> Unit,
     onRemove: (ComposerMediaItem) -> Unit,
     onAdd: () -> Unit,
 ) {
-    val slotCount = if (items.size < maxCount) items.size + 1 else items.size
-    val rows = (slotCount + 2) / 3
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (row in 0 until rows) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (col in 0 until 3) {
-                    val index = row * 3 + col
-                    if (index < items.size) {
-                        val item = items[index]
-                        val isLivePhoto = when (item) {
-                            is ComposerMediaItem.Existing -> item.pic.isLive
-                            is ComposerMediaItem.Local -> liveDetected[item.uri] == true
-                        }
-                        val isLiveActive = isLivePhoto && supportsLivePhoto && (liveEnabled[item.key] ?: true)
-                        val previewModel: Any = when (item) {
-                            is ComposerMediaItem.Existing -> item.pic.thumb.ifBlank { item.pic.large }
-                            is ComposerMediaItem.Local -> item.uri
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(COUITheme.colorScheme.surfaceContainerHigh),
-                        ) {
-                            AsyncImage(
-                                model = previewModel,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
+    val scheme = COUITheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val spacingDp = 6.dp
+    val spacingPx = with(density) { spacingDp.toPx() }
+    val tileShape = remember { RoundedCornerShape(10.dp) }
+    val reorderSpring = remember {
+        spring<Offset>(
+            dampingRatio = 0.82f,
+            stiffness = Spring.StiffnessMediumLow,
+            visibilityThreshold = Offset(0.5f, 0.5f),
+        )
+    }
+    val liftSpring = remember {
+        spring<Float>(
+            dampingRatio = 0.82f,
+            stiffness = Spring.StiffnessMediumLow,
+        )
+    }
+
+    var draggedKey by remember { mutableStateOf<String?>(null) }
+    var dragOrder by remember { mutableStateOf<List<ComposerMediaItem>?>(null) }
+    var grabOffset by remember { mutableStateOf(Offset.Zero) }
+    var draggedTileTopLeft by remember { mutableStateOf(Offset.Zero) }
+    var settlingKey by remember { mutableStateOf<String?>(null) }
+    var settlingStartOffset by remember { mutableStateOf(Offset.Zero) }
+    var releaseSeq by remember { mutableIntStateOf(0) }
+
+    val isDragging = draggedKey != null
+    val displayItems = dragOrder ?: items
+    val canDrag = enabled && items.size >= 2
+
+    val currentItems by rememberUpdatedState(items)
+    val currentDisplayItems by rememberUpdatedState(displayItems)
+    val currentDraggedKey by rememberUpdatedState(draggedKey)
+    val currentDraggedTileTopLeft by rememberUpdatedState(draggedTileTopLeft)
+    val currentGrabOffset by rememberUpdatedState(grabOffset)
+    val currentMaxCount by rememberUpdatedState(maxCount)
+    val currentReleaseSeq by rememberUpdatedState(releaseSeq)
+    val currentOnDraggingChange by rememberUpdatedState(onDraggingChange)
+    val currentOnReorder by rememberUpdatedState(onReorder)
+
+    DisposableEffect(canDrag) {
+        if (!canDrag && currentDraggedKey != null) {
+            draggedKey = null
+            dragOrder = null
+            currentOnDraggingChange(false)
+        }
+        onDispose {
+            if (currentDraggedKey != null) {
+                currentOnDraggingChange(false)
+            }
+        }
+    }
+
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (isDragging) 0f else 1f,
+        animationSpec = tween(durationMillis = 120),
+        label = "publish_grid_overlay_alpha",
+    )
+    val indexBadgeAlpha by animateFloatAsState(
+        targetValue = if (isDragging) 1f else 0f,
+        animationSpec = tween(durationMillis = 120),
+        label = "publish_grid_index_alpha",
+    )
+    val addTileAlpha by animateFloatAsState(
+        targetValue = if (isDragging) 0.4f else 1f,
+        animationSpec = tween(durationMillis = 120),
+        label = "publish_grid_add_alpha",
+    )
+
+    fun finishDrag(commit: Boolean) {
+        val activeKey = currentDraggedKey
+        val result = dragOrder
+        val releaseTopLeft = currentDraggedTileTopLeft
+        if (activeKey != null) {
+            settlingKey = activeKey
+            settlingStartOffset = releaseTopLeft
+            releaseSeq += 1
+        }
+        if (commit && result != null && result != currentItems) {
+            currentOnReorder(result)
+        }
+        draggedKey = null
+        dragOrder = null
+        currentOnDraggingChange(false)
+        if (commit && activeKey != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val gridWidthPx = with(density) { maxWidth.toPx() }
+        val cellSizePx = ((gridWidthPx - spacingPx * (PUBLISH_GRID_COLUMNS - 1)) / PUBLISH_GRID_COLUMNS)
+            .coerceAtLeast(0f)
+        val cellSizeDp = with(density) { cellSizePx.toDp() }
+        val rows = publishGridRowCount(displayItems.size, maxCount, PUBLISH_GRID_COLUMNS)
+        val gridHeightDp = cellSizeDp * rows + spacingDp * (rows - 1).coerceAtLeast(0)
+        val currentCellSizePx by rememberUpdatedState(cellSizePx)
+        val currentSpacingPx by rememberUpdatedState(spacingPx)
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(gridHeightDp)
+                .then(
+                    if (canDrag) {
+                        Modifier.pointerInput(canDrag) {
+                            detectDragGesturesAfterLongPress(
+                                onDragStart = { startOffset ->
+                                    val cell = currentCellSizePx
+                                    val spacing = currentSpacingPx
+                                    val snapshot = currentItems
+                                    val startIdx = hitTestPublishImageIndex(
+                                        x = startOffset.x,
+                                        y = startOffset.y,
+                                        itemCount = snapshot.size,
+                                        cellSizePx = cell,
+                                        spacingPx = spacing,
+                                    ) ?: return@detectDragGesturesAfterLongPress
+                                    val targetItem = snapshot[startIdx]
+                                    val slotPt = publishGridSlotOffset(startIdx, cell, spacing)
+                                    val slotTopLeft = Offset(slotPt.x, slotPt.y)
+                                    draggedKey = targetItem.key
+                                    dragOrder = snapshot
+                                    grabOffset = startOffset - slotTopLeft
+                                    draggedTileTopLeft = slotTopLeft
+                                    settlingKey = null
+                                    currentOnDraggingChange(true)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onDrag = { change, _ ->
+                                    val activeKey = currentDraggedKey ?: return@detectDragGesturesAfterLongPress
+                                    change.consume()
+                                    val cell = currentCellSizePx
+                                    val spacing = currentSpacingPx
+                                    val newTopLeft = change.position - currentGrabOffset
+                                    draggedTileTopLeft = newTopLeft
+                                    val halfCell = cell / 2f
+                                    val curOrder = currentDisplayItems
+                                    val curIdx = curOrder.indexOfFirst { it.key == activeKey }
+                                    if (curIdx < 0) return@detectDragGesturesAfterLongPress
+                                    val targetIdx = resolvePublishGridTargetIndex(
+                                        pointerX = newTopLeft.x + halfCell,
+                                        pointerY = newTopLeft.y + halfCell,
+                                        currentIndex = curIdx,
+                                        itemCount = curOrder.size,
+                                        maxCount = currentMaxCount,
+                                        cellSizePx = cell,
+                                        spacingPx = spacing,
+                                    )
+                                    if (targetIdx != curIdx) {
+                                        val nextOrder = movePublishGridItem(curOrder, curIdx, targetIdx)
+                                        if (nextOrder !== curOrder) {
+                                            dragOrder = nextOrder
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    }
+                                },
+                                onDragEnd = { finishDrag(commit = true) },
+                                onDragCancel = { finishDrag(commit = false) },
                             )
-                            if (isLivePhoto) {
-                                Row(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(5.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.Black.copy(alpha = if (isLiveActive) 0.62f else 0.42f))
-                                        .then(
-                                            if (supportsLivePhoto) {
-                                                Modifier.clickable { onToggleLive(item) }
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                        .padding(horizontal = 6.dp, vertical = 3.dp)
-                                        .testTag("publish_live_toggle_$index"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        painter = kmpPainterResource(Res.drawable.ic_live_photo),
-                                        contentDescription = if (isLiveActive) "实况已开启" else "实况已关闭",
-                                        modifier = Modifier.size(12.dp),
-                                        tint = if (isLiveActive) Color.White else Color.White.copy(alpha = 0.62f),
-                                    )
-                                    Spacer(Modifier.width(3.dp))
-                                    Text(
-                                        text = if (isLiveActive) "实况" else "静图",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = if (isLiveActive) Color.White else Color.White.copy(alpha = 0.68f),
-                                    )
-                                }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+        ) {
+            if (displayItems.size < maxCount) {
+                val addSlot = publishGridSlotOffset(displayItems.size, cellSizePx, spacingPx)
+                Box(
+                    modifier = Modifier
+                        .size(cellSizeDp)
+                        .zIndex(-1f)
+                        .offset { IntOffset(addSlot.x.roundToInt(), addSlot.y.roundToInt()) }
+                        .graphicsLayer { alpha = addTileAlpha }
+                        .clip(tileShape)
+                        .background(scheme.surfaceContainerHigh)
+                        .clickable(enabled = !isDragging && enabled, onClick = onAdd),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(COUIIcons.Add, "添加图片", Modifier.size(26.dp))
+                }
+            }
+
+            displayItems.forEachIndexed { index, item ->
+                key(item.key) {
+                    val isLivePhoto = when (item) {
+                        is ComposerMediaItem.Existing -> item.pic.isLive
+                        is ComposerMediaItem.Local -> liveDetected[item.uri] == true
+                    }
+                    val isLiveActive = isLivePhoto && supportsLivePhoto && (liveEnabled[item.key] ?: true)
+                    val previewModel: Any = when (item) {
+                        is ComposerMediaItem.Existing -> item.pic.thumb.ifBlank { item.pic.large }
+                        is ComposerMediaItem.Local -> item.uri
+                    }
+                    val slotPt = publishGridSlotOffset(index, cellSizePx, spacingPx)
+                    val targetOffset = Offset(slotPt.x, slotPt.y)
+                    val geometryKey = cellSizePx.roundToInt() * 31 + spacingPx.roundToInt()
+                    val isThisDragging = draggedKey == item.key
+                    val isThisSettling = settlingKey == item.key
+
+                    val itemOffset = remember { Animatable(targetOffset, Offset.VectorConverter) }
+                    var lastGeometryKey by remember { mutableIntStateOf(geometryKey) }
+                    var snappedReleaseSeq by remember { mutableIntStateOf(0) }
+                    val needsReleaseSnap = isThisSettling && snappedReleaseSeq != releaseSeq
+
+                    LaunchedEffect(isThisDragging, releaseSeq, targetOffset, geometryKey) {
+                        if (isThisDragging) return@LaunchedEffect
+                        val shouldSnapRelease = settlingKey == item.key && snappedReleaseSeq != releaseSeq
+                        if (lastGeometryKey != geometryKey) {
+                            lastGeometryKey = geometryKey
+                            if (shouldSnapRelease) snappedReleaseSeq = releaseSeq
+                            itemOffset.snapTo(targetOffset)
+                            if (settlingKey == item.key && currentReleaseSeq == releaseSeq) {
+                                settlingKey = null
                             }
+                            return@LaunchedEffect
+                        }
+                        if (shouldSnapRelease) {
+                            itemOffset.snapTo(settlingStartOffset)
+                            snappedReleaseSeq = releaseSeq
+                        }
+                        if (itemOffset.value != targetOffset) {
+                            itemOffset.animateTo(targetOffset, reorderSpring)
+                        }
+                        if (settlingKey == item.key && currentReleaseSeq == releaseSeq) {
+                            settlingKey = null
+                        }
+                    }
+
+                    val tileScale by animateFloatAsState(
+                        targetValue = if (isThisDragging) 1.08f else 1f,
+                        animationSpec = liftSpring,
+                        label = "publish_grid_scale",
+                    )
+                    val tileAlpha by animateFloatAsState(
+                        targetValue = if (isThisDragging) 0.96f else 1f,
+                        animationSpec = tween(durationMillis = 120),
+                        label = "publish_grid_alpha",
+                    )
+                    val elevationDp by animateDpAsState(
+                        targetValue = if (isThisDragging) 10.dp else 0.dp,
+                        animationSpec = tween(durationMillis = 120),
+                        label = "publish_grid_elevation",
+                    )
+                    val borderAlpha by animateFloatAsState(
+                        targetValue = if (isThisDragging) 0.9f else 0f,
+                        animationSpec = tween(durationMillis = 120),
+                        label = "publish_grid_border",
+                    )
+                    val tileZIndex = when {
+                        isThisDragging -> 10f
+                        isThisSettling -> 5f
+                        else -> 0f
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(cellSizeDp)
+                            .zIndex(tileZIndex)
+                            .offset {
+                                val current = when {
+                                    isThisDragging -> draggedTileTopLeft
+                                    needsReleaseSnap -> settlingStartOffset
+                                    else -> itemOffset.value
+                                }
+                                IntOffset(current.x.roundToInt(), current.y.roundToInt())
+                            }
+                            .graphicsLayer {
+                                scaleX = tileScale
+                                scaleY = tileScale
+                                alpha = tileAlpha
+                                shadowElevation = elevationDp.toPx()
+                                shape = tileShape
+                                clip = true
+                            }
+                            .background(scheme.surfaceContainerHigh)
+                            .then(
+                                if (borderAlpha > 0.01f) {
+                                    Modifier.border(
+                                        width = 1.5.dp,
+                                        color = scheme.primary.copy(alpha = borderAlpha),
+                                        shape = tileShape,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    ) {
+                        AsyncImage(
+                            model = previewModel,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (indexBadgeAlpha > 0.01f) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(5.dp)
+                                    .graphicsLayer { alpha = indexBadgeAlpha }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                        if (isLivePhoto && overlayAlpha > 0.01f) {
+                            Row(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(5.dp)
+                                    .graphicsLayer { alpha = overlayAlpha }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color.Black.copy(alpha = if (isLiveActive) 0.62f else 0.42f))
+                                    .then(
+                                        if (supportsLivePhoto && !isDragging) {
+                                            Modifier.clickable { onToggleLive(item) }
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                    .testTag("publish_live_toggle_$index"),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    painter = kmpPainterResource(Res.drawable.ic_live_photo),
+                                    contentDescription = if (isLiveActive) "实况已开启" else "实况已关闭",
+                                    modifier = Modifier.size(12.dp),
+                                    tint = if (isLiveActive) Color.White else Color.White.copy(alpha = 0.62f),
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = if (isLiveActive) "实况" else "静图",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isLiveActive) Color.White else Color.White.copy(alpha = 0.68f),
+                                )
+                            }
+                        }
+                        if (overlayAlpha > 0.01f) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(4.dp)
+                                    .graphicsLayer { alpha = overlayAlpha }
                                     .size(20.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(COUITheme.colorScheme.background.copy(alpha = 0.85f))
-                                    .clickable { onRemove(item) },
+                                    .background(scheme.background.copy(alpha = 0.85f))
+                                    .clickable(enabled = !isDragging) { onRemove(item) },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(COUIIcons.Close, "移除", Modifier.size(14.dp))
                             }
                         }
-                    } else if (index == items.size && items.size < maxCount) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .aspectRatio(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(COUITheme.colorScheme.surfaceContainerHigh)
-                                .clickable(onClick = onAdd),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(COUIIcons.Add, "添加图片", Modifier.size(26.dp))
-                        }
-                    } else {
-                        Spacer(Modifier.weight(1f))
                     }
                 }
             }
