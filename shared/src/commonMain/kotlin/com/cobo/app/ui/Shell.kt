@@ -421,7 +421,6 @@ fun MainShell(nav: NavState) {
     val messagesTabBackdrop = rememberOffscreenCachedLayerBackdrop(
         enabled = blur && tabUsesOwnBackdrop,
     )
-    val activeBottomBarBackdrop = if (tabUsesOwnBackdrop) messagesTabBackdrop else backdrop
     val searchBackdrop = rememberLayerBackdrop()
     val scope = rememberCoroutineScope()
     // Both bars float over the three pages, so their edges are reported here and read by
@@ -1418,6 +1417,8 @@ fun MainShell(nav: NavState) {
                 blur && (!tabUsesOwnBackdrop || feedWeight.value > 0.0005f || meWeight.value > 0.0005f)
             }
         }
+        // C30: 切入消息时先采样两页正在淡入淡出的画面，外层停止录制后再切到消息页。
+        val activeBottomBarBackdrop = if (tabUsesOwnBackdrop && !shellBackdropActive) messagesTabBackdrop else backdrop
         val feedTopStripHost = rememberSharedTopStripBackdrop(
             source = backdrop,
             enabled = shellBackdropActive && !feedSearchExpanded,
