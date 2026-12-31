@@ -2953,7 +2953,13 @@ private fun RouteContentBody(route: Route, nav: NavState) {
         is Route.EditHistory -> EditHistoryScreen(nav, route.mid)
         is Route.Profile -> ProfileScreen(nav, route.uid)
         is Route.Relations -> RelationsScreen(nav, route.uid, route.kind)
-        is Route.Publish -> PublishScreen(nav, route.draft, initialMediaUris = route.initialMediaUris)
+        is Route.Publish -> PublishScreen(
+            nav = nav,
+            draft = route.draft,
+            initialMediaUris = route.initialMediaUris,
+            initialSuperTopicId = route.superTopicId,
+            initialSuperTopicTitle = route.superTopicTitle,
+        )
         is Route.EditStatus -> PublishScreen(nav, draft = "", editStatusId = route.id, editStatusMid = route.mid)
         is Route.Chat -> ChatScreen(
             nav = nav,

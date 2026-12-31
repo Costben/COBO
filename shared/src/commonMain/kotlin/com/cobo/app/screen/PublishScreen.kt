@@ -51,12 +51,15 @@ import coil3.compose.AsyncImage
 import com.cobo.app.App
 import com.cobo.app.data.MotionPhotoParser
 import com.cobo.app.data.Pic
+import com.cobo.app.data.PublishSuperTopic
 import com.cobo.app.data.Repo
 import com.cobo.app.data.StatusMemory
 import com.cobo.app.data.WeiboVisibility
 import com.cobo.app.data.applyComposerReplacement
+import com.cobo.app.data.cleanSuperTopicTitle
 import com.cobo.app.data.detectComposerTrigger
 import com.cobo.app.data.editableStatusText
+import com.cobo.app.data.normalizePublishSuperTopicId
 import com.cobo.app.data.toWeiboVisibility
 import com.cobo.app.ui.CoboIcons
 import com.cobo.app.ui.NavState
@@ -66,6 +69,7 @@ import com.cobo.app.ui.components.BackIconButton
 import com.cobo.app.ui.components.ComposerSuggestPanel
 import com.cobo.app.ui.components.LoadingState
 import com.cobo.app.ui.components.MentionHighlightVisualTransformation
+import com.cobo.app.ui.components.SuperTopicPickerSheet
 import com.cobo.app.ui.components.VisibilityPickerDialog
 import com.cobo.app.ui.components.VisibilityPill
 import com.cobo.app.ui.components.WeiboEmojiPanel
@@ -115,6 +119,8 @@ fun PublishScreen(
     editStatusId: String? = null,
     editStatusMid: String = "",
     initialMediaUris: List<String> = emptyList(),
+    initialSuperTopicId: String = "",
+    initialSuperTopicTitle: String = "",
 ) {
     val isEditMode = !editStatusId.isNullOrBlank()
     val initialStatus = remember(editStatusId, editStatusMid) {
@@ -175,9 +181,33 @@ fun PublishScreen(
         )
     }
     var visibilityDialog by remember { mutableStateOf(false) }
+    val superTopicFeatureEnabled = !isEditMode && (App.settings.publishSuperTopicEnabled || initialSuperTopicId.isNotBlank())
+    var selectedSuperTopic by remember(editStatusId, initialSuperTopicId, initialSuperTopicTitle) {
+        val normalizedId = if (isEditMode) null else normalizePublishSuperTopicId(initialSuperTopicId)
+        val initialTopic = normalizedId?.let { id ->
+            PublishSuperTopic(
+                containerId = id,
+                title = cleanSuperTopicTitle(initialSuperTopicTitle).ifBlank { initialSuperTopicTitle.trim() },
+                syncToTimeline = true,
+            )
+        }
+        mutableStateOf(initialTopic)
+    }
+    var superTopicSheetOpen by remember { mutableStateOf(false) }
     val supportsLivePhoto = remember(App.repo.session) { App.repo.supportsLivePhotoPublish() }
     val supportsEdit = remember(App.repo.session) { App.repo.supportsEditStatus() }
     val maxMediaCount = if (isEditMode && editingStatus?.retweeted != null) 1 else 9
+
+    LaunchedEffect(selectedSuperTopic?.containerId) {
+        val current = selectedSuperTopic ?: return@LaunchedEffect
+        if (current.title.isNotBlank()) return@LaunchedEffect
+        val fetched = runCatching { App.repo.superTopic(current.containerId).info.title }.getOrNull()
+            ?.let { cleanSuperTopicTitle(it).ifBlank { it.trim() } }
+            ?.takeIf { it.isNotBlank() && it != "超话" }
+        if (!fetched.isNullOrBlank() && selectedSuperTopic?.containerId == current.containerId) {
+            selectedSuperTopic = selectedSuperTopic?.copy(title = fetched)
+        }
+    }
 
     LaunchedEffect(editStatusId, editStatusMid) {
         if (!isEditMode || editStatusId.isNullOrBlank()) return@LaunchedEffect
@@ -313,6 +343,19 @@ fun PublishScreen(
                                     publishing = true
                                     error = null
                                     try {
+                                        val activeTopic = if (isEditMode) null else selectedSuperTopic
+                                        val resolvedTopic = if (activeTopic != null && activeTopic.title.isBlank()) {
+                                            val fetched = runCatching { App.repo.superTopic(activeTopic.containerId).info.title }
+                                                .getOrNull()
+                                                ?.let { cleanSuperTopicTitle(it).ifBlank { it.trim() } }
+                                                ?.takeIf { it.isNotBlank() && it != "超话" }
+                                            if (fetched.isNullOrBlank()) {
+                                                throw IllegalStateException("正在获取超话名称，请稍候再试")
+                                            }
+                                            activeTopic.copy(title = fetched).also { selectedSuperTopic = it }
+                                        } else {
+                                            activeTopic
+                                        }
                                         val localItems = mediaItems.filterIsInstance<ComposerMediaItem.Local>()
                                         val uploadedByKey = HashMap<String, String>(localItems.size)
                                         localItems.forEachIndexed { index, item ->
@@ -327,7 +370,11 @@ fun PublishScreen(
                                             } else {
                                                 "上传图片 ${index + 1}/${localItems.size}"
                                             }
-                                            uploadedByKey[item.key] = App.repo.uploadImage(item.uri, asLivePhoto = sendAsLive)
+                                            uploadedByKey[item.key] = App.repo.uploadImage(
+                                                uri = item.uri,
+                                                asLivePhoto = sendAsLive,
+                                                preferDesktop = resolvedTopic != null,
+                                            )
                                         }
                                         if (isEditMode) {
                                             val target = editingStatus ?: throw IllegalStateException("未获取到微博详情")
@@ -358,8 +405,9 @@ fun PublishScreen(
                                             App.repo.publish(
                                                 text = field.text.trim(),
                                                 picIds = ids,
-                                                visible = visibility.code,
-                                                listId = visibility.listId,
+                                                visible = if (resolvedTopic != null) 0 else visibility.code,
+                                                listId = if (resolvedTopic != null) null else visibility.listId,
+                                                superTopic = resolvedTopic,
                                             )
                                             App.toast("发布成功")
                                             App.notifyPublished()
@@ -520,6 +568,79 @@ fun PublishScreen(
                     )
                 }
             }
+            val boundTopic = if (isEditMode) null else selectedSuperTopic
+            if (boundTopic != null) {
+                Spacer(Modifier.height(10.dp))
+                val scheme = COUITheme.colorScheme
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(scheme.surfaceContainerHigh)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("publish_selected_supertopic"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = CoboIcons.SuperTopic,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = scheme.primary,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = boundTopic.title.ifBlank { "加载超话名称…" },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { superTopicSheetOpen = true },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (boundTopic.syncToTimeline) {
+                                    scheme.primary.copy(alpha = 0.14f)
+                                } else {
+                                    scheme.secondaryContainer
+                                },
+                            )
+                            .clickable {
+                                selectedSuperTopic = boundTopic.copy(syncToTimeline = !boundTopic.syncToTimeline)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("publish_supertopic_sync_toggle"),
+                    ) {
+                        Text(
+                            text = if (boundTopic.syncToTimeline) "同步到主页" else "仅发超话",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (boundTopic.syncToTimeline) scheme.primary else scheme.onSurfaceSecondary,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .clickable { selectedSuperTopic = null }
+                            .testTag("publish_supertopic_clear"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = COUIIcons.Close,
+                            contentDescription = "移除超话",
+                            modifier = Modifier.size(14.dp),
+                            tint = scheme.onSurfaceSecondary,
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ActionIcon(COUIIcons.Image, "", onClick = {
@@ -528,9 +649,27 @@ fun PublishScreen(
                 ActionIcon(CoboIcons.Emoji, "", onClick = { emojiOpen = true })
                 ActionIcon(CoboIcons.At, "", onClick = { insertAtSelection("@") })
                 ActionIcon(CoboIcons.Topic, "", onClick = { insertAtSelection("##", cursorBack = 1) })
+                if (superTopicFeatureEnabled) {
+                    ActionIcon(
+                        icon = CoboIcons.SuperTopic,
+                        text = "",
+                        modifier = Modifier.testTag("publish_supertopic"),
+                        tint = if (boundTopic != null) {
+                            COUITheme.colorScheme.primary
+                        } else {
+                            COUITheme.colorScheme.onSurfaceSecondary
+                        },
+                        contentDescription = "选择超话",
+                        onClick = { superTopicSheetOpen = true },
+                    )
+                }
                 Spacer(Modifier.weight(1f))
-                VisibilityPill(visibility = visibility) {
-                    visibilityDialog = true
+                VisibilityPill(visibility = if (boundTopic != null) WeiboVisibility.Public else visibility) {
+                    if (boundTopic != null) {
+                        App.toast("超话微博仅支持公开可见")
+                    } else {
+                        visibilityDialog = true
+                    }
                 }
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -574,6 +713,16 @@ fun PublishScreen(
         },
         onDismiss = { visibilityDialog = false },
     )
+
+    if (superTopicFeatureEnabled) {
+        SuperTopicPickerSheet(
+            show = superTopicSheetOpen,
+            selected = selectedSuperTopic,
+            onSelect = { picked -> selectedSuperTopic = picked },
+            onClear = { selectedSuperTopic = null },
+            onDismiss = { superTopicSheetOpen = false },
+        )
+    }
 }
 
 @Composable

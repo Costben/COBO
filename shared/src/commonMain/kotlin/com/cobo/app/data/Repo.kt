@@ -343,6 +343,81 @@ internal fun groupIdsParam(ids: List<String>): String =
 internal fun effectiveRepostText(text: String, isComment: Boolean): String =
     if (isComment && text.isBlank()) "转发微博" else text
 
+internal fun buildDesktopPublishForm(
+    text: String,
+    visible: Int = 0,
+    picIds: List<String> = emptyList(),
+    picMimes: Map<String, String> = emptyMap(),
+    listId: String? = null,
+    superTopicId: String? = null,
+    syncMblog: Boolean = true,
+): LinkedHashMap<String, String> {
+    val form = LinkedHashMap<String, String>()
+    val normalizedTopicId = normalizePublishSuperTopicId(superTopicId)
+    form["content"] = text
+    if (normalizedTopicId != null) {
+        form["visible"] = "0"
+        form["page_id"] = normalizedTopicId
+        form["topic_id"] = "1022:$normalizedTopicId"
+        form["sync_mblog"] = if (syncMblog) "1" else "0"
+    } else {
+        form["visible"] = visible.toString()
+        if (visible == 3 && !listId.isNullOrBlank()) {
+            form["list_id"] = listId
+        }
+    }
+    form["share_id"] = ""
+    form["media"] = ""
+    form["vote"] = ""
+    if (picIds.isNotEmpty()) {
+        form["need_transcode"] = "1"
+        val arr = JSONArray()
+        for (pid in picIds) {
+            arr.put(
+                JSONObject()
+                    .put("type", picMimes[pid]?.takeIf { it.isNotBlank() } ?: "image/jpeg")
+                    .put("pid", pid),
+            )
+        }
+        form["pic_id"] = arr.toString()
+    }
+    return form
+}
+
+internal fun parseDesktopPublishResult(
+    root: JSONObject,
+    fallback: String = "发布失败",
+): JSONObject {
+    val code = root.str("code").trim()
+    val errno = root.str("errno").ifBlank { root.str("error_code") }.trim()
+    val hasExplicitFailure =
+        (root.has("ok") && root.optInt("ok", 0) != 1) ||
+            (errno.isNotEmpty() && errno != "0") ||
+            (code.isNotEmpty() && code != "0" && code != "100000")
+    if (hasExplicitFailure) {
+        val msg = root.str("msg")
+            .ifBlank { root.str("errmsg") }
+            .ifBlank { root.str("message", fallback) }
+        val resolvedCode = errno.ifBlank { code.takeIf { it.isNotEmpty() && it != "0" && it != "100000" } }
+        val verifyUrl = extractVerifyUrlFromJson(root, resolvedCode, msg)
+        throw ApiException(msg, resolvedCode, verifyUrl = verifyUrl)
+    }
+    val data = root.optJSONObject("data")
+    val hasCreatedId = data != null && (
+        data.str("idstr").isNotBlank() ||
+            data.str("mid").isNotBlank() ||
+            data.str("id").isNotBlank()
+        )
+    if (root.optInt("ok", 0) == 1 || code == "100000" || hasCreatedId) {
+        return root
+    }
+    val msg = root.str("msg")
+        .ifBlank { root.str("errmsg") }
+        .ifBlank { root.str("message", fallback) }
+    val verifyUrl = extractVerifyUrlFromJson(root, null, msg)
+    throw ApiException(msg, verifyUrl = verifyUrl)
+}
+
 internal fun buildDesktopCommentForm(
     id: String,
     comment: String,
@@ -576,6 +651,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     private val uploadedContainerMedia =
         SynchronizedMap<String, ContainerApi.UploadedMedia>()
+
+    private val uploadedPicMimes = SynchronizedMap<String, String>()
 
     private val visitorLock = Mutex()
 
@@ -1350,6 +1427,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         cachedHotspotTopics = emptyList()
         relationCursors.clear()
         uploadedContainerMedia.clear()
+        uploadedPicMimes.clear()
         clientMobileRejectedSub = null
         clientMobileRejectedAt = 0L
         hotflowCommentIds.clear()
@@ -5808,19 +5886,64 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         picIds: List<String>,
         visible: Int = 0,
         listId: String? = null,
+        superTopic: PublishSuperTopic? = null,
     ): Boolean {
+        val normalizedTopicId = if (superTopic != null) {
+            normalizePublishSuperTopicId(superTopic.containerId)
+                ?: throw ApiException("超话参数无效")
+        } else {
+            null
+        }
+        val finalText = if (superTopic != null) {
+            formatSuperTopicPublishContent(text, superTopic.title)
+        } else {
+            text
+        }
+        val effectiveVisible = if (normalizedTopicId != null) 0 else visible
+        val effectiveListId = if (normalizedTopicId != null) null else listId
         val ok = if (isClientChannel()) {
             val mediaList = picIds.map { fid ->
                 uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
             }
-            val parts = ContainerApi.buildPublishParts(text, visible, mediaList, listId)
+            val parts = ContainerApi.buildPublishParts(
+                text = finalText,
+                visible = effectiveVisible,
+                media = mediaList,
+                listId = effectiveListId,
+                superTopicId = normalizedTopicId,
+                syncMblog = superTopic?.syncToTimeline ?: true,
+            )
             containerPostMultipart("statuses/send", parts = parts)
             true
+        } else if (normalizedTopicId != null) {
+            if (!hasDesktopCookie()) {
+                throw ApiException("当前网页登录缺少桌面端会话，暂不支持带超话发布，请重新登录或切换客户端登录")
+            }
+            val picMimes = picIds.mapNotNull { pid ->
+                uploadedPicMimes.remove(pid)?.let { pid to it }
+            }.toMap()
+            val form = buildDesktopPublishForm(
+                text = finalText,
+                visible = effectiveVisible,
+                picIds = picIds,
+                picMimes = picMimes,
+                listId = effectiveListId,
+                superTopicId = normalizedTopicId,
+                syncMblog = superTopic?.syncToTimeline ?: true,
+            )
+            val root = desktopPostFormAuthenticated(
+                path = "/ajax/statuses/update",
+                form = form,
+                referer = "https://weibo.com/p/$normalizedTopicId/super_index",
+            )
+            parseDesktopPublishResult(root)
+            true
         } else {
+            picIds.forEach { uploadedPicMimes.remove(it) }
             val form = LinkedHashMap<String, String>()
-            form["content"] = text
-            form["visible"] = visible.toString()
-            if (visible == 3 && !listId.isNullOrBlank()) form["list_id"] = listId
+            form["content"] = finalText
+            form["visible"] = effectiveVisible.toString()
+            if (effectiveVisible == 3 && !effectiveListId.isNullOrBlank()) form["list_id"] = effectiveListId
             if (picIds.isNotEmpty()) form["pic_ids"] = picIds.joinToString(",")
             postOk("https://m.weibo.cn/api/statuses/update", form)
         }
@@ -6060,7 +6183,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
 
     fun supportsLivePhotoPublish(): Boolean = isClientChannel()
 
-    suspend fun uploadImage(uri: PlatformUri, asLivePhoto: Boolean = false): String {
+    suspend fun uploadImage(
+        uri: PlatformUri,
+        asLivePhoto: Boolean = false,
+        preferDesktop: Boolean = false,
+    ): String {
         val bytes = PickedMediaRegistry.readBytes(uri) ?: throw ApiException("无法读取图片")
         val mime = PickedMediaRegistry.mimeType(uri) ?: "image/jpeg"
         val name = when {
@@ -6090,6 +6217,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 )
             }
             uploadedContainerMedia[uploaded.fid] = uploaded
+            uploadedPicMimes[uploaded.fid] = mime
             return uploaded.fid
         }
         val uploadBytes = motionParts?.stillBytes ?: bytes
@@ -6099,15 +6227,22 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 ContainerApi.uploadPic(uid, gsid, aid, uploadBytes, name, md5Hex, clientFrom = clientFrom)
             }
             uploadedContainerMedia[uploaded.fid] = uploaded
+            uploadedPicMimes[uploaded.fid] = mime
             return uploaded.fid
         }
-        if (isClientLogin()) {
+        if (isClientLogin() || (preferDesktop && hasDesktopCookie())) {
             val md5Hex = ContainerApi.md5Hex(uploadBytes)
-            val root = Api.uploadDesktopPic(uploadBytes, session?.uid.orEmpty(), md5Hex, mime, desktopCookie())
-            val pid = root.optJSONObject("pic")?.str("pid").orEmpty()
-                .ifBlank { root.optJSONObject("data")?.optJSONObject("pics")?.optJSONObject("pic_1")?.str("pid").orEmpty() }
-            if (pid.isBlank()) throw ApiException(root.str("msg").ifBlank { root.str("errno", "图片上传失败") })
-            return pid
+            try {
+                val root = Api.uploadDesktopPic(uploadBytes, session?.uid.orEmpty(), md5Hex, mime, desktopCookie())
+                val pid = root.optJSONObject("pic")?.str("pid").orEmpty()
+                    .ifBlank { root.optJSONObject("data")?.optJSONObject("pics")?.optJSONObject("pic_1")?.str("pid").orEmpty() }
+                if (pid.isBlank()) throw ApiException(root.str("msg").ifBlank { root.str("errno", "图片上传失败") })
+                uploadedPicMimes[pid] = mime
+                return pid
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (isClientLogin()) throw e
+            }
         }
         val cookie = loginCookie()
         val st = st()
@@ -6121,6 +6256,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         )
         val id = root.str("pic_id")
         if (id.isBlank()) throw ApiException(root.str("msg", "图片上传失败"))
+        uploadedPicMimes[id] = mime
         return id
     }
 

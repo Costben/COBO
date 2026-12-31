@@ -82,6 +82,43 @@ data class TopicSuggestion(
     val icon: String = "",
 )
 
+data class PublishSuperTopic(
+    val containerId: String,
+    val title: String,
+    val syncToTimeline: Boolean = true,
+)
+
+/** 规范化发博绑定的超话容器 ID（剥离可选 `1022:` 前缀，返回小写 `100808...`）。 */
+fun normalizePublishSuperTopicId(raw: String?): String? {
+    val cleaned = raw?.trim().orEmpty()
+    if (cleaned.isEmpty()) return null
+    val withoutPrefix = if (cleaned.startsWith("1022:", ignoreCase = true)) {
+        cleaned.substring(5).trim()
+    } else {
+        cleaned
+    }
+    return superTopicId(withoutPrefix)?.lowercase()
+}
+
+/** 构造发博接口使用的 `topic_id`（`1022:<100808...>`）。 */
+fun formatSuperTopicApiTopicId(raw: String?): String? =
+    normalizePublishSuperTopicId(raw)?.let { "1022:$it" }
+
+/** 构造超话发帖正文标签 `#超话名[超话]#`。 */
+fun formatSuperTopicTag(title: String): String {
+    val clean = cleanSuperTopicTitle(title).ifBlank { title.trim().trim('#').trim() }
+    return if (clean.isNotEmpty()) "#${clean}[超话]#" else ""
+}
+
+/** 确保发往超话的正文包含 `#超话名[超话]#` 标签（忽略大小写去重）。 */
+fun formatSuperTopicPublishContent(text: String, title: String): String {
+    val trimmed = text.trim()
+    val tag = formatSuperTopicTag(title)
+    if (tag.isEmpty()) return trimmed
+    if (trimmed.contains(tag, ignoreCase = true)) return trimmed
+    return if (trimmed.isEmpty()) tag else "$tag $trimmed"
+}
+
 sealed interface ComposerTrigger {
     val replaceStart: Int
     val replaceEnd: Int
