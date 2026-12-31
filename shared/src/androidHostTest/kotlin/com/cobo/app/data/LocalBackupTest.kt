@@ -92,6 +92,7 @@ class LocalBackupTest {
             autoPromptFollowGroup = true,
             mergeTimeCommentReplies = false,
             commentButtonOpensComposer = true,
+            publishSuperTopicEnabled = true,
             inAppBrowser = false,
             foregroundUnreadPolling = true,
             unreadForegroundIntervalSec = 60,

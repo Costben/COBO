@@ -657,12 +657,22 @@ object ContainerApi {
         visible: Int = 0,
         media: List<UploadedMedia> = emptyList(),
         listId: String? = null,
+        superTopicId: String? = null,
+        syncMblog: Boolean = true,
     ): LinkedHashMap<String, String> {
         val parts = linkedMapOf<String, String>()
+        val normalizedTopicId = normalizePublishSuperTopicId(superTopicId)
         parts["content"] = text
-        parts["visible"] = visible.toString()
-        if (visible == 3 && !listId.isNullOrBlank()) {
-            parts["list_id"] = listId
+        if (normalizedTopicId != null) {
+            // 超话微博必须公开可见，并携带 topic_id / sync_mblog 绑定到超话社区。
+            parts["visible"] = "0"
+            parts["topic_id"] = "1022:$normalizedTopicId"
+            parts["sync_mblog"] = if (syncMblog) "1" else "0"
+        } else {
+            parts["visible"] = visible.toString()
+            if (visible == 3 && !listId.isNullOrBlank()) {
+                parts["list_id"] = listId
+            }
         }
         if (media.isNotEmpty()) {
             parts["media"] = buildPublishMediaJson(media)

@@ -345,6 +345,7 @@ private class SettingsUiState(context: PlatformContext) {
     var showHotBadge by mutableStateOf(App.settings.showHotBadge)
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
     var showFollowFeedPromotedTop by mutableStateOf(App.settings.showFollowFeedPromotedTop)
+    var publishSuperTopicEnabled by mutableStateOf(App.settings.publishSuperTopicEnabled)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
     var autoRefreshOnLaunch by mutableStateOf(App.settings.autoRefreshOnLaunch)
@@ -453,6 +454,7 @@ private class SettingsUiState(context: PlatformContext) {
         showHotBadge = App.settings.showHotBadge
         filterSeenRecommend = App.settings.filterSeenRecommend
         showFollowFeedPromotedTop = App.settings.showFollowFeedPromotedTop
+        publishSuperTopicEnabled = App.settings.publishSuperTopicEnabled
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
         autoRefreshOnLaunch = App.settings.autoRefreshOnLaunch
@@ -3455,6 +3457,25 @@ private fun feedReadingInteractionEntries(
             title = "评论按钮直接唤起输入",
             summary = "开启后点击列表和详情页的评论按钮直接打开输入框并弹出键盘",
             modifier = Modifier.testTag("settings_comment_button_opens_composer"),
+            cardListPosition = pos,
+        )
+    },
+    SettingsEntry(
+        id = "publish_super_topic_enabled",
+        title = "发微博支持选择超话",
+        summary = "开启后在发微博页显示超话入口，并在超话页顶栏显示发微博按钮",
+        keywords = "超话 发微博 发帖 同步 社区 supertopic publish chaohua",
+        rowType = SettingsRowType.Switch,
+    ) { pos ->
+        SettingsSwitchRow(
+            checked = state.publishSuperTopicEnabled,
+            onCheckedChange = {
+                state.publishSuperTopicEnabled = it
+                App.settings.applyPublishSuperTopicEnabled(it)
+            },
+            title = "发微博支持选择超话",
+            summary = "开启后在发微博页显示超话入口，并在超话页顶栏显示发微博按钮",
+            modifier = Modifier.testTag("settings_publish_super_topic_enabled"),
             cardListPosition = pos,
         )
     },

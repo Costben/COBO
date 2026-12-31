@@ -332,7 +332,12 @@ sealed interface Route {
     data class EditHistory(val mid: String) : Route
     data class Profile(val uid: String?) : Route
     data class Relations(val uid: String, val kind: RelationKind) : Route
-    data class Publish(val draft: String = "", val initialMediaUris: List<String> = emptyList()) : Route
+    data class Publish(
+        val draft: String = "",
+        val initialMediaUris: List<String> = emptyList(),
+        val superTopicId: String = "",
+        val superTopicTitle: String = "",
+    ) : Route
     data class EditStatus(val id: String, val mid: String = "") : Route
     data class Chat(
         val uid: String = "",

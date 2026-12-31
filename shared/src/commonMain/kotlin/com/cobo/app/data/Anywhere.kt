@@ -756,7 +756,7 @@ internal fun isSameLogicalRoute(
                 ))
         )
     is Route.Relations -> b is Route.Relations && a.uid == b.uid && a.kind == b.kind
-    is Route.Publish -> b is Route.Publish && a.draft == b.draft
+    is Route.Publish -> b is Route.Publish && a.draft == b.draft && a.superTopicId == b.superTopicId
     is Route.EditStatus -> b is Route.EditStatus && a.id == b.id
     is Route.Chat -> b is Route.Chat && a.uid == b.uid && a.gid == b.gid
     is Route.GroupInfo -> b is Route.GroupInfo && a.gid == b.gid

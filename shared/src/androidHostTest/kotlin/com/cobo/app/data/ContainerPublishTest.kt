@@ -399,4 +399,96 @@ class ContainerPublishTest {
         assertEquals("0096n9LBgy1ijed612gorj300g00g07x", pic.resolvedPicId())
         assertEquals("0030cVQlgx08CDPtjNDp0f0f0100osh10k01", pic.resolvedLiveVideoUsid())
     }
+
+    @Test
+    fun superTopicHelpersNormalizeIdAndDeduplicateContentTag() {
+        val rawId = "1022:100808ABCD1234EF5678901234567890123456"
+        assertEquals("100808abcd1234ef5678901234567890123456", normalizePublishSuperTopicId(rawId))
+        assertEquals("1022:100808abcd1234ef5678901234567890123456", formatSuperTopicApiTopicId(rawId))
+        assertEquals("#Android[超话]#", formatSuperTopicTag("Android超话"))
+        assertEquals("#Android[超话]# 今天不错", formatSuperTopicPublishContent("今天不错", "Android"))
+        assertEquals("前面 #android[超话]# 后面", formatSuperTopicPublishContent("前面 #android[超话]# 后面", "Android"))
+        assertEquals("#Android[超话]#", formatSuperTopicPublishContent("   ", "Android[超话]"))
+        assertEquals(null, normalizePublishSuperTopicId("not-a-topic"))
+    }
+
+    @Test
+    fun buildPublishPartsBindsSuperTopicAndForcesPublicVisibility() {
+        val cid = "100808abcdef0123456789abcdef0123456789"
+        val parts = ContainerApi.buildPublishParts(
+            text = "#Android[超话]# 打卡",
+            visible = 3,
+            media = listOf(
+                ContainerApi.UploadedMedia(fid = "pic1", md5 = "m1", bypass = "unistore.pic"),
+                ContainerApi.UploadedMedia(fid = "live1", md5 = "m2", bypass = "unistore.pic", subtype = "livephoto", videoFid = "vid1"),
+            ),
+            listId = "list99",
+            superTopicId = "1022:$cid",
+            syncMblog = false,
+        )
+        assertEquals("0", parts["visible"])
+        assertFalse(parts.containsKey("list_id"))
+        assertEquals("1022:$cid", parts["topic_id"])
+        assertEquals("0", parts["sync_mblog"])
+        val mediaArr = JSONArray(parts.getValue("media"))
+        assertEquals(2, mediaArr.length())
+        assertEquals("livephoto", mediaArr.getJSONObject(1).getString("subtype"))
+
+        val syncedParts = ContainerApi.buildPublishParts(
+            text = "#Android[超话]# 同步",
+            superTopicId = cid,
+            syncMblog = true,
+        )
+        assertEquals("1", syncedParts["sync_mblog"])
+    }
+
+    @Test
+    fun buildDesktopPublishFormAndParseResultSupportSuperTopicContract() {
+        val cid = "100808abcdef0123456789abcdef0123456789"
+        val textOnly = buildDesktopPublishForm(
+            text = "#Android[超话]# 纯文本",
+            visible = 1,
+            listId = "ignored",
+            superTopicId = cid,
+            syncMblog = true,
+        )
+        assertEquals("0", textOnly["visible"])
+        assertFalse(textOnly.containsKey("list_id"))
+        assertEquals(cid, textOnly["page_id"])
+        assertEquals("1022:$cid", textOnly["topic_id"])
+        assertEquals("1", textOnly["sync_mblog"])
+        assertEquals("", textOnly["share_id"])
+        assertEquals("", textOnly["media"])
+        assertEquals("", textOnly["vote"])
+        assertFalse(textOnly.containsKey("pic_id"))
+        assertFalse(textOnly.containsKey("need_transcode"))
+
+        val withPics = buildDesktopPublishForm(
+            text = "#Android[超话]# 多图",
+            picIds = listOf("p1", "p2"),
+            picMimes = mapOf("p1" to "image/png"),
+            superTopicId = cid,
+            syncMblog = false,
+        )
+        assertEquals("0", withPics["sync_mblog"])
+        assertEquals("1", withPics["need_transcode"])
+        val picArr = JSONArray(withPics.getValue("pic_id"))
+        assertEquals(2, picArr.length())
+        assertEquals("image/png", picArr.getJSONObject(0).getString("type"))
+        assertEquals("p1", picArr.getJSONObject(0).getString("pid"))
+        assertEquals("image/jpeg", picArr.getJSONObject(1).getString("type"))
+
+        assertEquals("1", parseDesktopPublishResult(JSONObject("""{"ok": 1}""")).str("ok"))
+        assertEquals("100000", parseDesktopPublishResult(JSONObject("""{"code": "100000"}""")).str("code"))
+        assertEquals(
+            "500123",
+            parseDesktopPublishResult(JSONObject("""{"data": {"idstr": "500123"}}""")).optJSONObject("data")?.str("idstr"),
+        )
+        try {
+            parseDesktopPublishResult(JSONObject("""{"ok": 0, "msg": "请先关注超话", "url": "https://passport.weibo.com/visitor/visitor"}"""))
+            fail("expected ApiException for ok=0")
+        } catch (e: ApiException) {
+            assertEquals("请先关注超话", e.message)
+        }
+    }
 }

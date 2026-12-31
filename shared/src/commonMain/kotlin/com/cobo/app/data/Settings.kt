@@ -1204,6 +1204,10 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var showFollowFeedPromotedTop by mutableStateOf(sp.getBoolean("show_follow_feed_promoted_top", false))
         private set
 
+    /** 发微博支持选择超话：开启后发微博工具栏显示超话入口，超话页顶栏显示发微博按钮。默认关（C27）。 */
+    var publishSuperTopicEnabled by mutableStateOf(sp.getBoolean("publish_super_topic_enabled", false))
+        private set
+
     /** 推荐已看记录保留天数，默认 7 天（可选 3 / 7 / 14 / 30 天）。 */
     var recommendSeenRetentionDays by mutableIntStateOf(
         RecommendSeenRetention.fromDays(
@@ -2097,6 +2101,11 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("show_follow_feed_promoted_top", value).apply()
     }
 
+    fun applyPublishSuperTopicEnabled(value: Boolean) {
+        publishSuperTopicEnabled = value
+        sp.edit().putBoolean("publish_super_topic_enabled", value).apply()
+    }
+
     fun applyRecommendSeenRetentionDays(days: Int) {
         val normalized = RecommendSeenRetention.fromDays(days).days
         recommendSeenRetentionDays = normalized
@@ -2555,6 +2564,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         reverseBrowse = reverseBrowse,
         filterSeenRecommend = filterSeenRecommend,
         showFollowFeedPromotedTop = showFollowFeedPromotedTop,
+        publishSuperTopicEnabled = publishSuperTopicEnabled,
         recommendSeenRetentionDays = recommendSeenRetentionDays,
         feedCardFrame = feedCardFrame,
         detailCardFrame = detailCardFrame,
@@ -2754,6 +2764,7 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.reverseBrowse?.let(::applyReverseBrowse)
         backup.filterSeenRecommend?.let(::applyFilterSeenRecommend)
         backup.showFollowFeedPromotedTop?.let(::applyShowFollowFeedPromotedTop)
+        backup.publishSuperTopicEnabled?.let(::applyPublishSuperTopicEnabled)
         backup.recommendSeenRetentionDays?.let(::applyRecommendSeenRetentionDays)
         backup.feedCardFrame?.let(::applyFeedCardFrame)
         backup.detailCardFrame?.let(::applyDetailCardFrame)

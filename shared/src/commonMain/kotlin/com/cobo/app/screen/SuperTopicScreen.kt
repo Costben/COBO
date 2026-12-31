@@ -174,6 +174,7 @@ import io.github.suqi8.coui.kmp.icon.COUIIcons
 import io.github.suqi8.coui.kmp.icon.extended.Close
 import io.github.suqi8.coui.kmp.icon.extended.All
 import io.github.suqi8.coui.kmp.icon.extended.Community
+import io.github.suqi8.coui.kmp.icon.extended.Edit
 import io.github.suqi8.coui.kmp.icon.extended.Favorites
 import io.github.suqi8.coui.kmp.icon.extended.GridView
 import io.github.suqi8.coui.kmp.icon.extended.Image
@@ -908,6 +909,20 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                 val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 val currentTab = tabs[pagerState.currentPage.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))]
                 val railActive = LocalVerticalRailActive.current
+                val publishSuperTopicEnabled = App.settings.publishSuperTopicEnabled
+                val openSuperTopicPublish: () -> Unit = {
+                    when {
+                        App.repo.guest -> App.toast("纯本地模式不能发微博")
+                        !loggedIn -> nav.push(Route.SmsLogin())
+                        else -> {
+                            val resolvedTitle = headerInfo?.title
+                                ?.takeIf { it.isNotBlank() && it != "超话" }
+                                ?.let(::cleanSuperTopicTitle)
+                                .orEmpty()
+                            nav.push(Route.Publish(superTopicId = baseId, superTopicTitle = resolvedTitle))
+                        }
+                    }
+                }
                 val filterScrollFraction: () -> Float = {
                     if (displayedSearchMode) {
                         searchScrollFraction()
@@ -950,18 +965,30 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                 ),
                             )
                         } else {
-                            listOf(
-                                backRailButton { nav.pop() },
-                                VerticalRailButton(
-                                    icon = COUIIcons.Search,
-                                    contentDescription = "搜索超话内容",
-                                    slotKey = "supertopic_search",
-                                    onClick = {
-                                        filterMenuOpen = false
-                                        searchStore.open()
-                                    },
-                                ),
-                            )
+                            buildList {
+                                add(backRailButton { nav.pop() })
+                                add(
+                                    VerticalRailButton(
+                                        icon = COUIIcons.Search,
+                                        contentDescription = "搜索超话内容",
+                                        slotKey = "supertopic_search",
+                                        onClick = {
+                                            filterMenuOpen = false
+                                            searchStore.open()
+                                        },
+                                    ),
+                                )
+                                if (publishSuperTopicEnabled) {
+                                    add(
+                                        VerticalRailButton(
+                                            icon = COUIIcons.Edit,
+                                            contentDescription = "在超话发微博",
+                                            slotKey = "supertopic_publish",
+                                            onClick = openSuperTopicPublish,
+                                        ),
+                                    )
+                                }
+                            }
                         },
                     )
                     val titleRowContent: @Composable () -> Unit = {
@@ -988,11 +1015,20 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                         }
                     }
                     val topBarExtraActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
-                        HighlightedIconButton(
-                            onClick = { nav.push(Route.Web(fallbackUrl, title)) },
-                            modifier = Modifier.couiTopAppBarActionItem().testTag("supertopic_web"),
-                        ) {
-                            Icon(CoboIcons.Globe, "网页查看", Modifier.size(24.dp))
+                        if (publishSuperTopicEnabled) {
+                            HighlightedIconButton(
+                                onClick = openSuperTopicPublish,
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("supertopic_publish"),
+                            ) {
+                                Icon(COUIIcons.Edit, "在超话发微博", Modifier.size(22.dp))
+                            }
+                        } else {
+                            HighlightedIconButton(
+                                onClick = { nav.push(Route.Web(fallbackUrl, title)) },
+                                modifier = Modifier.couiTopAppBarActionItem().testTag("supertopic_web"),
+                            ) {
+                                Icon(CoboIcons.Globe, "网页查看", Modifier.size(24.dp))
+                            }
                         }
                         if (loggedIn && followed == true) {
                             val isSigned = checkedInMsg != null
