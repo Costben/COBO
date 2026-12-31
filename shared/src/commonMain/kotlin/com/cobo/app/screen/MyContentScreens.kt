@@ -621,9 +621,10 @@ fun FavoritesScreen(
 /** 我赞过的微博列表页面。 */
 @Composable
 fun MyLikesScreen(nav: NavState) {
-    val store = remember {
-        FeedStore("my_likes") { cursor, force ->
-            val uid = App.repo.ownUid()
+    val accountKey = App.repo.session?.uid.orEmpty()
+    val store = remember(accountKey) {
+        FeedStore("my_likes_$accountKey") { cursor, force ->
+            val uid = accountKey.ifBlank { App.repo.ownUid() }
             App.repo.likedStatuses(uid, cursor, force)
         }
     }
@@ -777,11 +778,12 @@ private fun StatusFeedList(
                 fetched++
                 withFrameNanos { }
                 withFrameNanos { }
+                if (store.loadMorePaused) break
             }
             val info = listState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             val total = info.totalItemsCount
-            if (!store.end && store.error == null && total > 0 && last >= total - 3) {
+            if (!store.end && store.error == null && (store.loadMorePaused || (total > 0 && last >= total - 3))) {
                 autoFillExhausted = true
             }
         } finally {
@@ -796,13 +798,14 @@ private fun StatusFeedList(
     LaunchedEffect(listState, store, albumMode, albumFilter, store.items.isNotEmpty()) {
         snapshotFlow {
             val info = listState.layoutInfo
+            val canAutoLoad = !store.end && store.error == null && !store.loadMorePaused
             Triple(
                 info.visibleItemsInfo.lastOrNull()?.index ?: -1,
                 info.totalItemsCount,
-                store.end,
+                canAutoLoad,
             )
-        }.collect { (last, total, ended) ->
-            if (total > 0 && last >= total - 3 && store.items.isNotEmpty() && !ended && store.error == null) {
+        }.collect { (last, total, canAutoLoad) ->
+            if (total > 0 && last >= total - 3 && store.items.isNotEmpty() && canAutoLoad) {
                 if (!albumMode) {
                     if (!store.loading) store.loadMore()
                 } else if (!autoFillExhausted && !autoFilling) {
@@ -875,9 +878,25 @@ private fun StatusFeedList(
             if (store.items.isEmpty()) {
                 item(key = "my_content_empty_state") {
                     when {
-                        store.refreshing || (!store.loaded && store.error == null) -> LoadingState()
+                        store.refreshing || store.loading || (!store.loaded && store.error == null) -> LoadingState()
                         store.error != null -> ErrorState(store.error!!) {
                             scope.launch { store.refresh() }
+                        }
+                        !store.end && store.sinceId != null -> Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            EmptyState(emptyText)
+                            Text(
+                                text = if (store.loadMorePaused) "未发现新内容，轻点继续加载更多" else "轻点继续加载更多",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = COUITheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { scope.launch { store.loadMore() } }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
                         }
                         else -> EmptyState(emptyText)
                     }
@@ -969,12 +988,14 @@ private fun StatusFeedList(
                     )
                 }
             }
-            if (store.items.isNotEmpty() && (isLoadingMore || store.error != null || (shownItems.isNotEmpty() && (!albumMode || wallItems.isNotEmpty())))) {
+            val manualLoadMore = !store.end &&
+                store.sinceId != null &&
+                (store.loadMorePaused || (albumMode && autoFillExhausted && wallItems.isNotEmpty()))
+            if (store.items.isNotEmpty() && (isLoadingMore || store.error != null || manualLoadMore || (shownItems.isNotEmpty() && (!albumMode || wallItems.isNotEmpty())))) {
                 val footerMode = when {
                     isLoadingMore -> MediaWallFooterState.Loading
                     store.error != null -> MediaWallFooterState.ErrorRetry
-                    albumMode && autoFillExhausted && !store.end && wallItems.isNotEmpty() ->
-                        MediaWallFooterState.ManualLoadMore
+                    manualLoadMore -> MediaWallFooterState.ManualLoadMore
                     store.end -> MediaWallFooterState.End
                     else -> MediaWallFooterState.Hidden
                 }
@@ -982,7 +1003,7 @@ private fun StatusFeedList(
                     MediaWallFooter(
                         state = footerMode,
                         loadingText = "正在加载更多…",
-                        loadMoreText = "轻点继续加载更多",
+                        loadMoreText = if (store.loadMorePaused && !albumMode) "未发现新内容，轻点继续加载更多" else "轻点继续加载更多",
                         errorText = "加载失败，轻点重试",
                         endText = if (albumMode) "长按任意缩略图可查看原微博" else "没有更多了",
                         onLoadMore = {

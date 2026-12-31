@@ -605,6 +605,24 @@ class Store(
         return merged.size
     }
 
+    /**
+     * 批量合并云端同步收藏（[incoming] 按新→旧顺序），保留最新 500 条并维持新→旧顺序。
+     * 返回实际新增到本地收藏的条目数。
+     */
+    fun mergeSyncedFavorites(incoming: List<Status>): Int {
+        if (incoming.isEmpty()) return 0
+        val existing = favorites()
+        val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
+        val merged = mergeBackupFavorites(incoming, existing, limit = MaxBackupFavoritesLimit)
+        val changed = merged.size != existing.size || merged.indices.any { merged[it].id != existing[it].id }
+        if (changed) {
+            val out = JSONArray()
+            merged.forEach { out.put(statusToSnapshot(it)) }
+            write("favorites.json", out)
+        }
+        return merged.count { it.id !in existingIds }
+    }
+
     /** uid -> 关注标记 key。存空串表示「明确清掉」，和「没记过」要分开，否则服务端值会一直补回来。 */
     private fun readFollowTags(): JSONObject {
         val f = file("follows.json")
