@@ -104,6 +104,7 @@ import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.rememberAppBarVeiledBackdrop
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
@@ -794,7 +795,11 @@ fun NotificationsScreen(
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                     contentPadding = PaddingValues(horizontal = horizontalPadding),
-                                    backdrop = if (blur) backdrop else null,
+                                    backdrop = rememberAppBarVeiledBackdrop(
+                                        scrollFraction = notifScrollFraction,
+                                        containerColor = pageContainerColor(),
+                                        backdrop = if (blur) backdrop else null,
+                                    ),
                                 )
                             }
                         }

@@ -105,7 +105,6 @@ import com.cobo.app.platform.PlatformBackHandler
 import com.cobo.app.platform.PlatformPrefs
 import com.cobo.app.platform.urlEncode
 import com.cobo.app.ui.CoboIcons
-import com.cobo.app.ui.CoboSearchFilterTopAppBar
 import com.cobo.app.ui.LocalActiveFeedWallpaper
 import com.cobo.app.ui.LocalVerticalRailActive
 import com.cobo.app.ui.NavState
@@ -137,7 +136,10 @@ import com.cobo.app.ui.pageContainerColor
 import com.cobo.app.ui.pageSurfaceColor
 import com.cobo.app.ui.pinnedHeight
 import com.cobo.app.ui.rememberExpandOrigin
+import com.cobo.app.ui.recordTopStrip
+import com.cobo.app.ui.rememberBarDensity
 import com.cobo.app.ui.rememberListScrollFraction
+import com.cobo.app.ui.rememberSharedTopStripBackdrop
 import com.cobo.app.ui.topBarScrollPx
 import com.cobo.app.ui.twoRowPagerScrollAlpha
 import com.cobo.app.ui.wallpaperCardColors
@@ -161,6 +163,7 @@ import io.github.suqi8.coui.kmp.basic.TabRowWithContour
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.basic.TopAppBarDefaults
+import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBar
 import io.github.suqi8.coui.kmp.basic.TwoRowTopAppBarDefaults
 import io.github.suqi8.coui.kmp.basic.couiTopAppBarActionItem
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
@@ -506,6 +509,16 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
         fallbackTopHeight
     }
 
+    val stripBottomPaddingPx = with(rememberBarDensity()) {
+        (TwoRowTopAppBarDefaults.ExtraHeight + 16.dp).roundToPx()
+    }
+    val topStrip = rememberSharedTopStripBackdrop(
+        source = backdrop,
+        enabled = blur,
+        stripHeightPx = { with(density) { topBarHeight.roundToPx() } + stripBottomPaddingPx },
+    )
+    val topBarBackdrop = if (blur) topStrip.backdrop else null
+
     LaunchedEffect(defaultStore.tabs) {
         if (defaultStore.tabs.isNotEmpty()) {
             tabs = defaultStore.tabs
@@ -651,6 +664,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
         Box(
             Modifier
                 .fillMaxSize()
+                .then(if (blur) Modifier.recordTopStrip(topStrip) else Modifier)
                 .layerBackdropIf(blur, backdrop)
                 .background(pageSurfaceColor()),
         ) {
@@ -886,7 +900,7 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
         }
 
         CompositionLocalProvider(
-            LocalBackdrop provides if (blur) backdrop else null,
+            LocalBackdrop provides topBarBackdrop,
             LocalEdgeToEdge provides true,
         ) {
             PinnedBarDensity {
@@ -894,6 +908,20 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                 val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 val currentTab = tabs[pagerState.currentPage.coerceIn(0, (tabs.size - 1).coerceAtLeast(0))]
                 val railActive = LocalVerticalRailActive.current
+                val filterScrollFraction: () -> Float = {
+                    if (displayedSearchMode) {
+                        searchScrollFraction()
+                    } else {
+                        twoRowPagerScrollAlpha(
+                            pagerState = pagerState,
+                            pageCount = tabs.size,
+                            density = barDensity,
+                            contentGap = 8.dp,
+                        ) { idx ->
+                            listStateFor(tabs[idx]).topBarScrollPx()
+                        }
+                    }
+                }
                 val activeFilters = if (displayedSearchMode) SuperTopicSearchSortTabs else chipTabs
                 val selectedFilterIndex = if (displayedSearchMode) {
                     searchStore.sort.ordinal
@@ -905,81 +933,6 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                         .align(Alignment.TopCenter)
                         .fillMaxWidth(),
                 ) {
-                    // 保留 filters = emptyList() 以维持 COUI 双行顶栏的 6 段渐进模糊材质高度；
-                    // 实际胶囊标签放在 sibling 层原地做纯 alpha 淡出淡入，避免 SearchFilterTopAppBar 内置的 filtersAlpha 上收位移。
-                    CoboSearchFilterTopAppBar(
-                        filters = emptyList(),
-                        selectedFilter = 0,
-                        onFilterSelected = {},
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onSizeChanged { barHeightPx = it.height },
-                        firstRowHeight = TwoRowTopAppBarDefaults.FirstRowHeight,
-                        filterRowHeight = TwoRowTopAppBarDefaults.SecondRowHeight,
-                        rowGap = TwoRowTopAppBarDefaults.SecondRowGap,
-                        leadingIcon = null,
-                        onLeadingIconClick = {},
-                        filterContentPadding = PaddingValues(horizontal = horizontalPadding),
-                        containerColor = pageContainerColor(),
-                        filtersAlpha = { 0f },
-                        scrollFraction = {
-                            if (displayedSearchMode) {
-                                searchScrollFraction()
-                            } else {
-                                twoRowPagerScrollAlpha(
-                                    pagerState = pagerState,
-                                    pageCount = tabs.size,
-                                    density = barDensity,
-                                    contentGap = 8.dp,
-                                ) { idx ->
-                                    listStateFor(tabs[idx]).topBarScrollPx()
-                                }
-                            }
-                        },
-                    ) {
-                        Spacer(Modifier.fillMaxWidth().height(TwoRowTopAppBarDefaults.FirstRowHeight))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(
-                                top = statusBarTop +
-                                    TwoRowTopAppBarDefaults.FirstRowHeight +
-                                    TwoRowTopAppBarDefaults.SecondRowGap,
-                            )
-                            .height(TwoRowTopAppBarDefaults.SecondRowHeight)
-                            .graphicsLayer { alpha = filterSwapAlpha.value },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        ChipTabGroup(
-                            tabs = activeFilters,
-                            selectedIndex = selectedFilterIndex,
-                            onSelectedChange = { idx ->
-                                if (filterSwapAlpha.value < 0.5f) return@ChipTabGroup
-                                if (displayedSearchMode) {
-                                    val nextSort = SearchSort.entries.getOrNull(idx) ?: return@ChipTabGroup
-                                    if (searchStore.selectSort(nextSort)) {
-                                        scope.launch {
-                                            searchStore.search(searchStore.submitted)
-                                            searchListState.scrollToItem(0)
-                                        }
-                                    }
-                                } else {
-                                    scope.launch { pagerState.animateScrollToPage(idx) }
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            leadingIcon = if (displayedSearchMode) null else COUIIcons.GridView,
-                            onLeadingIconClick = {
-                                if (!displayedSearchMode && filterSwapAlpha.value >= 0.5f) {
-                                    filterMenuOpen = true
-                                }
-                            },
-                            contentPadding = PaddingValues(horizontal = horizontalPadding),
-                            backdrop = if (blur) backdrop else null,
-                        )
-                    }
                     PublishVerticalRailTopButtons(
                         ownerKey = "super_topic",
                         topButtons = if (searchStore.expanded) {
@@ -1101,15 +1054,44 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                             }
                         }
                     }
-                    // TopAppBarSearchBar 放在 CoboSearchFilterTopAppBar 的 sibling 层（同 MessagesScreen），
-                    // 避免 BindSearchFilterBarBridge 在退出搜索时把第二行超话标签页折叠卸载。
-                    Box(
+                    TwoRowTopAppBar(
                         modifier = Modifier
-                            .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .padding(top = statusBarTop)
-                            .height(TwoRowTopAppBarDefaults.FirstRowHeight),
-                        contentAlignment = Alignment.Center,
+                            .onSizeChanged { barHeightPx = it.height },
+                        containerColor = pageContainerColor(),
+                        backdrop = topBarBackdrop,
+                        scrollFraction = filterScrollFraction,
+                        platformRenderer = false,
+                        defaultWindowInsetsPadding = false,
+                        secondRow = {
+                            ChipTabGroup(
+                                tabs = activeFilters,
+                                selectedIndex = selectedFilterIndex,
+                                onSelectedChange = { idx ->
+                                    if (filterSwapAlpha.value < 0.5f) return@ChipTabGroup
+                                    if (displayedSearchMode) {
+                                        val nextSort = SearchSort.entries.getOrNull(idx) ?: return@ChipTabGroup
+                                        if (searchStore.selectSort(nextSort)) {
+                                            scope.launch {
+                                                searchStore.search(searchStore.submitted)
+                                                searchListState.scrollToItem(0)
+                                            }
+                                        }
+                                    } else {
+                                        scope.launch { pagerState.animateScrollToPage(idx) }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().graphicsLayer { alpha = filterSwapAlpha.value },
+                                leadingIcon = if (displayedSearchMode) null else COUIIcons.GridView,
+                                onLeadingIconClick = {
+                                    if (!displayedSearchMode && filterSwapAlpha.value >= 0.5f) {
+                                        filterMenuOpen = true
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = horizontalPadding),
+                                backdrop = LocalBackdrop.current,
+                            )
+                        },
                     ) {
                         if (railActive) {
                             VerticalRailInlineSearchSlot(
@@ -1129,7 +1111,6 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                         searchButtonContentDescription = "搜索超话内容",
                                         showSearchButton = false,
                                         cancelText = null,
-                                        backdrop = if (blur) backdrop else null,
                                         modifier = Modifier.testTag("supertopic_search_bar"),
                                         titleContent = {},
                                         extraActions = null,
@@ -1159,7 +1140,6 @@ fun SuperTopicScreen(nav: NavState, containerId: String, fallbackUrl: String) {
                                 searchButtonContentDescription = "搜索超话内容",
                                 showSearchButton = true,
                                 cancelText = "取消",
-                                backdrop = if (blur) backdrop else null,
                                 modifier = Modifier.testTag("supertopic_search_bar"),
                                 titleContent = titleRowContent,
                                 extraActions = topBarExtraActions,
