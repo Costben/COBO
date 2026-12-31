@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -270,6 +271,8 @@ class FeedStore(
     var refreshing by mutableStateOf(false)
         private set
     var end by mutableStateOf(false)
+        private set
+    var loadMorePaused by mutableStateOf(false)
         private set
     var loaded by mutableStateOf(false)
         private set
@@ -598,8 +601,10 @@ class FeedStore(
                         onAllSeenFiltered?.invoke(batch.filteredCount)
                         return
                     }
-                    sinceId = batch.nextCursor
-                    end = batch.exhausted && batch.nextCursor == null
+                    val nextCursor = batch.nextCursor?.takeIf { it.isNotBlank() }
+                    sinceId = nextCursor
+                    end = batch.exhausted && nextCursor == null
+                    loadMorePaused = false
                     lastAppliedLikeSeq = if (App.isRepoReady()) App.repo.currentLikeSeq() else 0L
                     loaded = true
                     resumed = false
@@ -620,8 +625,10 @@ class FeedStore(
                 } else {
                     null
                 }
-                sinceId = batch.nextCursor
-                end = batch.freshItems.isEmpty() || (batch.exhausted && batch.nextCursor == null)
+                val nextCursor = batch.nextCursor?.takeIf { it.isNotBlank() }
+                sinceId = nextCursor
+                end = (batch.freshItems.isEmpty() && nextCursor == null) || (batch.exhausted && nextCursor == null)
+                loadMorePaused = false
                 lastAppliedLikeSeq = if (App.isRepoReady()) App.repo.currentLikeSeq() else 0L
                 loaded = true
                 // 这次是真的拉回来了，列表不再代表「上次的快照」，后面的刷新该照常回顶。
@@ -648,8 +655,11 @@ class FeedStore(
             } else {
                 null
             }
-            sinceId = page.sinceId
-            end = unique.isEmpty() || page.sinceId.isNullOrBlank()
+            val nextCursor = page.sinceId?.takeIf { it.isNotBlank() }
+            sinceId = nextCursor
+            // 对齐 loadMore()：首屏过滤后为空但仍有有效推进游标时，不得提前判定结束。
+            end = nextCursor == null
+            loadMorePaused = false
             lastAppliedLikeSeq = if (App.isRepoReady()) App.repo.currentLikeSeq() else 0L
             loaded = true
             // 这次是真的拉回来了，列表不再代表「上次的快照」，后面的刷新该照常回顶。
@@ -828,6 +838,7 @@ class FeedStore(
         if (loading || end || refreshing || fetching) return
         val cursor = sinceId ?: return
         loading = true
+        loadMorePaused = false
         error = null
         try {
             lock.withLock {
@@ -843,15 +854,22 @@ class FeedStore(
                         maxExtraPages = RecommendFilterMaxExtraPages,
                         loader = loader,
                     )
+                    val nextCursor = batch.nextCursor?.takeIf { it.isNotBlank() }
                     if (batch.freshItems.isNotEmpty()) {
                         items.addAll(batch.freshItems)
-                        sinceId = batch.nextCursor
-                        if (batch.exhausted && batch.nextCursor == null) end = true
+                        sinceId = nextCursor
+                        if (batch.exhausted && nextCursor == null) end = true
+                        loadMorePaused = false
                         persistDetached()
                     } else {
                         // 即使本批均被过滤也要推进游标，防止停留在旧游标死循环。
-                        sinceId = batch.nextCursor
-                        if (batch.nextCursor == null || batch.exhausted) end = true
+                        sinceId = nextCursor
+                        if (nextCursor == null || batch.exhausted) {
+                            end = true
+                            loadMorePaused = false
+                        } else {
+                            loadMorePaused = true
+                        }
                         persistDetached()
                         if (batch.filteredCount > 0) {
                             onAllSeenFiltered?.invoke(batch.filteredCount)
@@ -860,6 +878,7 @@ class FeedStore(
                     return@withLock
                 }
                 val known = items.mapTo(HashSet()) { it.id }
+                val seenCursors = HashSet<String>().apply { add(cursor) }
                 var nextCursor: String? = cursor
                 var added = 0
                 var lastPageEmpty = false
@@ -875,13 +894,18 @@ class FeedStore(
                         }
                     }
                     added += pageAdded
-                    val advanced = page.sinceId?.takeIf { it.isNotBlank() && it != activeCursor }
+                    val advanced = page.sinceId?.takeIf { it.isNotBlank() && it != activeCursor && seenCursors.add(it) }
                     nextCursor = advanced
                     lastPageEmpty = page.items.isEmpty() && nextCursor == null
                     if (added > 0 || lastPageEmpty || nextCursor == null) break
                 }
                 sinceId = nextCursor
-                if (lastPageEmpty || nextCursor == null) end = true
+                if (lastPageEmpty || nextCursor == null) {
+                    end = true
+                    loadMorePaused = false
+                } else {
+                    loadMorePaused = added == 0
+                }
                 persistDetached()
             }
         } catch (c: CancellationException) {
@@ -1820,6 +1844,7 @@ private fun TimelinePage(
             val canLoadMore = !store.loading &&
                 !store.refreshing &&
                 !store.end &&
+                !store.loadMorePaused &&
                 store.sinceId != null &&
                 store.error == null
             Triple(last, total, canLoadMore)
@@ -2187,6 +2212,23 @@ private fun FeedEmptyOrErrorBlock(
         store.error != null -> ErrorState(store.error!!) {
             scope.launch { store.refresh() }
         }
+        store.loaded && !store.end && store.sinceId != null -> {
+            if (store.loading) {
+                LoadingState()
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    EmptyState(emptyText)
+                    TextButton(
+                        text = if (store.loadMorePaused) "未发现新内容，轻点继续加载" else "轻点继续加载",
+                        onClick = { scope.launch { store.loadMore() } },
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                }
+            }
+        }
         store.loaded -> EmptyState(emptyText)
         else -> LoadingState()
     }
@@ -2208,7 +2250,7 @@ private fun FeedFooterBlock(
             modifier = Modifier.padding(vertical = 16.dp),
         )
         store.sinceId != null -> TextButton(
-            text = "轻点继续加载",
+            text = if (store.loadMorePaused) "未发现新内容，轻点继续加载" else "轻点继续加载",
             onClick = onLoadMore,
             modifier = Modifier.padding(vertical = 8.dp),
         )

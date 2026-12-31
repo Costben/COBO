@@ -201,6 +201,104 @@ class MyContentParseTest {
     }
 
     @Test
+    fun parseCloudFavoritesPayload_supportsAliasesSixteenPerPageAndStopsOnEmpty() {
+        val sixteenItems = (1..16).joinToString(",") { idx ->
+            """{"id":"940$idx","text":"16条无count $idx"}"""
+        }
+        assertEquals(
+            "3",
+            parseCloudFavoritesPayload(
+                JSONObject("""{"ok":1,"data":{"status":[$sixteenItems],"total_number":35}}"""),
+                page = 2,
+                pageSize = 20,
+            ).sinceId,
+        )
+        assertEquals(
+            "2",
+            parseCloudFavoritesPayload(
+                JSONObject("""{"ok":1,"data":{"status":[$sixteenItems],"total_number":19}}"""),
+                page = 1,
+                pageSize = 20,
+            ).sinceId,
+        )
+        assertNull(
+            parseCloudFavoritesPayload(
+                JSONObject("""{"ok":1,"data":{"status":[$sixteenItems],"total_number":32}}"""),
+                page = 2,
+                pageSize = 20,
+            ).sinceId,
+        )
+
+        val single = """[{"id":"9501","text":"别名测试"}]"""
+        assertEquals("2", parseCloudFavoritesPayload(JSONObject("""{"ok":1,"max_page":3,"data":{"status":$single}}"""), page = 1).sinceId)
+        assertNull(parseCloudFavoritesPayload(JSONObject("""{"ok":1,"max_page":2,"data":{"status":$single}}"""), page = 2).sinceId)
+        assertEquals("2", parseCloudFavoritesPayload(JSONObject("""{"ok":1,"data":{"status":$single,"has_more":true}}"""), page = 1).sinceId)
+        assertNull(parseCloudFavoritesPayload(JSONObject("""{"ok":1,"data":{"status":[$sixteenItems],"has_more":false}}"""), page = 1).sinceId)
+        assertEquals("2", parseCloudFavoritesPayload(JSONObject("""{"ok":1,"data":{"status":$single,"next_cursor_str":"5123456789"}}"""), page = 1).sinceId)
+        assertEquals("2", parseCloudFavoritesPayload(JSONObject("""{"ok":1,"data":{"status":$single,"next_cursor":"5123456789"}}"""), page = 1).sinceId)
+        assertEquals("2", parseCloudFavoritesPayload(JSONObject("""{"ok":1,"data":{"status":$single,"since_id":"5123456789"}}"""), page = 1).sinceId)
+        assertEquals("2", parseCloudFavoritesPayload(JSONObject("""{"ok":1,"data":{"status":$single,"max_id":"5123456789"}}"""), page = 1).sinceId)
+        assertNull(parseCloudFavoritesPayload(JSONObject("""{"ok":1,"data":{"status":$single,"next_cursor":"0","max_id":"null"}}"""), page = 1).sinceId)
+
+        // 空原始页即使带 has_more / max_page / next_cursor 也必须停止。
+        assertNull(
+            parseCloudFavoritesPayload(
+                JSONObject("""{"ok":1,"max_page":5,"data":{"status":[],"has_more":true,"next_cursor":"5123456789"}}"""),
+                page = 1,
+            ).sinceId,
+        )
+    }
+
+    @Test
+    fun mergeSyncedFavorites_preservesNewest500OrderAndLocalFavorites() {
+        fun sample(id: String) = Status(
+            id = id,
+            mid = id,
+            textHtml = "fav-$id",
+            createdAt = "",
+            source = "",
+            user = User(id = "u1", name = "tester", avatar = ""),
+        )
+
+        val dir = java.nio.file.Files.createTempDirectory("sync-favs-test").toFile()
+        try {
+            val store = Store(baseDir = com.cobo.app.platform.PlatformFile(dir.path))
+
+            // 1. 超过 500 条（新→旧 550..1）：保留最新 500 条（550..51）且顺序仍为新→旧。
+            val over500 = (550 downTo 1).map { sample(it.toString()) }
+            val addedInitial = store.mergeSyncedFavorites(over500)
+            val savedInitial = store.favorites()
+            assertEquals(500, addedInitial)
+            assertEquals(500, savedInitial.size)
+            assertEquals((550 downTo 51).map { it.toString() }, savedInitial.map { it.id })
+            assertTrue(savedInitial.all { it.favorited })
+
+            // 2. 再次同步且云端新增 5 条（555..551）：最新 5 条置顶，最旧 5 条（55..51）自然淘汰。
+            val resynced = (555 downTo 51).map { sample(it.toString()) }
+            val addedResync = store.mergeSyncedFavorites(resynced)
+            val savedResync = store.favorites()
+            assertEquals(5, addedResync)
+            assertEquals(500, savedResync.size)
+            assertEquals((555 downTo 56).map { it.toString() }, savedResync.map { it.id })
+
+            // 3. 常规合并（少于 500 条）：保留既有本地收藏且去重，云端新项保持新→旧顺序。
+            val smallDir = java.nio.file.Files.createTempDirectory("sync-favs-small").toFile()
+            try {
+                val smallStore = Store(baseDir = com.cobo.app.platform.PlatformFile(smallDir.path))
+                smallStore.addFavorite(sample("local_only"))
+                smallStore.addFavorite(sample("200"))
+                val addedSmall = smallStore.mergeSyncedFavorites(listOf(sample("300"), sample("200"), sample("100")))
+                assertEquals(2, addedSmall)
+                assertEquals(listOf("300", "200", "100", "local_only"), smallStore.favorites().map { it.id })
+            } finally {
+                smallDir.deleteRecursively()
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun parseCloudFavoritesPayload_throwsOnErrorOk() {
         val expiredRoot = JSONObject("""{"ok": -100, "msg": "登录已过期"}""")
         try {

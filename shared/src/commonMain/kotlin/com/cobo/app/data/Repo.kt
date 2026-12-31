@@ -2230,7 +2230,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             return if (nextCursor != null) parsed.copy(sinceId = nextCursor) else parsed
         }
         val preserveAuthorUid = extractProfileContainerUid(cid)
-        val filterPromoted = !cid.startsWith("230869")
+        val trimmedCid = cid.trim()
+        val filterPromoted = !trimmedCid.startsWith("230869") && !trimmedCid.startsWith("230267")
         if (allowClientChannel && isClientChannel() && (cookie == null || cookie == this.cookie())) {
             if (cid == "102803" && extra.isEmpty()) {
                 val hot = try {
@@ -5442,30 +5443,31 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return true
     }
 
-    /** 将当前账号的微博收藏合并到全局本地收藏，保留已有的本地收藏。 */
+    /** 将当前账号的微博收藏合并到全局本地收藏，保留最新 500 条且维持新→旧顺序。 */
     suspend fun syncLocalFavorites(): Int {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
         var cursor: String? = null
         val seenCursors = HashSet<String>()
-        var added = 0
-        var changed = false
+        val fetched = ArrayList<Status>()
+        val seenIds = HashSet<String>()
         while (true) {
             val page = cloudFavorites(cursor, force = true)
-            withContext(Dispatchers.Main.immediate) {
-                page.items.forEach { status ->
-                    if (!isFavorited(status.id)) added++
-                    store.addFavorite(status)
-                    localFavoriteIds[status.id] = true
+            page.items.forEach { status ->
+                if (status.id.isNotBlank() && seenIds.add(status.id)) {
+                    fetched.add(status)
                 }
             }
-            changed = changed || page.items.isNotEmpty()
             val next = page.sinceId?.takeIf { it.isNotBlank() && seenCursors.add(it) } ?: break
             cursor = next
         }
-        if (changed) {
-            withContext(Dispatchers.Main.immediate) { favoritesVersion++ }
+        if (fetched.isEmpty()) return 0
+        return withContext(Dispatchers.Main.immediate) {
+            val added = store.mergeSyncedFavorites(fetched)
+            localFavoriteIds.clear()
+            store.favorites().forEach { localFavoriteIds[it.id] = true }
+            favoritesVersion++
+            added
         }
-        return added
     }
 
     /**
@@ -9507,8 +9509,16 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     }
 
     /** 账号云端收藏：客户端通道走 `2/favorites`，网页登录及兜底统一走桌面端 `ajax/favorites/all_fav`。 */
-    suspend fun cloudFavorites(cursor: String? = null, force: Boolean = false): FeedPage {
+    suspend fun cloudFavorites(
+        cursor: String? = null,
+        force: Boolean = false,
+        onDiag: ((String) -> Unit)? = null,
+    ): FeedPage {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
+        fun emitDiag(message: String) {
+            logDebug("CoboFavoritesDiag", message)
+            onDiag?.invoke(message)
+        }
         val useDesktopOnly = cursor?.startsWith("fd:") == true
         val page = cursor?.removePrefix("fd:")?.removePrefix("pg:")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
         if (useDesktopOnly) {
@@ -9537,11 +9547,20 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     )
                 }
                 val parsed = parseCloudFavoritesPayload(root, page)
-                if (page == 1 && (parsed.items.isEmpty() || parsed.sinceId == null) && hasDesktopCookie()) {
+                val shouldCheckDesktop = hasDesktopCookie() && (
+                    (page == 1 && (parsed.items.isEmpty() || parsed.sinceId == null)) ||
+                        (page > 1 && parsed.items.isEmpty() && parsed.sinceId == null)
+                    )
+                if (shouldCheckDesktop) {
+                    emitDiag("cloudFavorites p$page client incomplete items=${parsed.items.size} nextSince=${parsed.sinceId ?: "null"}")
                     val desktopFallback = runCatching { desktopCloudFavorites(ownUid(), page) }
-                        .onFailure { if (it is CancellationException) throw it }
+                        .onFailure {
+                            if (it is CancellationException) throw it
+                            emitDiag("cloudFavorites p$page client->desktop err=${compactThrowableSummary(it)}")
+                        }
                         .getOrNull()
                     if (desktopFallback != null && shouldPreferDesktopFallbackPage(parsed, desktopFallback)) {
+                        emitDiag("cloudFavorites p$page client->desktop used items=${desktopFallback.items.size} nextSince=${desktopFallback.sinceId ?: "null"}")
                         return desktopFallback
                     }
                 }
@@ -9550,7 +9569,18 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 if (e is CancellationException || !hasDesktopCookie() || !shouldFallbackFavoriteToDesktop(e)) {
                     throw e
                 }
-                return desktopCloudFavorites(ownUid(), page)
+                emitDiag("cloudFavorites p$page client->desktop err=${compactThrowableSummary(e)}")
+                return try {
+                    desktopCloudFavorites(ownUid(), page)
+                } catch (deskErr: Throwable) {
+                    if (deskErr is CancellationException) throw deskErr
+                    emitDiag("cloudFavorites p$page desktop err=${compactThrowableSummary(deskErr)}")
+                    throw enrichFallbackFailure(
+                        e,
+                        listOf("客户端" to e, "桌面端" to deskErr),
+                        loginModeLabel(),
+                    )
+                }
             }
         }
         val uid = ownUid()
@@ -9570,8 +9600,17 @@ class Repo(private val context: PlatformContext, private val store: Store) {
      * 客户端通道优先走 `profile/statuses`，非客户端通道优先走桌面端 `ajax/statuses/mylike`；
      * 任一通道被风控拦截（如 HTTP 432）时自动在客户端、桌面端与移动端间回落，并锁定 `ml:` 桌面分页游标。
      */
-    suspend fun likedStatuses(uid: String, cursor: String? = null, force: Boolean = false): FeedPage {
+    suspend fun likedStatuses(
+        uid: String,
+        cursor: String? = null,
+        force: Boolean = false,
+        onDiag: ((String) -> Unit)? = null,
+    ): FeedPage {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
+        val emitDiag: (String) -> Unit = { message ->
+            logDebug("CoboLikeDiag", message)
+            onDiag?.invoke(message)
+        }
         val isSelf = uid.isNotBlank() && uid == currentUidOrNull()
         val canDesktop = hasDesktopCookie() || isClientLogin() || !isSelf
         val currentPage = cursor
@@ -9593,10 +9632,12 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             cursor = cursor,
             isClientChannel = isClientChannel(),
             loginMode = loginModeLabel(),
+            onDiag = emitDiag,
             fetchClient = {
                 val cid = runCatching {
                     extractLikeTabContainerId(containerGet("profile", mapOf("uid" to uid)))
-                }.getOrNull() ?: "230869${uid}_-_mix"
+                }.onFailure { if (it is CancellationException) throw it }
+                    .getOrNull() ?: "230869${uid}_-_mix"
                 val params = LinkedHashMap<String, String?>()
                 params["containerid"] = cid
                 params["count"] = "20"
@@ -9640,7 +9681,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         cookie(),
                         force,
                     )
-                }.getOrNull()
+                }.onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
                 val cid = extractLikeTabContainerId(profileRoot) ?: "230869${uid}_-_mix"
                 val extra = if (cursor?.startsWith("pg:") == true) mapOf("page" to currentPage.toString()) else emptyMap()
                 val cursorArg = if (cursor?.startsWith("pg:") == true) null else cursor
@@ -9819,14 +9861,64 @@ internal fun extractLikeTabContainerId(root: JSONObject?): String? {
 internal fun extractRawStatusesNextCursor(root: JSONObject?): String? {
     if (root == null) return null
     val data = root.optJSONObject("data") ?: root
-    return listOf(
-        root.str("since_id"),
-        root.str("next_cursor"),
-        root.str("max_id"),
-        data.optJSONObject("cardlistInfo")?.str("since_id").orEmpty(),
-        data.optJSONObject("pageInfo")?.str("since_id").orEmpty(),
-    ).map { it.trim() }
-        .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+    return extractNextCursorAlias(
+        root,
+        data,
+        data.optJSONObject("cardlistInfo"),
+        data.optJSONObject("loadedInfo"),
+        data.optJSONObject("pageData"),
+        data.optJSONObject("pageInfo"),
+    )
+}
+
+private fun hasMoreForPagedResponse(
+    root: JSONObject,
+    payload: JSONObject?,
+    page: Int,
+    rawCount: Int,
+    pageSize: Int,
+    responseCount: Int,
+    preferLooserHeuristic: Boolean,
+): Boolean {
+    if (rawCount <= 0) return false
+    val totalPage = root.int("total_page").takeIf { it > 0 }
+        ?: payload?.int("total_page")?.takeIf { it > 0 }
+        ?: root.int("max_page").takeIf { it > 0 }
+        ?: payload?.int("max_page")
+        ?: 0
+    if (totalPage > 0) return page < totalPage
+    val hasMoreFlag = payload?.optBooleanFlag("has_more") ?: root.optBooleanFlag("has_more")
+    if (hasMoreFlag != null) return hasMoreFlag
+    val hasNextCursor = extractNextCursorAlias(
+        payload,
+        root,
+        payload?.optJSONObject("cardlistInfo"),
+        payload?.optJSONObject("pageInfo"),
+    ) != null
+    if (hasNextCursor) return true
+    val total = payload?.int("total_number")?.takeIf { it > 0 }
+        ?: root.int("total_number").takeIf { it > 0 }
+        ?: payload?.int("total")?.takeIf { it > 0 }
+        ?: root.int("total")
+    if (total > 0) {
+        // 缺少 count 且单页返回约 10..19 条时，用原始条目数估算每页容量，避免按固定 20 条提前判底。
+        val effectivePageSize = when {
+            responseCount in 1 until pageSize && rawCount <= responseCount -> responseCount
+            responseCount <= 0 && rawCount in 10 until pageSize -> rawCount
+            else -> pageSize
+        }
+        return page * effectivePageSize < total || (page - 1) * effectivePageSize + rawCount < total
+    }
+    val fallbackPageSize = if (responseCount in 1 until pageSize && rawCount <= responseCount) {
+        responseCount
+    } else {
+        pageSize
+    }
+    return if (preferLooserHeuristic) {
+        rawCount >= minOf(15, fallbackPageSize)
+    } else {
+        rawCount >= fallbackPageSize
+    }
 }
 
 internal fun shouldPreferDesktopFallbackPage(primary: FeedPage, desktop: FeedPage): Boolean =
@@ -9898,22 +9990,16 @@ internal fun parseCloudFavoritesPayload(root: JSONObject, page: Int, pageSize: I
             }
         }
     }
-    val totalPage = root.int("total_page").takeIf { it > 0 } ?: payload.int("total_page")
-    val total = payload.int("total_number").takeIf { it > 0 }
-        ?: root.int("total_number").takeIf { it > 0 }
-        ?: payload.int("total").takeIf { it > 0 }
-        ?: root.int("total")
     val responseCount = root.int("count").takeIf { it > 0 } ?: payload.int("count")
-    val effectivePageSize = if (responseCount in 1 until pageSize && rawCount <= responseCount) {
-        responseCount
-    } else {
-        pageSize
-    }
-    val hasMore = rawCount > 0 && when {
-        totalPage > 0 -> page < totalPage
-        total > 0 -> page * effectivePageSize < total
-        else -> rawCount >= effectivePageSize
-    }
+    val hasMore = hasMoreForPagedResponse(
+        root = root,
+        payload = payload,
+        page = page,
+        rawCount = rawCount,
+        pageSize = pageSize,
+        responseCount = responseCount,
+        preferLooserHeuristic = false,
+    )
     return FeedPage(items, if (hasMore) (page + 1).toString() else null)
 }
 
@@ -10398,6 +10484,7 @@ internal suspend fun resolveUserStatusesWithFallback(
 private suspend fun <T> resolveChannelSequence(
     vararg steps: Pair<String, (suspend () -> T)?>,
     loginMode: String? = null,
+    onDiag: ((String) -> Unit)? = null,
     defaultError: () -> Throwable,
 ): T {
     var primaryError: Throwable? = null
@@ -10410,6 +10497,7 @@ private suspend fun <T> resolveChannelSequence(
             if (e is CancellationException) throw e
             if (primaryError == null) primaryError = e
             attempts.add(label to e)
+            onDiag?.invoke("$label err=${compactThrowableSummary(e)}")
         }
     }
     throw enrichFallbackFailure(primaryError ?: defaultError(), attempts, loginMode)
@@ -10443,19 +10531,27 @@ internal suspend fun resolveLikedStatusesWithFallback(
     cursor: String?,
     isClientChannel: Boolean,
     loginMode: String? = null,
+    onDiag: ((String) -> Unit)? = null,
     fetchClient: suspend () -> FeedPage,
     fetchDesktop: (suspend (String?) -> FeedPage)?,
     fetchMobile: suspend () -> FeedPage,
 ): FeedPage {
     if (cursor?.startsWith("ml:") == true) {
         val loader = fetchDesktop ?: throw ApiException("赞过的微博加载失败")
-        return loader(cursor)
+        return try {
+            loader(cursor)
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            onDiag?.invoke("liked ml err=${compactThrowableSummary(e)}")
+            throw e
+        }
     }
     if (!cursor.isNullOrBlank()) {
         return resolveChannelSequence(
             "客户端" to (if (isClientChannel) fetchClient else null),
             "移动端" to fetchMobile,
             loginMode = loginMode,
+            onDiag = onDiag,
             defaultError = { ApiException("赞过的微博加载失败") },
         )
     }
@@ -10466,16 +10562,22 @@ internal suspend fun resolveLikedStatusesWithFallback(
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             primaryError = e
+            onDiag?.invoke("liked client err=${compactThrowableSummary(e)}")
             null
         }
         if (clientPage != null) {
             if (clientPage.items.isNotEmpty() && !clientPage.sinceId.isNullOrBlank()) {
                 return clientPage
             }
+            onDiag?.invoke("liked client incomplete items=${clientPage.items.size} nextSince=${clientPage.sinceId ?: "null"}")
             val desktopFallback = runCatching { fetchDesktop(null) }
-                .onFailure { if (it is CancellationException) throw it }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    onDiag?.invoke("liked client->desktop err=${compactThrowableSummary(it)}")
+                }
                 .getOrNull()
             return if (desktopFallback != null && shouldPreferDesktopFallbackPage(clientPage, desktopFallback)) {
+                onDiag?.invoke("liked client->desktop used items=${desktopFallback.items.size} nextSince=${desktopFallback.sinceId ?: "null"}")
                 desktopFallback
             } else {
                 clientPage
@@ -10486,12 +10588,14 @@ internal suspend fun resolveLikedStatusesWithFallback(
             return fetchDesktop(null)
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
+            onDiag?.invoke("liked desktop err=${compactThrowableSummary(e)}")
             attempts.add("桌面端" to e)
         }
         return try {
             fetchMobile()
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
+            onDiag?.invoke("liked mobile err=${compactThrowableSummary(e)}")
             attempts.add("移动端" to e)
             throw enrichFallbackFailure(primaryError, attempts, loginMode)
         }
@@ -10501,6 +10605,7 @@ internal suspend fun resolveLikedStatusesWithFallback(
         "桌面端" to fetchDesktop?.let { loader -> { loader(null) } },
         "移动端" to fetchMobile,
         loginMode = loginMode,
+        onDiag = onDiag,
         defaultError = { ApiException("赞过的微博加载失败") },
     )
 }
@@ -10522,22 +10627,16 @@ internal fun parseDesktopLikedStatuses(root: JSONObject, page: Int, pageSize: In
     for (i in 0 until rawCount) {
         Status.from(list.optJSONObject(i))?.let(items::add)
     }
-    val totalPage = root.int("total_page").takeIf { it > 0 } ?: (data?.int("total_page") ?: 0)
-    val total = data?.int("total_number")?.takeIf { it > 0 }
-        ?: root.int("total_number").takeIf { it > 0 }
-        ?: data?.int("total")?.takeIf { it > 0 }
-        ?: root.int("total")
     val responseCount = data?.int("count")?.takeIf { it > 0 } ?: root.int("count")
-    val effectivePageSize = if (responseCount in 1 until pageSize && rawCount <= responseCount) {
-        responseCount
-    } else {
-        pageSize
-    }
-    val hasMore = rawCount > 0 && when {
-        totalPage > 0 -> page < totalPage
-        total > 0 -> rawCount >= 15 || page * effectivePageSize < total
-        else -> rawCount >= minOf(15, effectivePageSize)
-    }
+    val hasMore = hasMoreForPagedResponse(
+        root = root,
+        payload = data,
+        page = page,
+        rawCount = rawCount,
+        pageSize = pageSize,
+        responseCount = responseCount,
+        preferLooserHeuristic = true,
+    )
     return FeedPage(items, if (hasMore) "ml:${page + 1}" else null)
 }
 

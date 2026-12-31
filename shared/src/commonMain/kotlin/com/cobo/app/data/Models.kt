@@ -5828,16 +5828,40 @@ private fun parseCardsFromData(
     val loadedInfo = data?.optJSONObject("loadedInfo")
     val pageData = data?.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
     val pageInfo = data?.optJSONObject("pageInfo")
-    val since = listOf(
-        cardlistInfo?.str("since_id").orEmpty(),
-        loadedInfo?.str("since_id").orEmpty(),
-        pageData?.str("since_id").orEmpty(),
-        pageData?.str("next_cursor").orEmpty(),
-        pageInfo?.str("since_id").orEmpty(),
-        data?.str("since_id").orEmpty(),
-    ).map { it.trim() }
-        .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+    val since = extractNextCursorAlias(cardlistInfo, loadedInfo, pageData, pageInfo, data)
     return FeedPage(items, since, recommended.values.toList(), featured.values.toList())
+}
+
+internal fun JSONObject.nonEmptyCursor(vararg keys: String): String? {
+    for (key in keys) {
+        val value = str(key).trim()
+        if (value.isNotBlank() && value != "0" && !value.equals("null", ignoreCase = true)) {
+            return value
+        }
+    }
+    return null
+}
+
+internal fun JSONObject.optBooleanFlag(key: String): Boolean? {
+    if (!has(key) || isNull(key)) return null
+    return when (val raw = opt(key)) {
+        is Boolean -> raw
+        is Number -> raw.toInt() != 0
+        is String -> when (raw.trim().lowercase()) {
+            "true", "1" -> true
+            "false", "0" -> false
+            else -> null
+        }
+        else -> null
+    }
+}
+
+internal fun extractNextCursorAlias(vararg objects: JSONObject?): String? {
+    for (obj in objects) {
+        val hit = obj?.nonEmptyCursor("since_id", "next_cursor_str", "next_cursor", "max_id_str", "max_id")
+        if (hit != null) return hit
+    }
+    return null
 }
 
 internal fun extractContainerPageFallbackCursor(
@@ -5851,20 +5875,36 @@ internal fun extractContainerPageFallbackCursor(
     val loadedInfo = data.optJSONObject("loadedInfo")
     val pageData = data.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
     val pageInfo = data.optJSONObject("pageInfo")
-    val since = listOf(
-        info?.str("since_id").orEmpty(),
-        loadedInfo?.str("since_id").orEmpty(),
-        pageData?.str("since_id").orEmpty(),
-        pageData?.str("next_cursor").orEmpty(),
-        pageInfo?.str("since_id").orEmpty(),
-    ).map { it.trim() }
-        .firstOrNull { it.isNotBlank() && it != "0" && !it.equals("null", ignoreCase = true) }
+    val since = extractNextCursorAlias(info, loadedInfo, pageData, pageInfo, data, root)
     if (since != null) return since
     val nextPage = info?.int("page", 0)?.takeIf { it > 0 }
         ?: pageData?.int("page", 0)?.takeIf { it > 0 }
         ?: pageInfo?.int("page", 0)?.takeIf { it > 0 }
         ?: 0
-    return if (nextPage > currentPage) "pg:$nextPage" else null
+    if (nextPage > currentPage) return "pg:$nextPage"
+    // 部分容器的 cardlistInfo.page 回传当前页号而非下一页号，结合 total_page/max_page/has_more/total 推算。
+    val sources = listOfNotNull(info, pageData, pageInfo, data, root)
+    val totalPage = sources.firstNotNullOfOrNull { src ->
+        src.int("total_page", 0).takeIf { it > 0 } ?: src.int("max_page", 0).takeIf { it > 0 }
+    } ?: 0
+    if (totalPage > 0) {
+        return if (currentPage < totalPage) "pg:${currentPage + 1}" else null
+    }
+    val hasMoreFlag = sources.firstNotNullOfOrNull { it.optBooleanFlag("has_more") }
+    if (hasMoreFlag != null) {
+        return if (hasMoreFlag) "pg:${currentPage + 1}" else null
+    }
+    if (nextPage > 0 && nextPage == currentPage) {
+        val total = sources.firstNotNullOfOrNull { src ->
+            src.int("total_number", 0).takeIf { it > 0 } ?: src.int("total", 0).takeIf { it > 0 }
+        } ?: 0
+        if (total > 0) {
+            val responseCount = sources.firstNotNullOfOrNull { it.int("count", 0).takeIf { c -> c > 0 } } ?: 0
+            val effectivePageSize = if (responseCount in 1 until 20) responseCount else 20
+            if (currentPage * effectivePageSize < total) return "pg:${currentPage + 1}"
+        }
+    }
+    return null
 }
 
 /**
