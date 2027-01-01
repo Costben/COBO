@@ -177,12 +177,16 @@ private val HTML_ENTITIES = mapOf(
 )
 
 /** Strip HTML tags (preserving `<br>` as newline) and decode HTML entities. */
+private val HtmlBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+private val HtmlParagraphEnd = Regex("</p\\s*>", RegexOption.IGNORE_CASE)
+private val HtmlTag = Regex("<[^>]+>")
+
 fun stripHtmlToPlainText(html: String): String {
     if (html.isEmpty()) return ""
     val withNewlines = html
-        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "")
+        .replace(HtmlBreak, "\n")
+        .replace(HtmlParagraphEnd, "\n")
+        .replace(HtmlTag, "")
     return decodeHtmlEntities(withNewlines)
 }
 
