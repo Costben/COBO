@@ -1,5 +1,7 @@
 package com.cobo.app.data
 
+import com.cobo.app.platform.DataLock
+import com.cobo.app.platform.withLock
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformFile
 import com.cobo.app.platform.appFilesDir
@@ -561,21 +563,100 @@ class Store(
         return false
     }
 
-    fun addFavorite(status: Status) {
-        if (status.id.isBlank()) return
-        val arr = readArray("favorites.json")
-        val out = JSONArray()
-        out.put(statusToSnapshot(if (status.favorited) status else status.copy(favorited = true)))
-        for (i in 0 until arr.length()) {
-            if (out.length() >= 500) break
-            val o = arr.optJSONObject(i) ?: continue
-            if (o.str("id") == status.id) continue
-            out.put(o)
+    private val favoriteLock = DataLock()
+    private var favoriteRevision = 0L
+    private val pendingPages = mutableListOf<MutableSet<String>>()
+
+    internal data class FavoriteIndex(val revision: Long, val ids: Set<String>)
+
+    private fun favoriteIds(array: JSONArray): Set<String> = buildSet {
+        for (i in 0 until array.length()) {
+            val id = array.optJSONObject(i)?.str("id") ?: continue
+            if (id.isNotBlank()) add(id)
         }
-        write("favorites.json", out)
     }
 
-    fun removeFavorite(id: String) {
+    internal fun favoriteIndex(): FavoriteIndex = favoriteLock.withLock {
+        FavoriteIndex(favoriteRevision, favoriteIds(readArray("favorites.json")))
+    }
+
+    internal fun publishFavorites(index: FavoriteIndex, publish: (Set<String>) -> Unit): Boolean =
+        favoriteLock.withLock {
+            if (index.revision != favoriteRevision) return false
+            publish(index.ids)
+            true
+        }
+
+    // 每次前插都截断，保留未替换对象中的未知字段和原有顺序。
+    private fun prependFavorites(original: JSONArray, page: List<Status>): JSONArray {
+        var current = original
+        for (status in page) {
+            if (status.id.isBlank()) continue
+            val out = JSONArray()
+            out.put(statusToSnapshot(if (status.favorited) status else status.copy(favorited = true)))
+            for (i in 0 until current.length()) {
+                if (out.length() >= 500) break
+                val item = current.optJSONObject(i) ?: continue
+                if (item.str("id") != status.id) out.put(item)
+            }
+            current = out
+        }
+        return current
+    }
+
+    private fun saveFavorites(array: JSONArray) {
+        favoriteRevision++
+        runCatching { file("favorites.json").writeTextAtomic(array.toString()) }
+    }
+
+    fun addFavorite(status: Status): Unit = favoriteLock.withLock {
+        if (status.id.isBlank()) return
+        saveFavorites(prependFavorites(readArray("favorites.json"), listOf(status)))
+    }
+
+    internal fun addFavoritePage(page: List<Status>): FavoriteIndex {
+        // 手动删除或恢复发生在合并期间时，重试不能把刚移除的收藏加回来。
+        val pending = page.mapTo(mutableSetOf()) { it.id }
+        favoriteLock.withLock { pendingPages.add(pending) }
+        return try {
+            commitFavoritePage(page, pending)
+        } finally {
+            favoriteLock.withLock { pendingPages.removeAll { it === pending } }
+        }
+    }
+
+    private fun commitFavoritePage(page: List<Status>, pending: Set<String>): FavoriteIndex {
+        // 读盘、合并与编码不占用手动切换所需的锁。冲突时基于新文件重算。
+        while (true) {
+            val (revision, items) = favoriteLock.withLock {
+                favoriteRevision to page.filter { it.id in pending }
+            }
+            val original = readArray("favorites.json")
+            val merged = prependFavorites(original, items)
+            val text = if (merged === original) null else merged.toString()
+            val ids = favoriteIds(merged)
+            val failed = favoriteLock.withLock {
+                if (revision != favoriteRevision) return@withLock false
+                if (text == null) return FavoriteIndex(revision, ids)
+                favoriteRevision++
+                if (runCatching { file("favorites.json").writeTextAtomic(text) }.getOrDefault(false)) {
+                    return FavoriteIndex(favoriteRevision, ids)
+                }
+                true
+            }
+            if (failed) {
+                items.forEach { status ->
+                    favoriteLock.withLock {
+                        if (status.id in pending) addFavorite(status)
+                    }
+                }
+                return favoriteIndex()
+            }
+        }
+    }
+
+    fun removeFavorite(id: String): Unit = favoriteLock.withLock {
+        pendingPages.forEach { it.remove(id) }
         if (id.isBlank()) return
         val arr = readArray("favorites.json")
         val out = JSONArray()
@@ -584,10 +665,10 @@ class Store(
             if (o.str("id") == id) continue
             out.put(o)
         }
-        write("favorites.json", out)
+        saveFavorites(out)
     }
 
-    fun toggleFavorite(status: Status): Boolean {
+    fun toggleFavorite(status: Status): Boolean = favoriteLock.withLock {
         return if (isFavorite(status.id)) {
             removeFavorite(status.id)
             false
@@ -597,11 +678,12 @@ class Store(
         }
     }
 
-    fun mergeFavorites(incoming: List<Status>): Int {
+    fun mergeFavorites(incoming: List<Status>): Int = favoriteLock.withLock {
+        pendingPages.forEach { it.clear() }
         val merged = mergeBackupFavorites(favorites(), incoming)
         val out = JSONArray()
         merged.forEach { out.put(statusToSnapshot(it)) }
-        write("favorites.json", out)
+        saveFavorites(out)
         return merged.size
     }
 
@@ -933,10 +1015,11 @@ class Store(
         HistoryImageArchiver.pruneOrphanFiles(historyImagesDir(), items)
     }
 
-    internal fun replaceFavorites(items: List<Status>) {
+    internal fun replaceFavorites(items: List<Status>) = favoriteLock.withLock {
+        pendingPages.forEach { it.clear() }
         val out = JSONArray()
         items.take(MaxBackupFavoritesLimit).forEach { out.put(statusToSnapshot(it)) }
-        write("favorites.json", out)
+        saveFavorites(out)
     }
 
     internal fun replaceFollowTags(tags: Map<String, FollowTag>) {

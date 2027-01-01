@@ -5449,16 +5449,30 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         val seenCursors = HashSet<String>()
         var added = 0
         var changed = false
+        // 旧计数在整轮同步中保留已见 ID，即使它们已被 500 条上限淘汰。
+        val counted = withContext(Dispatchers.Main.immediate) { localFavoriteIds.keys.toMutableSet() }
         while (true) {
             val page = cloudFavorites(cursor, force = true)
-            withContext(Dispatchers.Main.immediate) {
-                page.items.forEach { status ->
-                    if (!isFavorited(status.id)) added++
-                    store.addFavorite(status)
-                    localFavoriteIds[status.id] = true
+            if (page.items.isNotEmpty()) {
+                for (status in page.items) {
+                    if (status.id.isBlank() || counted.add(status.id)) added++
                 }
+                withContext(ioDispatcher) {
+                    // 一旦开始提交，取消也要完成该页的索引发布。
+                    withContext(NonCancellable) {
+                        var index = store.addFavoritePage(page.items)
+                        while (!withContext(Dispatchers.Main.immediate) {
+                            store.publishFavorites(index) { ids ->
+                                localFavoriteIds.keys.retainAll(ids)
+                                ids.forEach { localFavoriteIds[it] = true }
+                            }
+                        }) {
+                            index = store.favoriteIndex()
+                        }
+                    }
+                }
+                changed = true
             }
-            changed = changed || page.items.isNotEmpty()
             val next = page.sinceId?.takeIf { it.isNotBlank() && seenCursors.add(it) } ?: break
             cursor = next
         }
