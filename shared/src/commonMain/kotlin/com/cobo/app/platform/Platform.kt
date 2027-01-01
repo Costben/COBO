@@ -13,6 +13,13 @@ expect fun uptimeMillis(): Long
 expect fun randomUuid(): String
 
 expect fun formatEpochMillis(epochMillis: Long, pattern: String): String
+internal val weiboDateFormats = listOf(
+    "EEE MMM dd HH:mm:ss Z yyyy",
+    "yyyy-MM-dd'T'HH:mm:ssZ",
+    "yyyy-MM-dd HH:mm:ss",
+    "yyyy-MM-dd HH:mm",
+)
+
 expect fun parseWeiboDateMillis(raw: String): Long?
 expect fun epochYear(epochMillis: Long): Int
 expect fun epochDayOfYear(epochMillis: Long): Int
@@ -176,11 +183,11 @@ private val HTML_ENTITIES = mapOf(
     "hearts" to "♥",
 )
 
-/** Strip HTML tags (preserving `<br>` as newline) and decode HTML entities. */
 private val HtmlBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
 private val HtmlParagraphEnd = Regex("</p\\s*>", RegexOption.IGNORE_CASE)
 private val HtmlTag = Regex("<[^>]+>")
 
+/** Strip HTML tags (preserving `<br>` as newline) and decode HTML entities. */
 fun stripHtmlToPlainText(html: String): String {
     if (html.isEmpty()) return ""
     val withNewlines = html

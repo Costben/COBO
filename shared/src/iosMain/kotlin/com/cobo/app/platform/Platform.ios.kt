@@ -148,13 +148,7 @@ actual fun formatEpochMillis(epochMillis: Long, pattern: String): String {
 actual fun parseWeiboDateMillis(raw: String): Long? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
-    val formats = listOf(
-        "EEE MMM dd HH:mm:ss Z yyyy",
-        "yyyy-MM-dd'T'HH:mm:ssZ",
-        "yyyy-MM-dd HH:mm:ss",
-        "yyyy-MM-dd HH:mm",
-    )
-    for (fmt in formats) {
+    for (fmt in weiboDateFormats) {
         val formatter = NSDateFormatter().apply {
             dateFormat = fmt
             locale = NSLocale("en_US_POSIX")

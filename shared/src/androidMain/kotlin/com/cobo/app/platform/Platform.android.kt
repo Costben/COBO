@@ -138,17 +138,23 @@ actual fun randomUuid(): String = UUID.randomUUID().toString()
 actual fun formatEpochMillis(epochMillis: Long, pattern: String): String =
     SimpleDateFormat(pattern, Locale.US).format(Date(epochMillis))
 
+private class WeiboParsers(val zone: java.util.TimeZone) {
+    val parsers = weiboDateFormats.map { SimpleDateFormat(it, Locale.US) }
+}
+
+private val threadParsers = ThreadLocal<WeiboParsers>()
+
 actual fun parseWeiboDateMillis(raw: String): Long? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
-    val formats = listOf(
-        "EEE MMM dd HH:mm:ss Z yyyy",
-        "yyyy-MM-dd'T'HH:mm:ssZ",
-        "yyyy-MM-dd HH:mm:ss",
-        "yyyy-MM-dd HH:mm",
-    )
-    for (fmt in formats) {
-        val parsed = runCatching { SimpleDateFormat(fmt, Locale.US).parse(trimmed)?.time }.getOrNull()
+    val zone = java.util.TimeZone.getDefault()
+    val local = threadParsers.get()?.takeIf { it.zone == zone }
+        ?: WeiboParsers(zone).also { threadParsers.set(it) }
+    for (parser in local.parsers) {
+        // 带时区的输入可能改写解析器的日历，下次使用前恢复本地时区。
+        parser.timeZone = zone
+        parser.calendar.clear()
+        val parsed = runCatching { parser.parse(trimmed)?.time }.getOrNull()
         if (parsed != null) return parsed
     }
     return null
