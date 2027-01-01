@@ -964,3 +964,9 @@ actual fun platformPerfBenchEnabled(): Boolean =
 
 actual fun platformPerfBenchMode(): String =
     platform.Foundation.NSProcessInfo.processInfo.environment["COBO_PERF_BENCH"]?.toString().orEmpty()
+
+internal actual class DataLock actual constructor() {
+    private val delegate = platform.Foundation.NSRecursiveLock()
+    actual fun lock() = delegate.lock()
+    actual fun unlock() = delegate.unlock()
+}

@@ -264,3 +264,17 @@ expect fun platformPerfBenchEnabled(): Boolean
 
 /** `COBO_PERF_BENCH` 的原始取值，用来选择只跑某一组压测步骤（`1` 全量、`8` 只跑转场、`5` 只跑搜索）。 */
 expect fun platformPerfBenchMode(): String
+
+internal expect class DataLock() {
+    fun lock()
+    fun unlock()
+}
+
+internal inline fun <T> DataLock.withLock(action: () -> T): T {
+    lock()
+    return try {
+        action()
+    } finally {
+        unlock()
+    }
+}

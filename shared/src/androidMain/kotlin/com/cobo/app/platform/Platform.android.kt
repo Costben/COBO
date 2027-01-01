@@ -630,3 +630,9 @@ actual fun logWarn(tag: String, message: String, throwable: Throwable?) {
 actual fun platformPerfBenchEnabled(): Boolean = false
 
 actual fun platformPerfBenchMode(): String = ""
+
+internal actual class DataLock actual constructor() {
+    private val delegate = java.util.concurrent.locks.ReentrantLock()
+    actual fun lock() = delegate.lock()
+    actual fun unlock() = delegate.unlock()
+}
