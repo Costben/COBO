@@ -579,6 +579,8 @@ class Store(
         var initialized = false
         val evicted = mutableSetOf<String>()
         val pending = mutableSetOf<String>()
+        val overridden = mutableSetOf<String>()
+        var reset = false
     }
 
     internal fun beginFavoriteSync(): FavoriteSync = favoriteLock.withLock {
@@ -598,6 +600,7 @@ class Store(
             }
             sync.pending.clear()
             page.count { status ->
+                if (sync.reset || status.id in sync.overridden) return@count false
                 sync.pending.add(status.id)
                 status.id.isBlank() || sync.counted.add(status.id)
             }
@@ -606,6 +609,7 @@ class Store(
     private fun overrideFavorite(id: String, added: Boolean) {
         unwrittenFavorites.remove(id)
         for (sync in activeSyncs) {
+            sync.overridden.add(id)
             sync.pending.remove(id)
             sync.evicted.remove(id)
             if (added) sync.counted.add(id) else sync.counted.remove(id)
@@ -616,6 +620,7 @@ class Store(
         unwrittenFavorites.clear()
         for (sync in activeSyncs) {
             sync.pending.clear()
+            sync.reset = true
             sync.evicted.clear()
             sync.counted.clear()
             sync.initialized = false
@@ -784,6 +789,24 @@ class Store(
         merged.forEach { out.put(statusToSnapshot(it)) }
         saveFavorites(out)
         return merged.size
+    }
+
+    /**
+     * 批量合并云端同步收藏（[incoming] 按新→旧顺序），保留最新 500 条并维持新→旧顺序。
+     * 返回实际新增到本地收藏的条目数。
+     */
+    fun mergeSyncedFavorites(incoming: List<Status>): Int = favoriteLock.withLock {
+        if (incoming.isEmpty()) return 0
+        val existing = favorites()
+        val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
+        val merged = mergeBackupFavorites(incoming, existing, limit = MaxBackupFavoritesLimit)
+        val changed = merged.size != existing.size || merged.indices.any { merged[it].id != existing[it].id }
+        if (changed) {
+            val out = JSONArray()
+            merged.forEach { out.put(statusToSnapshot(it)) }
+            saveFavorites(out)
+        }
+        return merged.count { it.id !in existingIds }
     }
 
     /** uid -> 关注标记 key。存空串表示「明确清掉」，和「没记过」要分开，否则服务端值会一直补回来。 */

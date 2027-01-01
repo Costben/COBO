@@ -18,26 +18,27 @@ internal suspend fun syncFavoritePages(
     try {
         var cursor: String? = null
         val seenCursors = HashSet<String>()
-        var added = 0
-        var changed = false
-        while (true) {
+        val newest = linkedMapOf<String, Status>()
+        while (newest.size < MaxBackupFavoritesLimit) {
             currentCoroutineContext().ensureActive()
             val page = loader(cursor)
-            if (page.items.isNotEmpty()) {
-                withContext(main) {
-                    added += store.prepareFavoritePage(sync, page.items, current.keys)
-                    // 与原来的同步主线程循环一样，已开始的页完整提交，取消在页间生效。
-                    withContext(NonCancellable) {
-                        val index = withContext(ioDispatcher) { store.addFavoritePage(sync, page.items) }
-                        store.publishFavorites(sync, index, current)
-                    }
-                }
-                changed = true
+            for (item in page.items) {
+                if (item.id.isNotBlank()) newest.getOrPut(item.id) { item }
+                if (newest.size == MaxBackupFavoritesLimit) break
             }
             cursor = page.sinceId?.takeIf { it.isNotBlank() && seenCursors.add(it) } ?: break
         }
-        if (changed) withContext(main) { onComplete() }
-        return added
+        if (newest.isEmpty()) return 0
+        val items = newest.values.toList().asReversed()
+        return withContext(main) {
+            val added = store.prepareFavoritePage(sync, items, current.keys)
+            withContext(NonCancellable) {
+                val index = withContext(ioDispatcher) { store.addFavoritePage(sync, items) }
+                store.publishFavorites(sync, index, current)
+                onComplete()
+            }
+            added
+        }
     } finally {
         store.endFavoriteSync(sync)
     }

@@ -2563,7 +2563,7 @@ fun ProfileContent(
                 }
                 var usedServerSearch = false
                 val page = if (filter.publish.fromLikes) {
-                    App.repo.likedStatuses(target, cursor, force = force && pages == 0)
+                    App.repo.likedStatuses(target, cursor, force = force && pages == 0, onDiag = { tabState.recordDiag(it) })
                 } else {
                     val serverPage = if (filter.usesProfileSearch && (cursor == null || cursor.startsWith("sp:"))) {
                         App.repo.searchUserStatuses(target, filter.toSearchQuery(), cursor)
@@ -2603,7 +2603,8 @@ fun ProfileContent(
                 }
                 val rawNext = page.sinceId?.takeIf { it.isNotBlank() && it != cursor }
                 val advanced = rawNext != null && seenCursors.add(rawNext)
-                val pageEnded = page.items.isEmpty() || !advanced
+                // 对齐 PR #211：当页过滤后为空但仍有有效推进游标时，不得提前判底。
+                val pageEnded = !advanced
                 tabState.recordDiag(
                     "batchPage#$pages raw=${page.items.size} added=$added " +
                         "rawNext=${rawNext ?: "null"} advanced=$advanced pageEnded=$pageEnded",

@@ -340,6 +340,82 @@ class FeedStoreRefreshTest {
         store.loadMore()
         assertEquals(listOf("p1_1", "p3_1"), store.items.map { it.id })
         assertTrue(store.end)
+        assertFalse(store.loadMorePaused)
+    }
+
+    @Test
+    fun fetchFirstPageEmptyWithCursorDoesNotEndFeed() = runBlocking {
+        val store = FeedStore("my_likes_u1", isStatusDeleted = { it == "deleted" }) { cursor, _ ->
+            when (cursor) {
+                null -> FeedPage(listOf(sampleStatus("deleted")), sinceId = "ml:2")
+                "ml:2" -> FeedPage(listOf(sampleStatus("p2_1")), sinceId = null)
+                else -> FeedPage(emptyList(), sinceId = null)
+            }
+        }
+
+        store.loadInitial()
+        assertTrue(store.loaded)
+        assertTrue(store.items.isEmpty())
+        assertEquals("ml:2", store.sinceId)
+        assertFalse(store.end)
+        assertFalse(store.loadMorePaused)
+
+        store.loadMore()
+        assertEquals(listOf("p2_1"), store.items.map { it.id })
+        assertTrue(store.end)
+    }
+
+    @Test
+    fun loadMorePausesAfterThreeEmptyOrDuplicatePagesAndCanResumeManually() = runBlocking {
+        var calls = 0
+        val store = FeedStore("my_likes_u1", isStatusDeleted = { false }) { cursor, _ ->
+            calls++
+            when (cursor) {
+                null -> FeedPage(listOf(sampleStatus("p1_1")), sinceId = "c2")
+                "c2" -> FeedPage(listOf(sampleStatus("p1_1")), sinceId = "c3")
+                "c3" -> FeedPage(emptyList(), sinceId = "c4")
+                "c4" -> FeedPage(listOf(sampleStatus("p1_1")), sinceId = "c5")
+                "c5" -> FeedPage(listOf(sampleStatus("p5_1")), sinceId = null)
+                else -> FeedPage(emptyList(), sinceId = null)
+            }
+        }
+
+        store.loadInitial()
+        assertEquals(1, calls)
+        assertFalse(store.loadMorePaused)
+
+        store.loadMore()
+        assertEquals(4, calls)
+        assertEquals(listOf("p1_1"), store.items.map { it.id })
+        assertEquals("c5", store.sinceId)
+        assertFalse(store.end)
+        assertTrue(store.loadMorePaused)
+
+        // 用户手动点击继续加载后，应从 c5 恢复并清除暂停标志。
+        store.loadMore()
+        assertEquals(5, calls)
+        assertEquals(listOf("p1_1", "p5_1"), store.items.map { it.id })
+        assertTrue(store.end)
+        assertFalse(store.loadMorePaused)
+    }
+
+    @Test
+    fun loadMoreStopsOnOscillatingCursorCycle() = runBlocking {
+        val store = FeedStore("my_likes_u1", isStatusDeleted = { false }) { cursor, _ ->
+            when (cursor) {
+                null -> FeedPage(listOf(sampleStatus("p1_1")), sinceId = "c2")
+                "c2" -> FeedPage(emptyList(), sinceId = "c3")
+                "c3" -> FeedPage(emptyList(), sinceId = "c2")
+                else -> FeedPage(emptyList(), sinceId = null)
+            }
+        }
+
+        store.loadInitial()
+        store.loadMore()
+
+        assertTrue(store.end)
+        assertNull(store.sinceId)
+        assertFalse(store.loadMorePaused)
     }
 
     @Test

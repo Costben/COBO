@@ -291,6 +291,78 @@ class Http432FallbackTest {
         val pageDataOnly = JSONObject("""{"cardlistInfo":{"since_id":"0"},"pageData":{"page":2}}""")
         assertEquals("pg:2", extractContainerPageFallbackCursor(pageDataOnly, currentPage = 1, hasItems = true))
         assertEquals("999999", extractRawStatusesNextCursor(root))
+
+        val nextCursorAlias = JSONObject("""{"cardlistInfo":{"next_cursor_str":"888777666"}}""")
+        assertEquals("888777666", extractContainerPageFallbackCursor(nextCursorAlias, currentPage = 1, hasItems = true))
+        assertEquals("888777666", extractRawStatusesNextCursor(nextCursorAlias))
+
+        val currentPageWithTotal = JSONObject("""{"cardlistInfo":{"since_id":"0","page":2,"total":55}}""")
+        assertEquals("pg:3", extractContainerPageFallbackCursor(currentPageWithTotal, currentPage = 2, hasItems = true))
+        val currentPageWithMaxPage = JSONObject("""{"cardlistInfo":{"since_id":"0","page":2,"max_page":2}}""")
+        assertNull(extractContainerPageFallbackCursor(currentPageWithMaxPage, currentPage = 2, hasItems = true))
+        val currentPageWithHasMore = JSONObject("""{"cardlistInfo":{"since_id":"0","page":2,"has_more":true}}""")
+        assertEquals("pg:3", extractContainerPageFallbackCursor(currentPageWithHasMore, currentPage = 2, hasItems = true))
+    }
+
+    @Test
+    fun parseDesktopLikedStatuses_supportsAliasesSixteenPerPageAndStopsOnEmpty() {
+        val sixteenItems = (1..16).joinToString(",") { idx ->
+            """{"id":"820$idx","text":"每页16条 $idx"}"""
+        }
+        val sixteenNoCount = JSONObject("""{"ok":1,"data":{"list":[$sixteenItems],"total_number":35}}""")
+        assertEquals("ml:3", parseDesktopLikedStatuses(sixteenNoCount, page = 2).sinceId)
+
+        val sixteenExactEnd = JSONObject("""{"ok":1,"data":{"list":[$sixteenItems],"total_number":32}}""")
+        assertNull(parseDesktopLikedStatuses(sixteenExactEnd, page = 2).sinceId)
+
+        val threeTail = (1..3).joinToString(",") { idx -> """{"id":"830$idx","text":"尾页 $idx"}""" }
+        assertNull(parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":[$threeTail],"total_number":35}}"""), page = 3).sinceId)
+
+        val singleItem = """[{"id":"8401","text":"别名测试"}]"""
+        assertEquals("ml:2", parseDesktopLikedStatuses(JSONObject("""{"ok":1,"max_page":3,"data":{"list":$singleItem}}"""), page = 1).sinceId)
+        assertNull(parseDesktopLikedStatuses(JSONObject("""{"ok":1,"max_page":2,"data":{"list":$singleItem}}"""), page = 2).sinceId)
+        assertEquals("ml:2", parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":$singleItem,"has_more":true}}"""), page = 1).sinceId)
+        assertNull(parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":[$sixteenItems],"has_more":false}}"""), page = 1).sinceId)
+        assertEquals("ml:2", parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":$singleItem,"next_cursor_str":"5123456789012"}}"""), page = 1).sinceId)
+        assertEquals("ml:2", parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":$singleItem,"next_cursor":"5123456789012"}}"""), page = 1).sinceId)
+        assertEquals("ml:2", parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":$singleItem,"since_id":"5123456789012"}}"""), page = 1).sinceId)
+        assertEquals("ml:2", parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":$singleItem,"max_id":"5123456789012"}}"""), page = 1).sinceId)
+        assertNull(parseDesktopLikedStatuses(JSONObject("""{"ok":1,"data":{"list":$singleItem,"next_cursor":"0","max_id":"null"}}"""), page = 1).sinceId)
+
+        // 空原始页即使带 has_more / max_page / next_cursor 也必须停止，防止无限翻页。
+        assertNull(parseDesktopLikedStatuses(JSONObject("""{"ok":1,"max_page":5,"data":{"list":[],"has_more":true,"next_cursor":"5123456789012"}}"""), page = 1).sinceId)
+    }
+
+    @Test
+    fun likedStatuses_recordsDiagnosticsOnDesktopFallbackFailureAndContinuation() = runBlocking {
+        val diag = ArrayList<String>()
+        val kept = resolveLikedStatusesWithFallback(
+            cursor = null,
+            isClientChannel = true,
+            onDiag = { diag.add(it) },
+            fetchClient = { FeedPage(listOf(statusOf("9001")), null) },
+            fetchDesktop = { throw ApiHttpException(432, "desktop blocked") },
+            fetchMobile = { FeedPage(emptyList(), null) },
+        )
+        assertEquals(listOf("9001"), kept.items.map { it.id })
+        assertTrue(diag.any { it.contains("liked client->desktop err=") })
+
+        val contDiag = ArrayList<String>()
+        var desktopCalled = 0
+        val cont = resolveLikedStatusesWithFallback(
+            cursor = "51234567890",
+            isClientChannel = true,
+            onDiag = { contDiag.add(it) },
+            fetchClient = { throw ApiHttpException(432, "client 432") },
+            fetchDesktop = {
+                desktopCalled++
+                FeedPage(emptyList(), null)
+            },
+            fetchMobile = { FeedPage(listOf(statusOf("9002")), null) },
+        )
+        assertEquals(0, desktopCalled)
+        assertEquals(listOf("9002"), cont.items.map { it.id })
+        assertTrue(contDiag.any { it.contains("客户端 err=") })
     }
 
     @Test
