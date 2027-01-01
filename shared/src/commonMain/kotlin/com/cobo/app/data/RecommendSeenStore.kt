@@ -6,7 +6,8 @@ import androidx.compose.runtime.setValue
 import com.cobo.app.json.JSONObject
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformFile
-import com.cobo.app.platform.SynchronizedMap
+import com.cobo.app.platform.DataLock
+import com.cobo.app.platform.withLock
 import com.cobo.app.platform.appFilesDir
 import com.cobo.app.platform.currentTimeMillis
 
@@ -173,7 +174,9 @@ class RecommendSeenStore(
     constructor(@Suppress("UNUSED_PARAMETER") context: PlatformContext = PlatformContext()) :
         this(appFilesDir().child("recommend-seen"))
 
-    private val cache = SynchronizedMap<String, SynchronizedMap<String, Long>>()
+    // 恢复会替换整个目录，和各账号的读写共用一把锁。
+    private val lock = DataLock()
+    private val cache = mutableMapOf<String, LinkedHashMap<String, Long>>()
 
     var version by mutableIntStateOf(0)
         private set
@@ -187,16 +190,16 @@ class RecommendSeenStore(
     }
 
     /** 仅在对应账号缓存已加载进内存时返回有效条数，避免在组合阶段触发主线程同步读盘。 */
-    fun countLoadedOrNull(owner: String, retentionMillis: Long): Int? {
+    fun countLoadedOrNull(owner: String, retentionMillis: Long): Int? = lock.withLock {
         if (retentionMillis <= 0L) return 0
         val cached = cache[ownerKey(owner)] ?: return null
         val now = clock()
-        return cached.toMap().count { (id, seenAt) ->
+        return cached.count { (id, seenAt) ->
             id.isNotBlank() && seenAt > 0L && (now - seenAt) <= retentionMillis
         }
     }
 
-    fun isSeen(owner: String, statusId: String, retentionMillis: Long): Boolean {
+    fun isSeen(owner: String, statusId: String, retentionMillis: Long): Boolean = lock.withLock {
         if (statusId.isBlank() || retentionMillis <= 0L) return false
         val map = ensureLoaded(owner)
         val seenAt = map[statusId] ?: return false
@@ -208,22 +211,22 @@ class RecommendSeenStore(
         return true
     }
 
-    fun count(owner: String, retentionMillis: Long): Int {
+    fun count(owner: String, retentionMillis: Long): Int = lock.withLock {
         if (retentionMillis <= 0L) return 0
         val now = clock()
-        val snapshot = ensureLoaded(owner).toMap()
+        val snapshot = ensureLoaded(owner)
         return snapshot.count { (id, seenAt) ->
             id.isNotBlank() && seenAt > 0L && (now - seenAt) <= retentionMillis
         }
     }
 
-    fun markSeen(owner: String, statusIds: Collection<String>, retentionMillis: Long): Int {
+    fun markSeen(owner: String, statusIds: Collection<String>, retentionMillis: Long): Int = lock.withLock {
         val count = markSeenInternal(owner, statusIds, retentionMillis)
         if (count > 0) version++
         return count
     }
 
-    fun clear(owner: String) {
+    fun clear(owner: String): Unit = lock.withLock {
         val key = ownerKey(owner)
         cache.remove(key)
         runCatching { fileForKey(key).delete() }
@@ -231,7 +234,10 @@ class RecommendSeenStore(
         version++
     }
 
-    internal fun invalidateCache() {
+    internal fun invalidateCache() = restore { }
+
+    internal fun restore(replaceFiles: () -> Unit): Unit = lock.withLock {
+        replaceFiles()
         cache.clear()
         version++
     }
@@ -251,21 +257,26 @@ class RecommendSeenStore(
         }
         if (touched == 0) return 0
 
-        val snapshot = map.toMap()
-        val pruned = pruneRecommendSeenEntries(snapshot, now, retentionMillis)
-        if (pruned.size < snapshot.size) {
-            for (key in snapshot.keys) {
-                if (key !in pruned) map.remove(key)
-            }
+        val iterator = map.entries.iterator()
+        while (iterator.hasNext()) {
+            val seenAt = iterator.next().value
+            if (seenAt <= 0L || now - seenAt > retentionMillis) iterator.remove()
         }
-        writeOwnerFile(owner, pruned)
+        if (map.size > RecommendSeenMaxEntries) {
+            // 文件按时间写入，内存仍保留原插入顺序，确保下次同时间戳淘汰结果一致。
+            val kept = pruneRecommendSeenEntries(map, now, retentionMillis)
+            map.keys.retainAll(kept.keys)
+            writeOwnerFile(owner, kept)
+        } else {
+            writeOwnerFile(owner, map)
+        }
         return touched
     }
 
-    private fun ensureLoaded(owner: String): SynchronizedMap<String, Long> {
+    private fun ensureLoaded(owner: String): LinkedHashMap<String, Long> {
         val key = ownerKey(owner)
         cache[key]?.let { return it }
-        val loaded = SynchronizedMap<String, Long>()
+        val loaded = LinkedHashMap<String, Long>()
         val file = fileForKey(key)
         if (file.exists()) {
             runCatching {
@@ -285,7 +296,8 @@ class RecommendSeenStore(
                 }
             }
         }
-        return cache.putIfAbsent(key, loaded) ?: loaded
+        cache[key] = loaded
+        return loaded
     }
 
     private fun writeOwnerFile(owner: String, entries: Map<String, Long>) {
