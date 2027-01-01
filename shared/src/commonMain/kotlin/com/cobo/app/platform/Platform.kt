@@ -13,6 +13,13 @@ expect fun uptimeMillis(): Long
 expect fun randomUuid(): String
 
 expect fun formatEpochMillis(epochMillis: Long, pattern: String): String
+internal val weiboDateFormats = listOf(
+    "EEE MMM dd HH:mm:ss Z yyyy",
+    "yyyy-MM-dd'T'HH:mm:ssZ",
+    "yyyy-MM-dd HH:mm:ss",
+    "yyyy-MM-dd HH:mm",
+)
+
 expect fun parseWeiboDateMillis(raw: String): Long?
 expect fun epochYear(epochMillis: Long): Int
 expect fun epochDayOfYear(epochMillis: Long): Int
@@ -176,13 +183,17 @@ private val HTML_ENTITIES = mapOf(
     "hearts" to "♥",
 )
 
+private val HtmlBreak = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+private val HtmlParagraphEnd = Regex("</p\\s*>", RegexOption.IGNORE_CASE)
+private val HtmlTag = Regex("<[^>]+>")
+
 /** Strip HTML tags (preserving `<br>` as newline) and decode HTML entities. */
 fun stripHtmlToPlainText(html: String): String {
     if (html.isEmpty()) return ""
     val withNewlines = html
-        .replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("</p\\s*>", RegexOption.IGNORE_CASE), "\n")
-        .replace(Regex("<[^>]+>"), "")
+        .replace(HtmlBreak, "\n")
+        .replace(HtmlParagraphEnd, "\n")
+        .replace(HtmlTag, "")
     return decodeHtmlEntities(withNewlines)
 }
 
@@ -264,3 +275,19 @@ expect fun platformPerfBenchEnabled(): Boolean
 
 /** `COBO_PERF_BENCH` 的原始取值，用来选择只跑某一组压测步骤（`1` 全量、`8` 只跑转场、`5` 只跑搜索）。 */
 expect fun platformPerfBenchMode(): String
+
+internal expect class DataLock() {
+    fun lock()
+    fun unlock()
+}
+
+internal inline fun <T> DataLock.withLock(action: () -> T): T {
+    lock()
+    return try {
+        action()
+    } finally {
+        unlock()
+    }
+}
+
+internal expect fun PlatformFile.renameOver(target: PlatformFile): Boolean

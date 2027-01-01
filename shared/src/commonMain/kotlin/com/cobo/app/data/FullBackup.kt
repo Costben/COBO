@@ -219,8 +219,9 @@ internal fun applyFullBackup(
     store.restorePlainJson("user-remarks.json", bundle.extra.userRemarks)
     store.restorePlainJson("read-later.json", bundle.extra.readLater)
     store.restorePlainJson("unread-state.json", bundle.extra.unreadState)
-    store.restoreRecommendSeen(bundle.extra.recommendSeen)
-    recommendSeen.invalidateCache()
+    recommendSeen.restore {
+        store.restoreRecommendSeen(bundle.extra.recommendSeen)
+    }
 
     FollowTags.attach(store)
     ContentFilters.attach(store)

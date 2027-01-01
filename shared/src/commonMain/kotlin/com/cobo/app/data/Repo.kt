@@ -12,7 +12,6 @@ import com.cobo.app.platform.SynchronizedSet
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.epochMillisOfDate
 import com.cobo.app.platform.formatEpochMillis
-import com.cobo.app.platform.ioDispatcher
 import com.cobo.app.platform.logDebug
 import com.cobo.app.platform.logWarn
 import com.cobo.app.platform.md5Hex
@@ -5446,28 +5445,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     /** 将当前账号的微博收藏合并到全局本地收藏，保留最新 500 条且维持新→旧顺序。 */
     suspend fun syncLocalFavorites(): Int {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
-        var cursor: String? = null
-        val seenCursors = HashSet<String>()
-        val fetched = ArrayList<Status>()
-        val seenIds = HashSet<String>()
-        while (true) {
-            val page = cloudFavorites(cursor, force = true)
-            page.items.forEach { status ->
-                if (status.id.isNotBlank() && seenIds.add(status.id)) {
-                    fetched.add(status)
-                }
-            }
-            val next = page.sinceId?.takeIf { it.isNotBlank() && seenCursors.add(it) } ?: break
-            cursor = next
-        }
-        if (fetched.isEmpty()) return 0
-        return withContext(Dispatchers.Main.immediate) {
-            val added = store.mergeSyncedFavorites(fetched)
-            localFavoriteIds.clear()
-            store.favorites().forEach { localFavoriteIds[it.id] = true }
-            favoritesVersion++
-            added
-        }
+        return syncFavoritePages(
+            store = store,
+            current = localFavoriteIds,
+            main = Dispatchers.Main.immediate,
+            loader = { cursor -> cloudFavorites(cursor, force = true) },
+            onComplete = { favoritesVersion++ },
+        )
     }
 
     /**

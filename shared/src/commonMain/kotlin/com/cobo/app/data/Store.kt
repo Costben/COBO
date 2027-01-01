@@ -1,5 +1,8 @@
 package com.cobo.app.data
 
+import com.cobo.app.platform.renameOver
+import com.cobo.app.platform.DataLock
+import com.cobo.app.platform.withLock
 import com.cobo.app.platform.PlatformContext
 import com.cobo.app.platform.PlatformFile
 import com.cobo.app.platform.appFilesDir
@@ -552,31 +555,213 @@ class Store(
         return out
     }
 
+    private var cachedFavoriteIds: Set<String>? = null
+
     fun isFavorite(id: String): Boolean {
         if (id.isBlank()) return false
-        val arr = readArray("favorites.json")
-        for (i in 0 until arr.length()) {
-            if (arr.optJSONObject(i)?.str("id") == id) return true
+        return favoriteLock.withLock {
+            val ids = cachedFavoriteIds ?: readFavoritesForSync()?.let { favoriteIds(it) }
+                ?.also { cachedFavoriteIds = it }
+            ids?.contains(id) == true
         }
-        return false
     }
 
-    fun addFavorite(status: Status) {
+    private val favoriteLock = DataLock()
+    private var favoriteRevision = 0L
+    private val activeSyncs = mutableSetOf<FavoriteSync>()
+
+    // 写失败仍按旧行为在内存中保留收藏，直到该项落盘、手动移除或恢复备份。
+    private val unwrittenFavorites = mutableSetOf<String>()
+
+    internal class FavoriteSync {
+        // 本轮只在第一页采样一次。容量淘汰不撤销已经计过的 ID。
+        val counted = mutableSetOf<String>()
+        var initialized = false
+        val evicted = mutableSetOf<String>()
+        val pending = mutableSetOf<String>()
+        val overridden = mutableSetOf<String>()
+        var reset = false
+    }
+
+    internal fun beginFavoriteSync(): FavoriteSync = favoriteLock.withLock {
+        FavoriteSync().also { activeSyncs.add(it) }
+    }
+
+    internal fun endFavoriteSync(sync: FavoriteSync): Unit = favoriteLock.withLock {
+        activeSyncs.remove(sync)
+    }
+
+    // 在主线程采样当前索引并登记本页，之后的手动操作优先于后台合并。
+    internal fun prepareFavoritePage(sync: FavoriteSync, page: List<Status>, current: Set<String>): Int =
+        favoriteLock.withLock {
+            if (!sync.initialized) {
+                sync.counted.addAll(current)
+                sync.initialized = true
+            }
+            sync.pending.clear()
+            page.count { status ->
+                if (sync.reset || status.id in sync.overridden) return@count false
+                sync.pending.add(status.id)
+                status.id.isBlank() || sync.counted.add(status.id)
+            }
+        }
+
+    private fun overrideFavorite(id: String, added: Boolean) {
+        unwrittenFavorites.remove(id)
+        for (sync in activeSyncs) {
+            sync.overridden.add(id)
+            sync.pending.remove(id)
+            sync.evicted.remove(id)
+            if (added) sync.counted.add(id) else sync.counted.remove(id)
+        }
+    }
+
+    private fun resetFavoriteSyncs() {
+        unwrittenFavorites.clear()
+        for (sync in activeSyncs) {
+            sync.pending.clear()
+            sync.reset = true
+            sync.evicted.clear()
+            sync.counted.clear()
+            sync.initialized = false
+        }
+    }
+
+    // 仅成功落盘后登记实际淘汰。手动前插和分页提交都可能挤掉尾项。
+    private fun recordFavoriteWrite(inserted: Collection<String>, removed: Set<String>) {
+        unwrittenFavorites.removeAll(inserted)
+        unwrittenFavorites.removeAll(removed)
+        for (sync in activeSyncs) {
+            sync.counted.addAll(inserted)
+            sync.counted.addAll(removed)
+            sync.evicted.removeAll(inserted)
+            sync.evicted.addAll(removed)
+        }
+    }
+
+    private fun recordFavoriteFailure(id: String) {
+        unwrittenFavorites.add(id)
+        for (sync in activeSyncs) sync.evicted.remove(id)
+    }
+
+    internal data class FavoriteIndex(val revision: Long, val ids: Set<String>)
+
+    private fun favoriteIds(array: JSONArray): Set<String> = buildSet {
+        for (i in 0 until array.length()) {
+            val id = array.optJSONObject(i)?.str("id") ?: continue
+            if (id.isNotBlank()) add(id)
+        }
+    }
+
+    private fun readFavoritesForSync(): JSONArray? {
+        val source = file("favorites.json")
+        if (!source.exists()) return JSONArray()
+        val text = source.readTextOrNull() ?: return null
+        return runCatching { JSONArray(text) }.getOrNull()
+    }
+
+    internal fun publishFavorites(sync: FavoriteSync, index: FavoriteIndex?, current: MutableMap<String, Boolean>) {
+        favoriteLock.withLock {
+            if (index != null && index.revision == favoriteRevision) {
+                current.keys.retainAll(index.ids)
+                index.ids.forEach { current[it] = true }
+            } else {
+                // 未落盘或提交后有手动写入时，不用旧快照覆盖当前内存。
+                sync.pending.forEach { current[it] = true }
+                sync.evicted.forEach { current.remove(it) }
+            }
+            unwrittenFavorites.forEach { current[it] = true }
+            sync.pending.clear()
+        }
+    }
+
+    // 每次前插都截断，保留未替换对象中的未知字段和原有顺序。
+    private fun prependFavorites(original: JSONArray, page: List<Status>): JSONArray {
+        var current = original
+        for (status in page) {
+            if (status.id.isBlank()) continue
+            val out = JSONArray()
+            out.put(statusToSnapshot(if (status.favorited) status else status.copy(favorited = true)))
+            for (i in 0 until current.length()) {
+                if (out.length() >= 500) break
+                val item = current.optJSONObject(i) ?: continue
+                if (item.str("id") != status.id) out.put(item)
+            }
+            current = out
+        }
+        return current
+    }
+
+    private fun saveFavorites(array: JSONArray): Boolean {
+        favoriteRevision++
+        cachedFavoriteIds = null
+        return runCatching { file("favorites.json").writeTextAtomic(array.toString()) }.getOrDefault(false)
+    }
+
+    fun addFavorite(status: Status): Unit = favoriteLock.withLock {
         if (status.id.isBlank()) return
-        val arr = readArray("favorites.json")
-        val out = JSONArray()
-        out.put(statusToSnapshot(if (status.favorited) status else status.copy(favorited = true)))
-        for (i in 0 until arr.length()) {
-            if (out.length() >= 500) break
-            val o = arr.optJSONObject(i) ?: continue
-            if (o.str("id") == status.id) continue
-            out.put(o)
+        overrideFavorite(status.id, added = true)
+        val original = readArray("favorites.json")
+        val merged = prependFavorites(original, listOf(status))
+        if (!saveFavorites(merged)) {
+            recordFavoriteFailure(status.id)
+        } else if (activeSyncs.isNotEmpty()) {
+            recordFavoriteWrite(listOf(status.id), favoriteIds(original) - favoriteIds(merged))
         }
-        write("favorites.json", out)
     }
 
-    fun removeFavorite(id: String) {
+    internal fun addFavoritePage(sync: FavoriteSync, page: List<Status>): FavoriteIndex? {
+        commitFavoritePage(sync, page)?.let { return it }
+        // 逐条回退也使用同一安全替换路径，任一失败则保留内存中的旧项。
+        var last: FavoriteIndex? = null
+        var failed = false
+        for (status in page) {
+            if (status.id.isBlank()) continue
+            last = commitFavoritePage(sync, listOf(status))
+            if (last == null) {
+                failed = true
+                favoriteLock.withLock {
+                    if (status.id in sync.pending) recordFavoriteFailure(status.id)
+                }
+            }
+        }
+        return if (failed) null else last
+    }
+
+    private fun commitFavoritePage(sync: FavoriteSync, page: List<Status>): FavoriteIndex? {
+        val target = file("favorites.json")
+        while (true) {
+            val (revision, items) = favoriteLock.withLock {
+                favoriteRevision to page.filter { it.id.isNotBlank() && it.id in sync.pending }
+            }
+            if (items.isEmpty()) return null
+            val original = readFavoritesForSync() ?: return null
+            val merged = prependFavorites(original, items)
+            val ids = favoriteIds(merged)
+            val inserted = items.map { it.id }
+            val removed = (favoriteIds(original) + inserted) - ids
+            val staged = file(".favorites-${randomUuid()}.tmp")
+            try {
+                // 临时文件和目标在同一目录。禁止重命名失败后复制覆盖目标。
+                if (!runCatching { staged.writeTextAtomic(merged.toString()) }.getOrDefault(false)) return null
+                favoriteLock.withLock {
+                    if (revision == favoriteRevision) {
+                        if (!runCatching { staged.renameOver(target) }.getOrDefault(false)) return null
+                        favoriteRevision++
+                        cachedFavoriteIds = ids
+                        recordFavoriteWrite(inserted, removed)
+                        return FavoriteIndex(favoriteRevision, ids)
+                    }
+                }
+            } finally {
+                runCatching { staged.delete() }
+            }
+        }
+    }
+
+    fun removeFavorite(id: String): Unit = favoriteLock.withLock {
         if (id.isBlank()) return
+        overrideFavorite(id, added = false)
         val arr = readArray("favorites.json")
         val out = JSONArray()
         for (i in 0 until arr.length()) {
@@ -584,10 +769,10 @@ class Store(
             if (o.str("id") == id) continue
             out.put(o)
         }
-        write("favorites.json", out)
+        saveFavorites(out)
     }
 
-    fun toggleFavorite(status: Status): Boolean {
+    fun toggleFavorite(status: Status): Boolean = favoriteLock.withLock {
         return if (isFavorite(status.id)) {
             removeFavorite(status.id)
             false
@@ -597,11 +782,12 @@ class Store(
         }
     }
 
-    fun mergeFavorites(incoming: List<Status>): Int {
+    fun mergeFavorites(incoming: List<Status>): Int = favoriteLock.withLock {
+        resetFavoriteSyncs()
         val merged = mergeBackupFavorites(favorites(), incoming)
         val out = JSONArray()
         merged.forEach { out.put(statusToSnapshot(it)) }
-        write("favorites.json", out)
+        saveFavorites(out)
         return merged.size
     }
 
@@ -609,7 +795,7 @@ class Store(
      * 批量合并云端同步收藏（[incoming] 按新→旧顺序），保留最新 500 条并维持新→旧顺序。
      * 返回实际新增到本地收藏的条目数。
      */
-    fun mergeSyncedFavorites(incoming: List<Status>): Int {
+    fun mergeSyncedFavorites(incoming: List<Status>): Int = favoriteLock.withLock {
         if (incoming.isEmpty()) return 0
         val existing = favorites()
         val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
@@ -618,7 +804,7 @@ class Store(
         if (changed) {
             val out = JSONArray()
             merged.forEach { out.put(statusToSnapshot(it)) }
-            write("favorites.json", out)
+            saveFavorites(out)
         }
         return merged.count { it.id !in existingIds }
     }
@@ -951,10 +1137,11 @@ class Store(
         HistoryImageArchiver.pruneOrphanFiles(historyImagesDir(), items)
     }
 
-    internal fun replaceFavorites(items: List<Status>) {
+    internal fun replaceFavorites(items: List<Status>): Unit = favoriteLock.withLock {
+        resetFavoriteSyncs()
         val out = JSONArray()
         items.take(MaxBackupFavoritesLimit).forEach { out.put(statusToSnapshot(it)) }
-        write("favorites.json", out)
+        saveFavorites(out)
     }
 
     internal fun replaceFollowTags(tags: Map<String, FollowTag>) {
