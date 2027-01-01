@@ -555,13 +555,15 @@ class Store(
         return out
     }
 
+    private var cachedFavoriteIds: Set<String>? = null
+
     fun isFavorite(id: String): Boolean {
         if (id.isBlank()) return false
-        val arr = readArray("favorites.json")
-        for (i in 0 until arr.length()) {
-            if (arr.optJSONObject(i)?.str("id") == id) return true
+        return favoriteLock.withLock {
+            val ids = cachedFavoriteIds ?: readFavoritesForSync()?.let { favoriteIds(it) }
+                ?.also { cachedFavoriteIds = it }
+            ids?.contains(id) == true
         }
-        return false
     }
 
     private val favoriteLock = DataLock()
@@ -687,6 +689,7 @@ class Store(
 
     private fun saveFavorites(array: JSONArray): Boolean {
         favoriteRevision++
+        cachedFavoriteIds = null
         return runCatching { file("favorites.json").writeTextAtomic(array.toString()) }.getOrDefault(false)
     }
 
@@ -740,6 +743,7 @@ class Store(
                     if (revision == favoriteRevision) {
                         if (!runCatching { staged.renameOver(target) }.getOrDefault(false)) return null
                         favoriteRevision++
+                        cachedFavoriteIds = ids
                         recordFavoriteWrite(inserted, removed)
                         return FavoriteIndex(favoriteRevision, ids)
                     }
