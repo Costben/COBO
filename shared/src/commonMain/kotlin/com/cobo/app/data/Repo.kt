@@ -12,7 +12,6 @@ import com.cobo.app.platform.SynchronizedSet
 import com.cobo.app.platform.currentTimeMillis
 import com.cobo.app.platform.epochMillisOfDate
 import com.cobo.app.platform.formatEpochMillis
-import com.cobo.app.platform.ioDispatcher
 import com.cobo.app.platform.logDebug
 import com.cobo.app.platform.logWarn
 import com.cobo.app.platform.md5Hex
@@ -5445,41 +5444,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
     /** 将当前账号的微博收藏合并到全局本地收藏，保留已有的本地收藏。 */
     suspend fun syncLocalFavorites(): Int {
         if (!hasSession()) throw ApiException(LOGIN_REQUIRED, errno = "-100")
-        var cursor: String? = null
-        val seenCursors = HashSet<String>()
-        var added = 0
-        var changed = false
-        // 旧计数在整轮同步中保留已见 ID，即使它们已被 500 条上限淘汰。
-        val counted = withContext(Dispatchers.Main.immediate) { localFavoriteIds.keys.toMutableSet() }
-        while (true) {
-            val page = cloudFavorites(cursor, force = true)
-            if (page.items.isNotEmpty()) {
-                for (status in page.items) {
-                    if (status.id.isBlank() || counted.add(status.id)) added++
-                }
-                withContext(ioDispatcher) {
-                    // 一旦开始提交，取消也要完成该页的索引发布。
-                    withContext(NonCancellable) {
-                        var index = store.addFavoritePage(page.items)
-                        while (!withContext(Dispatchers.Main.immediate) {
-                            store.publishFavorites(index) { ids ->
-                                localFavoriteIds.keys.retainAll(ids)
-                                ids.forEach { localFavoriteIds[it] = true }
-                            }
-                        }) {
-                            index = store.favoriteIndex()
-                        }
-                    }
-                }
-                changed = true
-            }
-            val next = page.sinceId?.takeIf { it.isNotBlank() && seenCursors.add(it) } ?: break
-            cursor = next
-        }
-        if (changed) {
-            withContext(Dispatchers.Main.immediate) { favoritesVersion++ }
-        }
-        return added
+        return syncFavoritePages(
+            store = store,
+            current = localFavoriteIds,
+            main = Dispatchers.Main.immediate,
+            loader = { cursor -> cloudFavorites(cursor, force = true) },
+            onComplete = { favoritesVersion++ },
+        )
     }
 
     /**

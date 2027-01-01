@@ -289,3 +289,5 @@ internal inline fun <T> DataLock.withLock(action: () -> T): T {
         unlock()
     }
 }
+
+internal expect fun PlatformFile.renameOver(target: PlatformFile): Boolean

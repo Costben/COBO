@@ -964,3 +964,6 @@ internal actual class DataLock actual constructor() {
     actual fun lock() = delegate.lock()
     actual fun unlock() = delegate.unlock()
 }
+
+internal actual fun PlatformFile.renameOver(target: PlatformFile): Boolean =
+    platform.posix.rename(path, target.path) == 0
