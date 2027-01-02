@@ -1368,10 +1368,12 @@ actual fun rememberVideoChromeInsets(
         val matchesViewOrientation = view.width <= 0 || ((view.width >= view.height) == isLandscape)
         val effectiveW = if (matchesViewOrientation && view.width > 0) view.width / pxPerDp else screenWidthDp
         val effectiveH = if (matchesViewOrientation && view.height > 0) view.height / pxPerDp else screenHeightDp
+        // C1: 横屏全屏视频读取窗口原始可见状态栏高度，避免受非沉浸状态栏稳定化影响而下压控制栏。
+        val liveStatusTopPx = compat?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: statusTopPx
         val effectiveTopDp = if (!matchesViewOrientation) {
             if (isLandscape) 0f else max(statusTopPx, cutoutTopPx) / pxPerDp
         } else {
-            (if (isLandscape) statusTopPx else max(statusTopPx, cutoutTopPx)) / pxPerDp
+            (if (isLandscape) liveStatusTopPx else max(statusTopPx, cutoutTopPx)) / pxPerDp
         }
         val effectiveBottomDp = if (!matchesViewOrientation && isLandscape) 0f else navBottomPx / pxPerDp
         resolveVideoChromeInsets(

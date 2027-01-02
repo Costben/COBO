@@ -76,4 +76,30 @@ object ProfileHeaderCollapseMath {
         }
         return maxOf(currentCollapsePx, targetCollapse) to maxOf(currentTailOffsetPx, targetTail)
     }
+
+    // C1: 系统栏或资料头几何高度变化时，已吸顶状态需同步贴合新吸顶线与尾偏上限，避免脱开留缝或露出顶部简介。
+    fun reconcileOnBoundsChange(
+        currentCollapsePx: Float,
+        currentTailOffsetPx: Float,
+        prevDockCollapsePx: Float,
+        prevTailCollapsePx: Float,
+        nextDockCollapsePx: Float,
+        nextTailCollapsePx: Float,
+        tabScrollPx: Float,
+    ): Pair<Float, Float> {
+        val safeNextDock = nextDockCollapsePx.coerceAtLeast(0f)
+        val safeNextTail = nextTailCollapsePx.coerceAtLeast(0f)
+        val wasDocked = prevDockCollapsePx > 0f && currentCollapsePx >= prevDockCollapsePx - 1f
+        if (wasDocked) {
+            val wasTailFull = prevTailCollapsePx > 0f && currentTailOffsetPx >= prevTailCollapsePx - 1f
+            val nextTail = if (wasTailFull) {
+                safeNextTail
+            } else {
+                maxOf(currentTailOffsetPx, tabScrollPx).coerceIn(0f, safeNextTail)
+            }
+            return safeNextDock to nextTail
+        }
+        return currentCollapsePx.coerceIn(0f, safeNextDock) to
+            currentTailOffsetPx.coerceIn(0f, safeNextTail)
+    }
 }

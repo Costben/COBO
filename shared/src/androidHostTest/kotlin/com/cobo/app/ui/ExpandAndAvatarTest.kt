@@ -337,6 +337,57 @@ class ExpandAndAvatarTest {
             ),
             0.001f,
         )
+        // C1: 无底栏页面（如个人主页）卡片正文滑过顶栏但图片完整可见时，不滚回正文。
+        assertEquals(
+            0f,
+            computeBarAvoidanceScrollDelta(
+                cardTop = -320f,
+                cardBottom = 860f,
+                topLine = 496f,
+                bottomLine = 0f,
+                preferredTop = 520f,
+                preferredBottom = 820f,
+            ),
+            0.001f,
+        )
+        // C1: 无底栏页面图片自身顶部被顶栏压住时，仅滚出图片自身而非整条微博。
+        assertEquals(
+            -46f,
+            computeBarAvoidanceScrollDelta(
+                cardTop = -320f,
+                cardBottom = 860f,
+                topLine = 496f,
+                bottomLine = 0f,
+                preferredTop = 450f,
+                preferredBottom = 780f,
+            ),
+            0.001f,
+        )
+        // C1: 有底栏的普通高度卡片正文滚出顶栏、图片已在安全区内时不滚列表；图片被底栏压住时仅抬高图片。
+        assertEquals(
+            0f,
+            computeBarAvoidanceScrollDelta(
+                cardTop = 40f,
+                cardBottom = 720f,
+                topLine = 150f,
+                bottomLine = 920f,
+                preferredTop = 360f,
+                preferredBottom = 680f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            80f,
+            computeBarAvoidanceScrollDelta(
+                cardTop = 40f,
+                cardBottom = 1040f,
+                topLine = 150f,
+                bottomLine = 920f,
+                preferredTop = 640f,
+                preferredBottom = 1000f,
+            ),
+            0.001f,
+        )
     }
 
     @Test

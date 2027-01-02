@@ -13,10 +13,15 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.util.Rational
+import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsAnimationCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,6 +73,7 @@ class MainActivity : ComponentActivity() {
         lastSmallestScreenWidthDp = resources.configuration.smallestScreenWidthDp
         applyOrientation(resources.configuration)
         enableEdgeToEdge()
+        installStableStatusBarInsets()
         AndroidPlatformHolder.onRequestSystemPip = { ratio -> enterVideoPictureInPicture(ratio) }
         floatingVideoController.requestSystemPipCallback = { ratio -> enterVideoPictureInPicture(ratio) }
 
@@ -321,5 +327,37 @@ class MainActivity : ComponentActivity() {
             PlatformOrientation.Portrait -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
+    }
+
+    // C1: 沉浸看图/看视频隐藏系统栏时保留非沉浸状态栏 inset，防止底层页面顶栏与个人主页头部塌缩跳动。
+    private fun installStableStatusBarInsets() {
+        val contentView = findViewById<ViewGroup>(android.R.id.content) ?: return
+        ViewCompat.setOnApplyWindowInsetsListener(contentView) { _, insets ->
+            stabilizeStatusBarInsets(insets)
+        }
+        ViewCompat.setWindowInsetsAnimationCallback(
+            contentView,
+            object : WindowInsetsAnimationCompat.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                override fun onProgress(
+                    insets: WindowInsetsCompat,
+                    runningAnimations: MutableList<WindowInsetsAnimationCompat>,
+                ): WindowInsetsCompat = stabilizeStatusBarInsets(insets)
+            },
+        )
+    }
+
+    private fun stabilizeStatusBarInsets(insets: WindowInsetsCompat): WindowInsetsCompat {
+        val visible = insets.getInsets(WindowInsetsCompat.Type.statusBars())
+        val ignoring = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars())
+        val stable = Insets.of(
+            maxOf(visible.left, ignoring.left),
+            maxOf(visible.top, ignoring.top),
+            maxOf(visible.right, ignoring.right),
+            maxOf(visible.bottom, ignoring.bottom),
+        )
+        if (stable == visible) return insets
+        return WindowInsetsCompat.Builder(insets)
+            .setInsets(WindowInsetsCompat.Type.statusBars(), stable)
+            .build()
     }
 }
