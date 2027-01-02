@@ -2078,6 +2078,7 @@ class ProfileTabState {
     var headerTailOffsetPx by mutableFloatStateOf(0f)
     var topBouncePx by mutableFloatStateOf(0f)
     var baseHeaderHeightPx by mutableIntStateOf(0)
+    var baseHeaderMeasuredDockedTopPx by mutableFloatStateOf(Float.NaN)
     var usingTabbedLayout by mutableStateOf(false)
     internal var pagerScrollTargets: Map<Int, ProfileScrollTarget> = emptyMap()
     internal var pullDragPxProvider: () -> Float = { 0f }
@@ -3170,13 +3171,28 @@ fun ProfileContent(
     // 吸顶阶段停在第二行位置，继续上滑时同步把资料头剩余一截彻底推出屏幕顶部（bottom <= 0）。
     val dockCollapsePx = tabState.dockCollapsePx(tabBandTopPx, effectiveDockedTopPx)
     val tailCollapsePx = tabState.tailCollapsePx(tabBandTopPx, effectiveDockedTopPx)
-    LaunchedEffect(dockCollapsePx, tailCollapsePx) {
-        if (tabState.headerCollapsePx > dockCollapsePx) {
-            tabState.headerCollapsePx = dockCollapsePx
-        }
-        if (tabState.headerTailOffsetPx > tailCollapsePx) {
-            tabState.headerTailOffsetPx = tailCollapsePx
-        }
+    val headerGeometrySynced = tabState.baseHeaderHeightPx > 0 &&
+        !tabState.baseHeaderMeasuredDockedTopPx.isNaN() &&
+        abs(tabState.baseHeaderMeasuredDockedTopPx - effectiveDockedTopPx) <= 0.5f
+    var prevSyncedDockCollapsePx by remember(tabState) { mutableFloatStateOf(Float.NaN) }
+    var prevSyncedTailCollapsePx by remember(tabState) { mutableFloatStateOf(Float.NaN) }
+    LaunchedEffect(headerGeometrySynced, dockCollapsePx, tailCollapsePx) {
+        if (!headerGeometrySynced) return@LaunchedEffect
+        val prevDock = if (prevSyncedDockCollapsePx.isNaN()) dockCollapsePx else prevSyncedDockCollapsePx
+        val prevTail = if (prevSyncedTailCollapsePx.isNaN()) tailCollapsePx else prevSyncedTailCollapsePx
+        val (nextCollapse, nextTail) = ProfileHeaderCollapseMath.reconcileOnBoundsChange(
+            currentCollapsePx = tabState.headerCollapsePx,
+            currentTailOffsetPx = tabState.headerTailOffsetPx,
+            prevDockCollapsePx = prevDock,
+            prevTailCollapsePx = prevTail,
+            nextDockCollapsePx = dockCollapsePx,
+            nextTailCollapsePx = tailCollapsePx,
+            tabScrollPx = activeScrollTarget.topBarScrollPx(),
+        )
+        tabState.headerCollapsePx = nextCollapse
+        tabState.headerTailOffsetPx = nextTail
+        prevSyncedDockCollapsePx = dockCollapsePx
+        prevSyncedTailCollapsePx = tailCollapsePx
     }
 
     LaunchedEffect(activeScrollTarget, tabState, tabBandTopPx, effectiveDockedTopPx) {
@@ -3533,6 +3549,9 @@ fun ProfileContent(
                         val measuredBase = (placeable.height - dragPx).coerceAtLeast(0)
                         if (measuredBase != tabState.baseHeaderHeightPx) {
                             tabState.baseHeaderHeightPx = measuredBase
+                        }
+                        if (tabState.baseHeaderMeasuredDockedTopPx != effectiveDockedTopPx) {
+                            tabState.baseHeaderMeasuredDockedTopPx = effectiveDockedTopPx
                         }
                         layout(placeable.width, placeable.height) {
                             placeable.placeRelative(0, 0)

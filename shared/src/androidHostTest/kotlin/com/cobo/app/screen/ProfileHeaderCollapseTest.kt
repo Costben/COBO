@@ -192,4 +192,56 @@ class ProfileHeaderCollapseTest {
         assertEquals(1, nextCarouselCoverIndex(-1, 3))
         assertEquals(0, nextCarouselCoverIndex(9, 3))
     }
+
+    // C1: 状态栏/资料头几何变化往返时，已吸顶态需保持吸顶且满推尾，未吸顶态仅做上限裁剪。
+    @Test
+    fun reconcileOnBoundsChangeKeepsDockedHeaderStickyAcrossStatusBarRoundTrip() {
+        val (collapsedAfterHide, tailAfterHide) = ProfileHeaderCollapseMath.reconcileOnBoundsChange(
+            currentCollapsePx = 300f,
+            currentTailOffsetPx = 220f,
+            prevDockCollapsePx = 300f,
+            prevTailCollapsePx = 220f,
+            nextDockCollapsePx = 300f,
+            nextTailCollapsePx = 110f,
+            tabScrollPx = 600f,
+        )
+        assertEquals(300f, collapsedAfterHide, 0.001f)
+        assertEquals(110f, tailAfterHide, 0.001f)
+
+        val (collapsedAfterRestore, tailAfterRestore) = ProfileHeaderCollapseMath.reconcileOnBoundsChange(
+            currentCollapsePx = collapsedAfterHide,
+            currentTailOffsetPx = tailAfterHide,
+            prevDockCollapsePx = 300f,
+            prevTailCollapsePx = 110f,
+            nextDockCollapsePx = 300f,
+            nextTailCollapsePx = 220f,
+            tabScrollPx = 600f,
+        )
+        assertEquals(300f, collapsedAfterRestore, 0.001f)
+        assertEquals(220f, tailAfterRestore, 0.001f)
+
+        val (collapsedAfterHeaderGrew, tailAfterHeaderGrew) = ProfileHeaderCollapseMath.reconcileOnBoundsChange(
+            currentCollapsePx = 300f,
+            currentTailOffsetPx = 220f,
+            prevDockCollapsePx = 300f,
+            prevTailCollapsePx = 220f,
+            nextDockCollapsePx = 360f,
+            nextTailCollapsePx = 220f,
+            tabScrollPx = 600f,
+        )
+        assertEquals(360f, collapsedAfterHeaderGrew, 0.001f)
+        assertEquals(220f, tailAfterHeaderGrew, 0.001f)
+
+        val (partialCollapse, partialTail) = ProfileHeaderCollapseMath.reconcileOnBoundsChange(
+            currentCollapsePx = 120f,
+            currentTailOffsetPx = 0f,
+            prevDockCollapsePx = 300f,
+            prevTailCollapsePx = 220f,
+            nextDockCollapsePx = 360f,
+            nextTailCollapsePx = 220f,
+            tabScrollPx = 0f,
+        )
+        assertEquals(120f, partialCollapse, 0.001f)
+        assertEquals(0f, partialTail, 0.001f)
+    }
 }

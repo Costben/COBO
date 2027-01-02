@@ -1196,24 +1196,15 @@ internal fun computeBarAvoidanceScrollDelta(
     preferredTop: Float? = null,
     preferredBottom: Float? = null,
 ): Float {
-    val cardTooTall = topLine > 0f && bottomLine > 0f && (cardBottom - cardTop) > (bottomLine - topLine)
-    if (cardTooTall && preferredTop != null && preferredBottom != null) {
-        return when {
-            preferredTop < topLine - 0.5f -> -(topLine - preferredTop)
-            preferredBottom > bottomLine + 0.5f -> {
-                val need = preferredBottom - bottomLine
-                val maxLift = (preferredTop - topLine).coerceAtLeast(0f)
-                minOf(need, maxLift)
-            }
-            else -> 0f
-        }
-    }
+    // C1: 看图页注册了当前图片自身 bounds 时，顶/底栏避让仅精确到图片区域，不再把整条微博正文强行拉回顶栏下方。
+    val targetTop = if (preferredTop != null && preferredBottom != null) preferredTop else cardTop
+    val targetBottom = if (preferredTop != null && preferredBottom != null) preferredBottom else cardBottom
     return when {
-        topLine > 0f && cardTop < topLine - 0.5f -> -(topLine - cardTop)
-        bottomLine > 0f && cardBottom > bottomLine + 0.5f -> {
-            val need = cardBottom - bottomLine
-            // Never push the card's top edge back under the top bar when lifting it clear of the bottom bar.
-            val maxLift = if (topLine > 0f) (cardTop - topLine).coerceAtLeast(0f) else need
+        topLine > 0f && targetTop < topLine - 0.5f -> -(topLine - targetTop)
+        bottomLine > 0f && targetBottom > bottomLine + 0.5f -> {
+            val need = targetBottom - bottomLine
+            // Never push the target's top edge back under the top bar when lifting it clear of the bottom bar.
+            val maxLift = if (topLine > 0f) (targetTop - topLine).coerceAtLeast(0f) else need
             minOf(need, maxLift)
         }
         else -> 0f
@@ -1255,11 +1246,13 @@ internal suspend fun alignCardBelowBar(
         // The row may have been dropped by a refresh while the page was open; a stale rect would
         // scroll the list to nowhere.
         if (origin.isRowVisible() != true) return
-        val rect = origin.bounds ?: return
+        val rect = origin.bounds
         val preferred = preferredBoundsProvider?.invoke()
+        val cardTop = rect?.top ?: preferred?.top ?: return
+        val cardBottom = rect?.bottom ?: preferred?.bottom ?: return
         val scrollDelta = computeBarAvoidanceScrollDelta(
-            cardTop = rect.top,
-            cardBottom = rect.bottom,
+            cardTop = cardTop,
+            cardBottom = cardBottom,
             topLine = topLine,
             bottomLine = bottomLine,
             preferredTop = preferred?.top,
