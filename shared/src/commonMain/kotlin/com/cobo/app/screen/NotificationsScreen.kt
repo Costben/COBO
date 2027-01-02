@@ -95,6 +95,7 @@ import com.cobo.app.ui.rememberExpandOrigin
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.ChipTabData
 import io.github.suqi8.coui.kmp.basic.ChipTabGroup
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -438,10 +439,17 @@ fun NotificationsScreen(
         }
     }
 
-    LaunchedEffect(embeddedInMainBar, tabs) {
+    val refreshThresholdPx = with(LocalDensity.current) { FullPagePullToRefreshDefaults.refreshThreshold.toPx() }
+    LaunchedEffect(embeddedInMainBar, tabs, refreshThresholdPx) {
         if (embeddedInMainBar) {
             App.messagesTopEvents.collect {
                 val activeTab = tabs[pagerState.currentPage.coerceIn(0, tabs.lastIndex)]
+                val activeList = listStateFor(activeTab)
+                val exit = if (activeList.firstVisibleItemIndex > 0 || activeList.firstVisibleItemScrollOffset > 0) {
+                    activeList.scrollToTopWithMomentum(overshootThresholdPx = refreshThresholdPx)
+                } else {
+                    ScrollToTopMomentumExit.Zero
+                }
                 val activePullState = if (activeTab == NotificationTab.DirectMessage) dmPullState else pullStates[activeTab]
                 val refreshWork: () -> Unit = {
                     if (activeTab == NotificationTab.DirectMessage) {
@@ -451,7 +459,12 @@ fun NotificationsScreen(
                     }
                 }
                 if (activePullState != null) {
-                    activePullState.startRefresh(refreshWork)
+                    activePullState.startRefreshWithMomentum(
+                        initialVelocityPxPerSec = exit.velocityPxPerSec,
+                        initialOffsetPx = exit.overflowPx,
+                        maxDurationMillis = MomentumMaxDurationMillis,
+                        onRefresh = refreshWork,
+                    )
                 } else {
                     refreshWork()
                 }

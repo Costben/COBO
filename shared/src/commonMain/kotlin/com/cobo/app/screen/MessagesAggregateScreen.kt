@@ -92,6 +92,7 @@ import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.Card
 import io.github.suqi8.coui.kmp.basic.CardDefaults
 import io.github.suqi8.coui.kmp.basic.CardListPosition
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.Icon
@@ -286,9 +287,21 @@ fun MessagesAggregateContent(
             App.unread.markDmReadIfNeeded()
         }
     }
-    LaunchedEffect(state, refreshEvents, pullState) {
+    val refreshThresholdPx = with(LocalDensity.current) { FullPagePullToRefreshDefaults.refreshThreshold.toPx() }
+    LaunchedEffect(state, refreshEvents, pullState, refreshThresholdPx) {
         refreshEvents?.collect {
-            pullState.startRefresh { scope.launch { refreshAll(showRefresh = true) } }
+            val exit = if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                listState.scrollToTopWithMomentum(overshootThresholdPx = refreshThresholdPx)
+            } else {
+                ScrollToTopMomentumExit.Zero
+            }
+            pullState.startRefreshWithMomentum(
+                initialVelocityPxPerSec = exit.velocityPxPerSec,
+                initialOffsetPx = exit.overflowPx,
+                maxDurationMillis = MomentumMaxDurationMillis,
+            ) {
+                scope.launch { refreshAll(showRefresh = true) }
+            }
         }
     }
     LaunchedEffect(listState, items.size) {

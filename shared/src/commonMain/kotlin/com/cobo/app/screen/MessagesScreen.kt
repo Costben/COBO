@@ -107,6 +107,7 @@ import io.github.suqi8.coui.kmp.basic.ChipTabData
 import io.github.suqi8.coui.kmp.basic.ChipTabGroup
 import io.github.suqi8.coui.kmp.basic.DropdownImpl
 import io.github.suqi8.coui.kmp.basic.DropdownItem
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.HighlightedIconButton
 import io.github.suqi8.coui.kmp.basic.HorizontalDivider
@@ -744,10 +745,22 @@ fun MessagesListContent(
         }
     }
     // 底栏刷新键属于用户主动触发，才播放与下拉一致的气泡动画。
-    LaunchedEffect(state, collectTopEvents) {
+    val refreshThresholdPx = with(LocalDensity.current) { FullPagePullToRefreshDefaults.refreshThreshold.toPx() }
+    LaunchedEffect(state, collectTopEvents, refreshThresholdPx) {
         if (collectTopEvents) {
             App.messagesTopEvents.collect {
-                pullState.startRefresh { scope.launch { state.load(true, force = true, showRefresh = true) } }
+                val exit = if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                    listState.scrollToTopWithMomentum(overshootThresholdPx = refreshThresholdPx)
+                } else {
+                    ScrollToTopMomentumExit.Zero
+                }
+                pullState.startRefreshWithMomentum(
+                    initialVelocityPxPerSec = exit.velocityPxPerSec,
+                    initialOffsetPx = exit.overflowPx,
+                    maxDurationMillis = MomentumMaxDurationMillis,
+                ) {
+                    scope.launch { state.load(true, force = true, showRefresh = true) }
+                }
             }
         }
     }
