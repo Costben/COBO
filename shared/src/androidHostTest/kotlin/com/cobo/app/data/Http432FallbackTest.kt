@@ -172,6 +172,61 @@ class Http432FallbackTest {
     }
 
     @Test
+    fun parseDesktopLikedStatuses_marksPartialWhenServerDeclaresMoreButReturnsEmptyPage() {
+        val truncatedRoot = JSONObject("""{"ok":1,"total_page":4,"data":{"list":[]}}""")
+        val truncated = parseDesktopLikedStatuses(truncatedRoot, page = 2)
+        assertNull(truncated.sinceId)
+        assertEquals(PARTIAL_CONTENT_REASON, truncated.partialReason)
+
+        val totalTruncatedRoot = JSONObject("""{"ok":1,"data":{"list":[],"total_number":60}}""")
+        val totalTruncated = parseDesktopLikedStatuses(totalTruncatedRoot, page = 2)
+        assertNull(totalTruncated.sinceId)
+        assertEquals(PARTIAL_CONTENT_REASON, totalTruncated.partialReason)
+
+        val naturalEnd = JSONObject("""{"ok":1,"total_page":2,"data":{"list":[]}}""")
+        assertNull(parseDesktopLikedStatuses(naturalEnd, page = 2).partialReason)
+    }
+
+    @Test
+    fun likedStatuses_continuationStalledPrimaryFallsBackToDesktopFromHintedPage() = runBlocking {
+        var desktopCursor: String? = null
+        val fromEmptyClient = resolveLikedStatusesWithFallback(
+            cursor = encodeLikedSinceCursor(3, "since_abc"),
+            isClientChannel = true,
+            fetchClient = { FeedPage(emptyList(), null) },
+            fetchDesktop = { deskCursor ->
+                desktopCursor = deskCursor
+                FeedPage(listOf(statusOf("7101")), "ml:4")
+            },
+            fetchMobile = { FeedPage(emptyList(), null) },
+        )
+        assertEquals("ml:3", desktopCursor)
+        assertEquals(listOf("7101"), fromEmptyClient.items.map { it.id })
+        assertEquals("ml:4", fromEmptyClient.sinceId)
+
+        var desktopCalls = 0
+        val fromBlockedClient = resolveLikedStatusesWithFallback(
+            cursor = "pg:2",
+            isClientChannel = true,
+            fetchClient = { throw ApiHttpException(432, "blocked") },
+            fetchDesktop = { deskCursor ->
+                desktopCalls++
+                assertEquals("ml:2", deskCursor)
+                FeedPage(listOf(statusOf("7102")), "ml:3")
+            },
+            fetchMobile = { FeedPage(emptyList(), null) },
+        )
+        assertEquals(1, desktopCalls)
+        assertEquals(listOf("7102"), fromBlockedClient.items.map { it.id })
+
+        val hinted = "lp:5:1400001234567_-_mix"
+        assertEquals(5, likedCursorPage(hinted))
+        assertEquals("1400001234567_-_mix", likedCursorRawSinceId(hinted))
+        assertEquals(hinted, encodeLikedSinceCursor(6, hinted))
+        assertEquals("pg:4", encodeLikedSinceCursor(4, "pg:4"))
+    }
+
+    @Test
     fun parseDesktopLikedStatuses_parsesItemsAndPagination() {
         val page1Items = (1..20).joinToString(",") { idx ->
             """{"id":"600$idx","text":"赞过的第$idx 条"}"""

@@ -1,6 +1,7 @@
 package com.cobo.app.screen
 
 import com.cobo.app.data.FeedPage
+import com.cobo.app.data.PARTIAL_CONTENT_REASON
 import com.cobo.app.data.Status
 import com.cobo.app.data.User
 import com.cobo.app.data.extractHotTimelineNextCursor
@@ -416,6 +417,24 @@ class FeedStoreRefreshTest {
         assertTrue(store.end)
         assertNull(store.sinceId)
         assertFalse(store.loadMorePaused)
+    }
+
+    @Test
+    fun loadMoreStopsAndReportsPartialPageNotice() = runBlocking {
+        val store = FeedStore("cloud_favorites_partial", isStatusDeleted = { false }) { cursor, _ ->
+            when (cursor) {
+                null -> FeedPage(listOf(sampleStatus("p1_1")), sinceId = "2")
+                "2" -> FeedPage(emptyList(), sinceId = null, partialReason = PARTIAL_CONTENT_REASON)
+                else -> FeedPage(emptyList(), sinceId = null)
+            }
+        }
+
+        store.loadInitial()
+        assertFalse(store.end)
+
+        store.loadMore()
+        assertTrue(store.end)
+        assertNull(store.sinceId)
     }
 
     @Test
