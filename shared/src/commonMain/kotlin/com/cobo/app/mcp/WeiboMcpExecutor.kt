@@ -153,6 +153,7 @@ class WeiboMcpExecutor(
         val page: FeedPage = when (type) {
             "friends" -> repo.friends(maxId = cursor, force = cursor == null)
             "recommend" -> repo.container(cid = "102803", sinceId = cursor, force = cursor == null)
+            "hot" -> repo.discoverHot(cursor = cursor, force = cursor == null)
             "circle" -> repo.circle(maxId = cursor, force = cursor == null)
             "special" -> repo.special(maxId = cursor, force = cursor == null)
             "group" -> {

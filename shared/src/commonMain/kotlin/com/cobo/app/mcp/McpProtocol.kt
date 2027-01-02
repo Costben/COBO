@@ -418,10 +418,10 @@ class CoboMcpProtocol(
             // ---- B. 信息流、热搜与搜索（只读）----
             ToolSpec(
                 name = "get_feed",
-                description = "读取微博信息流：支持关注(friends)、推荐(recommend)、好友圈(circle)、特别关注(special)或指定关注分组(group，需传 gid)。",
+                description = "读取微博信息流：支持关注(friends)、推荐(recommend)、发现页热点(hot)、好友圈(circle)、特别关注(special)或指定关注分组(group，需传 gid)。",
                 fields = mapOf(
                     "type" to FieldSpec.TextField(
-                        allowedValues = listOf("friends", "recommend", "circle", "special", "group"),
+                        allowedValues = listOf("friends", "recommend", "hot", "circle", "special", "group"),
                         description = "信息流类型，默认 friends",
                     ),
                     "gid" to ID_SPEC,

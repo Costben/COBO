@@ -332,6 +332,7 @@ internal sealed class FeedTabSpec {
                 FeedTabItem.Follow -> if (guest) "还没有本地关注的人\n在别人主页点「本地关注」，他的微博会出现在这里" else "还没有关注的人"
                 FeedTabItem.Circle -> "好友圈还没有内容"
                 FeedTabItem.Recommend -> "这里还没有微博"
+                FeedTabItem.Hot -> "这里还没有热点微博"
                 FeedTabItem.Local -> if (guest) "还没有本地关注的人\n在别人主页点「本地关注」，他的微博会出现在这里" else "还没有本地关注"
                 FeedTabItem.Original -> "还没有原创微博"
                 FeedTabItem.Special -> "特别关注还没有内容"
@@ -508,6 +509,37 @@ fun MainShell(nav: NavState) {
             },
         )
     }
+    val hotStore = remember {
+        FeedStore(
+            key = "discover_hot",
+            readOnly = guest,
+            resumable = true,
+            snapshotOwner = { accountOwner },
+            tracksSeen = true,
+            filterSeenEnabled = { App.settings.filterSeenRecommend },
+            isStatusSeen = { owner, id ->
+                App.isRecommendSeenReady() && App.recommendSeen.isSeen(
+                    owner,
+                    id,
+                    RecommendSeenRetention.fromDays(App.settings.recommendSeenRetentionDays).millis,
+                )
+            },
+            onMarkSeen = { owner, ids ->
+                if (App.isRecommendSeenReady() && App.settings.filterSeenRecommend) {
+                    App.recommendSeen.markSeen(
+                        owner,
+                        ids,
+                        RecommendSeenRetention.fromDays(App.settings.recommendSeenRetentionDays).millis,
+                    )
+                }
+            },
+            onAllSeenFiltered = { filtered ->
+                App.toast("已过滤 $filtered 条看过的内容，暂无新热点")
+            },
+        ) { cursor, force ->
+            App.repo.discoverHot(cursor = cursor, force = force)
+        }
+    }
     val circleStore = filterStores.getValue(FeedFilter.Circle)
     val followStore = filterStores.getValue(filter)
 
@@ -538,6 +570,7 @@ fun MainShell(nav: NavState) {
         FeedTabItem.Follow -> followStore
         FeedTabItem.Circle -> circleStore
         FeedTabItem.Recommend -> recommendStore
+        FeedTabItem.Hot -> hotStore
         FeedTabItem.Local -> filterStores.getValue(FeedFilter.Local)
         FeedTabItem.Original -> filterStores.getValue(FeedFilter.Original)
         FeedTabItem.Special -> filterStores.getValue(FeedFilter.Special)

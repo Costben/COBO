@@ -17,6 +17,7 @@ class FeedTabCustomizationTest {
         assertEquals(FeedTabItem.Follow, FeedTabItem.fromKey("follow", FeedTabItem.Circle))
         assertEquals(FeedTabItem.Circle, FeedTabItem.fromKey("circle", FeedTabItem.Recommend))
         assertEquals(FeedTabItem.Recommend, FeedTabItem.fromKey("recommend", FeedTabItem.Circle))
+        assertEquals(FeedTabItem.Hot, FeedTabItem.fromKey("hot", FeedTabItem.Circle))
         assertEquals(FeedTabItem.Local, FeedTabItem.fromKey("local", FeedTabItem.Circle))
         assertEquals(FeedTabItem.Original, FeedTabItem.fromKey("original", FeedTabItem.Circle))
         assertEquals(FeedTabItem.Special, FeedTabItem.fromKey("special", FeedTabItem.Circle))
@@ -388,5 +389,31 @@ class FeedTabCustomizationTest {
             listOf(FeedTabItem.Circle, FeedTabItem.Follow),
             parseCenterMenuItems("circle,none,group,follow,circle,unknown"),
         )
+    }
+
+    @Test
+    fun hotTab_selectableInLeftCenterRightAndCenterMenu() {
+        val leftOptions = feedTabOptions(emptyList(), allowNone = true, allowMessages = true)
+        val centerOptions = feedTabOptions(emptyList(), allowNone = false, allowMessages = false)
+        assertTrue(leftOptions.any { it.item == FeedTabItem.Hot })
+        assertTrue(centerOptions.any { it.item == FeedTabItem.Hot })
+        assertTrue(FeedTabItem.Hot in FeedTabItem.DefaultCenterMenuItems)
+        assertEquals(
+            listOf(FeedTabItem.Follow, FeedTabItem.Hot, FeedTabItem.Recommend),
+            parseCenterMenuItems("follow,hot,recommend"),
+        )
+
+        val tabs = resolveFeedTabSpecs(
+            leftTab = FeedTabSelection(FeedTabItem.Hot),
+            centerTab = FeedTabSelection(FeedTabItem.Hot),
+            rightTab = FeedTabSelection(FeedTabItem.Hot),
+            filter = FeedFilter.All,
+            guest = false,
+        )
+        assertEquals(3, tabs.size)
+        assertEquals(listOf("left_hot", "center_hot", "right_hot"), tabs.map { it.key })
+        assertEquals(listOf("热点", "热点", "热点"), tabs.map { it.label })
+        assertEquals(listOf("feed_tab_hot", "feed_tab_hot", "feed_tab_hot"), tabs.map { it.tag })
+        assertTrue(tabs[1].isCenter)
     }
 }
