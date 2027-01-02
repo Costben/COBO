@@ -250,6 +250,23 @@ class MyContentParseTest {
     }
 
     @Test
+    fun parseCloudFavoritesPayload_marksPartialWhenServerDeclaresMoreButReturnsEmptyPage() {
+        val truncatedRoot = JSONObject("""{"ok":1,"total_page":5,"data":{"status":[]}}""")
+        val truncated = parseCloudFavoritesPayload(truncatedRoot, page = 2, pageSize = 20)
+        assertNull(truncated.sinceId)
+        assertTrue(truncated.items.isEmpty())
+        assertEquals(PARTIAL_CONTENT_REASON, truncated.partialReason)
+
+        val totalTruncatedRoot = JSONObject("""{"ok":1,"total_number":45,"data":[]}""")
+        val totalTruncated = parseCloudFavoritesPayload(totalTruncatedRoot, page = 2, pageSize = 20)
+        assertNull(totalTruncated.sinceId)
+        assertEquals(PARTIAL_CONTENT_REASON, totalTruncated.partialReason)
+
+        val naturalEnd = JSONObject("""{"ok":1,"total_page":2,"data":{"status":[]}}""")
+        assertNull(parseCloudFavoritesPayload(naturalEnd, page = 2, pageSize = 20).partialReason)
+    }
+
+    @Test
     fun mergeSyncedFavorites_preservesNewest500OrderAndLocalFavorites() {
         fun sample(id: String) = Status(
             id = id,

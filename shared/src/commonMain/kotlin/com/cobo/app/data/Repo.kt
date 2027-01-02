@@ -9533,7 +9533,8 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 val parsed = parseCloudFavoritesPayload(root, page)
                 val shouldCheckDesktop = hasDesktopCookie() && (
                     (page == 1 && (parsed.items.isEmpty() || parsed.sinceId == null)) ||
-                        (page > 1 && parsed.items.isEmpty() && parsed.sinceId == null)
+                        (page > 1 && parsed.items.isEmpty() && parsed.sinceId == null) ||
+                        parsed.partialReason != null
                     )
                 if (shouldCheckDesktop) {
                     emitDiag("cloudFavorites p$page client incomplete items=${parsed.items.size} nextSince=${parsed.sinceId ?: "null"}")
@@ -9597,12 +9598,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val isSelf = uid.isNotBlank() && uid == currentUidOrNull()
         val canDesktop = hasDesktopCookie() || isClientLogin() || !isSelf
-        val currentPage = cursor
-            ?.takeIf { it.startsWith("pg:") }
-            ?.removePrefix("pg:")
-            ?.toIntOrNull()
-            ?.coerceAtLeast(1)
-            ?: 1
+        val currentPage = likedCursorPage(cursor)?.coerceAtLeast(1) ?: 1
+        val rawSinceId = likedCursorRawSinceId(cursor)
+        val pageBased = cursor?.startsWith("pg:") == true
         fun applyLikePageFallback(
             parsed: FeedPage,
             root: JSONObject?,
@@ -9611,6 +9609,18 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             if (parsed.sinceId != null) return parsed
             val nextCursor = extractContainerPageFallbackCursor(root, currentPage, hasItems)
             return if (nextCursor != null) parsed.copy(sinceId = nextCursor) else parsed
+        }
+        fun finalizeContainerPage(parsed: FeedPage, root: JSONObject?, hasItems: Boolean = parsed.items.isNotEmpty()): FeedPage {
+            val withCursor = applyLikePageFallback(parsed, root, hasItems)
+            val wrapped = withCursor.sinceId?.let { encodeLikedSinceCursor(currentPage + 1, it) }
+            val partial = withCursor.partialReason ?: if (
+                wrapped == null && containerDeclaresMorePages(root, currentPage) == true
+            ) {
+                PARTIAL_CONTENT_REASON
+            } else {
+                null
+            }
+            return withCursor.copy(sinceId = wrapped, partialReason = partial)
         }
         return resolveLikedStatusesWithFallback(
             cursor = cursor,
@@ -9626,32 +9636,30 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 params["containerid"] = cid
                 params["count"] = "20"
                 params["isGetLongText"] = "1"
-                if (cursor?.startsWith("pg:") == true) {
+                if (pageBased) {
                     params["page"] = currentPage.toString()
-                } else if (!cursor.isNullOrBlank()) {
-                    params["since_id"] = cursor
+                } else if (!rawSinceId.isNullOrBlank()) {
+                    params["since_id"] = rawSinceId
                 }
                 val root = containerGet("profile/statuses", params)
                 applyCachedLongTextCardsRoot(root)
-                val parsed = applyLikePageFallback(
-                    parseContainerCards(root, filterPromoted = false),
-                    root,
-                )
-                if (parsed.items.isNotEmpty() || root.optJSONArray("statuses") == null) {
-                    return@resolveLikedStatusesWithFallback parsed
+                val base = parseContainerCards(root, filterPromoted = false)
+                if (base.items.isNotEmpty() || root.optJSONArray("statuses") == null) {
+                    return@resolveLikedStatusesWithFallback finalizeContainerPage(base, root)
                 }
                 val arr = root.optJSONArray("statuses")
                 applyCachedLongTextArray(arr)
+                val items = ArrayList<Status>(arr?.length() ?: 0)
                 if (arr != null) {
-                    val items = ArrayList<Status>(arr.length())
                     for (i in 0 until arr.length()) {
                         Status.from(arr.optJSONObject(i))?.let(items::add)
                     }
-                    val next = extractRawStatusesNextCursor(root)
-                    applyLikePageFallback(FeedPage(items, next), root, hasItems = arr.length() > 0)
-                } else {
-                    parsed
                 }
+                finalizeContainerPage(
+                    FeedPage(items, extractRawStatusesNextCursor(root)),
+                    root,
+                    hasItems = (arr?.length() ?: 0) > 0,
+                )
             },
             fetchDesktop = if (canDesktop) {
                 { deskCursor -> desktopLikedStatuses(uid, deskCursor, allowVisitorFallback = !isSelf) }
@@ -9668,9 +9676,9 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 }.onFailure { if (it is CancellationException) throw it }
                     .getOrNull()
                 val cid = extractLikeTabContainerId(profileRoot) ?: "230869${uid}_-_mix"
-                val extra = if (cursor?.startsWith("pg:") == true) mapOf("page" to currentPage.toString()) else emptyMap()
-                val cursorArg = if (cursor?.startsWith("pg:") == true) null else cursor
-                container(
+                val extra = if (pageBased) mapOf("page" to currentPage.toString()) else emptyMap()
+                val cursorArg = if (pageBased) null else rawSinceId
+                val page = container(
                     cid = cid,
                     sinceId = cursorArg,
                     extra = extra,
@@ -9678,6 +9686,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     allowClientChannel = false,
                     fallbackPage = currentPage,
                 )
+                page.copy(sinceId = page.sinceId?.let { encodeLikedSinceCursor(currentPage + 1, it) })
             },
         )
     }
@@ -9905,6 +9914,42 @@ private fun hasMoreForPagedResponse(
     }
 }
 
+internal const val PARTIAL_CONTENT_REASON = "微博服务端限制，内容显示不全（非客户端问题）"
+
+internal fun isServerBlockingError(err: Throwable): Boolean = when (err) {
+    is ApiHttpException -> err.code in setOf(403, 418, 429, 432)
+    is ApiException -> {
+        val message = err.message.orEmpty()
+        err.errno in setOf("403", "418", "429", "432") ||
+            listOf("风控", "频控", "限制", "频繁", "拒绝").any { message.contains(it) }
+    }
+    else -> false
+}
+
+private fun pagedResponseDeclaresMore(
+    root: JSONObject,
+    payload: JSONObject?,
+    page: Int,
+    pageSize: Int,
+    responseCount: Int,
+): Boolean? {
+    val totalPage = root.int("total_page").takeIf { it > 0 }
+        ?: payload?.int("total_page")?.takeIf { it > 0 }
+        ?: root.int("max_page").takeIf { it > 0 }
+        ?: payload?.int("max_page")
+        ?: 0
+    if (totalPage > 0) return page < totalPage
+    val total = payload?.int("total_number")?.takeIf { it > 0 }
+        ?: root.int("total_number").takeIf { it > 0 }
+        ?: payload?.int("total")?.takeIf { it > 0 }
+        ?: root.int("total")
+    if (total > 0) {
+        val effectivePageSize = if (responseCount in 1 until pageSize) responseCount else pageSize
+        return page * effectivePageSize < total
+    }
+    return null
+}
+
 internal fun shouldPreferDesktopFallbackPage(primary: FeedPage, desktop: FeedPage): Boolean =
     (primary.items.isEmpty() && desktop.items.isNotEmpty()) ||
         (primary.sinceId.isNullOrBlank() && !desktop.sinceId.isNullOrBlank()) ||
@@ -9984,7 +10029,14 @@ internal fun parseCloudFavoritesPayload(root: JSONObject, page: Int, pageSize: I
         responseCount = responseCount,
         preferLooserHeuristic = false,
     )
-    return FeedPage(items, if (hasMore) (page + 1).toString() else null)
+    val partialReason = if (
+        rawCount == 0 && pagedResponseDeclaresMore(root, payload, page, pageSize, responseCount) == true
+    ) {
+        PARTIAL_CONTENT_REASON
+    } else {
+        null
+    }
+    return FeedPage(items, if (hasMore) (page + 1).toString() else null, partialReason = partialReason)
 }
 
 /** 城市链接里的坐标：`qiehuan_8008631000000000000_121.47_31.23` 是 经度_纬度。 */
@@ -10511,6 +10563,34 @@ internal suspend fun resolveRepostsWithFallback(
  * - 首屏加载时，客户端通道依次尝试容器 → 桌面端 → 移动端，非客户端通道优先桌面端并在失败时回落移动端；
  * - 携带非桌面游标续翻时按当前游标归属通道续拉，不误把 `since_id` 当成桌面页码。
  */
+private const val LIKED_PAGE_HINT_PREFIX = "lp:"
+
+internal fun encodeLikedSinceCursor(nextPage: Int, sinceId: String): String {
+    val trimmed = sinceId.trim()
+    if (trimmed.isEmpty()) return trimmed
+    if (trimmed.startsWith("ml:") || trimmed.startsWith("pg:") || trimmed.startsWith(LIKED_PAGE_HINT_PREFIX)) {
+        return trimmed
+    }
+    return "$LIKED_PAGE_HINT_PREFIX${nextPage.coerceAtLeast(1)}:$trimmed"
+}
+
+internal fun likedCursorPage(cursor: String?): Int? = when {
+    cursor == null -> 1
+    cursor.startsWith("ml:") -> cursor.removePrefix("ml:").toIntOrNull()
+    cursor.startsWith("pg:") -> cursor.removePrefix("pg:").toIntOrNull()
+    cursor.startsWith(LIKED_PAGE_HINT_PREFIX) ->
+        cursor.removePrefix(LIKED_PAGE_HINT_PREFIX).substringBefore(":").toIntOrNull()
+    else -> null
+}
+
+internal fun likedCursorRawSinceId(cursor: String?): String? = when {
+    cursor == null -> null
+    cursor.startsWith(LIKED_PAGE_HINT_PREFIX) ->
+        cursor.removePrefix(LIKED_PAGE_HINT_PREFIX).substringAfter(":", "").takeIf { it.isNotBlank() }
+    cursor.startsWith("ml:") || cursor.startsWith("pg:") -> null
+    else -> cursor
+}
+
 internal suspend fun resolveLikedStatusesWithFallback(
     cursor: String?,
     isClientChannel: Boolean,
@@ -10531,13 +10611,42 @@ internal suspend fun resolveLikedStatusesWithFallback(
         }
     }
     if (!cursor.isNullOrBlank()) {
-        return resolveChannelSequence(
-            "客户端" to (if (isClientChannel) fetchClient else null),
-            "移动端" to fetchMobile,
-            loginMode = loginMode,
-            onDiag = onDiag,
-            defaultError = { ApiException("赞过的微博加载失败") },
-        )
+        var primaryError: Throwable? = null
+        val primaryPage = try {
+            resolveChannelSequence(
+                "客户端" to (if (isClientChannel) fetchClient else null),
+                "移动端" to fetchMobile,
+                loginMode = loginMode,
+                onDiag = onDiag,
+                defaultError = { ApiException("赞过的微博加载失败") },
+            )
+        } catch (e: Throwable) {
+            if (e is CancellationException) throw e
+            primaryError = e
+            null
+        }
+        if (primaryPage != null && primaryPage.items.isNotEmpty() && primaryPage.partialReason == null) {
+            return primaryPage
+        }
+        val desktopPage = likedCursorPage(cursor)?.takeIf { it > 1 }
+        val desktopFallback = if (fetchDesktop != null) {
+            runCatching { fetchDesktop(desktopPage?.let { "ml:$it" }) }
+                .onFailure {
+                    if (it is CancellationException) throw it
+                    onDiag?.invoke("liked cont->desktop err=${compactThrowableSummary(it)}")
+                }
+                .getOrNull()
+        } else {
+            null
+        }
+        if (desktopFallback != null && (desktopFallback.items.isNotEmpty() || !desktopFallback.sinceId.isNullOrBlank())) {
+            if (primaryPage == null || shouldPreferDesktopFallbackPage(primaryPage, desktopFallback)) {
+                onDiag?.invoke("liked cont->desktop used page=${desktopPage ?: 1} items=${desktopFallback.items.size} nextSince=${desktopFallback.sinceId ?: "null"}")
+                return desktopFallback
+            }
+        }
+        if (primaryPage != null) return primaryPage
+        throw primaryError ?: ApiException("赞过的微博加载失败")
     }
     if (isClientChannel && fetchDesktop != null) {
         var primaryError: Throwable? = null
@@ -10621,7 +10730,14 @@ internal fun parseDesktopLikedStatuses(root: JSONObject, page: Int, pageSize: In
         responseCount = responseCount,
         preferLooserHeuristic = true,
     )
-    return FeedPage(items, if (hasMore) "ml:${page + 1}" else null)
+    val partialReason = if (
+        rawCount == 0 && pagedResponseDeclaresMore(root, data, page, pageSize, responseCount) == true
+    ) {
+        PARTIAL_CONTENT_REASON
+    } else {
+        null
+    }
+    return FeedPage(items, if (hasMore) "ml:${page + 1}" else null, partialReason = partialReason)
 }
 
 /** 关注 / 粉丝列表三通道回落解析：客户端通道优先容器，非客户端优先桌面端，遇 432 自动回落可用通道。 */

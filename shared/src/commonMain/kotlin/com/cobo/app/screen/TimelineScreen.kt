@@ -81,6 +81,7 @@ import com.cobo.app.data.FilterSurface
 import com.cobo.app.data.LandscapeLayoutMode
 import com.cobo.app.data.MaxLandscapeFeedColumns
 import com.cobo.app.data.MinLandscapeFeedColumns
+import com.cobo.app.data.PARTIAL_CONTENT_REASON
 import com.cobo.app.data.RecommendFilterMaxExtraPages
 import com.cobo.app.data.RecommendLoadMoreMinFreshTarget
 import com.cobo.app.data.RecommendRefreshMinFreshTarget
@@ -88,6 +89,7 @@ import com.cobo.app.data.RecommendSeenDwellMillis
 import com.cobo.app.data.Status
 import com.cobo.app.data.evaluateDwellSeenIds
 import com.cobo.app.data.fetchUnseenRecommendPages
+import com.cobo.app.data.isServerBlockingError
 import com.cobo.app.data.shouldFilterStatus
 import com.cobo.app.ui.NavState
 import com.cobo.app.ui.PerfBenchHooks
@@ -640,6 +642,7 @@ class FeedStore(
                 return
             }
             val page = loader(null, force)
+            page.partialReason?.let { App.toast(it) }
             awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             val known = HashSet<String>()
             val unique = page.items.filter { !isStatusDeleted(it.id) && known.add(it.id) }
@@ -674,7 +677,11 @@ class FeedStore(
             awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
             if (isRefresh) lastRefreshNewCount = 0
             error = t.message ?: "加载失败"
-            if (items.isNotEmpty()) App.toast(error!!)
+            if (isServerBlockingError(t)) {
+                App.toast(PARTIAL_CONTENT_REASON)
+            } else if (items.isNotEmpty()) {
+                App.toast(error!!)
+            }
         } finally {
             fetching = false
         }
@@ -886,6 +893,7 @@ class FeedStore(
                 for (attempt in 0..2) {
                     val activeCursor = nextCursor ?: break
                     val page = loader(activeCursor, false)
+                    page.partialReason?.let { App.toast(it) }
                     var pageAdded = 0
                     page.items.forEach {
                         if (!isStatusDeleted(it.id) && known.add(it.id)) {
@@ -912,6 +920,7 @@ class FeedStore(
             throw c
         } catch (t: Throwable) {
             error = t.message ?: "加载失败"
+            if (isServerBlockingError(t)) App.toast(PARTIAL_CONTENT_REASON)
         } finally {
             loading = false
         }

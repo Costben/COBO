@@ -3506,6 +3506,7 @@ data class FeedPage(
     val sinceId: String?,
     val recommendedUsers: List<User> = emptyList(),
     val featuredUsers: List<SearchFeaturedUser> = emptyList(),
+    val partialReason: String? = null,
 )
 
 /** How the detail page orders its comments: the hot list, or every comment in time order. */
@@ -5904,6 +5905,22 @@ internal fun extractContainerPageFallbackCursor(
             if (currentPage * effectivePageSize < total) return "pg:${currentPage + 1}"
         }
     }
+    return null
+}
+
+internal fun containerDeclaresMorePages(root: JSONObject?, currentPage: Int, pageSize: Int = 20): Boolean? {
+    if (root == null) return null
+    val data = root.optJSONObject("data") ?: root
+    val cardlistInfo = data.optJSONObject("cardlistInfo")
+    val loadedInfo = data.optJSONObject("loadedInfo")
+    val pageData = data.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
+    val pageInfo = data.optJSONObject("pageInfo")
+    val objects = listOf(cardlistInfo, loadedInfo, pageData, pageInfo, data, root)
+    fun positiveInt(key: String): Int? = objects.firstNotNullOfOrNull { it?.optInt(key, 0)?.takeIf { value -> value > 0 } }
+    val totalPage = positiveInt("total_page") ?: positiveInt("max_page")
+    if (totalPage != null) return currentPage < totalPage
+    val total = positiveInt("total_number") ?: positiveInt("total")
+    if (total != null) return currentPage * pageSize < total
     return null
 }
 
