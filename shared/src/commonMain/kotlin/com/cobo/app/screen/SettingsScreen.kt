@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.sp
 import coil3.SingletonImageLoader
 import com.cobo.app.App
 import com.cobo.app.data.Account
+import com.cobo.app.data.Api
 import com.cobo.app.data.BottomBarItem
 import com.cobo.app.data.BottomLeftAction
 import com.cobo.app.data.ChatUnreadPromptThresholdPresets
@@ -105,6 +106,12 @@ import com.cobo.app.data.parseChatUnreadPromptThresholdInput
 import com.cobo.app.data.OverNineImageDisplayMode
 import com.cobo.app.data.PredictiveBackBackdropStyle
 import com.cobo.app.data.ProfileHeaderStyle
+import com.cobo.app.data.PublishDeviceConfig
+import com.cobo.app.data.PublishDeviceMode
+import com.cobo.app.data.PublishDevicePresets
+import com.cobo.app.data.buildCustomPublishClientUa
+import com.cobo.app.data.formatPublishDeviceSummary
+import com.cobo.app.data.validateCustomPublishDeviceInput
 import com.cobo.app.data.AnimationSpeed
 import com.cobo.app.data.FullBackupBundle
 import com.cobo.app.data.LocalBackupBundle
@@ -346,6 +353,7 @@ private class SettingsUiState(context: PlatformContext) {
     var filterSeenRecommend by mutableStateOf(App.settings.filterSeenRecommend)
     var showFollowFeedPromotedTop by mutableStateOf(App.settings.showFollowFeedPromotedTop)
     var publishSuperTopicEnabled by mutableStateOf(App.settings.publishSuperTopicEnabled)
+    var publishDeviceConfig by mutableStateOf(App.settings.publishDeviceConfig)
     var recommendSeenRetentionDays by mutableIntStateOf(App.settings.recommendSeenRetentionDays)
     var collapseFollowGroups by mutableStateOf(App.settings.collapseFollowGroups)
     var autoRefreshOnLaunch by mutableStateOf(App.settings.autoRefreshOnLaunch)
@@ -384,6 +392,7 @@ private class SettingsUiState(context: PlatformContext) {
     var pickSpecialFollowNotifyMode by mutableStateOf(false)
     var pickChatUnreadPromptThreshold by mutableStateOf(false)
     var pickBottomLeftAction by mutableStateOf(false)
+    var pickPublishDevice by mutableStateOf(false)
     var syncingLocalFavorites by mutableStateOf(false)
     var backupBusy by mutableStateOf(false)
     var pendingImportBackup by mutableStateOf<LocalBackupBundle?>(null)
@@ -455,6 +464,7 @@ private class SettingsUiState(context: PlatformContext) {
         filterSeenRecommend = App.settings.filterSeenRecommend
         showFollowFeedPromotedTop = App.settings.showFollowFeedPromotedTop
         publishSuperTopicEnabled = App.settings.publishSuperTopicEnabled
+        publishDeviceConfig = App.settings.publishDeviceConfig
         recommendSeenRetentionDays = App.settings.recommendSeenRetentionDays
         collapseFollowGroups = App.settings.collapseFollowGroups
         autoRefreshOnLaunch = App.settings.autoRefreshOnLaunch
@@ -3479,6 +3489,21 @@ private fun feedReadingInteractionEntries(
             cardListPosition = pos,
         )
     },
+    SettingsEntry(
+        id = "publish_device",
+        title = "自定义发帖设备",
+        summary = formatPublishDeviceSummary(state.publishDeviceConfig),
+        keywords = "自定义 发帖 发布 设备 尾巴 小尾巴 型号 机型 安卓 手机 网页版 微博网页版 微博客户端 标准格式 source ua publish device",
+        rowType = SettingsRowType.Arrow,
+    ) { pos ->
+        SettingsArrowRow(
+            title = "自定义发帖设备",
+            summary = formatPublishDeviceSummary(state.publishDeviceConfig),
+            modifier = Modifier.testTag("settings_publish_device"),
+            cardListPosition = pos,
+            onClick = { state.pickPublishDevice = true },
+        )
+    },
 )
 
 @Composable
@@ -4990,6 +5015,279 @@ private fun SettingsDialogs(
                 state.pickBottomLeftAction = false
             },
         )
+    }
+
+    if (state.pickPublishDevice) {
+        PublishDevicePickerDialog(
+            current = state.publishDeviceConfig,
+            onDismiss = { state.pickPublishDevice = false },
+            onConfirm = { picked ->
+                App.settings.applyPublishDeviceConfig(picked)
+                state.publishDeviceConfig = App.settings.publishDeviceConfig
+                state.pickPublishDevice = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun PublishDevicePickerDialog(
+    current: PublishDeviceConfig,
+    onDismiss: () -> Unit,
+    onConfirm: (PublishDeviceConfig) -> Unit,
+) {
+    val initial = current.normalized()
+    var show by remember { mutableStateOf(false) }
+    var apply by remember { mutableStateOf(false) }
+    var settled by remember { mutableStateOf(false) }
+    var selectedMode by remember { mutableStateOf(initial.mode) }
+    var selectedPresetKey by remember { mutableStateOf(initial.presetKey) }
+    var customInput by remember { mutableStateOf(initial.customValue) }
+    var customError by remember { mutableStateOf<String?>(null) }
+    var resultConfig by remember { mutableStateOf(initial) }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(Unit) { show = true }
+    LaunchedEffect(selectedMode) {
+        if (selectedMode == PublishDeviceMode.Custom) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
+
+    val scheme = COUITheme.colorScheme
+    val textMargin = DialogDefaults.insideMargin.width
+    val currentDeviceName = remember { Api.deviceName() }
+    val activeProtocol = remember { App.repo.activeClientProtocol() }
+    val customPreview = remember(customInput, activeProtocol) {
+        buildCustomPublishClientUa(customInput, activeProtocol)
+    }
+
+    OverlayDialog(
+        show = show,
+        title = "自定义发帖设备",
+        outsideMargin = DpSize(16.dp, 8.dp),
+        onDismissRequest = { show = false },
+        onDismissFinished = {
+            if (!settled) {
+                settled = true
+                if (apply) onConfirm(resultConfig) else onDismiss()
+            }
+        },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("publish_device_dialog"),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(scrollState),
+            ) {
+                Text(
+                    text = "修改发微博与转发时的设备尾巴；机型与标准格式在客户端登录时生效，微博网页版通过桌面网页发送",
+                    fontSize = 12.sp,
+                    color = scheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(start = textMargin, end = textMargin, bottom = 6.dp),
+                )
+                PublishDeviceRadioOptionRow(
+                    title = "跟随当前设备（默认）",
+                    subtitle = "跟随当前设备与登录通道（$currentDeviceName）",
+                    selected = selectedMode == PublishDeviceMode.Default,
+                    horizontalPadding = textMargin,
+                    tag = "publish_device_option_default",
+                    onClick = {
+                        selectedMode = PublishDeviceMode.Default
+                        customError = null
+                    },
+                )
+                PublishDeviceRadioOptionRow(
+                    title = "安卓手机（不显示型号）",
+                    subtitle = "发送通用 Android 客户端标识，隐藏具体机型",
+                    selected = selectedMode == PublishDeviceMode.GenericAndroid,
+                    horizontalPadding = textMargin,
+                    tag = "publish_device_option_generic_android",
+                    onClick = {
+                        selectedMode = PublishDeviceMode.GenericAndroid
+                        customError = null
+                    },
+                )
+                PublishDeviceRadioOptionRow(
+                    title = "微博网页版",
+                    subtitle = "通过 weibo.com 桌面网页发送，显示为微博网页版",
+                    selected = selectedMode == PublishDeviceMode.WeiboWeb,
+                    horizontalPadding = textMargin,
+                    tag = "publish_device_option_weibo_web",
+                    onClick = {
+                        selectedMode = PublishDeviceMode.WeiboWeb
+                        customError = null
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = textMargin, vertical = 6.dp),
+                    thickness = 0.5.dp,
+                    color = scheme.dividerLine.copy(alpha = 0.55f),
+                )
+                Text(
+                    text = "热门机型",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(start = textMargin, end = textMargin, top = 4.dp, bottom = 4.dp),
+                )
+                PublishDevicePresets.forEach { preset ->
+                    val isSelected = selectedMode == PublishDeviceMode.Preset && selectedPresetKey == preset.key
+                    PublishDeviceRadioOptionRow(
+                        title = preset.label,
+                        subtitle = preset.deviceIdentifier,
+                        selected = isSelected,
+                        horizontalPadding = textMargin,
+                        tag = "publish_device_preset_${preset.key}",
+                        onClick = {
+                            selectedMode = PublishDeviceMode.Preset
+                            selectedPresetKey = preset.key
+                            customError = null
+                        },
+                    )
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = textMargin, vertical = 6.dp),
+                    thickness = 0.5.dp,
+                    color = scheme.dividerLine.copy(alpha = 0.55f),
+                )
+                Text(
+                    text = "自定义",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = scheme.onSurfaceSecondary,
+                    modifier = Modifier.padding(start = textMargin, end = textMargin, top = 4.dp, bottom = 4.dp),
+                )
+                PublishDeviceRadioOptionRow(
+                    title = "自定义机型 / 标准微博格式",
+                    subtitle = "支持填写 厂商-机型 或完整标准微博 UA",
+                    selected = selectedMode == PublishDeviceMode.Custom,
+                    horizontalPadding = textMargin,
+                    tag = "publish_device_option_custom",
+                    onClick = {
+                        selectedMode = PublishDeviceMode.Custom
+                        customError = null
+                    },
+                )
+                if (selectedMode == PublishDeviceMode.Custom) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = textMargin, end = textMargin, top = 2.dp, bottom = 8.dp),
+                    ) {
+                        TextField(
+                            value = customInput,
+                            onValueChange = { raw ->
+                                customInput = raw
+                                customError = null
+                            },
+                            label = "机型或标准微博格式",
+                            backgroundMode = TextFieldMode.Line,
+                            insideMargin = DpSize(0.dp, 8.dp),
+                            colors = TextFieldDefaults.textFieldColors(
+                                unfocusedBorderColor = scheme.onSurfaceSecondary.copy(alpha = 0.45f),
+                            ),
+                            singleLine = true,
+                            showClearButton = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("publish_device_custom_input"),
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val err = customError
+                        if (err != null) {
+                            Text(
+                                text = err,
+                                fontSize = 12.sp,
+                                color = scheme.error,
+                            )
+                        } else if (customPreview != null) {
+                            Text(
+                                text = "将发送 UA：${customPreview.uaParam}",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        } else {
+                            Text(
+                                text = "示例：Xiaomi-25010PN30C，或标准格式 Xiaomi-25010PN30C__weibo__${activeProtocol.versionName}__android__android${activeProtocol.uaAndroidRelease}",
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = scheme.onSurfaceSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+            DialogButtonBar(
+                negative = DialogButtonBarAction(text = "取消", onClick = { show = false }),
+                positive = DialogButtonBarAction(
+                    text = "确定",
+                    onClick = {
+                        if (selectedMode == PublishDeviceMode.Custom) {
+                            val err = validateCustomPublishDeviceInput(customInput)
+                            if (err != null) {
+                                customError = err
+                                return@DialogButtonBarAction
+                            }
+                        }
+                        resultConfig = PublishDeviceConfig(
+                            mode = selectedMode,
+                            presetKey = selectedPresetKey,
+                            customValue = customInput,
+                        ).normalized()
+                        apply = true
+                        show = false
+                    },
+                ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PublishDeviceRadioOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    horizontalPadding: androidx.compose.ui.unit.Dp,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val scheme = COUITheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = horizontalPadding, vertical = 10.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) scheme.primary else scheme.onSurface,
+            )
+            Text(
+                text = subtitle,
+                fontSize = 12.sp,
+                color = scheme.onSurfaceSecondary,
+            )
+        }
     }
 }
 

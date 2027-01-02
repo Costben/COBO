@@ -77,6 +77,9 @@ data class SettingsBackup(
     val filterSeenRecommend: Boolean? = null,
     val showFollowFeedPromotedTop: Boolean? = null,
     val publishSuperTopicEnabled: Boolean? = null,
+    val publishDeviceModeKey: String? = null,
+    val publishDevicePresetKey: String? = null,
+    val publishDeviceCustomValue: String? = null,
     val recommendSeenRetentionDays: Int? = null,
     val feedCardFrame: Boolean? = null,
     val detailCardFrame: Boolean? = null,
@@ -565,6 +568,9 @@ private fun encodeSettingsBackup(s: SettingsBackup): JSONObject = JSONObject().a
     s.filterSeenRecommend?.let { put("filterSeenRecommend", it) }
     s.showFollowFeedPromotedTop?.let { put("showFollowFeedPromotedTop", it) }
     s.publishSuperTopicEnabled?.let { put("publishSuperTopicEnabled", it) }
+    s.publishDeviceModeKey?.let { put("publishDeviceModeKey", it) }
+    s.publishDevicePresetKey?.let { put("publishDevicePresetKey", it) }
+    s.publishDeviceCustomValue?.let { put("publishDeviceCustomValue", it) }
     s.recommendSeenRetentionDays?.let { put("recommendSeenRetentionDays", it) }
     s.feedCardFrame?.let { put("feedCardFrame", it) }
     s.detailCardFrame?.let { put("detailCardFrame", it) }
@@ -742,6 +748,9 @@ private fun decodeSettingsBackup(o: JSONObject): SettingsBackup {
         filterSeenRecommend = optBoolOrNull("filterSeenRecommend"),
         showFollowFeedPromotedTop = optBoolOrNull("showFollowFeedPromotedTop"),
         publishSuperTopicEnabled = optBoolOrNull("publishSuperTopicEnabled"),
+        publishDeviceModeKey = optStrOrNull("publishDeviceModeKey"),
+        publishDevicePresetKey = optStrOrNull("publishDevicePresetKey"),
+        publishDeviceCustomValue = optStrOrNull("publishDeviceCustomValue"),
         recommendSeenRetentionDays = optIntOrNull("recommendSeenRetentionDays"),
         feedCardFrame = optBoolOrNull("feedCardFrame"),
         detailCardFrame = optBoolOrNull("detailCardFrame"),

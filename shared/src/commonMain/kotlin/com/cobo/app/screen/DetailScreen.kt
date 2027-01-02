@@ -2392,7 +2392,7 @@ fun DetailScreen(
                     },
                     onSubmit = { text, images, visibility ->
                         try {
-                            val picIds = images.map { App.repo.uploadImage(it) }
+                            val picIds = images.map { App.repo.uploadImage(it, forPublish = true) }
                             val repostText = if (App.settings.hideRepostPreview) {
                                 text + repostPreviewText
                             } else {
@@ -2441,7 +2441,7 @@ fun DetailScreen(
                     onDismiss = { commentDialog = false },
                     onSubmit = { text, images, _ ->
                         try {
-                            val picIds = images.map { App.repo.uploadImage(it) }
+                            val picIds = images.map { App.repo.uploadImage(it, forPublish = alsoRepost) }
                             val created = App.repo.createComment(id, effectiveMid(), text, picIds, alsoRepost = alsoRepost)
                             App.toast("评论成功")
                             insertPostedCommentToTop(created)

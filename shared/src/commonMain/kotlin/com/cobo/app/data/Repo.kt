@@ -388,6 +388,31 @@ internal fun buildDesktopPublishForm(
     return form
 }
 
+/** C36: 桌面网页版转发（`POST /ajax/statuses/normal_repost`）表单参数。 */
+internal fun buildDesktopRepostForm(
+    id: String,
+    comment: String,
+    visible: Int = 0,
+    picIds: List<String> = emptyList(),
+    listId: String? = null,
+    isComment: Boolean = false,
+): LinkedHashMap<String, String> {
+    val form = LinkedHashMap<String, String>()
+    form["id"] = id
+    form["comment"] = effectiveRepostText(comment, isComment)
+    form["is_repost"] = "0"
+    form["comment_ori"] = "0"
+    form["is_comment"] = if (isComment) "1" else "0"
+    form["visible"] = visible.toString()
+    if (visible == 3 && !listId.isNullOrBlank()) {
+        form["list_id"] = listId
+    }
+    if (picIds.isNotEmpty()) {
+        form["pic_id"] = picIds.joinToString(",")
+    }
+    return form
+}
+
 internal fun parseDesktopPublishResult(
     root: JSONObject,
     fallback: String = "发布失败",
@@ -1715,16 +1740,28 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         path: String,
         form: Map<String, String> = emptyMap(),
         queryExtra: Map<String, String?> = emptyMap(),
+        uaOverride: ((WeiboClientProtocol) -> PublishClientUa?)? = null,
     ): JSONObject = withContainerAuth { uid, gsid, aid, clientFrom ->
-        ContainerApi.post(path, uid, gsid, aid, form, queryExtra, clientFrom = clientFrom)
+        val resolvedUa = uaOverride?.invoke(WeiboClientProtocol.forFrom(clientFrom))
+        ContainerApi.post(path, uid, gsid, aid, form, queryExtra, clientFrom = clientFrom, uaOverride = resolvedUa)
     }
 
     private suspend fun containerPostMultipart(
         path: String,
         parts: Map<String, String> = emptyMap(),
         queryExtra: Map<String, String?> = emptyMap(),
+        uaOverride: ((WeiboClientProtocol) -> PublishClientUa?)? = null,
     ): JSONObject = withContainerAuth { uid, gsid, aid, clientFrom ->
-        ContainerApi.postMultipart(path, uid, gsid, aid, parts, queryExtra, clientFrom = clientFrom)
+        val resolvedUa = uaOverride?.invoke(WeiboClientProtocol.forFrom(clientFrom))
+        ContainerApi.postMultipart(path, uid, gsid, aid, parts, queryExtra, clientFrom = clientFrom, uaOverride = resolvedUa)
+    }
+
+    /** C36: 是否按用户「自定义发帖设备 → 微博网页版」设置改走桌面网页通道。 */
+    internal fun shouldUseDesktopWebPublish(): Boolean =
+        App.settings.publishDeviceConfig.usesDesktopWebChannel
+
+    private fun publishClientUaResolver(): (WeiboClientProtocol) -> PublishClientUa? = { protocol ->
+        App.settings.publishDeviceConfig.resolveClientUa(protocol)
     }
 
     private suspend fun finishClientLogin(result: ClientLogin.Result): Account {
@@ -5588,13 +5625,22 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         alsoRepost: Boolean = false,
     ): Comment {
         val effectiveText = if (picIds.isNotEmpty() && text.isBlank()) "图片评论" else text
-        val parsed = if (isClientChannel()) {
+        val useDesktopWebForRepost = alsoRepost && shouldUseDesktopWebPublish()
+        val parsed = if (useDesktopWebForRepost && (isClientLogin() || hasDesktopCookie())) {
+            val root = desktopPostFormAuthenticated(
+                "/ajax/comments/create",
+                form = buildDesktopCommentForm(id, effectiveText, picIds, alsoRepost = true),
+            )
+            checkDesktopOk(root, "评论失败")
+            Comment.from(root.optJSONObject("data")) ?: Comment.from(root)
+        } else if (isClientChannel()) {
             val mediaList = picIds.map { fid ->
                 uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
             }
             val root = containerPost(
                 "comments/create",
                 form = ContainerApi.buildCommentParts(id, effectiveText, mediaList, alsoRepost = alsoRepost),
+                uaOverride = if (alsoRepost) publishClientUaResolver() else null,
             )
             Comment.from(root) ?: Comment.from(root.optJSONObject("data"))
         } else if ((picIds.isNotEmpty() || alsoRepost) && hasDesktopCookie()) {
@@ -5735,7 +5781,25 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         isComment: Boolean = false,
     ): Boolean {
         val effectiveText = effectiveRepostText(text, isComment)
-        val ok = if (isClientChannel()) {
+        val useDesktopWeb = shouldUseDesktopWebPublish()
+        val ok = if (useDesktopWeb && (isClientLogin() || hasDesktopCookie())) {
+            picIds.forEach { uploadedPicMimes.remove(it) }
+            val form = buildDesktopRepostForm(
+                id = id,
+                comment = effectiveText,
+                visible = visible,
+                picIds = picIds,
+                listId = listId,
+                isComment = isComment,
+            )
+            val root = desktopPostFormAuthenticated(
+                path = "/ajax/statuses/normal_repost",
+                form = form,
+                referer = "https://weibo.com/",
+            )
+            parseDesktopPublishResult(root, fallback = "转发失败")
+            true
+        } else if (!useDesktopWeb && isClientChannel()) {
             if (picIds.isNotEmpty()) {
                 val mediaList = picIds.map { fid ->
                     uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
@@ -5756,6 +5820,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                         "uicode" to "10000713",
                         "moduleID" to "704",
                     ),
+                    uaOverride = publishClientUaResolver(),
                 )
             } else {
                 val form = ContainerApi.buildRepostParts(
@@ -5765,7 +5830,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                     listId = listId,
                     isComment = isComment,
                 )
-                containerPost("statuses/repost", form = form)
+                containerPost("statuses/repost", form = form, uaOverride = publishClientUaResolver())
             }
             true
         } else {
@@ -5833,7 +5898,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 media = mediaList,
                 listId = listId,
             )
-            containerPostMultipart("statuses/modify_repost", parts = parts)
+            containerPostMultipart("statuses/modify_repost", parts = parts, uaOverride = publishClientUaResolver())
         } else {
             val parts = ContainerApi.buildEditWeiboParts(
                 mid = targetMid,
@@ -5842,7 +5907,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 media = mediaList,
                 listId = listId,
             )
-            containerPostMultipart("statuses/modify_weibo", parts = parts)
+            containerPostMultipart("statuses/modify_weibo", parts = parts, uaOverride = publishClientUaResolver())
         }
         App.cache.clear()
         val parsed = Status.from(resp, fullText = true)
@@ -5898,7 +5963,32 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         }
         val effectiveVisible = if (normalizedTopicId != null) 0 else visible
         val effectiveListId = if (normalizedTopicId != null) null else listId
-        val ok = if (isClientChannel()) {
+        val useDesktopWeb = shouldUseDesktopWebPublish()
+        val ok = if (useDesktopWeb && (isClientLogin() || hasDesktopCookie())) {
+            val picMimes = picIds.mapNotNull { pid ->
+                uploadedPicMimes.remove(pid)?.let { pid to it }
+            }.toMap()
+            val form = buildDesktopPublishForm(
+                text = finalText,
+                visible = effectiveVisible,
+                picIds = picIds,
+                picMimes = picMimes,
+                listId = effectiveListId,
+                superTopicId = normalizedTopicId,
+                syncMblog = superTopic?.syncToTimeline ?: true,
+            )
+            val root = desktopPostFormAuthenticated(
+                path = "/ajax/statuses/update",
+                form = form,
+                referer = if (normalizedTopicId != null) {
+                    "https://weibo.com/p/$normalizedTopicId/super_index"
+                } else {
+                    "https://weibo.com/"
+                },
+            )
+            parseDesktopPublishResult(root)
+            true
+        } else if (!useDesktopWeb && isClientChannel()) {
             val mediaList = picIds.map { fid ->
                 uploadedContainerMedia.remove(fid) ?: ContainerApi.UploadedMedia(fid = fid)
             }
@@ -5910,7 +6000,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 superTopicId = normalizedTopicId,
                 syncMblog = superTopic?.syncToTimeline ?: true,
             )
-            containerPostMultipart("statuses/send", parts = parts)
+            containerPostMultipart("statuses/send", parts = parts, uaOverride = publishClientUaResolver())
             true
         } else if (normalizedTopicId != null) {
             if (!hasDesktopCookie()) {
@@ -6178,12 +6268,13 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         return out.values.take(20)
     }
 
-    fun supportsLivePhotoPublish(): Boolean = isClientChannel()
+    fun supportsLivePhotoPublish(): Boolean = isClientChannel() && !shouldUseDesktopWebPublish()
 
     suspend fun uploadImage(
         uri: PlatformUri,
         asLivePhoto: Boolean = false,
         preferDesktop: Boolean = false,
+        forPublish: Boolean = false,
     ): String {
         val bytes = PickedMediaRegistry.readBytes(uri) ?: throw ApiException("无法读取图片")
         val mime = PickedMediaRegistry.mimeType(uri) ?: "image/jpeg"
@@ -6193,13 +6284,14 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             mime.contains("webp") -> "pic.webp"
             else -> "pic.jpg"
         }
+        val useDesktopWeb = forPublish && shouldUseDesktopWebPublish()
         val motionParts = MotionPhotoParser.extract(App.context, uri)
             ?: if (mime.contains("jpeg", ignoreCase = true) || mime.contains("jpg", ignoreCase = true) || MotionPhotoParser.hasJpegHeader(bytes)) {
                 MotionPhotoParser.extract(bytes)
             } else {
                 null
             }
-        if (asLivePhoto && motionParts != null && isClientChannel()) {
+        if (asLivePhoto && motionParts != null && isClientChannel() && !useDesktopWeb) {
             val videoFileName = if (motionParts.videoMime.contains("mp4", ignoreCase = true)) "live.mp4" else "live.mov"
             val uploaded = withContainerAuth { uid, gsid, aid, clientFrom ->
                 ContainerApi.uploadLivePhoto(
@@ -6218,7 +6310,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             return uploaded.fid
         }
         val uploadBytes = motionParts?.stillBytes ?: bytes
-        if (isClientChannel()) {
+        if (isClientChannel() && !useDesktopWeb) {
             val md5Hex = ContainerApi.md5Hex(uploadBytes)
             val uploaded = withContainerAuth { uid, gsid, aid, clientFrom ->
                 ContainerApi.uploadPic(uid, gsid, aid, uploadBytes, name, md5Hex, clientFrom = clientFrom)
@@ -6227,7 +6319,18 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             uploadedPicMimes[uploaded.fid] = mime
             return uploaded.fid
         }
-        if (isClientLogin() || (preferDesktop && hasDesktopCookie())) {
+        if (isClientLogin() || ((preferDesktop || useDesktopWeb) && hasDesktopCookie())) {
+            if (isClientLogin()) {
+                val active = session
+                if (active != null && (!active.loggedIn || !desktopCookieOrNull().orEmpty().contains("SUB="))) {
+                    refreshClientSession(force = true)
+                } else {
+                    ensureClientSession()
+                }
+                if (useDesktopWeb && !hasDesktopCookie()) {
+                    throw ApiException("当前账号缺少微博网页版会话，请重新登录或切换其他发帖设备")
+                }
+            }
             val md5Hex = ContainerApi.md5Hex(uploadBytes)
             try {
                 val root = Api.uploadDesktopPic(uploadBytes, session?.uid.orEmpty(), md5Hex, mime, desktopCookie())
@@ -6238,7 +6341,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
                 return pid
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (isClientLogin()) throw e
+                if (isClientLogin() || useDesktopWeb) throw e
             }
         }
         val cookie = loginCookie()

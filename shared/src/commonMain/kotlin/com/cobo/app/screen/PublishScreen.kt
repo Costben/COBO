@@ -330,7 +330,9 @@ fun PublishScreen(
         mutableStateOf(initialTopic)
     }
     var superTopicSheetOpen by remember { mutableStateOf(false) }
-    val supportsLivePhoto = remember(App.repo.session) { App.repo.supportsLivePhotoPublish() }
+    val supportsLivePhoto = remember(App.repo.session, App.settings.publishDeviceMode, isEditMode) {
+        if (isEditMode) App.repo.supportsEditStatus() else App.repo.supportsLivePhotoPublish()
+    }
     val supportsEdit = remember(App.repo.session) { App.repo.supportsEditStatus() }
     val maxMediaCount = if (isEditMode && editingStatus?.retweeted != null) 1 else 9
 
@@ -538,6 +540,7 @@ fun PublishScreen(
                                                 uri = item.uri,
                                                 asLivePhoto = sendAsLive,
                                                 preferDesktop = resolvedTopic != null,
+                                                forPublish = !isEditMode,
                                             )
                                         }
                                         if (isEditMode) {

@@ -90,16 +90,17 @@ object ContainerApi {
     @Volatile
     private var mediaDiscoveryCache: MediaDiscoveryCache? = null
 
-    private fun buildQuery(
+    internal fun buildQuery(
         path: String,
         uid: String,
         gsid: String,
         aid: String,
         extra: Map<String, String?>,
         protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
+        uaOverride: PublishClientUa? = null,
     ): LinkedHashMap<String, String?> {
         val query = linkedMapOf<String, String?>()
-        ClientLogin.putCommonParams(query, protocol)
+        ClientLogin.putCommonParams(query, protocol, uaOverride = uaOverride?.uaParam)
         query["s"] = ClientLogin.signInfo(uid, protocol.from)
         val iVal = ClientLogin.iValue()
         if (iVal.isNotBlank()) query["i"] = iVal
@@ -109,14 +110,15 @@ object ContainerApi {
         return query
     }
 
-    private fun buildBodyParts(
+    internal fun buildBodyParts(
         uid: String,
         gsid: String,
         extra: Map<String, String> = emptyMap(),
         protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
+        uaOverride: PublishClientUa? = null,
     ): LinkedHashMap<String, String> {
         val common = linkedMapOf<String, String?>()
-        ClientLogin.putCommonParams(common, protocol)
+        ClientLogin.putCommonParams(common, protocol, uaOverride = uaOverride?.uaParam)
         val parts = linkedMapOf<String, String>()
         common.forEach { (k, v) -> if (v != null) parts[k] = v }
         parts["s"] = ClientLogin.signInfo(uid, protocol.from)
@@ -326,16 +328,17 @@ object ContainerApi {
         form: Map<String, String> = emptyMap(),
         queryExtra: Map<String, String?> = emptyMap(),
         clientFrom: String = ClientLogin.FROM,
+        uaOverride: PublishClientUa? = null,
     ): JSONObject {
         val protocol = WeiboClientProtocol.forFrom(clientFrom)
         val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
-        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra, protocol)
+        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra, protocol, uaOverride = uaOverride)
         val resp = Api.containerPostShare(
             path = path,
             query = query,
             form = form,
             headers = ClientLogin.validatorHeaders(uid),
-            ua = Api.clientHeaderUa(protocol),
+            ua = uaOverride?.headerUa?.takeIf { it.isNotBlank() } ?: Api.clientHeaderUa(protocol),
         )
         ClientLogin.recordValidator(resp.xValidator)
         return checkResponseSuccess(resp, path)
@@ -350,17 +353,22 @@ object ContainerApi {
         queryExtra: Map<String, String?> = emptyMap(),
         includeAuthInBody: Boolean = true,
         clientFrom: String = ClientLogin.FROM,
+        uaOverride: PublishClientUa? = null,
     ): JSONObject {
         val protocol = WeiboClientProtocol.forFrom(clientFrom)
         val resolvedAid = aid.ifBlank { ClientLogin.ensureAid(protocol) }
-        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra, protocol)
-        val body = if (includeAuthInBody) buildBodyParts(uid, gsid, parts, protocol) else parts
+        val query = buildQuery(path, uid, gsid, resolvedAid, queryExtra, protocol, uaOverride = uaOverride)
+        val body = if (includeAuthInBody) {
+            buildBodyParts(uid, gsid, parts, protocol, uaOverride = uaOverride)
+        } else {
+            parts
+        }
         val resp = Api.containerPostShare(
             path = path,
             query = query,
             form = body,
             headers = ClientLogin.validatorHeaders(uid),
-            ua = Api.clientHeaderUa(protocol),
+            ua = uaOverride?.headerUa?.takeIf { it.isNotBlank() } ?: Api.clientHeaderUa(protocol),
             multipart = true,
         )
         ClientLogin.recordValidator(resp.xValidator)
