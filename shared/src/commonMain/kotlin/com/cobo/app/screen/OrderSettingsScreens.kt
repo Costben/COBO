@@ -1324,6 +1324,7 @@ private fun centerMenuItemIcon(item: FeedTabItem): ImageVector = when (item) {
     FeedTabItem.Follow -> CoboIcons.FeedOutline
     FeedTabItem.Circle -> COUIIcons.Contacts
     FeedTabItem.Recommend -> CoboIcons.HotFlame
+    FeedTabItem.Hot -> CoboIcons.Globe
     FeedTabItem.Local -> CoboIcons.Bookmark
     FeedTabItem.Original -> COUIIcons.Edit
     FeedTabItem.Special -> CoboIcons.Heart

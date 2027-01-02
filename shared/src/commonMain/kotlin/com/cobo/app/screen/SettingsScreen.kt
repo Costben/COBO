@@ -2848,7 +2848,7 @@ private fun feedTabsSubEntries(
         id = "feed_left_tab",
         title = "微博左侧栏",
         summary = state.feedLeftTab.label,
-        keywords = "主页 分栏 顶栏 标签 关注 推荐 好友圈 tab",
+        keywords = "主页 分栏 顶栏 标签 关注 推荐 热点 好友圈 tab",
         rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
@@ -2863,7 +2863,7 @@ private fun feedTabsSubEntries(
         id = "feed_center_tab",
         title = "微博中间栏",
         summary = state.feedCenterTab.label,
-        keywords = "主页 分栏 顶栏 标签 关注 推荐 全部 tab",
+        keywords = "主页 分栏 顶栏 标签 关注 推荐 热点 全部 tab",
         rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
@@ -2878,7 +2878,7 @@ private fun feedTabsSubEntries(
         id = "center_menu_items",
         title = "编辑中间栏列表",
         summary = formatCenterMenuSummary(),
-        keywords = "中间栏 列表 编辑 分组 删除 隐藏 排序 全部 好友圈 推荐 本地关注 原创 特别关注 悄悄关注 收藏 附近 center menu",
+        keywords = "中间栏 列表 编辑 分组 删除 隐藏 排序 全部 好友圈 推荐 热点 本地关注 原创 特别关注 悄悄关注 收藏 附近 center menu",
         rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(
@@ -2893,7 +2893,7 @@ private fun feedTabsSubEntries(
         id = "feed_right_tab",
         title = "微博右侧栏",
         summary = state.feedRightTab.label,
-        keywords = "主页 分栏 顶栏 标签 关注 推荐 附近 tab",
+        keywords = "主页 分栏 顶栏 标签 关注 推荐 热点 附近 tab",
         rowType = SettingsRowType.Arrow,
     ) { pos ->
         SettingsArrowRow(

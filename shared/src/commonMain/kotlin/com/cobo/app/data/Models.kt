@@ -5825,12 +5825,81 @@ private fun parseCardsFromData(
         }
     }
     collectV3Items(data?.optJSONArray("items"))
+    val moreInfo = data?.optJSONObject("moreInfo")
+    val moreInfoParams = moreInfo?.optJSONObject("params")
     val cardlistInfo = data?.optJSONObject("cardlistInfo")
     val loadedInfo = data?.optJSONObject("loadedInfo")
     val pageData = data?.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
     val pageInfo = data?.optJSONObject("pageInfo")
-    val since = extractNextCursorAlias(cardlistInfo, loadedInfo, pageData, pageInfo, data)
+    val since = extractNextCursorAlias(moreInfoParams, moreInfo, cardlistInfo, loadedInfo, pageData, pageInfo, data)
     return FeedPage(items, since, recommended.values.toList(), featured.values.toList())
+}
+
+/**
+ * 解析官方微博发现页热点流（`statuses/container_timeline_hot`，容器 `102803_ctg1_1780_-_ctg1_1780`）。
+ * 仅保留纯博文节点（`items[]` 里的 `category="feed"`，以及兼容回退时的 `cards[].mblog`），
+ * 跳过非博文聚合/推广卡及 `ad_state=1` 广告位，并优先从 `moreInfo.params.max_id` 提取下一页游标。
+ */
+internal fun parseDiscoverHotTimelinePage(
+    root: JSONObject?,
+    currentCursor: String? = null,
+): FeedPage {
+    val data = root?.optJSONObject("data") ?: root ?: return FeedPage(emptyList(), null)
+    val items = ArrayList<Status>()
+    val seenIds = HashSet<String>()
+
+    fun tryAddMblog(mblog: JSONObject?) {
+        if (mblog == null) return
+        if (mblog.shouldDropAsPromoted() || mblog.optInt("ad_state", 0) == 1) return
+        val status = Status.from(mblog) ?: return
+        if (seenIds.add(status.id)) items.add(status)
+    }
+
+    fun collectV3Feeds(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val node = arr.optJSONObject(i) ?: continue
+            val category = node.str("category").lowercase()
+            val payload = node.optJSONObject("data")
+            when (category) {
+                "feed" -> tryAddMblog(payload?.optJSONObject("mblog") ?: payload)
+                "group" -> collectV3Feeds(node.optJSONArray("items"))
+            }
+        }
+    }
+
+    val v3Items = data.optJSONArray("items")
+    if (v3Items != null) {
+        collectV3Feeds(v3Items)
+    } else {
+        val cards = data.optJSONArray("cards")
+        if (cards != null) {
+            for (i in 0 until cards.length()) {
+                val card = cards.optJSONObject(i) ?: continue
+                if (card.str("itemid").contains("is_ad_pos") || card.str("card_type_name").trim() in PromotedTypeNames) {
+                    continue
+                }
+                tryAddMblog(card.optJSONObject("mblog"))
+            }
+        }
+    }
+
+    val moreInfo = data.optJSONObject("moreInfo")
+    val moreInfoParams = moreInfo?.optJSONObject("params")
+    val cardlistInfo = data.optJSONObject("cardlistInfo")
+    val loadedInfo = data.optJSONObject("loadedInfo")
+    val pageData = data.optJSONObject("pageData") ?: loadedInfo?.optJSONObject("pageData")
+    val pageInfo = data.optJSONObject("pageInfo")
+    val nextCursor = extractNextCursorAlias(
+        moreInfoParams,
+        moreInfo,
+        cardlistInfo,
+        loadedInfo,
+        pageData,
+        pageInfo,
+        data,
+    )?.takeIf { it != currentCursor }
+    return FeedPage(items, nextCursor)
 }
 
 internal fun JSONObject.nonEmptyCursor(vararg keys: String): String? {

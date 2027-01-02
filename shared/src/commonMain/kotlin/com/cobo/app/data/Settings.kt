@@ -18,6 +18,7 @@ enum class FeedTabItem(val key: String, val label: String, val tag: String) {
     Follow("follow", "关注", "feed_tab_follow"),
     Circle("circle", "好友圈", "feed_tab_circle"),
     Recommend("recommend", "推荐", "feed_tab_recommend"),
+    Hot("hot", "热点", "feed_tab_hot"),
     Local("local", "本地关注", "feed_tab_local"),
     Original("original", "原创微博", "feed_tab_original"),
     Special("special", "特别关注", "feed_tab_special"),

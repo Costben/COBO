@@ -73,6 +73,11 @@ private const val DEFAULT_SPECIAL_GROUP_ID = "4040233714204024"
 /** 桌面端 `groupstimeline` 续翻游标前缀，防止与客户端 `groups/timeline` 游标混传。 */
 internal const val SPECIAL_DESKTOP_CURSOR_PREFIX = "sg:"
 
+/** 官方微博发现页「热点」流容器与分组标识，以及桌面端 `hottimeline` 续翻游标前缀。 */
+internal const val DISCOVER_HOT_CONTAINER_ID = "102803_ctg1_1780_-_ctg1_1780"
+internal const val DISCOVER_HOT_GROUP_ID = "1028031780"
+internal const val DISCOVER_HOT_DESKTOP_CURSOR_PREFIX = "dh:"
+
 /** 关注分组列表缓存：分组只在网页版改，开一次「更多」菜单不必每次打一遍 weibo.com。 */
 private const val GROUP_FEED_PAGE_SIZE = 25
 private const val FOLLOW_GROUPS_TTL_MS = 10 * 60 * 1000L
@@ -2107,6 +2112,11 @@ class Repo(private val context: PlatformContext, private val store: Store) {
         fun walk(node: Any?) {
             when (node) {
                 is JSONObject -> {
+                    if (node.str("category").equals("feed", ignoreCase = true)) {
+                        val payload = node.optJSONObject("data")
+                        (payload?.optJSONObject("mblog") ?: payload)?.let(mblogs::add)
+                        return
+                    }
                     node.optJSONObject("mblog")?.let(mblogs::add)
                     val keys = node.keys()
                     while (keys.hasNext()) {
@@ -2118,6 +2128,7 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             }
         }
         walk(root.optJSONArray("cards") ?: root.optJSONObject("data")?.optJSONArray("cards"))
+        walk(root.optJSONArray("items") ?: root.optJSONObject("data")?.optJSONArray("items"))
         return mblogs
     }
 
@@ -9708,6 +9719,72 @@ class Repo(private val context: PlatformContext, private val store: Store) {
             defaultErrorMessage = "赞过的微博加载失败",
         )
         return parseDesktopLikedStatuses(root, page)
+    }
+
+    /**
+     * 官方微博发现页「热点」信息流（容器 `102803_ctg1_1780_-_ctg1_1780`，区别于首页推荐流 `102803`）。
+     * 优先走 16.12.2 客户端通道 `statuses/container_timeline_hot`（11.6.3 / 网页登录 / 游客态自动复用 V16 访客会话），
+     * 失败或首屏为空时回落桌面端 `weibo.com/ajax/feed/hottimeline`。
+     */
+    suspend fun discoverHot(
+        cursor: String? = null,
+        force: Boolean = false,
+    ): FeedPage {
+        if (cursor?.startsWith(DISCOVER_HOT_DESKTOP_CURSOR_PREFIX) == true) {
+            return desktopDiscoverHot(cursor.removePrefix(DISCOVER_HOT_DESKTOP_CURSOR_PREFIX))
+        }
+        val params = LinkedHashMap<String, String?>()
+        params["containerid"] = DISCOVER_HOT_CONTAINER_ID
+        params["group_id"] = DISCOVER_HOT_GROUP_ID
+        params["refresh_type"] = hotTimelineRefreshType(cursor)
+        params["count"] = "25"
+        params["isGetLongText"] = "1"
+        if (!cursor.isNullOrBlank()) params["max_id"] = cursor
+
+        val v16Result = runCatching {
+            val activeV16 = session?.takeIf {
+                it.loginType == LOGIN_TYPE_CLIENT &&
+                    it.gsid.isNotBlank() &&
+                    it.uid.isNotBlank() &&
+                    it.effectiveClientProtocol.isV16
+            }
+            val root = if (activeV16 != null) {
+                try {
+                    containerGet("statuses/container_timeline_hot", params)
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    ContainerApi.getV16Public("statuses/container_timeline_hot", params)
+                }
+            } else {
+                ContainerApi.getV16Public("statuses/container_timeline_hot", params)
+            }
+            applyCachedLongTextCardsRoot(root)
+            parseDiscoverHotTimelinePage(root, currentCursor = cursor)
+        }
+        val v16Error = v16Result.exceptionOrNull()
+        if (v16Error is CancellationException) throw v16Error
+        val v16Page = v16Result.getOrNull()
+        if (v16Page != null && (v16Page.items.isNotEmpty() || !cursor.isNullOrBlank())) {
+            return v16Page
+        }
+        return runCatching {
+            desktopDiscoverHot(maxId = cursor)
+        }.getOrElse { fallbackErr ->
+            if (fallbackErr is CancellationException) throw fallbackErr
+            if (v16Page != null) v16Page else throw (v16Error ?: fallbackErr)
+        }
+    }
+
+    private suspend fun desktopDiscoverHot(maxId: String?): FeedPage {
+        val page = desktopHotTimeline(
+            groupId = DISCOVER_HOT_GROUP_ID,
+            containerId = DISCOVER_HOT_CONTAINER_ID,
+            maxId = maxId,
+        )
+        val prefixedCursor = page.sinceId?.takeIf { it.isNotBlank() }?.let {
+            "$DISCOVER_HOT_DESKTOP_CURSOR_PREFIX$it"
+        }
+        return page.copy(sinceId = prefixedCursor)
     }
 
     /**
