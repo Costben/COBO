@@ -1636,7 +1636,7 @@ private fun QuickCommentComposerPrompt() {
                     false
                 } else {
                     try {
-                        val picIds = images.map { App.repo.uploadImage(it) }
+                        val picIds = images.map { App.repo.uploadImage(it, forPublish = alsoRepost) }
                         val created = App.repo.createComment(
                             id = status.id,
                             mid = targetMid,

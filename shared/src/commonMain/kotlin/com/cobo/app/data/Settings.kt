@@ -1209,6 +1209,31 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
     var publishSuperTopicEnabled by mutableStateOf(sp.getBoolean("publish_super_topic_enabled", false))
         private set
 
+    /** C36: 自定义发帖设备模式（默认跟随当前设备，C27）。 */
+    var publishDeviceMode by mutableStateOf(
+        PublishDeviceMode.fromKey(sp.getString("publish_device_mode", PublishDeviceMode.Default.key)),
+    )
+        private set
+
+    /** C36: 自定义发帖设备所选内置机型 key。 */
+    var publishDevicePresetKey by mutableStateOf(
+        findPublishDevicePreset(sp.getString("publish_device_preset_key", DefaultPublishDevicePresetKey)).key,
+    )
+        private set
+
+    /** C36: 自定义发帖设备输入的机型或标准微博 UA 格式。 */
+    var publishDeviceCustomValue by mutableStateOf(
+        sanitizePublishDeviceInput(sp.getString("publish_device_custom_value", "").orEmpty()),
+    )
+        private set
+
+    val publishDeviceConfig: PublishDeviceConfig
+        get() = PublishDeviceConfig(
+            mode = publishDeviceMode,
+            presetKey = publishDevicePresetKey,
+            customValue = publishDeviceCustomValue,
+        )
+
     /** 推荐已看记录保留天数，默认 7 天（可选 3 / 7 / 14 / 30 天）。 */
     var recommendSeenRetentionDays by mutableIntStateOf(
         RecommendSeenRetention.fromDays(
@@ -2107,6 +2132,18 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         sp.edit().putBoolean("publish_super_topic_enabled", value).apply()
     }
 
+    fun applyPublishDeviceConfig(config: PublishDeviceConfig) {
+        val normalized = config.normalized()
+        publishDeviceMode = normalized.mode
+        publishDevicePresetKey = normalized.presetKey
+        publishDeviceCustomValue = normalized.customValue
+        sp.edit()
+            .putString("publish_device_mode", normalized.mode.key)
+            .putString("publish_device_preset_key", normalized.presetKey)
+            .putString("publish_device_custom_value", normalized.customValue)
+            .apply()
+    }
+
     fun applyRecommendSeenRetentionDays(days: Int) {
         val normalized = RecommendSeenRetention.fromDays(days).days
         recommendSeenRetentionDays = normalized
@@ -2566,6 +2603,9 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         filterSeenRecommend = filterSeenRecommend,
         showFollowFeedPromotedTop = showFollowFeedPromotedTop,
         publishSuperTopicEnabled = publishSuperTopicEnabled,
+        publishDeviceModeKey = publishDeviceMode.key,
+        publishDevicePresetKey = publishDevicePresetKey,
+        publishDeviceCustomValue = publishDeviceCustomValue,
         recommendSeenRetentionDays = recommendSeenRetentionDays,
         feedCardFrame = feedCardFrame,
         detailCardFrame = detailCardFrame,
@@ -2766,6 +2806,18 @@ class Settings(@Suppress("UNUSED_PARAMETER") context: PlatformContext = Platform
         backup.filterSeenRecommend?.let(::applyFilterSeenRecommend)
         backup.showFollowFeedPromotedTop?.let(::applyShowFollowFeedPromotedTop)
         backup.publishSuperTopicEnabled?.let(::applyPublishSuperTopicEnabled)
+        if (backup.publishDeviceModeKey != null ||
+            backup.publishDevicePresetKey != null ||
+            backup.publishDeviceCustomValue != null
+        ) {
+            applyPublishDeviceConfig(
+                PublishDeviceConfig(
+                    mode = backup.publishDeviceModeKey?.let(PublishDeviceMode::fromKey) ?: publishDeviceMode,
+                    presetKey = backup.publishDevicePresetKey ?: publishDevicePresetKey,
+                    customValue = backup.publishDeviceCustomValue ?: publishDeviceCustomValue,
+                ),
+            )
+        }
         backup.recommendSeenRetentionDays?.let(::applyRecommendSeenRetentionDays)
         backup.feedCardFrame?.let(::applyFeedCardFrame)
         backup.detailCardFrame?.let(::applyDetailCardFrame)

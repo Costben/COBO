@@ -485,6 +485,7 @@ object ClientLogin {
     internal fun putCommonParams(
         query: LinkedHashMap<String, String?>,
         protocol: WeiboClientProtocol = WeiboClientProtocol.V16,
+        uaOverride: String? = null,
     ) {
         query.putIfAbsent("lang", "zh_CN")
         query.putIfAbsent("networktype", Api.networkType())
@@ -492,7 +493,7 @@ object ClientLogin {
         query["from"] = protocol.from
         query.putIfAbsent("wm", protocol.wm)
         query.putIfAbsent("oldwm", Api.oldWm())
-        query.putIfAbsent("ua", Api.clientUa(protocol))
+        query.putIfAbsent("ua", uaOverride?.takeIf { it.isNotBlank() } ?: Api.clientUa(protocol))
         query.putIfAbsent("v_p", protocol.vP)
         query.putIfAbsent("android_id", Api.androidId())
         query.putIfAbsent("wb_version", protocol.wbVersion)
