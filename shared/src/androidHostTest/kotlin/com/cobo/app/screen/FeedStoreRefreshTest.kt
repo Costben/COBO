@@ -705,6 +705,95 @@ class FeedStoreRefreshTest {
         assertEquals(RefreshNewCountNotice(seq = 1L, count = 2), store.refreshNotice)
     }
 
+    @Test
+    fun shouldShowPullRefreshIndicatorWaitsUntilListReachesTop() {
+        assertFalse(
+            shouldShowPullRefreshIndicator(
+                storeRefreshing = false,
+                atTop = true,
+                pullActive = true,
+                deferPullVisual = false,
+            ),
+        )
+        assertFalse(
+            shouldShowPullRefreshIndicator(
+                storeRefreshing = true,
+                atTop = false,
+                pullActive = false,
+                deferPullVisual = true,
+            ),
+        )
+        assertFalse(
+            shouldShowPullRefreshIndicator(
+                storeRefreshing = true,
+                atTop = false,
+                pullActive = false,
+                deferPullVisual = false,
+            ),
+        )
+        assertFalse(
+            shouldShowPullRefreshIndicator(
+                storeRefreshing = true,
+                atTop = true,
+                pullActive = false,
+                deferPullVisual = true,
+            ),
+        )
+        assertTrue(
+            shouldShowPullRefreshIndicator(
+                storeRefreshing = true,
+                atTop = true,
+                pullActive = false,
+                deferPullVisual = false,
+            ),
+        )
+        assertTrue(
+            shouldShowPullRefreshIndicator(
+                storeRefreshing = true,
+                atTop = false,
+                pullActive = true,
+                deferPullVisual = false,
+            ),
+        )
+    }
+
+    @Test
+    fun refreshNotifiesResponseReadyAndSkipsSpinWhenBarrierReturnsNull() = runBlocking {
+        var round = 0
+        val responseReady = CompletableDeferred<Unit>()
+        val barrier = CompletableDeferred<Long?>()
+        val store = FeedStore("test", isStatusDeleted = { false }) { _, _ ->
+            when (round++) {
+                0 -> FeedPage(listOf(sampleStatus("1")), sinceId = "c1")
+                else -> FeedPage(listOf(sampleStatus("2")), sinceId = "c2")
+            }
+        }
+
+        store.loadInitial()
+        assertEquals(listOf("1"), store.items.map { it.id })
+
+        val startedAt = currentTimeMillis()
+        val job = launch {
+            store.refresh(
+                minimumSpinMillis = 500L,
+                minAfterBarrierMillis = 200L,
+                waitBeforeCommit = { barrier.await() },
+                onResponseReady = { responseReady.complete(Unit) },
+            )
+        }
+
+        responseReady.await()
+        assertEquals("屏障未放行前不提前提交新列表", listOf("1"), store.items.map { it.id })
+
+        barrier.complete(null)
+        job.join()
+
+        val elapsed = currentTimeMillis() - startedAt
+        assertEquals(listOf("2"), store.items.map { it.id })
+        assertFalse(store.refreshing)
+        assertTrue("屏障返回 null 时应跳过多余转圈等待，实际耗时 ${elapsed}ms", elapsed < 400L)
+    }
+
     private fun sampleStatus(id: String) = Status(
         id = id,
         mid = id,

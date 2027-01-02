@@ -13,6 +13,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -132,10 +134,12 @@ import io.github.suqi8.coui.kmp.anim.COUIOutEase
 import io.github.suqi8.coui.kmp.basic.BindScrollToTop
 import io.github.suqi8.coui.kmp.basic.CapsuleOutlineShape
 import io.github.suqi8.coui.kmp.basic.ChipTabDefaults
+import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshDefaults
 import io.github.suqi8.coui.kmp.basic.FullPagePullToRefreshState
 import io.github.suqi8.coui.kmp.basic.FullPageRefreshState
 import io.github.suqi8.coui.kmp.basic.fullPagePullToRefreshColors
 import io.github.suqi8.coui.kmp.basic.rememberFullPagePullToRefreshState
+import io.github.suqi8.coui.kmp.basic.smoothScrollToTop
 import io.github.suqi8.coui.kmp.basic.Text
 import io.github.suqi8.coui.kmp.basic.TextButton
 import io.github.suqi8.coui.kmp.squircle.isSquircleEnabled
@@ -155,6 +159,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class FeedFilter(val label: String, val emptyText: String) {
@@ -516,6 +521,7 @@ class FeedStore(
         minimumSpinMillis: Long = DefaultRefreshMinimumSpinMillis,
         minAfterBarrierMillis: Long = 0L,
         waitBeforeCommit: (suspend () -> Long?)? = null,
+        onResponseReady: (() -> Unit)? = null,
     ) {
         // 已经有一次刷新在跑：它的 finally 会把 refreshing 降下来，这里直接跟它收尾。
         if (refreshing) return
@@ -530,6 +536,7 @@ class FeedStore(
                     minimumSpinMillis = minimumSpinMillis,
                     minAfterBarrierMillis = minAfterBarrierMillis,
                     waitBeforeCommit = waitBeforeCommit,
+                    onResponseReady = onResponseReady,
                 )
             }
         } finally {
@@ -542,12 +549,27 @@ class FeedStore(
         minimumSpinMillis: Long,
         minAfterBarrierMillis: Long,
         waitBeforeCommit: (suspend () -> Long?)?,
+        onResponseReady: (() -> Unit)? = null,
     ) {
+        onResponseReady?.invoke()
+        var barrierReturnedNull = false
         val barrierCompletedAt = if (waitBeforeCommit != null) {
-            withTimeoutOrNull(RefreshBarrierTimeoutMillis) { waitBeforeCommit() } ?: currentTimeMillis()
+            var timedOut = true
+            val result = withTimeoutOrNull(RefreshBarrierTimeoutMillis) {
+                val value = waitBeforeCommit()
+                timedOut = false
+                value
+            }
+            if (timedOut) {
+                currentTimeMillis()
+            } else {
+                if (result == null) barrierReturnedNull = true
+                result
+            }
         } else {
             null
         }
+        if (barrierReturnedNull) return
         val now = currentTimeMillis()
         val totalRemaining = if (minimumSpinMillis > 0L) (startedAt + minimumSpinMillis) - now else 0L
         val postBarrierRemaining = if (barrierCompletedAt != null && minAfterBarrierMillis > 0L) {
@@ -566,6 +588,7 @@ class FeedStore(
         minimumSpinMillis: Long = 0L,
         minAfterBarrierMillis: Long = 0L,
         waitBeforeCommit: (suspend () -> Long?)? = null,
+        onResponseReady: (() -> Unit)? = null,
     ) {
         fetching = true
         error = null
@@ -578,6 +601,7 @@ class FeedStore(
                     minimumSpinMillis = minimumSpinMillis,
                     minAfterBarrierMillis = minAfterBarrierMillis,
                     waitBeforeCommit = waitBeforeCommit,
+                    onResponseReady = onResponseReady,
                 )
                 return
             }
@@ -595,7 +619,7 @@ class FeedStore(
                     maxExtraPages = RecommendFilterMaxExtraPages,
                     loader = loader,
                 )
-                awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+                awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit, onResponseReady)
                 if (batch.freshItems.isEmpty() && batch.filteredCount > 0) {
                     if (items.isNotEmpty()) {
                         // 候选池暂全部命中已看：保留原有推荐列表与位置不动，避免整屏刷新成空白。
@@ -643,7 +667,7 @@ class FeedStore(
             }
             val page = loader(null, force)
             page.partialReason?.let { App.toast(it) }
-            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit, onResponseReady)
             val known = HashSet<String>()
             val unique = page.items.filter { !isStatusDeleted(it.id) && known.add(it.id) }
             val newCount = countNewStatusIds(previousIds, unique)
@@ -674,7 +698,7 @@ class FeedStore(
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit, onResponseReady)
             if (isRefresh) lastRefreshNewCount = 0
             error = t.message ?: "加载失败"
             if (isServerBlockingError(t)) {
@@ -699,11 +723,12 @@ class FeedStore(
         minimumSpinMillis: Long,
         minAfterBarrierMillis: Long,
         waitBeforeCommit: (suspend () -> Long?)?,
+        onResponseReady: (() -> Unit)? = null,
     ) {
         val firstPage = loader(null, force)
         val firstUnique = firstPage.items.distinctBy { it.id }
         if (firstUnique.isEmpty()) {
-            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit, onResponseReady)
             lastReadBeforeStatusId = null
             loaded = true
             resumed = false
@@ -734,7 +759,7 @@ class FeedStore(
             if (seenNew.add(s.id)) collected.add(s)
         }
         if (collected.isEmpty()) {
-            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+            awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit, onResponseReady)
             lastReadBeforeStatusId = null
             loaded = true
             resumed = false
@@ -768,7 +793,7 @@ class FeedStore(
             gapCursor = nextCursor
         }
 
-        awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit)
+        awaitChoreographyAndSpin(startedAt, minimumSpinMillis, minAfterBarrierMillis, waitBeforeCommit, onResponseReady)
         val anchor = scrollAnchorController?.captureForPrepend()
         val oldHeadId = items.first().id
         items.addAll(0, collected)
@@ -1036,6 +1061,9 @@ fun TimelineScreen(
     val pullStates = remember(stores.size) {
         mutableStateListOf<FullPagePullToRefreshState?>().apply { repeat(stores.size) { add(null) } }
     }
+    val pullDeferred = remember(stores.size) {
+        mutableStateListOf<Boolean>().apply { repeat(stores.size) { add(false) } }
+    }
     val pageMemory = stores.indices.map { index ->
         scrollHolder.memoryFor(slotKeys.getOrElse(index) { index.toString() })
     }
@@ -1069,12 +1097,29 @@ fun TimelineScreen(
             listStates.getOrNull(page)?.animateScrollToItem(index, offset)
         }
     }
+    val density = LocalDensity.current
+    val refreshThresholdPx = with(density) { FullPagePullToRefreshDefaults.refreshThreshold.toPx() }
+    val foldPx = with(density) { FeedTitleRowHeight.toPx() }
     suspend fun glideToTopFor(page: Int) {
         if (useGridFor(page)) {
-            gridStates.getOrNull(page)?.glideToTop()
+            gridStates.getOrNull(page)?.smoothScrollToTop()
         } else {
-            listStates.getOrNull(page)?.glideToTop()
+            listStates.getOrNull(page)?.smoothScrollToTop()
         }
+    }
+    suspend fun scrollToTopWithMomentumFor(
+        page: Int,
+        shouldOvershoot: () -> Boolean,
+    ): ScrollToTopMomentumExit = if (useGridFor(page)) {
+        gridStates.getOrNull(page)?.scrollToTopWithMomentum(
+            overshootThresholdPx = refreshThresholdPx,
+            shouldOvershoot = shouldOvershoot,
+        ) ?: ScrollToTopMomentumExit.Zero
+    } else {
+        listStates.getOrNull(page)?.scrollToTopWithMomentum(
+            overshootThresholdPx = refreshThresholdPx,
+            shouldOvershoot = shouldOvershoot,
+        ) ?: ScrollToTopMomentumExit.Zero
     }
 
     // The header folds its title row away one pixel per pixel scrolled; past the first item the
@@ -1082,7 +1127,6 @@ fun TimelineScreen(
     // 左右那几页跟着当前页一起走，但只补第一行收进去的那一段：滑到多深，两边也只停在收满一行
     // 的位置。翻页前两边就已经在各自该在的地方，滑过去不会跳，也就用不着动画。回到顶部时
     // 两边一起回去。
-    val foldPx = with(LocalDensity.current) { FeedTitleRowHeight.toPx() }
     LaunchedEffect(pagerState, listStates, gridStates, isWaterfall, foldPx, syncTopFold) {
         snapshotFlow {
             val current = pagerState.currentPage
@@ -1325,27 +1369,70 @@ fun TimelineScreen(
                             return@launch
                         }
                         val pull = pullStates.getOrNull(page)
-                        val choreographyDone = CompletableDeferred<Long>()
+                        val choreographyDone = CompletableDeferred<Long?>()
+                        val responseReady = CompletableDeferred<Unit>()
+                        val deferPull = !atTop && page in pullDeferred.indices
+                        if (deferPull) {
+                            pullDeferred[page] = true
+                        }
                         // 点融合球/标签页刷新时立刻并行发起网络请求，不等待回顶与下拉动画结束；
-                        // 提交列表仍等回顶与下拉动画落位后再切换（倒序浏览先回顶再把新内容补在原顶部上方，补齐后停在原顶部）。
-                        refreshScope.launch {
+                        // 列表未在顶部时先保持刷新头不下拉，回顶途中不刹停：
+                        // - 若回顶到达顶部时接口已返回：直接平滑停顶并就地换新，跳过多余下拉；
+                        // - 若接口仍在拉取：把回顶末尾余速与余量无缝交接给 FullPagePullToRefresh 做短促惯性过冲，
+                        //   速率连续且上方无卡片被实心区域裁切。
+                        val refreshJob = refreshScope.launch {
                             try {
                                 store.refresh(
                                     minimumSpinMillis = TopActionRefreshMinSpinMillis,
                                     minAfterBarrierMillis = RefreshPostSettleSpinMillis,
                                     waitBeforeCommit = { choreographyDone.await() },
+                                    onResponseReady = { responseReady.complete(Unit) },
                                 )
                             } finally {
-                                choreographyDone.complete(currentTimeMillis())
+                                responseReady.complete(Unit)
+                                choreographyDone.complete(null)
                             }
                         }
                         try {
-                            runProgrammaticScroll { glideToTopFor(page) }
-                            if (pull != null) {
-                                waitForPullSettle(pull)
+                            if (atTop) {
+                                if (pull != null && store.refreshing) {
+                                    pull.startRefreshWithMomentum(
+                                        initialVelocityPxPerSec = 0f,
+                                        maxDurationMillis = MomentumMaxDurationMillis,
+                                    )
+                                    waitForPullSettle(pull)
+                                }
+                                choreographyDone.complete(currentTimeMillis())
+                            } else {
+                                var exit = ScrollToTopMomentumExit.Zero
+                                runProgrammaticScroll {
+                                    exit = scrollToTopWithMomentumFor(page) { !responseReady.isCompleted }
+                                }
+                                if (deferPull && responseReady.isCompleted) {
+                                    choreographyDone.complete(null)
+                                    refreshJob.join()
+                                } else {
+                                    if (pull != null && store.refreshing) {
+                                        pull.startRefreshWithMomentum(
+                                            initialVelocityPxPerSec = exit.velocityPxPerSec,
+                                            initialOffsetPx = exit.overflowPx,
+                                            maxDurationMillis = MomentumMaxDurationMillis,
+                                        )
+                                    }
+                                    if (deferPull && page in pullDeferred.indices) {
+                                        pullDeferred[page] = false
+                                    }
+                                    if (pull != null && store.refreshing) {
+                                        waitForPullSettle(pull)
+                                    }
+                                    choreographyDone.complete(currentTimeMillis())
+                                }
                             }
                         } finally {
-                            choreographyDone.complete(currentTimeMillis())
+                            choreographyDone.complete(null)
+                            if (deferPull && page in pullDeferred.indices) {
+                                pullDeferred[page] = false
+                            }
                         }
                     }
                 }
@@ -1509,6 +1596,7 @@ fun TimelineScreen(
                         waterfallColumns = waterfallColumns,
                         memory = pageMemory.getOrNull(page) ?: return@CompositionLocalProvider,
                         onPullState = { if (page < pullStates.size) pullStates[page] = it },
+                        deferPullVisual = pullDeferred.getOrElse(page) { false },
                         isActivePage = page == pagerState.settledPage,
                     )
                 }
@@ -1688,6 +1776,7 @@ private fun TimelinePage(
     waterfallColumns: Int,
     memory: PageMemory,
     onPullState: (FullPagePullToRefreshState) -> Unit,
+    deferPullVisual: Boolean = false,
     isActivePage: Boolean = true,
 ) {
     val scope = rememberCoroutineScope()
@@ -1822,7 +1911,7 @@ private fun TimelinePage(
             // 第一次装载不算刷新：这一页要么本来就停在第一条，要么刚被顶到模糊的下沿，
             // 两种位置都不该再被拉回顶部。
             if (memory.seen) {
-                if (isWaterfall) gridState.glideToTop() else listState.glideToTop()
+                if (isWaterfall) gridState.smoothScrollToTop() else listState.smoothScrollToTop()
             }
             memory.seen = true
         }
@@ -1991,8 +2080,24 @@ private fun TimelinePage(
         }
     }
 
+    val isAtTop by remember(listState, gridState, isWaterfall) {
+        derivedStateOf {
+            if (isWaterfall) {
+                isFeedAtTop(gridState.firstVisibleItemIndex, gridState.firstVisibleItemScrollOffset)
+            } else {
+                isFeedAtTop(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
+            }
+        }
+    }
+    val showPullRefresh = shouldShowPullRefreshIndicator(
+        storeRefreshing = store.refreshing,
+        atTop = isAtTop,
+        pullActive = pullState.refreshState == FullPageRefreshState.Refreshing,
+        deferPullVisual = deferPullVisual,
+    )
+
     CoboFullPagePullToRefresh(
-        isRefreshing = store.refreshing,
+        isRefreshing = showPullRefresh,
         onRefresh = {
             val settled = CompletableDeferred<Long>()
             pendingReleaseSettle?.complete(currentTimeMillis())
@@ -2397,71 +2502,6 @@ private fun TimelineEntryItem(
     }
 }
 
-/**
- * `LazyListState.animateScrollToItem` teleports when the target is more than one item away, so a
- * "back to top" from deep in the feed looks like a cut. This drives the scroll frame by frame
- * instead, at a speed chosen so the whole trip takes roughly [GlideSeconds].
- */
-private suspend fun LazyListState.glideToTop() {
-    glideToTopCore(
-        firstVisibleItemIndex = { firstVisibleItemIndex },
-        firstVisibleItemScrollOffset = { firstVisibleItemScrollOffset },
-        visibleAverageHeightPx = { layoutInfo.visibleItemsInfo.map { it.size }.average().toFloat() },
-        scrollBy = { scrollBy(it) },
-        snapToTop = { scrollToItem(0) },
-    )
-}
-
-private suspend fun LazyStaggeredGridState.glideToTop() {
-    glideToTopCore(
-        firstVisibleItemIndex = { firstVisibleItemIndex },
-        firstVisibleItemScrollOffset = { firstVisibleItemScrollOffset },
-        visibleAverageHeightPx = { layoutInfo.visibleItemsInfo.map { it.size.height }.average().toFloat() },
-        scrollBy = { scrollBy(it) },
-        snapToTop = { scrollToItem(0) },
-    )
-}
-
-private suspend fun glideToTopCore(
-    firstVisibleItemIndex: () -> Int,
-    firstVisibleItemScrollOffset: () -> Int,
-    visibleAverageHeightPx: () -> Float,
-    scrollBy: suspend (Float) -> Float,
-    snapToTop: suspend () -> Unit,
-) {
-    if (firstVisibleItemIndex() == 0 && firstVisibleItemScrollOffset() == 0) return
-
-    // Item heights are only known once measured; the visible ones give a good average for the
-    // off-screen stretch above the viewport.
-    val averageHeight = visibleAverageHeightPx().takeIf { it > 0f && !it.isNaN() } ?: 800f
-    val estimated = firstVisibleItemIndex() * averageHeight + firstVisibleItemScrollOffset()
-    val speed = (estimated / GlideSeconds).coerceIn(MinGlideSpeed, MaxGlideSpeed)
-
-    val started = withFrameNanos { it }
-    var last = started
-    while (true) {
-        val now = withFrameNanos { it }
-        val elapsed = (now - started) / 1_000_000_000f
-        val dt = ((now - last) / 1_000_000_000f).coerceIn(0f, 0.05f)
-        last = now
-
-        val rampIn = (elapsed / 0.08f).coerceIn(0f, 1f)
-        // Only the last few hundred pixels ease out; a long tail would make the trip feel slow.
-        val settle = if (firstVisibleItemIndex() == 0) {
-            (0.55f + 0.45f * (firstVisibleItemScrollOffset() / 300f)).coerceIn(0.55f, 1f)
-        } else {
-            1f
-        }
-        scrollBy(-speed * rampIn * settle * dt)
-
-        if (firstVisibleItemIndex() == 0 && firstVisibleItemScrollOffset() == 0) return
-        if (elapsed > GlideSeconds * 2f) {
-            snapToTop()
-            return
-        }
-    }
-}
-
 @Composable
 private fun FeedGapCard(
     gap: FeedGap,
@@ -2597,13 +2637,13 @@ private const val RefreshBarrierTimeoutMillis = 2_500L
 
 private suspend fun waitForPullSettle(
     pull: FullPagePullToRefreshState,
-    timeoutMs: Long = 520L,
+    timeoutMs: Long = 700L,
 ) {
     val startedAt = currentTimeMillis()
     while (currentTimeMillis() - startedAt < timeoutMs) {
         if (pull.pullProgress >= 0.98f) break
         if (pull.refreshState != FullPageRefreshState.Refreshing &&
-            currentTimeMillis() - startedAt > 64L
+            currentTimeMillis() - startedAt > 120L
         ) {
             break
         }
@@ -2627,6 +2667,193 @@ internal fun isFeedAtTop(
     firstVisibleItemScrollOffset: Int,
 ): Boolean = firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= FeedAtTopTolerancePx
 
+internal fun shouldShowPullRefreshIndicator(
+    storeRefreshing: Boolean,
+    atTop: Boolean,
+    pullActive: Boolean,
+    deferPullVisual: Boolean,
+): Boolean {
+    if (!storeRefreshing) return false
+    if (pullActive) return true
+    return !deferPullVisual && atTop
+}
+
+internal data class ScrollToTopMomentumExit(
+    val velocityPxPerSec: Float,
+    val overflowPx: Float,
+) {
+    companion object {
+        val Zero = ScrollToTopMomentumExit(0f, 0f)
+    }
+}
+
+private const val MomentumJumpMinItems = 3
+private const val MomentumJumpMaxItems = 6
+private const val MomentumMaxCruiseScreensPerSec = 7.0f
+private const val MomentumRampUpSeconds = 0.035f
+private const val MomentumDecelTauSeconds = 0.09f
+private const val MomentumMaxDecelSeconds = 0.055f
+private const val MomentumMinFinishSpeedPxPerSec = 360f
+private const val MomentumOvershootTargetFactor = 1.15f
+private const val MomentumSnapEpsilonPx = 2f
+internal const val MomentumMaxDurationMillis = 240
+
+internal suspend fun LazyListState.scrollToTopWithMomentum(
+    overshootThresholdPx: Float,
+    shouldOvershoot: () -> Boolean = { true },
+): ScrollToTopMomentumExit = runScrollToTopWithMomentum(
+    firstVisibleIndex = { firstVisibleItemIndex },
+    firstVisibleOffset = { firstVisibleItemScrollOffset },
+    visibleItemCount = { layoutInfo.visibleItemsInfo.size },
+    viewportMainAxisSize = {
+        val info = layoutInfo
+        if (info.orientation == Orientation.Horizontal) info.viewportSize.width else info.viewportSize.height
+    },
+    itemZeroMainAxisOffset = { layoutInfo.visibleItemsInfo.firstOrNull { it.index == 0 }?.offset },
+    overshootThresholdPx = overshootThresholdPx,
+    shouldOvershoot = shouldOvershoot,
+    scrollToItem = { scrollToItem(it) },
+    runScroll = { block -> scroll(block = block) },
+)
+
+internal suspend fun LazyStaggeredGridState.scrollToTopWithMomentum(
+    overshootThresholdPx: Float,
+    shouldOvershoot: () -> Boolean = { true },
+): ScrollToTopMomentumExit = runScrollToTopWithMomentum(
+    firstVisibleIndex = { firstVisibleItemIndex },
+    firstVisibleOffset = { firstVisibleItemScrollOffset },
+    visibleItemCount = { layoutInfo.visibleItemsInfo.size },
+    viewportMainAxisSize = {
+        val info = layoutInfo
+        if (info.orientation == Orientation.Horizontal) info.viewportSize.width else info.viewportSize.height
+    },
+    itemZeroMainAxisOffset = {
+        val info = layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == 0 }
+        if (info.orientation == Orientation.Horizontal) item?.offset?.x else item?.offset?.y
+    },
+    overshootThresholdPx = overshootThresholdPx,
+    shouldOvershoot = shouldOvershoot,
+    scrollToItem = { scrollToItem(it) },
+    runScroll = { block -> scroll(block = block) },
+)
+
+private suspend fun runScrollToTopWithMomentum(
+    firstVisibleIndex: () -> Int,
+    firstVisibleOffset: () -> Int,
+    visibleItemCount: () -> Int,
+    viewportMainAxisSize: () -> Int,
+    itemZeroMainAxisOffset: () -> Int?,
+    overshootThresholdPx: Float,
+    shouldOvershoot: () -> Boolean,
+    scrollToItem: suspend (Int) -> Unit,
+    runScroll: suspend (suspend ScrollScope.() -> Unit) -> Unit,
+): ScrollToTopMomentumExit {
+    if (firstVisibleIndex() == 0 && firstVisibleOffset() == 0) {
+        return ScrollToTopMomentumExit.Zero
+    }
+
+    val jumpIndex = (visibleItemCount().coerceAtLeast(1) + 1)
+        .coerceIn(MomentumJumpMinItems, MomentumJumpMaxItems)
+    if (firstVisibleIndex() > jumpIndex) {
+        scrollToItem(jumpIndex)
+    }
+
+    var exitVelocity = 0f
+    var overflowPx = 0f
+
+    runScroll {
+        val viewportPx = viewportMainAxisSize().coerceAtLeast(1000).toFloat()
+        val maxSpeed = viewportPx * MomentumMaxCruiseScreensPerSec
+        val maxAccel = maxSpeed / MomentumRampUpSeconds
+        val maxDecel = maxSpeed / MomentumMaxDecelSeconds
+
+        var speed = 0f
+        var elapsedSec = 0f
+        var lastFrameNanos = 0L
+        var stalledFrames = 0
+
+        while (true) {
+            val frameNanos = withFrameNanos { it }
+            val dt = if (lastFrameNanos == 0L) {
+                1f / 120f
+            } else {
+                ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            }
+            lastFrameNanos = frameNanos
+            elapsedSec += dt
+
+            val overshoot = shouldOvershoot()
+            val overshootLead = if (overshoot) overshootThresholdPx * MomentumOvershootTargetFactor else 0f
+            val item0Offset = itemZeroMainAxisOffset()
+            val exactRemaining = item0Offset?.let { (-it).toFloat().coerceAtLeast(0f) }
+
+            if (!overshoot && exactRemaining != null && exactRemaining <= MomentumSnapEpsilonPx) {
+                if (exactRemaining > 0.01f) {
+                    scrollBy(-exactRemaining)
+                }
+                exitVelocity = 0f
+                overflowPx = 0f
+                break
+            }
+
+            val desiredSpeed = if (exactRemaining != null) {
+                ((exactRemaining + overshootLead) / MomentumDecelTauSeconds)
+                    .coerceIn(MomentumMinFinishSpeedPxPerSec, maxSpeed)
+            } else if (!overshoot && firstVisibleIndex() <= 1 && firstVisibleOffset() < viewportPx * 0.45f) {
+                maxSpeed * 0.65f
+            } else {
+                maxSpeed
+            }
+
+            val rampFactor = (elapsedSec / MomentumRampUpSeconds).coerceIn(0.25f, 1f)
+            val targetSpeed = desiredSpeed * rampFactor
+
+            speed = when {
+                targetSpeed > speed -> minOf(targetSpeed, speed + maxAccel * dt)
+                exactRemaining != null -> maxOf(targetSpeed, speed - maxDecel * dt)
+                else -> maxOf(targetSpeed, speed - (maxDecel * 0.6f) * dt)
+            }
+
+            val rawStep = speed * dt
+            if (overshoot && exactRemaining != null && rawStep >= exactRemaining) {
+                if (exactRemaining > 0.01f) {
+                    scrollBy(-exactRemaining)
+                }
+                exitVelocity = speed
+                overflowPx = (rawStep - exactRemaining).coerceAtLeast(0f)
+                break
+            }
+
+            val step = if (exactRemaining != null) minOf(rawStep, exactRemaining) else rawStep
+            if (step <= 0.01f) break
+
+            val consumed = scrollBy(-step)
+            if (abs(consumed) < 0.5f) {
+                stalledFrames += 1
+                if (stalledFrames >= 2) {
+                    if (overshoot) {
+                        exitVelocity = speed
+                        overflowPx = 0f
+                    }
+                    break
+                }
+            } else {
+                stalledFrames = 0
+            }
+        }
+    }
+
+    if (firstVisibleIndex() == 0 && firstVisibleOffset() in 1..4) {
+        scrollToItem(0)
+    }
+
+    return ScrollToTopMomentumExit(
+        velocityPxPerSec = exitVelocity,
+        overflowPx = overflowPx,
+    )
+}
+
 internal enum class FeedTopEffect {
     NoOp,
     GlideToTopAndSaveAnchor,
@@ -2649,9 +2876,3 @@ internal fun resolveFeedTopEffect(
     FeedTopAction.LegacyDoubleTap,
     FeedTopAction.RefreshFromAccessory -> FeedTopEffect.GlideToTopThenRefresh
 }
-
-private const val GlideSeconds = 0.3f
-// Short trips still get a visible ride: the floor is low enough that a one-card hop takes about
-// GlideSeconds instead of finishing inside a couple of frames.
-private const val MinGlideSpeed = 1_200f
-private const val MaxGlideSpeed = 28_000f
