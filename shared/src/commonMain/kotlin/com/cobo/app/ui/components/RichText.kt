@@ -441,6 +441,7 @@ fun WeiboText(
     } else {
         text
     }
+    val hasLinks = remember(display) { display.hasLinkAnnotations(0, display.length) }
     val layoutHolder = remember { WeiboTextLayoutHolder() }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -449,114 +450,120 @@ fun WeiboText(
     val longPressVSlopPx = with(density) { LinkLongPressVerticalSlop.toPx() }
     val tapHSlopPx = with(density) { LinkTapHorizontalSlop.toPx() }
     val tapVSlopPx = with(density) { LinkTapVerticalSlop.toPx() }
-    val linkLongPressCopyEnabled = App.settings.linkLongPressCopy
-    val longPressCopyModifier = Modifier.pointerInput(
-        linkLongPressCopyEnabled,
-        longPressHSlopPx,
-        longPressVSlopPx,
-        cardLongPressGuard,
-    ) {
-        if (!linkLongPressCopyEnabled) return@pointerInput
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            val layout = layoutHolder.value ?: return@awaitEachGesture
-            // 仅当手指真实落在链接字符包围盒内（含极小边界容错）才接管长按，
-            // 避免行尾空白钳位，同时屏蔽外层卡片长按防止双触发。
-            val link = layout.linkUrlAt(down.position, longPressHSlopPx, longPressVSlopPx) ?: return@awaitEachGesture
-            cardLongPressGuard?.activeLinkPress = true
-            try {
-                var lastChange = down
-                val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                    var early = false
+    val linkLongPressCopyEnabled = App.settings.linkLongPressCopy && hasLinks
+    val longPressCopyModifier = if (linkLongPressCopyEnabled) {
+        Modifier.pointerInput(
+            longPressHSlopPx,
+            longPressVSlopPx,
+            cardLongPressGuard,
+        ) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                val layout = layoutHolder.value ?: return@awaitEachGesture
+                // 仅当手指真实落在链接字符包围盒内（含极小边界容错）才接管长按，
+                // 避免行尾空白钳位，同时屏蔽外层卡片长按防止双触发。
+                val link = layout.linkUrlAt(down.position, longPressHSlopPx, longPressVSlopPx) ?: return@awaitEachGesture
+                cardLongPressGuard?.activeLinkPress = true
+                try {
+                    var lastChange = down
+                    val movedOrLifted = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                        var early = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id }
+                            if (change == null || !change.pressed) {
+                                early = true
+                                break
+                            }
+                            lastChange = change
+                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                early = true
+                                break
+                            }
+                        }
+                        early
+                    } ?: false
+                    if (movedOrLifted) return@awaitEachGesture
+
+                    val rawUrl = link.url
+                    val copyUrl = resolveWeiboLink(rawUrl) ?: rawUrl
+                    if (copyUrl.isBlank()) return@awaitEachGesture
+                    lastChange.consume()
+                    linkCopyGuard.suppress(rawUrl)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    copyToClipboard(copyUrl, "url")
+                    App.toast("链接已复制")
+                    // 吞掉本次手势剩余的事件，避免长按复制后同时进入文本选择或再触发链接点击。
                     while (true) {
                         val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id }
-                        if (change == null || !change.pressed) {
-                            early = true
-                            break
-                        }
-                        lastChange = change
-                        if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                            early = true
-                            break
-                        }
+                        event.changes.forEach { it.consume() }
+                        if (event.changes.none { it.pressed }) break
                     }
-                    early
-                } ?: false
-                if (movedOrLifted) return@awaitEachGesture
-
-                val rawUrl = link.url
-                val copyUrl = resolveWeiboLink(rawUrl) ?: rawUrl
-                if (copyUrl.isBlank()) return@awaitEachGesture
-                lastChange.consume()
-                linkCopyGuard.suppress(rawUrl)
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                copyToClipboard(copyUrl, "url")
-                App.toast("链接已复制")
-                // 吞掉本次手势剩余的事件，避免长按复制后同时进入文本选择或再触发链接点击。
-                while (true) {
-                    val event = awaitPointerEvent()
-                    event.changes.forEach { it.consume() }
-                    if (event.changes.none { it.pressed }) break
+                } finally {
+                    cardLongPressGuard?.activeLinkPress = false
                 }
-            } finally {
-                cardLongPressGuard?.activeLinkPress = false
             }
         }
+    } else {
+        Modifier
     }
     // 容错单击链接：BasicText 内置 LinkAnnotation 只命中精确字形像素盒，在 13sp 转发正文里点偏 1~2dp
     // 就会冒泡给外层 RetweetBlock 跳去原微博。这里在 Main 阶段承接未被内置链接消费的短按，
     // 按最近字符盒容错命中话题 / 人名 / 链接，既不双触发也不阻断列表滑动与正文空白区跳转。
-    val forgivingLinkTapModifier = Modifier.pointerInput(tapHSlopPx, tapVSlopPx) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            if (down.isConsumed) return@awaitEachGesture
-            var moved = false
-            var upChange = down
-            var lifted = false
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Main)
-                if (event.changes.size > 1) {
-                    moved = true
+    val forgivingLinkTapModifier = if (hasLinks) {
+        Modifier.pointerInput(tapHSlopPx, tapVSlopPx) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (down.isConsumed) return@awaitEachGesture
+                var moved = false
+                var upChange = down
+                var lifted = false
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Main)
+                    if (event.changes.size > 1) {
+                        moved = true
+                    }
+                    val change = event.changes.firstOrNull { it.id == down.id }
+                    if (change == null) break
+                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                        moved = true
+                    }
+                    if (!change.pressed) {
+                        upChange = change
+                        lifted = true
+                        break
+                    }
                 }
-                val change = event.changes.firstOrNull { it.id == down.id }
-                if (change == null) break
-                if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
-                    moved = true
+                if (
+                    !shouldTriggerForgivingLinkTap(
+                        downConsumed = down.isConsumed,
+                        lifted = lifted,
+                        moved = moved,
+                        upConsumed = upChange.isConsumed,
+                        pressDurationMs = upChange.uptimeMillis - down.uptimeMillis,
+                        longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis,
+                    )
+                ) {
+                    return@awaitEachGesture
                 }
-                if (!change.pressed) {
-                    upChange = change
-                    lifted = true
-                    break
-                }
-            }
-            if (
-                !shouldTriggerForgivingLinkTap(
-                    downConsumed = down.isConsumed,
-                    lifted = lifted,
-                    moved = moved,
-                    upConsumed = upChange.isConsumed,
-                    pressDurationMs = upChange.uptimeMillis - down.uptimeMillis,
-                    longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis,
-                )
-            ) {
-                return@awaitEachGesture
-            }
-            val layout = layoutHolder.value ?: return@awaitEachGesture
-            val nearLink = layout.findLinkNear(upChange.position, tapHSlopPx, tapVSlopPx) ?: return@awaitEachGesture
-            upChange.consume()
-            when (nearLink) {
-                is LinkAnnotation.Url -> guardedLinkHandler(nearLink.url)
-                is LinkAnnotation.Clickable -> {
-                    val listener = nearLink.linkInteractionListener
-                    if (nearLink.tag == "fold_expand") {
-                        listener?.onClick(nearLink)
-                    } else if (!linkTapDedupGuard.shouldIgnore("clickable:${nearLink.tag}")) {
-                        listener?.onClick(nearLink)
+                val layout = layoutHolder.value ?: return@awaitEachGesture
+                val nearLink = layout.findLinkNear(upChange.position, tapHSlopPx, tapVSlopPx) ?: return@awaitEachGesture
+                upChange.consume()
+                when (nearLink) {
+                    is LinkAnnotation.Url -> guardedLinkHandler(nearLink.url)
+                    is LinkAnnotation.Clickable -> {
+                        val listener = nearLink.linkInteractionListener
+                        if (nearLink.tag == "fold_expand") {
+                            listener?.onClick(nearLink)
+                        } else if (!linkTapDedupGuard.shouldIgnore("clickable:${nearLink.tag}")) {
+                            listener?.onClick(nearLink)
+                        }
                     }
                 }
             }
         }
+    } else {
+        Modifier
     }
     val body: @Composable () -> Unit = {
         Text(
@@ -1071,6 +1078,8 @@ fun WeiboRichText(
     )
 }
 
+private val ShareParagraphBreakRegex = Regex("(?i)</p>\\s*<p[^>]*>")
+private val ShareParagraphTagRegex = Regex("(?i)</?p[^>]*>")
 private val SharePlainHighlightRegex = Regex(
     """https?://[^\s<>'"\u4E00-\u9FA5]+|#[^#\n]{1,40}#|@[\w\u4E00-\u9FA5\-_·]{1,30}""",
 )
@@ -1101,8 +1110,8 @@ internal fun buildShareWeiboAnnotated(
     }
 
     val normalizedHtml = html
-        .replace(Regex("(?i)</p>\\s*<p[^>]*>"), "<br/><br/>")
-        .replace(Regex("(?i)</?p[^>]*>"), "")
+        .replace(ShareParagraphBreakRegex, "<br/><br/>")
+        .replace(ShareParagraphTagRegex, "")
         .trim()
 
     fun appendPlainWithTokens(chunk: String) {

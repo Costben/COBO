@@ -21,20 +21,31 @@ HSPLcom/cobo/app/data/User**->**(**)**
 HSPLcom/cobo/app/data/Pic**->**(**)**
 HSPLcom/cobo/app/data/TextFormat**->**(**)**
 HSPLcom/cobo/app/data/WeiboEmotions**->**(**)**
-HSPLcom/cobo/app/data/ContentFilters**->**(**)**
+HSPLcom/cobo/app/data/ContentFilter**->**(**)**
+HSPLcom/cobo/app/data/StatusMemory**->**(**)**
+HSPLcom/cobo/app/data/RecommendSeenStore**->**(**)**
+HSPLcom/cobo/app/data/Api**->**(**)**
+HSPLcom/cobo/app/data/ContainerApi**->**(**)**
 HSPLcom/cobo/app/data/CookieVault**->**(**)**
 HSPLcom/cobo/app/data/FeedStore**->**(**)**
 HSPLcom/cobo/app/ui/Root**->**(**)**
 HSPLcom/cobo/app/ui/Shell**->**(**)**
 HSPLcom/cobo/app/ui/Blur**->**(**)**
+HSPLcom/cobo/app/ui/TopStripBackdrop**->**(**)**
+HSPLcom/cobo/app/ui/FloatingBarScrollController**->**(**)**
+HSPLcom/cobo/app/ui/FeedVideoAutoPlay**->**(**)**
+HSPLcom/cobo/app/ui/BarDensity**->**(**)**
+HSPLcom/cobo/app/ui/TopBarBounds**->**(**)**
 HSPLcom/cobo/app/ui/Theme**->**(**)**
 HSPLcom/cobo/app/ui/Nav**->**(**)**
-HSPLcom/cobo/app/ui/BottomBar**->**(**)**
-HSPLcom/cobo/app/ui/CoboIcons**->**(**)**
+HSPLcom/cobo/app/ui/Icons**->**(**)**
+HSPLcom/cobo/app/ui/MeIcons**->**(**)**
 HSPLcom/cobo/app/ui/components/StatusCard**->**(**)**
 HSPLcom/cobo/app/ui/components/Common**->**(**)**
 HSPLcom/cobo/app/ui/components/RichText**->**(**)**
-HSPLcom/cobo/app/ui/components/MediaGrid**->**(**)**
+HSPLcom/cobo/app/ui/components/AnimatedGifImage**->**(**)**
+HSPLcom/cobo/app/ui/components/FollowBadge**->**(**)**
+HSPLcom/cobo/app/ui/components/UserRow**->**(**)**
 HSPLcom/cobo/app/ui/components/CompactCapsule**->**(**)**
 HSPLcom/cobo/app/screen/TimelineScreen**->**(**)**
 
@@ -57,13 +68,17 @@ HSPLio/github/suqi8/coui/kmp/kit/**->**(**)**
 HSPLio/github/suqi8/coui/kmp/squircle/**->**(**)**
 HSPLio/github/suqi8/coui/kmp/shader/**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/AppBarBlurOverlay**->**(**)**
+HSPLio/github/suqi8/coui/kmp/basic/AppBarFastProgressiveMaterial**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/TwoRowTopAppBar**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/SearchFilterTopAppBar**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/TopAppBarSearchBar**->**(**)**
+HSPLio/github/suqi8/coui/kmp/basic/TabRow**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/ChipTab**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/HighlightedIconButton**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/MetaBallSurface**->**(**)**
+HSPLio/github/suqi8/coui/kmp/basic/MetaBallFastGlass**->**(**)**
 HSPLio/github/suqi8/coui/kmp/basic/BottomFloatingNavigationBar**->**(**)**
+HSPLio/github/suqi8/coui/kmp/basic/BottomFloatingAccessoryNavigationBar**->**(**)**
 
 # Coil 3 image decode & Compose painter hot paths
 HSPLcoil3/compose/**->**(**)**
@@ -72,3 +87,6 @@ HSPLcoil3/intercept/**->**(**)**
 HSPLcoil3/memory/**->**(**)**
 HSPLcoil3/disk/**->**(**)**
 HSPLcoil3/decode/**->**(**)**
+
+# Serialization hot paths for feed parsing & snapshots
+HPLkotlinx/serialization/json/**->**(**)**

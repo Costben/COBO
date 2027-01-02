@@ -286,16 +286,18 @@ fun StatusCard(
     var longPressMenuExpanded by remember(displayStatus.id) { mutableStateOf(false) }
     val cardPrecise = rememberPreciseClickState()
     val cardLongPressGuard = remember(displayStatus.id) { StatusCardLongPressGuard() }
-    val copyTextTarget = remember(displayStatus.id, displayStatus.textHtml, displayStatus.retweeted?.textHtml) {
-        statusCopyPlainText(displayStatus)
-    }
+    val hasCopyText = displayStatus.textHtml.isNotBlank() ||
+        displayStatus.retweeted?.textHtml?.isNotBlank() == true
     val copyLinkTarget = remember(displayStatus.id, displayStatus.mid) {
         statusShareUrl(displayStatus)
     }
-    val handleCopyText: (() -> Unit)? = if (copyTextTarget.isNotBlank()) {
+    val handleCopyText: (() -> Unit)? = if (hasCopyText) {
         {
-            copyToClipboard(copyTextTarget, "status")
-            App.toast("已复制微博正文")
+            val plain = statusCopyPlainText(displayStatus)
+            if (plain.isNotBlank()) {
+                copyToClipboard(plain, "status")
+                App.toast("已复制微博正文")
+            }
         }
     } else {
         null
@@ -1406,8 +1408,8 @@ fun StatusMedia(
     val needsVideoCovers = repoReady &&
         status.id.isNotBlank() &&
         videoPicsMissingCovers(effectiveBasePics)
-    LaunchedEffect(status.id, needsVideoCovers) {
-        if (needsVideoCovers) {
+    if (needsVideoCovers) {
+        LaunchedEffect(status.id) {
             App.repo.resolveVideoPics(status.id)
         }
     }
@@ -1415,8 +1417,8 @@ fun StatusMedia(
         status.id.isNotBlank() &&
         status.pics.isNotEmpty() &&
         status.picNum > effectiveBasePics.size
-    LaunchedEffect(status.id, status.picNum, effectiveBasePics.size) {
-        if (needsFullPics) {
+    if (needsFullPics) {
+        LaunchedEffect(status.id, status.picNum, effectiveBasePics.size) {
             App.repo.resolveFullPics(status.id, status.picNum)
         }
     }
@@ -1436,8 +1438,8 @@ fun StatusMedia(
             else App.repo.cachedInlineImageLinks(resolvableInlineLinks).orEmpty(),
         )
     }
-    LaunchedEffect(status.id, resolvableInlineLinks) {
-        if (resolvableInlineLinks.isNotEmpty() && resolvedInlinePics.isEmpty()) {
+    if (resolvableInlineLinks.isNotEmpty() && resolvedInlinePics.isEmpty()) {
+        LaunchedEffect(status.id, resolvableInlineLinks) {
             resolvedInlinePics = App.repo.resolveInlineImageLinks(resolvableInlineLinks)
         }
     }

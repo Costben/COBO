@@ -2411,9 +2411,19 @@ private fun TimelineEntryItem(
             val origin = rememberExpandOrigin()
             val topBar = LocalTopBarBounds.current
             val bottomBar = LocalBottomBarBounds.current
-            val showDivider = gridState == null && !feedCardFrame && entries.drop(entryIndex + 1).firstOrNull {
-                it !is FeedEntry.Post || !App.repo.isDeleted(it.status.id)
-            } is FeedEntry.Post
+            val showDivider = if (gridState == null && !feedCardFrame) {
+                var nextEntry: FeedEntry? = null
+                for (i in (entryIndex + 1) until entries.size) {
+                    val candidate = entries[i]
+                    if (candidate !is FeedEntry.Post || !App.repo.isDeleted(candidate.status.id)) {
+                        nextEntry = candidate
+                        break
+                    }
+                }
+                nextEntry is FeedEntry.Post
+            } else {
+                false
+            }
             // Hand the card's list/grid and bars to the origin so a return can lift the row out from
             // under either the top bar or the floating bottom bar instead of drawing over them.
             SideEffect {

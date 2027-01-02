@@ -49,11 +49,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_OPEN_SETTINGS = "com.cobo.app.action.OPEN_SETTINGS"
+        private const val HIGH_REFRESH_RATE = 120f
     }
 
     private val floatingVideoController = FloatingVideoController()
@@ -73,6 +75,7 @@ class MainActivity : ComponentActivity() {
         lastSmallestScreenWidthDp = resources.configuration.smallestScreenWidthDp
         applyOrientation(resources.configuration)
         enableEdgeToEdge()
+        voteHighRefreshRate()
         installStableStatusBarInsets()
         AndroidPlatformHolder.onRequestSystemPip = { ratio -> enterVideoPictureInPicture(ratio) }
         floatingVideoController.requestSystemPipCallback = { ratio -> enterVideoPictureInPicture(ratio) }
@@ -314,6 +317,38 @@ class MainActivity : ComponentActivity() {
         lastSmallestScreenWidthDp = newConfig.smallestScreenWidthDp
         if (wasLarge != nowLarge) {
             applyOrientation(newConfig)
+        }
+        voteHighRefreshRate()
+    }
+
+    private fun voteHighRefreshRate() {
+        val displayModes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.supportedModes
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay?.supportedModes
+        }
+        val bestMode = displayModes
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { modes ->
+                val maxArea = modes.maxOf { it.physicalWidth.toLong() * it.physicalHeight.toLong() }
+                val nativeModes = modes.filter {
+                    it.physicalWidth.toLong() * it.physicalHeight.toLong() == maxArea
+                }
+                nativeModes.minByOrNull { abs(it.refreshRate - HIGH_REFRESH_RATE) }
+                    ?.takeIf { it.refreshRate >= 115f }
+                    ?: nativeModes.maxByOrNull { it.refreshRate }
+            }
+
+        window.attributes = window.attributes.apply {
+            if (bestMode != null) {
+                preferredDisplayModeId = bestMode.modeId
+            }
+            @Suppress("DEPRECATION")
+            preferredRefreshRate = HIGH_REFRESH_RATE
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            window.decorView.requestedFrameRate = HIGH_REFRESH_RATE
         }
     }
 
